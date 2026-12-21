@@ -361,8 +361,6 @@ impl TextInput {
         self
     }
 
-    /// Underlines misspelled words (while "Spell Checking" is on) and offers
-    /// suggestions on right-click, like the previous client's composer.
     pub fn spell_check(mut self, spell_check: bool) -> Self {
         self.spell_check = spell_check;
         self
@@ -373,10 +371,6 @@ impl TextInput {
         self
     }
 
-    /// Allows line breaks (Shift+Enter, pasted text) and wraps long lines.
-    /// The field grows with its text up to half the window height (like the
-    /// previous client), then scrolls. Enter (and Ctrl+Enter) still emit
-    /// [`InputEvent::PressEnter`] for the owner to send.
     pub fn multiline(mut self, multiline: bool) -> Self {
         self.multiline = multiline;
         self
@@ -1082,8 +1076,6 @@ impl TextInput {
         let in_selection = !self.selected_range.is_empty()
             && self.selected_range.start <= offset
             && offset <= self.selected_range.end;
-        // A misspelled word is selected, as in the previous client, so its
-        // suggestions replace it and it stays underlined meanwhile.
         self.spelling_menu = diddy_spell::word_at(&self.misspelled(cx), offset).and_then(|range| {
             let checker = spelling::checker(cx)?;
             let word = self.content[range.clone()].to_string();
@@ -1607,7 +1599,6 @@ impl TextInput {
                 ..run.clone()
             })
             .collect::<Vec<_>>();
-        // Pills are set in medium weight, like the previous client's.
         let runs = if self.pills.is_empty() || self.masked {
             runs
         } else {

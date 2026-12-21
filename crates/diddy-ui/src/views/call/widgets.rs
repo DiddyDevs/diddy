@@ -1,7 +1,3 @@
-//! Pieces shared by the call views: the floating control card, its 44 px
-//! buttons and the popover cards, after `features/call/styles.css.ts` of the
-//! previous client.
-
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, App, BoxShadow, Div, ElementId, Hsla, IntoElement, Pixels, Point,
@@ -40,7 +36,6 @@ pub fn hovered(bg: Hsla, fg: Hsla) -> Hsla {
     bg.blend(fg.opacity(if fg.l > 0.5 { 0.08 } else { 0.06 }))
 }
 
-/// `--diddy-shadow-1..3` of the previous client.
 pub fn shadow(theme: &Theme, level: u8) -> Vec<BoxShadow> {
     let (rim, a, b) = if theme.dark {
         (0.5, [0.28, 0.32, 0.5], [0.16, 0.0, 0.0])

@@ -2,9 +2,6 @@ use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, Styled, Window, px, svg};
 
 use crate::icons::Icon;
 
-/// An icon of the previous client's set. Drawn in its own colour if one was
-/// given with [`Glyph::color`], otherwise in the text colour of the
-/// surrounding element (GPUI's `svg` does not inherit it by itself).
 #[derive(IntoElement)]
 pub struct Glyph {
     icon: Icon,

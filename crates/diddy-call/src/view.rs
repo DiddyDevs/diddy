@@ -207,7 +207,6 @@ pub struct VoiceSettings {
 }
 
 impl Default for VoiceSettings {
-    /// The previous client's defaults.
     fn default() -> Self {
         Self {
             voice_processing: false,
@@ -231,9 +230,6 @@ pub struct ProcessingConfig {
 }
 
 impl VoiceSettings {
-    /// Voice processing turns on all three, as in the previous client; the
-    /// other switches each add their part while it is off. The high-pass
-    /// filter only removes rumble below the voice and always runs.
     pub fn processing(self) -> ProcessingConfig {
         let suppress = self.suppresses_noise();
         let strong = suppress && self.noise_suppression_level == NoiseSuppressionLevel::Strong;

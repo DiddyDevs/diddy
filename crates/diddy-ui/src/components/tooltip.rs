@@ -11,7 +11,6 @@ use crate::theme::{ActiveTheme as _, font_size};
 
 /// Gap between a tile and its tooltip (folds' default `offset={10}`).
 const BESIDE_GAP: Pixels = px(10.);
-/// The previous client's `maxWidth: toRem(280)`.
 const BESIDE_MAX_WIDTH: Pixels = px(280.);
 
 pub struct Tooltip {

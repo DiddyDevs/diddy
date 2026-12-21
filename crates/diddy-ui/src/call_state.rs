@@ -40,8 +40,6 @@ impl CallPrefs {
         sound: true,
     };
 
-    /// As the previous client couples them: turning the microphone on turns
-    /// the sound on, and turning the sound off turns the microphone off.
     pub fn toggle_microphone(&mut self) {
         self.microphone = !self.microphone;
         self.sound |= self.microphone;
@@ -350,8 +348,6 @@ pub fn switch_sound(now: CallAudio, next: CallAudio) -> Option<AppSound> {
     }
 }
 
-/// The app sounds for the step from `old` to `new` of our call, as the
-/// previous client plays them. Pure, so every rule is tested.
 fn session_sounds(old: Option<&CallSessionView>, new: Option<&CallSessionView>) -> Vec<AppSound> {
     // A session of another room is a different call.
     let same = old
@@ -551,10 +547,6 @@ pub fn share_offer(name: &str) -> String {
     format!("{name} is sharing their screen")
 }
 
-/// How far the stream shown large is zoomed in, and where its picture's top
-/// left corner is, in fractions of the tile. Fractions keep the view right when
-/// the tile changes size, as on going full screen (`streamZoom.ts` of the
-/// previous client).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamZoom {
     pub scale: f32,

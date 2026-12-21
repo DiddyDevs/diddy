@@ -62,8 +62,6 @@ impl DevicePicker {
         }
     }
 
-    /// The previous client's device menu of the user panel for one kind:
-    /// "Input device" or "Output device" with the devices to pick from.
     pub fn for_menu(kind: CallDeviceKind, cx: &mut Context<Self>) -> Self {
         let mut picker = Self {
             menu: Some(kind),
@@ -242,8 +240,6 @@ impl DevicePicker {
 }
 
 impl DevicePicker {
-    /// The previous client's device rows: a title and description, then the
-    /// devices as full-width options with a tick on the chosen one.
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected_of = |kind| {
@@ -361,9 +357,6 @@ impl DevicePicker {
 }
 
 impl DevicePicker {
-    /// The user panel's device menu (previous client's `InputDeviceMenu` and
-    /// `OutputDeviceMenu` without the volume slider, which Diddy does not have
-    /// yet): a title, then the devices with a check on the chosen one.
     fn render_menu(&self, kind: CallDeviceKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (_, title, default) = KINDS

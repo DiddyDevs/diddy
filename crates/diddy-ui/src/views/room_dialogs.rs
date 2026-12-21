@@ -356,8 +356,6 @@ impl RoomDialogs {
         }
     }
 
-    /// Waits for an invite: the dialog stays open with a success line, as the
-    /// previous client's, so more people can be invited.
     fn invite(
         &mut self,
         request: diddy_core::CoreFuture<()>,
@@ -508,17 +506,12 @@ impl RoomDialogs {
     }
 }
 
-/// The previous client's examples under "Join with Address"; the first is
-/// also the field's placeholder.
 const JOIN_EXAMPLES: [&str; 3] = [
     "#community:server",
     "https://matrix.to/#/#community:server",
     "https://matrix.to/#/!xYzAj?via=server",
 ];
 
-/// What "Join with Address" says about an address it cannot open. The
-/// previous client has one message for every kind of mistake and none for an
-/// empty field, which it does not submit.
 fn join_address_error(err: AddressError) -> Option<&'static str> {
     match err {
         AddressError::Empty => None,
@@ -714,8 +707,6 @@ impl Render for RoomDialogs {
     }
 }
 
-/// What the leave dialog says while it checks and what leaving does, for a
-/// room or, as the previous client's `LeaveSpacePrompt` asks, a space.
 struct LeaveWording {
     checking: &'static str,
     consequence: &'static str,

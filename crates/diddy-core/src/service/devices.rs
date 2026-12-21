@@ -38,9 +38,6 @@ impl DeviceAccountAction {
     }
 }
 
-/// The account page with the `action` (and the device) the issuer should
-/// open, as the previous client builds it. `None` for anything but a plain
-/// http(s) page.
 pub fn device_account_url(
     account_page: &str,
     action: DeviceAccountAction,

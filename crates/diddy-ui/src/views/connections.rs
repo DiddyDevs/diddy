@@ -362,7 +362,6 @@ pub fn shows_local_test_server(debug_build: bool, developer_tools: bool) -> bool
     debug_build || developer_tools
 }
 
-/// The second line of a row, as in the previous client's list.
 pub fn row_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
         return "This account".to_owned();

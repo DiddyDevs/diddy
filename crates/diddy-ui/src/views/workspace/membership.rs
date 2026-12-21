@@ -144,7 +144,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The previous client's room header menu, hanging below its button.
     pub(super) fn render_room_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.membership.menu?;
         let room = self.state.read(cx).selected_room()?;

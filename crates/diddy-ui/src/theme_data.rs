@@ -1,8 +1,3 @@
-//! The previous client's themes: the 65 colour tokens of folds' contract (background, surface,
-//! surface variant, primary, secondary, success, warning and critical, five or ten colours each),
-//! read from the running web build of each theme (`cinny/src/colors.css.ts`). The order of the
-//! tokens is that of the contract, see [`crate::theme::Tokens`].
-
 #[derive(Clone, Debug)]
 pub struct ThemeDef {
     pub id: &'static str,
@@ -254,10 +249,6 @@ pub const THEMES: [ThemeDef; 15] = [
     },
 ];
 
-/// One soft radial glow behind the window: an ellipse around `at` (fractions of the window's
-/// width and height, `(0, 0)` is the top left corner) with radii `radii` (fractions of the width
-/// and height), filled with `color` at the alphas of `stops` (offset along the radius, alpha),
-/// transparent after the last one. The previous client's `radial-gradient(ellipse …)`.
 pub struct Glow {
     pub at: (f32, f32),
     pub radii: (f32, f32),
@@ -268,14 +259,22 @@ pub struct Glow {
 /// A small shape of an occasion theme's moving layer, drawn around the origin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
-    /// The previous client's heart path, `scale` px from the centre to the tips.
-    Heart { scale: f32 },
+    Heart {
+        scale: f32,
+    },
     /// A dot of `radius` px with a soft edge out to `edge` px.
-    Dot { radius: f32, edge: f32 },
+    Dot {
+        radius: f32,
+        edge: f32,
+    },
     /// A four-pointed star, `scale` px to the points.
-    Star { scale: f32 },
+    Star {
+        scale: f32,
+    },
     /// A 4 × 10 px confetti strip turned by `angle` degrees.
-    Confetti { angle: f32 },
+    Confetti {
+        angle: f32,
+    },
 }
 
 /// One layer of shapes: `shape` at `at` (px) in a `tile` px square that repeats across the
@@ -326,9 +325,6 @@ const fn far_glow(color: u32, alpha_stops: &'static [(f32, f32)]) -> Glow {
     }
 }
 
-/// A dot layer. The occasion themes put their four layers at 22 % 31 % of a 240 px tile,
-/// 71 % 64 % of 180 px, 46 % 83 % of 360 px and 84 % 17 % of 120 px (whole pixels where the
-/// previous client drew SVG shapes).
 const fn dot(tile: u32, at: (f32, f32), radius: f32, color: u32, alpha: f32) -> ShapeLayer {
     ShapeLayer {
         tile,

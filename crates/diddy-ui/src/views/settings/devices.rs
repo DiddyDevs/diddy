@@ -311,7 +311,6 @@ impl SettingsView {
             .and_then(|devices| devices.as_ref().ok())
             .and_then(|devices| devices.iter().find(|d| &d.device_id == id))
             .is_some_and(|device| device.display_name.as_deref() == Some(name.as_str()));
-        // As the previous client: an empty or unchanged name does nothing.
         if name.is_empty() || unchanged {
             return;
         }

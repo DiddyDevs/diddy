@@ -194,8 +194,6 @@ impl Ctx<'_> {
     }
 }
 
-/// The space the previous client puts above and below a block (`MarginSpaced`):
-/// 8 px, headings 16 px above.
 fn margins(block: &Block) -> (f32, f32) {
     match block {
         Block::Heading { .. } => (16., 8.),
@@ -342,8 +340,6 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     }
 }
 
-/// A code block like the previous client's: a header with the language, Copy and
-/// (for long blocks) Expand, then the code, highlighted and scrolling sideways.
 fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     let theme = ctx.theme;
     let key = scope(path);

@@ -1,6 +1,3 @@
-//! The rules and wording of the "create room" and "create space" dialogs, as
-//! the previous client has them (`CreateRoom.tsx`, `CreateSpace.tsx`).
-
 use diddy_core::create_options::restricted_supported;
 use diddy_core::{RoomAccess, RoomSummary};
 

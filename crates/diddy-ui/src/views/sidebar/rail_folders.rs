@@ -1,8 +1,3 @@
-//! The spaces on the rail in the order the account stores (`in.cinny.spaces`,
-//! shared with the previous client), their folders, and dragging tiles to
-//! reorder them or to group them into folders (`SpaceTabs.tsx`). The rules
-//! are in [`crate::space_order`].
-
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -335,8 +330,6 @@ fn folder_fill(theme: &Theme) -> Hsla {
     theme.surface_variant.opacity(0.72)
 }
 
-/// A folder's edge: the previous client's `--diddy-border`, the card line at
-/// 55 %.
 fn folder_line(theme: &Theme) -> Hsla {
     theme.card_line.opacity(0.55)
 }
@@ -367,9 +360,6 @@ fn folder_preview(spaces: &[Rc<SpaceTile>], theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// Where a dragged tile would land, in the previous client's success colour:
-/// a line `offset` above or below the target (in the gap between two
-/// tiles), or an outline around it.
 fn drop_marker(zone: Zone, offset: Pixels, color: Hsla) -> AnyElement {
     let marker = div().absolute();
     match zone {

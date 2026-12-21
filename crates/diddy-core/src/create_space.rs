@@ -1,15 +1,3 @@
-//! Creating a space: the request the UI fills in, the rules that check it and
-//! the `createRoom` request built from it. The command itself is in
-//! `service/create_space.rs`.
-//!
-//! The previous client (Cinny's `CreateSpace.tsx` and `createRoom` in
-//! `components/create-room/utils.ts`) creates a room with
-//! `creation_content.type = "m.space"`, an explicit `m.room.join_rules`
-//! and `events_default: 50`, so that only moderators can
-//! post into the space room itself. Diddy does the same and additionally pins
-//! the preset and the history visibility, so the result does not depend on
-//! the server's defaults.
-
 use matrix_sdk::ruma::api::client::room::create_room::RoomPowerLevelsContentOverride;
 use matrix_sdk::ruma::api::client::room::create_room::v3::{Request, RoomPreset};
 use matrix_sdk::ruma::events::InitialStateEvent;
@@ -36,8 +24,6 @@ pub struct CreateSpaceRequest {
     pub options: CreateOptions,
 }
 
-/// The power level needed to post into the space room itself, as in the
-/// previous client: moderators announce, members only read.
 pub const SPACE_EVENTS_DEFAULT: u32 = 50;
 
 /// A request that passed [`check_space_request`]: trimmed, with the alias
@@ -71,8 +57,6 @@ pub fn check_space_request(
         .map(str::trim)
         .filter(|topic| !topic.is_empty())
         .map(str::to_owned);
-    // Like the previous client, spaces typed into the address become dashes
-    // ("my space" -> "my-space").
     let typed = request.address.as_deref().unwrap_or_default().trim();
     let alias = if request.access == RoomAccess::Public && !typed.trim_start_matches('#').is_empty()
     {
@@ -281,7 +265,6 @@ mod tests {
             initial_state(&request)[0],
             ("m.room.join_rules".into(), json!({ "join_rule": "public" }))
         );
-        // Not published in the room directory, as in the previous client.
         assert_eq!(
             request.visibility,
             matrix_sdk::ruma::api::client::room::Visibility::Private

@@ -1,18 +1,3 @@
-//! The order of the space rail, shared with the previous client.
-//!
-//! It lives in the global account data event `in.cinny.spaces`, in Cinny's
-//! format (`cinny/src/app/hooks/useSidebarItems.ts`), so both clients show
-//! the same rail:
-//!
-//! ```json
-//! { "sidebar": ["!a:x", { "id": "k3j2", "name": "Games", "content": ["!b:x", "!c:x"] }] }
-//! ```
-//!
-//! A string is a space; an object is a folder of spaces. Older Cinny wrote
-//! the list as `shortcut`, which is read when `sidebar` is missing. Writing
-//! replaces `sidebar` only; every other field, and every unknown field of a
-//! folder, is kept.
-
 use anyhow::Result;
 use matrix_sdk::Client;
 use matrix_sdk::ruma::events::{AnyGlobalAccountDataEvent, AnyGlobalAccountDataEventContent};
@@ -47,8 +32,6 @@ pub struct SpaceFolder {
     pub extra: Map<String, Value>,
 }
 
-/// The rail as stored in `content`, without checking which spaces exist.
-/// Entries of the wrong shape are skipped, like the previous client does.
 pub fn parse_space_order(content: &Value) -> Vec<RailItem> {
     let list = content
         .get("sidebar")

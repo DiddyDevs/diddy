@@ -1,7 +1,3 @@
-//! The macOS overlay title bar: the window has no title bar of its own, the
-//! traffic lights sit inside it and a transparent row on top drags it, like the
-//! previous client. Windows and Linux keep their native decorations.
-
 use gpui::prelude::*;
 use gpui::{
     App, Div, MouseButton, Pixels, Point, SharedString, TitlebarOptions, WindowControlArea, div,

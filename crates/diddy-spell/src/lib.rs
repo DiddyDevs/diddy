@@ -1,23 +1,9 @@
-//! Spell checking for the composer, like the previous client's web view did it
-//! (Electron's `spellcheck: true`): misspelled words get a red wavy underline,
-//! and a right-click on one offers up to five suggestions and "Add to
-//! dictionary".
-//!
-//! Every platform checks with the same bundled Hunspell dictionaries (English
-//! and German, see `dictionaries/README.md`), so Linux, macOS and Windows
-//! behave alike. A word counts as correct when any loaded dictionary or the
-//! user's own word list accepts it.
-//!
-//! [`words`] decides which parts of a text are checked at all (no code, links,
-//! mentions or commands); [`personal`] reads and writes the user's word list.
-
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 pub mod personal;
 pub mod words;
 
-/// The most suggestions the menu shows, as in the previous client.
 pub const MAX_SUGGESTIONS: usize = 5;
 
 /// A bundled dictionary.
@@ -106,9 +92,6 @@ impl Speller {
         known(word) || clitic_stem(word).is_some_and(known)
     }
 
-    /// The misspelled words of `text`, as byte ranges in order. The word that
-    /// ends at `cursor` is still being typed and is left alone, as in the
-    /// previous client.
     pub fn misspelled(
         &self,
         text: &str,

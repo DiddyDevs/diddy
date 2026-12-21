@@ -123,8 +123,6 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
-/// The content key that marks a picture or video as a spoiler (MSC4193, as
-/// the previous client sends it), and the one that says why.
 pub const SPOILER_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler";
 pub const SPOILER_REASON_KEY: &str = "page.codeberg.everypizza.msc4193.spoiler.reason";
 
@@ -147,9 +145,6 @@ pub fn spoiler_of(content: &serde_json::Value) -> Option<Spoiler> {
     })
 }
 
-/// The extra content of an upload: pictures and videos say whether they are
-/// spoilers (also when they are not, like the previous client), other files
-/// say nothing.
 pub fn spoiler_extra_content(
     kind: MediaKind,
     spoiler: bool,

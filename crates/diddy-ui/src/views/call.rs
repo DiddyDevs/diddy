@@ -1,8 +1,3 @@
-//! Group calls, in the look of the previous client: the call view that takes
-//! the place of the timeline while a room has a call (prescreen before you
-//! join, stage and control bar after), the header's call button and the card
-//! in the sidebar.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;

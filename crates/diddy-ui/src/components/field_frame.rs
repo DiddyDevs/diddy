@@ -1,7 +1,3 @@
-//! The frame of a bare [`TextInput`]: the row it sits in, with the 1 px
-//! border of the previous client's inputs, in the focus ring colour while the
-//! field has the keyboard focus.
-
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, Focusable as _, Hsla, IntoElement, RenderOnce, Window};
 

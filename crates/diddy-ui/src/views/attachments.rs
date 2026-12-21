@@ -519,7 +519,6 @@ fn chip(
         .child(label)
 }
 
-/// Height of a picture's preview on its card, as in the previous client.
 const PREVIEW_HEIGHT: f32 = 152.;
 /// Width of that preview: the board minus its padding and the card's.
 const PREVIEW_WIDTH: f32 = 400. - 2. * 8. - 2. * 12. - 2.;
@@ -595,8 +594,6 @@ fn media_preview(
 }
 
 impl Render for Attachments {
-    /// The upload board of the previous client: a card floating above the
-    /// composer with one card per file and a header (Files, Send, Remove).
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         if self.staged.is_empty() && self.notice.is_none() {

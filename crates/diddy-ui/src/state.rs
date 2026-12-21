@@ -237,8 +237,6 @@ impl BackgroundSession {
     }
 }
 
-/// Title and body of the system notification for `count` new invitations,
-/// worded like the previous client's.
 fn invite_notification(count: usize) -> (String, String) {
     (
         "Invitation".to_owned(),

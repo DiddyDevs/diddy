@@ -747,7 +747,6 @@ impl ThreadPanel {
                 if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
                     return row;
                 }
-                // The old client's "N replies" label between the root and its replies.
                 let replies = thread_panel_reply_count(&self.items, &self.root_event_id);
                 v_flex()
                     .child(row)

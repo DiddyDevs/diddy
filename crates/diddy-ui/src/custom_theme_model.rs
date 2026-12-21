@@ -1,11 +1,3 @@
-//! The "Custom" theme: a whole palette derived from three colours (accent,
-//! background and text), as the previous client's `themePalette.ts` does
-//! for its dark themes, plus the colour and slider arithmetic of the
-//! settings' colour wells.
-//!
-//! Everything here is pure; the settings page and [`crate::theme`] only call
-//! it.
-
 use diddy_core::settings::{
     CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT, Settings, THEME_CUSTOM,
     THEME_DARK, THEME_LIGHT, stored_color,
@@ -52,11 +44,6 @@ pub fn contrast_ratio(a: u32, b: u32) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// Whether text on `background` should be light. Mid-greys and darker
-/// (`#777777` and below) take light text: the previous client treats its
-/// custom theme as dark whatever colour is picked, and a mid grey reads
-/// as dark. Lighter backgrounds take dark text, which keeps enough
-/// contrast on the panels derived from them.
 pub fn is_dark(background: u32) -> bool {
     luminance(background) <= 0.185
 }
@@ -172,8 +159,6 @@ pub fn custom_tokens(background: u32, accent: u32, text: u32) -> ([u32; 65], boo
     (tokens, dark)
 }
 
-/// The Custom theme for the user's three colours; a stored value that is
-/// not a colour falls back to the previous client's default.
 pub fn custom_def(settings: &Settings) -> ThemeDef {
     let (tokens, dark) = custom_tokens(
         stored_color(&settings.custom_background, CUSTOM_BACKGROUND_DEFAULT),
@@ -203,7 +188,6 @@ pub fn theme_def(settings: &Settings, id: &str) -> ThemeDef {
         .clone()
 }
 
-/// Every theme of the picker, "Custom" last as in the previous client.
 pub fn all_themes(settings: &Settings) -> Vec<ThemeDef> {
     THEMES
         .iter()
@@ -270,10 +254,6 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
     ((value - min) / (max - min)).clamp(0., 1.)
 }
 
-/// How opaque the card and the lists on it are over a background for the
-/// panel opacity setting in percent: the card has that opacity, the lists
-/// lie on it and add a fraction that keeps the previous client's 80 % card
-/// and 50 % lists (together 90 %) at the default.
 pub fn panel_alphas(percent: u8) -> (f32, f32) {
     let card = f32::from(percent) / 100.;
     (card, card * 0.625)
@@ -287,9 +267,6 @@ mod tests {
         THEMES.iter().find(|def| def.id == id).unwrap()
     }
 
-    /// The background, surface, variant, primary and secondary tokens of the
-    /// previous client's four generated themes are what [`custom_tokens`]
-    /// derives from their three colours.
     #[test]
     fn dark_colours_derive_the_previous_clients_presets() {
         for (id, background, accent, text) in [
@@ -300,8 +277,6 @@ mod tests {
         ] {
             let (tokens, dark) = custom_tokens(background, accent, text);
             assert!(dark);
-            // A channel may differ by one where the previous client rounded
-            // through a different colour space.
             for (index, (got, want)) in tokens.iter().zip(&preset(id).tokens).take(35).enumerate() {
                 for shift in [16, 8, 0] {
                     let (g, w) = ((got >> shift) & 0xff, (want >> shift) & 0xff);

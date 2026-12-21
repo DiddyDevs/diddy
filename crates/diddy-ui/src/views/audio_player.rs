@@ -1,7 +1,3 @@
-//! Players for audio files and voice messages in the timeline: play/pause,
-//! position, seeking and the previous client's capsule with a waveform for
-//! voice messages (1×, 1.5×, 2×).
-
 use std::time::Duration;
 
 use diddy_core::MediaContent;
@@ -242,9 +238,6 @@ pub(super) fn render_voice(
         .into_any_element()
 }
 
-/// An audio file, like the previous client's attachment card: badge, name
-/// and download button, then a "Play" chip with the time and the volume on
-/// one line, and the position bar under them.
 pub(super) fn render_audio(
     key: &str,
     media: &MediaContent,
@@ -358,8 +351,6 @@ pub(super) fn render_audio(
         .into_any_element()
 }
 
-/// The previous client's "Play" / "Pause" chip (a spinner while the file
-/// loads).
 fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyElement {
     let playing = matches!(state, Playback::Active { paused: false, .. });
     let busy = matches!(state, Playback::Loading);
@@ -395,8 +386,6 @@ fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyEl
         .into_any_element()
 }
 
-/// A bar of the previous client's range inputs: an 8 px track, filled up to
-/// `value` (0..1), with a round 14 px thumb there.
 fn slider_bar(width: gpui::Length, value: f32, theme: &Theme) -> gpui::Div {
     let value = value.clamp(0., 1.);
     div()

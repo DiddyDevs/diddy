@@ -1,9 +1,3 @@
-//! The order of the space rail and its folders, as the previous client keeps
-//! it (`SpaceTabs.tsx`, `useSidebarItems.ts`): what the rail shows from the
-//! stored order, and how a drag and drop or "Unpin" changes it.
-//!
-//! Kept free of GPUI so the rules can be tested.
-
 use std::collections::HashSet;
 
 use diddy_core::SpaceSummary;
@@ -134,10 +128,6 @@ pub enum Zone {
     Into,
 }
 
-/// The zone at `y` pixels from the top of a `height` pixels tall target,
-/// like Atlassian's tree-item hitbox the previous client uses: the top and
-/// bottom quarters order, the middle nests. Targets that cannot take
-/// children split at the middle; a folder's edges always order.
 pub fn zone_at(target: &DropTarget, y: f32, height: f32) -> Zone {
     if let DropTarget::FolderEdge { bottom, .. } = target {
         return if *bottom { Zone::Below } else { Zone::Above };
@@ -388,8 +378,6 @@ pub fn folder_selected(folder: &SpaceFolder, selection: Option<&RailSelection>) 
     matches!(selection, Some(RailSelection::Space(id)) if folder.content.contains(id))
 }
 
-/// The settings key that remembers an open folder (the previous client keeps
-/// it in local storage). Folders start closed, so a stored key means open.
 pub fn folder_category(folder_id: &str) -> String {
     format!("rail|folder|{folder_id}")
 }

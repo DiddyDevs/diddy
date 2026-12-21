@@ -1,13 +1,8 @@
-//! Rules of the file attachment card, as the previous client shows it: its
-//! width and corner radius, and the size and wording of its download button.
-
 /// The card is 400 px wide, or less in a narrow timeline.
 pub const CARD_WIDTH: f32 = 400.;
 /// Corner radius of the card.
 pub const CARD_RADIUS: f32 = 12.;
 
-/// A size with decimal units, as the previous client writes it: "0KB" for
-/// nothing, at least kilobytes, one decimal ("1.2 MB").
 pub fn bytes_to_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["Bytes", "KB", "MB", "GB", "TB"];
     if bytes == 0 {

@@ -247,8 +247,6 @@ mod tests {
 
     #[test]
     fn unordered_children_follow_by_when_they_were_added() {
-        // Like the previous client: rooms without an order in the order the
-        // space got them, not by their random ids.
         let spaces = build_spaces(
             vec![space(
                 "!s",

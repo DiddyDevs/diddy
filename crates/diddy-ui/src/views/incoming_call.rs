@@ -1,8 +1,3 @@
-//! The banner for calls we are being invited to: a green phone tile, who is
-//! calling and a round reject and answer button, floating at the top of the
-//! window (`IncomingCall` of the previous client; the drop-in animation is
-//! not ported).
-
 use diddy_core::{IncomingCall, IncomingCallKind};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, px, rgb};

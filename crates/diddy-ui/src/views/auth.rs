@@ -1,11 +1,3 @@
-//! The sign-in screens: the previous client's card and its field helpers.
-//!
-//! Lndr2501/diddy wraps its login, registration and password-reset pages in
-//! one card (`cinny/src/app/pages/auth/styles.css.ts`): 460 px wide, 20 px
-//! radius, a 54 px header with the logo and the app name, and a 402 px column
-//! with 32/16/44 px padding and 44 px between its sections. The helpers here
-//! build that card and the pieces inside it (issue #45).
-
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, ParentElement,
@@ -30,8 +22,6 @@ pub const CONTENT_WIDTH: Pixels = px(402.);
 /// Height of the card header.
 pub const HEADER_HEIGHT: Pixels = px(54.);
 
-/// Distance between the dots behind the sign-in and loading pages (the
-/// previous client's `BackgroundDotPattern`: a dot in every 40 px square).
 pub const DOT_SPACING: f32 = 40.;
 /// Radius of one dot.
 const DOT_RADIUS: f32 = 2.;
@@ -84,9 +74,6 @@ pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
         ))
 }
 
-/// What shows while the saved session loads, like the previous client's
-/// splash: the dots, a spinner with "Preparing your login …" and the
-/// connections, and a large "Diddy" at the bottom.
 pub fn splash(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
@@ -134,8 +121,6 @@ pub fn centred_on_dots(cx: &App, content: Div) -> Div {
         .child(centred_scroll(div().px(px(20.)).child(content)))
 }
 
-/// Opens the account menu, in the card header and on the splash: the
-/// previous client's 40 px pill with an 18 px link icon and 12 px text.
 pub fn connections_button(cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     h_flex()
@@ -158,9 +143,6 @@ pub fn connections_button(cx: &App) -> Stateful<Div> {
         })
 }
 
-/// Centres of the dots that cover `width` × `height`, from the top left: one
-/// in the middle of every [`DOT_SPACING`] square, cut off at the edges as in
-/// the previous client.
 pub fn dot_centers(width: f32, height: f32) -> Vec<(f32, f32)> {
     let half = DOT_SPACING / 2.;
     let along = |extent: f32| {
@@ -232,9 +214,6 @@ fn header(cx: &App, right: AnyElement) -> Div {
         .gap(px(12.))
         .border_b_1()
         .border_color(theme.card_line)
-        // The previous client's logo: a pink disc with the white mark. Its
-        // bundled svg uses a gradient GPUI does not render, so the disc is
-        // drawn here and the mark on top of it.
         .child(
             div()
                 .w(px(48.))
@@ -288,9 +267,6 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
         .child(control)
 }
 
-/// The grey row the previous client's inputs sit in: 48 px high, 10 px
-/// radius, a 1 px border that takes the focus ring colour while the field
-/// has the focus. `trailing` is the icon button at its right end.
 pub fn input_row(cx: &App, input: Entity<TextInput>, trailing: Option<AnyElement>) -> FieldFrame {
     let theme = cx.theme();
     let mut row = h_flex()
@@ -305,8 +281,6 @@ pub fn input_row(cx: &App, input: Entity<TextInput>, trailing: Option<AnyElement
     FieldFrame::new(input, row)
 }
 
-/// The icon button at the right end of an [`input_row`]: filled like the row,
-/// 26 px (32 px for the homeserver picker in the previous client).
 pub fn row_button(
     id: impl Into<ElementId>,
     size: Pixels,

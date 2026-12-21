@@ -1,23 +1,3 @@
-//! Settings shared by every Diddy device of the account (theme, message
-//! layout, editor, timeline and date), kept in the account data event
-//! `app.diddy.settings` as in the previous client
-//! (`cinny/src/app/plugins/diddy/settingsSync.ts`):
-//!
-//! ```json
-//! { "v": 1,
-//!   "values": { "message_layout": "bubble", "hour24_clock": true },
-//!   "at":     { "message_layout": 1700000000000, "hour24_clock": 1700000000500 } }
-//! ```
-//!
-//! `values` holds a setting as `settings.json` stores it, `at` when it was
-//! changed (ms). Every setting is merged on its own and the newer change wins,
-//! so changing the theme on one device and the clock on another keeps both.
-//! Only settings that mean the same on every device are shared: no zoom,
-//! notifications, sounds, calls, window or update settings. Keys this version
-//! does not know (newer versions, other clients) are kept when writing.
-//!
-//! Each device remembers its own stamps per account in a [`StampFile`].
-
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, ensure};
@@ -62,7 +42,6 @@ pub const SYNCED_KEYS: [&str; 21] = [
     "date_format",
 ];
 
-/// Longest text value taken from the account, as in the previous client.
 const TEXT_MAX_CHARS: usize = 200;
 
 /// Settings by key.
@@ -147,8 +126,6 @@ impl Shared {
     }
 }
 
-/// A positive whole number of ms; the previous client writes JavaScript
-/// numbers, which may carry a fraction.
 fn stamp(value: &Value) -> Option<u64> {
     let ts = value.as_u64().or_else(|| {
         value

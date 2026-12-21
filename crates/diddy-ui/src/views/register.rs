@@ -497,7 +497,6 @@ impl RegisterView {
                 ));
             }
             Some(RegistrationStep::EmailAddress { .. }) => {
-                // Without an error, the previous client's "Provide Email".
                 if self.error.is_none() {
                     content = content.child("Please provide email to send verification request.");
                 }
@@ -576,9 +575,6 @@ impl RegisterView {
         })
     }
 
-    /// The fields in the previous client's order: username with its live
-    /// check, password and its confirmation, then what the server asks for
-    /// besides (a token, the terms).
     fn render_form(&self, cx: &Context<Self>) -> Div {
         let form = self.form.clone().unwrap_or_default();
         let theme = cx.theme();
@@ -610,7 +606,6 @@ impl RegisterView {
                 auth::input_row(cx, self.token.clone(), None),
             ));
         }
-        // After the token, before the terms, as in the previous client.
         if form.email != EmailField::None {
             content = content.child(auth::field(
                 form.email.label(),
@@ -790,7 +785,6 @@ impl Render for RegisterView {
                 .child("Already have an account?")
                 .child({
                     let disabled = self.busy || self.waiting_for_browser;
-                    // Accent coloured, not underlined, as in the previous client.
                     div()
                         .id("back-to-login")
                         .role(Role::Link)

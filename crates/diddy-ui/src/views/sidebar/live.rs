@@ -1,7 +1,3 @@
-//! Calls in the room list: the "N Live" badge on a room with a call and the
-//! people in it, one row each under the room, as in the previous client
-//! (`RoomNavItem.tsx`, `CallMemberList.tsx`).
-
 use std::collections::HashSet;
 
 use diddy_core::{CallSessionView, CallStatus, UserRef};

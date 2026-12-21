@@ -55,7 +55,6 @@ impl Slot {
     }
 }
 
-/// Keep unedited decoration payloads intact, including older clients' metadata.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Decorations([Option<Value>; 3]);
 
@@ -74,9 +73,6 @@ impl Decorations {
         }
     }
 
-    /// Picks a built-in, or none. A nameplate keeps its other settings
-    /// (style, colour, picture), as the previous client's `patchPlate` does;
-    /// an effect or frame is replaced.
     pub fn select(&mut self, slot: Slot, preset: Option<&str>) {
         let preset = preset.filter(|id| slot.presets().iter().any(|(key, _)| id == key));
         if slot == Slot::Nameplate {
@@ -210,7 +206,6 @@ pub enum NameplateEdit {
     RemoveMedia,
 }
 
-/// `imagePos` as the previous client writes it, clamped like the parser.
 fn image_pos_value(pos: ImagePos) -> Value {
     let round = |value: f64| (value * 100.).round() / 100.;
     json!({

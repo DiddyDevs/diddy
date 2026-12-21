@@ -1,12 +1,3 @@
-//! Voice messages: an `m.audio` event marked with `org.matrix.msc3245.voice`
-//! and carrying `org.matrix.msc1767.audio` (duration and waveform), the shape
-//! Element and the previous client send and play.
-//!
-//! The recording itself happens on the desktop side (`diddy-audio`); this
-//! module only turns a finished clip into a message. matrix-sdk builds the
-//! voice fields itself from [`AttachmentInfo::Voice`], so what is left here is
-//! normalising the waveform and naming the file, as pure functions.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -19,13 +10,11 @@ use crate::service::{Core, CoreFuture};
 
 /// Largest waveform value (MSC1767 amplitudes run from 0 to 1024).
 pub const WAVEFORM_MAX: u16 = 1024;
-/// Bars a recorded waveform is averaged into, as the previous client does.
 pub const WAVEFORM_BINS: usize = 64;
 /// Longest waveform sent; longer ones are averaged down to this.
 pub const MAX_WAVEFORM_LENGTH: usize = 256;
 /// Recordings shorter than this are a slip of the finger, not a message.
 pub const VOICE_MIN_MS: u64 = 500;
-/// Recording stops at this length (15 minutes, like the previous client).
 pub const VOICE_MAX_MS: u64 = 15 * 60 * 1000;
 
 /// What a received voice message adds to an audio message.
@@ -71,9 +60,6 @@ pub struct VoiceClip {
     pub waveform: Vec<u16>,
 }
 
-/// Averages loudness levels (0..1, one per short window of the recording)
-/// into `bins` values 0..=1024, the loudest bin at 1024. Same rule as the
-/// previous client, so both draw a recording alike.
 pub fn waveform_from_levels(levels: &[f32], bins: usize) -> Vec<u16> {
     if levels.is_empty() || bins == 0 {
         return Vec::new();
@@ -149,8 +135,6 @@ pub fn extension_for_mime(mime: &str) -> &'static str {
     }
 }
 
-/// `Voice message 2026-12-10-14-03-59.ogg`: the previous client's file name,
-/// with the UTC time of `unix_seconds`.
 pub fn voice_filename(mime: &str, unix_seconds: u64) -> String {
     let days = (unix_seconds / 86_400) as i64;
     let secs = unix_seconds % 86_400;

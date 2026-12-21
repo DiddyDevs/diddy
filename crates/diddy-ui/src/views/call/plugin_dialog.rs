@@ -1,7 +1,3 @@
-//! A plugin's dialog with one text field (`call-dialog`), opened by its button in the call bar,
-//! as the previous client's `WatchLinkDialog` ("Paste a YouTube link"). The plugin gets the text
-//! as a `ui-action` and decides; what it refuses is shown here and the dialog stays open.
-
 use diddy_plugins::call_view::CallDialog;
 use gpui::prelude::*;
 use gpui::{Context, EventEmitter, FocusHandle, Focusable, Window, div, px};

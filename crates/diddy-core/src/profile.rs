@@ -1,61 +1,3 @@
-//! Diddy profiles: name colour, banner, bio, badges, in the exact format the
-//! previous Diddy client (<https://github.com/Lndr2501/diddy>, a Cinny fork)
-//! writes, so both clients show the same profiles. Paths below are in that
-//! repository. MSC4133 extended profile fields are not used, so nothing here
-//! depends on server support for them.
-//!
-//! This module is plain data and pure functions (parse, validate, serialise,
-//! trust rules, cache). The Matrix I/O lives in `service::profiles`.
-//!
-//! Everything read from other users is hostile: [`DiddyProfile::from_json`]
-//! applies the same whitelists as the old client's `sanitize.ts`, so only
-//! values that pass them ever reach the UI.
-//!
-//! # Where the data lives
-//!
-//! (`cinny/src/app/plugins/diddy/types.ts` and `optionsRoom.ts`.) A hidden
-//! "Diddy Options" room holds [`OPTIONS_MARKER_EVENT`] (state key `""`),
-//! [`PROFILE_EVENT`] (state key = user id, only valid from that user),
-//! [`BADGE_DEF_EVENT`] and [`BADGE_AWARD_EVENT`]. Rooms where members may not
-//! write state, and every encrypted room (state is never encrypted), carry
-//! the same events as normal events with the key in [`KEY_FIELD`] ("message
-//! mode", `profiles.ts:writeDiddyData`). State is used only in unencrypted
-//! rooms with the marker where the state write is allowed
-//! (`profiles.ts:stateTransport`); `M_FORBIDDEN` falls back to message mode.
-//! A room counts as options room if it has the marker, is named
-//! "Diddy Options" or its topic contains [`TOPIC_TAG`]
-//! (`optionsRoom.ts:connectMarkedRooms`). Sliding sync does not deliver the
-//! marker, so this client finds the rooms by name or topic.
-//!
-//! The own profile is also copied to the account data
-//! ([`OWN_PROFILE_EVENT`], `ownProfileBackup.ts`). The newest valid copy wins
-//! across all rooms and this copy (`profilePick.ts:pickNewestProfile`); copies
-//! more than a day in the future are ignored.
-//!
-//! # Content
-//!
-//! `types.ts:DiddyProfile`, validated by `sanitize.ts`. Only `v: 1` counts.
-//! Colours are `#rgb`, `#rrggbb` or `#rrggbbaa`; `mxc://` URIs are checked;
-//! the bio has at most 160 characters; at most 4 `shownBadges`; `status` is
-//! one of `online idle dnd invisible`; the whole content has at most
-//! [`MAX_CONTENT_CHARS`] characters (`profiles.ts:MAX_CONTENT_CHARS`). A
-//! name gradient wins over the solid colour; this client draws plain text, so
-//! it uses the gradient's `from` colour. Display name and avatar are the
-//! normal Matrix profile. Keys this client does not edit (`nameplate`,
-//! `effect`, `frame`, `animatedAvatarMxc`, `cardLayout`) are carried over
-//! unchanged on save, and gradients, fonts and effects are kept but not drawn.
-//! The `status` mirrors the presence menu so the old client shows Do Not
-//! Disturb.
-//!
-//! # Badges
-//!
-//! (`trust.ts`, `profiles.ts:collectAwards`.) Global badges `g.*` ship with the
-//! app and custom events can never redefine them. An award's content is
-//! `{"by": "<giver>", "at": <ms>}`; an empty `{}` from the giver or recipient
-//! removes it. Custom ids are `c.<ownerTag>.<time><rand>`, where `ownerTag` is
-//! the cyrb53 hash of the creator's user id, and only that creator may define
-//! them. The editor uses the same trust checks as profile cards.
-
 pub mod badges;
 
 use std::collections::HashMap;
@@ -93,9 +35,6 @@ pub const MAX_LINKS: usize = 8;
 /// Longest bio and pronouns the format keeps.
 pub const MAX_BIO_CHARS: usize = 160;
 pub const MAX_PRONOUNS_CHARS: usize = 40;
-/// Keys of the old format this client does not edit. They are carried over
-/// unchanged when the own profile is written back, so editing the name colour
-/// here never wipes a nameplate, effect or frame made in the old client.
 const PASSTHROUGH_KEYS: [&str; 5] = [
     "nameplate",
     "effect",
@@ -223,9 +162,6 @@ fn link_hosts(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// An https URL without credentials whose host fits the kind. The result is
-/// the trimmed input (the old client re-serialises with `URL.toString()`,
-/// which only differs by a trailing `/` on bare hosts).
 fn safe_link_url(kind: &str, raw: &str) -> Option<String> {
     if raw.len() > 200 {
         return None;
@@ -346,7 +282,6 @@ pub struct About {
 }
 
 impl About {
-    /// `(label, value)` for every fact that is set, in the old client's order.
     pub fn facts(&self) -> Vec<(&'static str, &str)> {
         [
             ("Pronouns", &self.pronouns),
@@ -535,8 +470,6 @@ impl DiddyProfile {
         Some(out)
     }
 
-    /// The event content this client writes. Empty parts are left out, as
-    /// the old client does; unknown old-format keys come along unchanged.
     pub fn to_json(&self) -> Value {
         let mut out = Map::new();
         out.insert("v".into(), Value::from(1));
@@ -604,8 +537,6 @@ impl DiddyProfile {
         self.name_style.as_ref()?.display_color()
     }
 
-    /// Sets (or clears) the solid name colour. A gradient would win over it
-    /// in the old client, so it is dropped.
     pub fn set_name_color(&mut self, color: Option<&str>) {
         let color = color.and_then(safe_color);
         let style = self.name_style.get_or_insert_with(NameStyle::default);
@@ -878,11 +809,8 @@ pub struct ImageUpload {
     pub data: Vec<u8>,
 }
 
-/// Largest picture accepted for avatar and banner (the old client's limit).
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
-/// The image type from its first bytes. SVG is refused (scripts, no
-/// thumbnails); so is everything else the old client does not accept.
 pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -1033,9 +961,6 @@ pub struct Candidate {
 /// An accepted Diddy event: `(type, key, candidate)`.
 pub type Ingested = (String, String, Candidate);
 
-/// Reads one timeline event (state event, or message mode with
-/// `app.diddy.key`) and applies the abuse limits of the old client. `None`
-/// for everything that is not valid Diddy data.
 pub fn ingest_event(event: &Value, now_ms: u64) -> Option<Ingested> {
     let kind = event.get("type")?.as_str()?;
     if ![PROFILE_EVENT, BADGE_DEF_EVENT, BADGE_AWARD_EVENT].contains(&kind) {
@@ -1161,8 +1086,6 @@ pub fn parse_award_key(key: &str) -> Option<(&str, &str)> {
     Some((&key[..i], &key[i + 1..]))
 }
 
-/// cyrb53, as in the old client (`trust.ts`): 11 characters `[0-9a-z]`
-/// derived from a user id. Custom badge ids carry the tag of their creator.
 pub fn owner_tag(user_id: &str) -> String {
     let (mut h1, mut h2) = (0xdead_beef_u32, 0x41c6_ce57_u32);
     // JavaScript hashes UTF-16 code units.
@@ -1525,7 +1448,6 @@ mod tests {
     const BOB: &str = "@bob:example.org";
     const MALLORY: &str = "@mallory:example.org";
 
-    /// A profile as the old client's editor writes it (see the module docs).
     fn old_client_sample() -> Value {
         json!({
             "v": 1,
@@ -1938,7 +1860,6 @@ mod tests {
 
     #[test]
     fn owner_tags_match_the_old_client() {
-        // values computed with the old client's `ownerTag` (trust.ts) under Node
         assert_eq!(owner_tag(ALICE), "0w169j7w2jh");
         assert_eq!(owner_tag(BOB), "142l88jqz4a");
         assert_eq!(owner_tag("@ünï:example.org"), "0oh26pesh9k");

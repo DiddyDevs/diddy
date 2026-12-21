@@ -1,13 +1,6 @@
-//! The small profile editor of the guide's "Make it yours" step, like the
-//! previous client's `MiniEditor` (`features/onboarding/DiddyOnboarding.tsx`):
-//! a name font, a name colour and the status. Which choices there are, which
-//! one is picked and what saving changes are plain functions; the view in
-//! `views/onboarding.rs` only draws them.
-
 use diddy_core::profile::{NameStyle, safe_color};
 use diddy_core::{DiddyProfile, DiddyRoom};
 
-/// The name fonts in the previous client's order and words (`NAME_FONTS`).
 pub const NAME_FONTS: [(&str, &str); 8] = [
     ("default", "Default"),
     ("serif", "Serif"),
@@ -19,15 +12,10 @@ pub const NAME_FONTS: [(&str, &str); 8] = [
     ("marker", "Marker"),
 ];
 
-/// The colours offered for the name. The previous client has a colour
-/// picker that starts at `#7aa2ff`; any other colour can be typed in
-/// Settings > Profile.
 pub const NAME_COLORS: [&str; 8] = [
     "#7aa2ff", "#e5517c", "#f59e0b", "#22c55e", "#14b8a6", "#a855f7", "#ec4899", "#ef4444",
 ];
 
-/// The editor needs a Diddy room to share the style through; without one the
-/// step explains how to get one, as in the previous client.
 pub fn shows_editor(found: &[DiddyRoom]) -> bool {
     found.iter().any(|room| room.joined)
 }
@@ -83,7 +71,6 @@ pub fn edited(stored: Option<&DiddyProfile>, edit: StyleEdit) -> Option<DiddyPro
     (profile != before).then_some(profile)
 }
 
-/// The line under the editor after saving, in the previous client's words.
 pub fn save_message(result: Result<(), &str>) -> String {
     match result {
         Ok(()) => "Saved.".to_owned(),

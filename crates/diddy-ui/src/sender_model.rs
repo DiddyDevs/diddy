@@ -1,7 +1,3 @@
-//! Pure rules for how a sender's name looks in the timeline: its colour (the
-//! previous client's `Message.tsx` and `useAccessiblePowerTagColors`) and the
-//! icon next to it.
-
 use diddy_core::UserProfile;
 use gpui::Hsla;
 
@@ -67,8 +63,6 @@ fn lab_to_rgb((l, a, b): (f32, f32, f32)) -> (f32, f32, f32) {
     (from_linear(r), from_linear(g), from_linear(b))
 }
 
-/// The previous client's `accessibleColor`: lightness of at least 60 on a dark
-/// theme and at most 50 on a light one (CIE Lab), hue untouched.
 pub fn accessible_color(color: Hsla, dark: bool) -> Hsla {
     let rgb = gpui::Rgba::from(color);
     let (mut l, a, b) = rgb_to_lab((rgb.r, rgb.g, rgb.b));
@@ -82,11 +76,6 @@ pub fn accessible_color(color: Hsla, dark: bool) -> Hsla {
     gpui::Rgba { r, g, b, a: 1. }.into()
 }
 
-/// The colour a sender's name is written in. Like the previous client: the
-/// Diddy profile's own name colour wins, then the colour of the member's
-/// power tag (made readable), and the hashed colour of the user ID only when
-/// the legacy setting is on. A name without any of these keeps the text
-/// colour (`None`).
 pub fn sender_color(
     user_id: &str,
     profile: Option<&UserProfile>,
@@ -105,10 +94,6 @@ pub fn sender_color(
         .map(|color| accessible_color(color, theme.dark))
 }
 
-/// Whether names are coloured by the hash of the user ID instead of the
-/// power tag: with the legacy setting, and always in a direct chat, as the
-/// previous client does (`legacyUsernameColor || direct` in `RoomTimeline.tsx`
-/// and `RoomInput.tsx`).
 pub fn hashed_names(legacy_setting: bool, direct: bool) -> bool {
     legacy_setting || direct
 }

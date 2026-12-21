@@ -1,6 +1,3 @@
-//! Changing what a space lists: its `m.space.child` events, written the way
-//! the previous client writes them (`nativeSpaceLobby.ts`).
-
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};

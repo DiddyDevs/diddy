@@ -1,7 +1,3 @@
-//! The reaction viewer of the previous client (`features/room/reaction-viewer`):
-//! a dialog with the reactions of a message in a column on the left and the
-//! people who chose the selected one on the right.
-
 use std::rc::Rc;
 
 use diddy_core::{ReactionGroup, UserRef};

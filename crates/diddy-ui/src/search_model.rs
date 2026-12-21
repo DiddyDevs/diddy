@@ -30,7 +30,6 @@ pub enum SwitchKind {
 }
 
 impl SwitchKind {
-    /// `#` rooms, `@` direct chats, `*` spaces, as in the previous client.
     fn from_prefix(prefix: char) -> Option<Self> {
         match prefix {
             '#' => Some(Self::Room),
@@ -244,8 +243,6 @@ pub fn switch_results(
     switch_items(scored.into_iter().map(|(_, _, target)| target), spaces)
 }
 
-/// How well a name matches, higher is better; compared field by field: whole
-/// word, start of a word, earlier, shorter (the previous client's ranking).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MatchScore {
     whole_word: bool,
@@ -657,7 +654,6 @@ impl SearchList {
         self.status == SearchStatus::More && self.empty_pages > 0
     }
 
-    /// The hits in runs of the same room, as the previous client groups them.
     pub fn groups(&self) -> Vec<ResultGroup> {
         let mut groups: Vec<ResultGroup> = Vec::new();
         for (index, hit) in self.hits.iter().enumerate() {

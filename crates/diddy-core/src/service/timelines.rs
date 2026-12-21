@@ -648,8 +648,6 @@ async fn mark_read_batch<'a, F: Future<Output = Result<()>>>(
 async fn build_timeline(room: &Room) -> Result<Timeline> {
     Ok(room
         .timeline_builder()
-        // Replies in a thread show in the room as well, each under a "Thread"
-        // row that opens the thread panel, as in the previous client.
         .with_focus(TimelineFocus::Live {
             hide_threaded_events: false,
         })

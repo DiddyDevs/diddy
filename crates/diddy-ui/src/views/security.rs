@@ -1179,9 +1179,6 @@ impl SecurityCenter {
             )
     }
 
-    /// The previous client's `LogoutDialog`: one alert with the warnings,
-    /// and after a failure the choice to try again or remove the session
-    /// from this device alone.
     fn render_logout(&self, cx: &mut Context<Self>) -> Alert {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);

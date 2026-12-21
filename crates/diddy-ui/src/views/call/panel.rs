@@ -1,7 +1,3 @@
-//! The card above the user panel in the sidebar while you are in a call
-//! (`CallPanel` of the previous client): where you are, who is there, and the
-//! controls that have no other home.
-
 use diddy_core::{CallSessionView, CallStatus};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, FontWeight, Hsla, div, linear_gradient, px};

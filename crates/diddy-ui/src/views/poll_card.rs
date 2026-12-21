@@ -1,7 +1,3 @@
-//! A poll in the timeline, like the previous client's `PollContent` (#105):
-//! the question, a hint, one row per answer with a bar behind it showing its
-//! share of the votes, and the number of votes. A click on an answer votes.
-
 use diddy_core::PollContent;
 use diddy_core::polls::{count_label, footer, hint, share, toggle_selection};
 use gpui::prelude::*;
@@ -15,7 +11,6 @@ pub struct PollCard<'a> {
     pub id: ElementId,
     pub poll: &'a PollContent,
     pub me: Option<&'a str>,
-    /// Sending reactions is allowed, as the previous client asks for voting.
     pub can_vote: bool,
     /// The last vote could not be sent.
     pub failed: bool,

@@ -1,9 +1,3 @@
-//! The ⋮ menu in the room list's header, as the previous client has it:
-//! Home only offers "Mark as Read" (`home/Home.tsx`), a space has its own
-//! menu (`space/Space.tsx`), and the invite list has none. Creating and
-//! joining rooms live in the list's own rows, security and signing out in
-//! the settings.
-
 use std::time::Duration;
 
 use diddy_core::{JoinAll, RoomSummary, SpaceSummary};
@@ -66,8 +60,6 @@ pub enum SpaceEntry {
 }
 
 impl SpaceEntry {
-    /// The previous client's wording (`nav.space.*` and `SpaceJoinMenuItems`).
-    /// "Join All Rooms" says what it did for a while, see [`join_all_label`].
     pub fn label(self) -> &'static str {
         match self {
             Self::MarkAsRead => "Mark as Read",
@@ -202,7 +194,6 @@ mod tests {
             room("!ping", 0, 1),
             dm,
         ];
-        // Home leaves its direct chats alone, like the previous client.
         assert_eq!(
             rooms_to_mark_read(&RailSelection::Home, &rooms, &[]),
             ["!new", "!ping"]

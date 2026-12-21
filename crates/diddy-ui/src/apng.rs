@@ -1,8 +1,3 @@
-//! Animated PNGs (APNG). GPUI decodes every PNG as a single picture, so an
-//! animated one, like the nameplates the previous client imports from a ZIP,
-//! would stand still. This splits one into its frames for a `RenderImage`,
-//! which GPUI then plays like a GIF.
-
 use std::io::Cursor;
 
 use image::codecs::png::PngDecoder;

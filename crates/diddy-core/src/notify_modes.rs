@@ -1,11 +1,3 @@
-//! Sound, Silent or Off for each kind of message, as the previous client's
-//! Settings → Notifications offers them: the actions of the account's
-//! predefined push rules and of its keyword rules.
-//!
-//! "Sound" is `notify` with the `sound` tweak, "Silent" is `notify` alone and
-//! "Off" no action at all. Mentions and keywords also set the `highlight`
-//! tweak, so they keep counting as mentions on the badge.
-
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -44,9 +36,6 @@ impl NotifyTarget {
         Self::ContainsRoom,
     ];
 
-    /// The predefined push rule behind it. Three of them are deprecated since
-    /// Matrix 1.7 in favour of `m.mentions` and some servers (Synapse among
-    /// them) no longer have them, but the previous client offers them.
     #[allow(deprecated)]
     pub fn rule(self) -> (RuleKind, &'static str) {
         use PredefinedOverrideRuleId as Override;
@@ -72,8 +61,6 @@ impl NotifyTarget {
         }
     }
 
-    /// What the previous client shows while the server has no rule for it:
-    /// the spec's default actions.
     pub fn default_mode(self) -> NotifyMode {
         match self {
             Self::MentionRoom | Self::ContainsRoom => NotifyMode::Silent,
@@ -122,7 +109,6 @@ impl NotifyModes {
     }
 }
 
-/// The actions a rule gets for a mode, as the previous client writes them.
 pub fn actions_for(mode: NotifyMode, highlight: bool) -> Vec<Action> {
     let mut actions = match mode {
         NotifyMode::Off => return Vec::new(),
@@ -151,8 +137,6 @@ pub fn mode_of(enabled: bool, actions: &[Action]) -> NotifyMode {
     }
 }
 
-/// The keyword rules: content rules the user added (Diddy, Element and the
-/// previous client name them after their keyword).
 fn keyword_rules(ruleset: &Ruleset) -> impl Iterator<Item = (&str, &str, bool, &[Action])> {
     ruleset
         .content
@@ -191,9 +175,6 @@ pub fn read_modes(ruleset: &Ruleset) -> NotifyModes {
     modes
 }
 
-/// How many rooms have a notification mode of their own: their `room` rules
-/// and the `override` rules named after a room ID (what a muted room gets),
-/// as the previous client's "Per-room overrides" counts them.
 pub fn room_override_count(ruleset: &Ruleset) -> usize {
     ruleset.room.len()
         + ruleset

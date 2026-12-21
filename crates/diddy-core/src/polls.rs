@@ -1,25 +1,3 @@
-//! Polls (MSC3381), as the previous client creates and shows them.
-//!
-//! The SDK's timeline reads poll starts, responses and end events and keeps
-//! per answer who voted, after MSC3381's rules (only a person's latest valid
-//! response before the end counts). This module turns that into what the
-//! card shows ([`PollContent::tally`]), checks a new poll ([`check_draft`]),
-//! words the card ([`hint`], [`footer`], [`end_text`]) and builds the events
-//! Diddy sends: the unstable `org.matrix.msc3381.poll.*` types with the text
-//! in `org.matrix.msc1767.text`, like Element and the previous client, so
-//! every client reads them.
-//!
-//! Polls sent as the stable `m.poll.start` (Matrix 1.10+, as newer Element
-//! sends them) are not read by the SDK: the timeline lets them through and
-//! reads the poll itself ([`stable_start`]), counts its votes from the room
-//! ([`PollContent::recount`]) and answers them with the stable
-//! `m.poll.response` and `m.poll.end`.
-//!
-//! The SDK takes an end event from anyone. MSC3381 only honours one from the
-//! poll's sender or from someone who may redact others ([`effective_end`]);
-//! where the SDK took another, the timeline counts the poll again from its
-//! votes ([`PollContent::recount`]).
-
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
@@ -40,7 +18,6 @@ use crate::service::{Core, CoreFuture};
 
 pub const MIN_ANSWERS: usize = 2;
 pub const MAX_ANSWERS: usize = 20;
-/// Longest question and answer the previous client accepts.
 pub const MAX_TEXT: usize = 340;
 
 /// One answer of a poll and who currently votes for it.

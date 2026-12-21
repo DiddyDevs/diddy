@@ -1,11 +1,3 @@
-//! Send Later: the dialog that picks a time for the text in the composer, and
-//! the bar above the composer that lists what is scheduled in the room. Drawn
-//! like the previous client's `SendLaterDialog` and `ScheduledMessagesBar`
-//! (`features/room/send-later`).
-//!
-//! The wording and the rules are in `diddy_core::scheduled` and
-//! `send_later_model`; this is the layout and the clicks.
-
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

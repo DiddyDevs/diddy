@@ -1,7 +1,3 @@
-//! Mixing the sound of several applications: a small jitter buffer for each
-//! and a clock that says when the next block is due (`system-audio-mix.h` of
-//! the previous client).
-
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

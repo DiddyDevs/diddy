@@ -1,15 +1,3 @@
-//! The Notifications tab of the inbox: what `GET /notifications` lists.
-//!
-//! The previous client shows this list (mentions and keyword hits across
-//! rooms, or every notifying message) in Inbox > Notifications, 24 per page,
-//! with an "All Notifications" / "Mentions" toggle that maps to the server's
-//! `only=highlight` filter. Only joined rooms are shown, like there. Grouping
-//! by room is the view's job.
-//!
-//! The server sends events of encrypted rooms still encrypted; they are
-//! decrypted locally when the keys are there, and say "Encrypted message"
-//! otherwise.
-
 use std::collections::HashMap;
 
 use matrix_sdk::ruma::api::client::push::get_notifications;
@@ -21,7 +9,6 @@ use crate::message_actions::strip_reply_fallback;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{MemberProfile, member_profiles};
 
-/// Page size of the previous client's Notifications tab.
 const PAGE_SIZE: u32 = 24;
 
 /// One entry of [`NotificationFeed`].
@@ -53,9 +40,6 @@ pub struct NotificationFeed {
 }
 
 impl Core {
-    /// One page of the notifications inbox (#49). `from` is the previous
-    /// page's `next_token`; `only_highlight` lists mentions and keyword hits
-    /// only (the previous client's "Mentions" filter).
     pub fn notifications_feed(
         &self,
         from: Option<String>,
@@ -245,10 +229,6 @@ fn localpart(user_id: &str) -> &str {
 
 const POLL_START_TYPES: [&str; 2] = ["m.poll.start", "org.matrix.msc3381.poll.start"];
 
-/// The plain text the inbox shows for an event, with the previous client's
-/// labels for anything that is not text (`savedMessagePreview`,
-/// `pollPreview`, `MessageDeletedContent`). `own_user_id` turns the user
-/// into "you" where an event is about them.
 pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> String {
     let kind = event_type(event);
     let redacted = event
@@ -441,9 +421,6 @@ fn poll_question(content: &Value) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// `[Lndr](https://matrix.to/#/@lndr:example.org)` → `Lndr`. Older Diddy iOS
-/// builds and some bots put mentions into the plain body as Markdown links;
-/// the previous client shows only the label (`unwrapMatrixToLinks`).
 fn unwrap_matrix_to_links(text: &str) -> String {
     const TARGET: &str = "](https://matrix.to/#/";
     let mut out = String::with_capacity(text.len());

@@ -1,6 +1,3 @@
-//! The emoji board of the composer: an "Emoji" and a "Sticker" tab, like the
-//! previous client's. Emoji go into the text, a click on a sticker sends it.
-
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
 use gpui::{Context, Entity, EventEmitter, FontWeight, Window, div, px};

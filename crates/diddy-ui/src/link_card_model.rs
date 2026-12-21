@@ -8,7 +8,6 @@ use diddy_core::{
     strip_reply_fallback,
 };
 
-/// Width of a card, where there is room for it (the previous client's 400 px).
 pub const CARD_WIDTH: f32 = 400.;
 /// The picture of a card is never taller than this.
 pub const PICTURE_MAX_HEIGHT: f32 = 225.;

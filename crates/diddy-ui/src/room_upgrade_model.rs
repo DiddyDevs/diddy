@@ -1,7 +1,3 @@
-//! Wording and choices of the room settings' "Upgrade Room" / "Upgrade Space",
-//! kept free of GPUI so they can be tested. The previous client's texts are
-//! in `features/room-settings/NativeRoomAddresses.tsx`.
-
 use diddy_core::RoomVersions;
 
 fn noun(is_space: bool) -> &'static str {

@@ -61,17 +61,10 @@ pub fn zoom_label(zoom: f32) -> String {
     format!("{}%", (zoom * 100.).round())
 }
 
-/// The page counter, "3/12" as in the previous client (`page` counts from
-/// 0). A click on it opens "Jump To Page".
 pub fn page_label(page: usize, count: usize) -> String {
     format!("{}/{}", page + 1, count.max(1))
 }
 
-/// The page "Jump To Page" goes to for what was typed (counting from 1),
-/// kept inside the document like the previous client: below 1 is the first
-/// page, beyond the end the last. Read like JavaScript's `parseInt`: leading
-/// spaces, a sign and the digits up to the first other character ("7.5" is
-/// page 7). `None` when no number was typed. The result counts from 0.
 pub fn jump_target(input: &str, count: usize) -> Option<usize> {
     let input = input.trim_start();
     let (negative, rest) = match input.as_bytes().first() {
@@ -196,7 +189,6 @@ mod tests {
         assert_eq!(jump_target("3", 12), Some(2));
         assert_eq!(jump_target("1", 12), Some(0));
         assert_eq!(jump_target("12", 12), Some(11));
-        // Out of range is clamped like the previous client.
         assert_eq!(jump_target("0", 12), Some(0));
         assert_eq!(jump_target("-4", 12), Some(0));
         assert_eq!(jump_target("40", 12), Some(11));

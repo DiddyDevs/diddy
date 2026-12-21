@@ -704,7 +704,6 @@ mod tests {
         let loaded = load_with(&keychain, &path).unwrap().expect("saved");
         assert_eq!(loaded.session, stored.session.with_tokens(tokens.clone()));
 
-        // Another sign-in took over: the old client must not overwrite it.
         let mut other = sample(&dir);
         other.session = StoredAuth::Matrix(MatrixSession {
             meta: SessionMeta {

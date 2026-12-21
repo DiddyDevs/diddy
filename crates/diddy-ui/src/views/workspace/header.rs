@@ -1,7 +1,3 @@
-//! Parts of the room header: the tile, the count after the name, the quiet
-//! toolbar buttons and the full topic, as in the previous client
-//! (`features/room/RoomViewHeader.tsx`).
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -31,8 +27,6 @@ pub(super) struct HeaderUi {
     pub(super) switcher_open: bool,
 }
 
-/// `count` the way the previous client shortens it (`millify`, precision 1):
-/// 999, 1K, 1.2K, 3.4M.
 pub fn millify(count: u64) -> String {
     const UNITS: [&str; 7] = ["", "K", "M", "B", "T", "P", "E"];
     let mut value = count as f64;
@@ -98,12 +92,8 @@ pub fn header_glyph(room: &RoomSummary) -> Icon {
     }
 }
 
-/// Widest window of the previous client's "Tablet" layout (`TABLET_BREAKPOINT`):
-/// only a wider window has the members button and drawer.
 pub const TABLET_MAX_WIDTH: f32 = 1124.;
 
-/// Whether a window `width` px wide shows the members button and the
-/// members drawer, as the previous client's desktop layout does.
 pub fn members_fit(width: f32) -> bool {
     width > TABLET_MAX_WIDTH
 }
@@ -312,8 +302,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The previous client's topic viewer: the room name over the whole
-    /// topic, which scrolls when long.
     pub(super) fn render_topic_viewer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let room_id = self.header.topic_open.as_deref()?;
         let state = self.state.read(cx);

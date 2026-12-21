@@ -1,9 +1,3 @@
-//! The card that replaces the app while the homeserver cannot be reached or
-//! the first sync stalls, as the previous client's `ConnectionRecovery`:
-//! what is wrong, the server, and "Retry", "Connect another server" and
-//! "Continue with the data you have". Once the sync has run, a lost
-//! connection only shows the strip across the top (see `sync_banner`).
-
 use std::time::{Duration, Instant};
 
 use diddy_core::SyncState;
@@ -28,7 +22,6 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// The previous client's `common.connectionRecovery` wording.
     pub fn heading(self) -> &'static str {
         match self {
             Self::Unreachable => "Homeserver unreachable",

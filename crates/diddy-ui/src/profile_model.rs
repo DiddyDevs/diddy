@@ -63,7 +63,6 @@ pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
         }
         color.l = next;
     }
-    // Monochrome Mode greys names too, as the previous client greyed the page.
     if theme.monochrome {
         color.grayscale()
     } else {
@@ -71,8 +70,6 @@ pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
     }
 }
 
-/// The colour a user's name is written in: the one from their profile, else
-/// the one of the previous client's eight that their ID hashes to.
 pub fn name_color(user_id: &str, profile: Option<&UserProfile>, theme: &Theme) -> Hsla {
     match profile
         .and_then(UserProfile::name_color)
@@ -186,7 +183,6 @@ pub struct ProfileForm {
     pub decor: Decorations,
 }
 
-/// The name effects in the previous client's order and words.
 pub const NAME_EFFECTS: [(&str, &str); 4] = [
     ("none", "None"),
     ("glow", "Glow"),
@@ -308,8 +304,6 @@ fn format_angle(angle: f64) -> String {
     }
 }
 
-/// The inputs are single-line, so line breaks (the old client allows them in
-/// a bio) show as spaces.
 fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
@@ -513,7 +507,6 @@ pub fn toggle_badge(shown: &mut Vec<String>, id: &str) -> bool {
     true
 }
 
-/// `kind` of the file the editor exports, as the previous client writes it.
 pub const PROFILE_FILE_KIND: &str = "diddy-profile-customization";
 /// The suggested name of the exported file.
 pub const PROFILE_FILE_NAME: &str = "diddy-profile.json";
@@ -565,9 +558,6 @@ pub fn import_profile(text: &str) -> Result<DiddyProfile, String> {
 }
 
 impl ProfileForm {
-    /// Fills the fields of the profile with an imported file's. What the file
-    /// leaves out is emptied, as the previous client replaces its whole
-    /// draft; the display name and the pictures stay.
     pub fn apply_import(&mut self, profile: &DiddyProfile) {
         self.header = HeaderForm::from_profile(Some(profile));
         self.color = profile.name_color().unwrap_or_default().to_owned();

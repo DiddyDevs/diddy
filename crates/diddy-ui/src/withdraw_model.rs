@@ -1,8 +1,3 @@
-//! Which notifications to take back: those about messages the user has since
-//! read or answered, here or on another device, and about calls that are
-//! over. As the previous client's `readElsewhere.ts`. Invitations are handled
-//! where they are announced.
-
 use std::collections::HashMap;
 
 use diddy_core::{ReadMark, ReadThread, RoomSummary};

@@ -357,8 +357,6 @@ impl Element for InlineFlow {
             };
             let (width, height) = flow::emoticon_size(image, font_size);
             let cell = geometry.bounds_of(&segment);
-            // The emoji is centred on the x-height, like the previous client's
-            // `vertical-align: middle` with its small upward nudge.
             let top = cell.origin.y + (cell.size.height - px(height)) / 2.;
             let origin = point(cell.origin.x + (cell.size.width - px(width)) / 2., top);
             let mut element = div()

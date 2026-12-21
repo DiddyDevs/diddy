@@ -1,7 +1,3 @@
-//! What floats over the message list: the typing pill at the bottom edge and
-//! the "Jump to ..." chips (`RoomViewTyping.tsx`, `RoomTimeline.tsx`,
-//! `RoomTimeline.css.ts` of the previous client).
-
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, FontWeight, SharedString, Window,
@@ -16,7 +12,6 @@ use crate::timeline_model::{
     typing_dot_opacity, typing_pill_rise,
 };
 
-/// The previous client's `--diddy-shadow-2` of the floating capsules.
 fn capsule_shadow() -> Vec<gpui::BoxShadow> {
     let layer = |y: f32, blur: f32, alpha: f32| gpui::BoxShadow {
         color: gpui::hsla(0., 0., 0., alpha),

@@ -243,8 +243,6 @@ pub(super) fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> 
     )
 }
 
-/// The previous client's "View" button in the middle of a picture that is not
-/// loaded by itself; a click anywhere on the picture loads it.
 pub(super) fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
     div()
         .absolute()
@@ -318,8 +316,6 @@ pub(super) fn spoiler_cover(
         .into_any_element()
 }
 
-/// The file card: an extension badge, the name and a round download button
-/// on top, a "Download (size)" button below, as the previous client shows it.
 fn render_card<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -358,8 +354,6 @@ pub(super) fn play_failure(
     )
 }
 
-/// The header, then the download button, then the status of the save or
-/// upload. Like the previous client, a plain file has no round button.
 fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -407,9 +401,6 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
         .into_any_element()
 }
 
-/// The header of an attachment card, like the previous client's
-/// `FileHeader`: the badge, the name and, for video and audio, a round
-/// download button.
 pub(super) fn file_header(
     key: &str,
     media: &MediaContent,
@@ -482,8 +473,6 @@ pub(super) fn file_header(
         .into_any_element()
 }
 
-/// The previous client's "Download (size)" button: filled grey with a
-/// download icon, or outlined red with a warning icon after a failed save.
 fn download_button(
     key: &str,
     media: MediaContent,

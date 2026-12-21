@@ -1,7 +1,3 @@
-//! System sound on Windows 10 version 2004 and later: the WASAPI process
-//! loopback client, which records everything Windows plays except one process
-//! tree, here Diddy's (the Windows helper of the previous client).
-
 // The process loopback client is only reachable through COM calls, which the
 // `windows` crate offers as `unsafe`.
 #![allow(unsafe_code)]

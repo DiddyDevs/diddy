@@ -199,7 +199,6 @@ fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
 /// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
 /// explicit OS, so the platform modifier is spelled out here.
 fn key_bindings() -> Vec<gpui::KeyBinding> {
-    // Anywhere in the app, like the previous client's Mod+K.
     let quick_search = if cfg!(target_os = "macos") {
         "cmd-k"
     } else {

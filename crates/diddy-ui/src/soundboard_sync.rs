@@ -1,16 +1,3 @@
-//! Keeps the MyInstants sounds of the soundboard the same on all devices, as
-//! the previous client's `useSoundboardSync` does: downloads sounds added
-//! elsewhere, deletes sounds removed elsewhere and writes this device's own
-//! changes. The rules are in [`diddy_core::soundboard_sync`].
-//!
-//! It runs shortly after signing in or switching accounts, when the account's
-//! list changes and after an import or a deletion here.
-//!
-//! Downloading is the only part that contacts MyInstants. It happens by
-//! itself only with "Download synced sounds automatically" on (off by
-//! default); otherwise the list still syncs, the sounds this device lacks are
-//! reported by [`missing`] and [`download`] fetches them when the user asks.
-
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

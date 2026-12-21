@@ -1,10 +1,3 @@
-//! The in-app notification toasts at the top right of the window, as the
-//! previous client's `ToastHost`: with the window focused, a new notifying
-//! message or invitation shows as a card with the room's picture, title and
-//! text. The newest is in front and older ones peek out below; the pointer on
-//! the stack fans them out and keeps them open. A click opens the room, the
-//! ✕ closes one. The rules are in [`crate::toast_model`].
-
 use gpui::prelude::*;
 use gpui::{BoxShadow, Context, Entity, FontWeight, MouseButton, Window, div, hsla, point, px};
 

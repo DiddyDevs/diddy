@@ -1,8 +1,3 @@
-//! Wording and pure rules of the message dialogs: delete, report and view
-//! source. The dialogs themselves are rendered by the workspace, which owns
-//! the state they act on; the strings and rules live here so they can be
-//! unit-tested, and match the previous client.
-
 use diddy_core::message_actions::{EventSource, MessageSource};
 use serde_json::{Map, Value};
 
@@ -32,9 +27,6 @@ pub fn report_button_label(reporting: bool) -> &'static str {
 pub const SOURCE_TITLE: &str = "Source Code";
 pub const COPY_LABEL: &str = "Copy All";
 
-/// The text of the view-source dialog, laid out as the previous client lays
-/// it out: an encrypted event as its decrypted and original form, and a
-/// message that was edited as the message and each edit, all indented JSON.
 pub fn source_text(source: &MessageSource) -> String {
     let value = if source.edits.is_empty() {
         event_value(&source.main)

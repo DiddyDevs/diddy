@@ -1,11 +1,3 @@
-//! The previous client's reset-password page (Lndr2501/diddy,
-//! `pages/auth/reset-password/`), reached from "Forget Password?" (#57).
-//!
-//! Like there, the form asks for the account's email address and the new
-//! password up front. The homeserver then mails a link; once the user has
-//! opened it, "Continue" sets the password. Servers that manage accounts with
-//! OAuth 2.0 get a link to their account page instead.
-
 use diddy_core::{PasswordResetStart, check_new_password, normalize_reset_email};
 use gpui::prelude::*;
 use gpui::{Div, Entity, EventEmitter, Focusable as _, FontWeight, SharedString, Window, div, px};
@@ -16,8 +8,6 @@ use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
-/// The previous client keeps other sessions signed in
-/// (`mx.setPassword(authDict, newPassword, false)`).
 const LOGOUT_DEVICES: bool = false;
 
 enum Stage {
@@ -245,7 +235,6 @@ impl ResetPasswordView {
             )
     }
 
-    /// The previous client's "Verification Request Sent" dialog.
     fn render_email_sent(&self, email: &str, cx: &Context<Self>) -> Div {
         v_flex()
             .gap(px(16.))

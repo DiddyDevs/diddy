@@ -1,8 +1,3 @@
-//! What the right-click menu of a message offers, in which order and in which
-//! words: the previous client's menu (`features/room/message/Message.tsx`,
-//! `message.main.*` in `locales/en.json`). Pure, so the order and the wording
-//! are unit-tested; `views/message_menu.rs` only draws it.
-
 use crate::icons::Icon;
 use crate::message_model::Available;
 
@@ -54,7 +49,6 @@ impl MenuItem {
         }
     }
 
-    /// The trailing icon; "End Poll" has none in the previous client.
     pub fn icon(self) -> Option<Icon> {
         Some(match self {
             Self::AddReaction => Icon::SmilePlus,
@@ -74,7 +68,6 @@ impl MenuItem {
         })
     }
 
-    /// Delete and Report are red, as in the previous client.
     pub fn is_danger(self) -> bool {
         matches!(self, Self::Delete | Self::Report)
     }
@@ -116,8 +109,6 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         .collect()
 }
 
-/// The emojis of the quick-reaction row: the most used ones, and none at all
-/// where reacting is not possible (the previous client shows no row then).
 pub fn quick_reactions(ranked: &[String], can_react: bool) -> Vec<String> {
     if !can_react {
         return Vec::new();

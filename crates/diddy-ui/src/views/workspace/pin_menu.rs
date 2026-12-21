@@ -1,8 +1,3 @@
-//! The room header's pinned messages: a Pin button with the number of pins
-//! and the "Pinned Messages" pop-out listing them, newest pin first, with
-//! "Open" and, for those allowed, unpin. As in the previous client
-//! (`RoomViewHeader.tsx`, `room-pin-menu/RoomPinMenu.tsx`).
-
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -64,7 +59,6 @@ pub enum PinBody {
     Text(String),
     /// A quiet note in place of the text.
     Note(&'static str),
-    /// The previous client's "Failed to load message!", in red.
     Failed,
 }
 

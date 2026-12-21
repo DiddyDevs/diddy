@@ -1,12 +1,3 @@
-//! Full-size picture overlay, laid out like the previous client's: a round close
-//! button and the file name on top, the picture fitted in the middle, and a
-//! floating pill with zoom out, the zoom chip, zoom in and download at the
-//! bottom. A zoomed picture can be dragged. Escape closes it.
-//!
-//! A video plays here too: a click on it or space plays and pauses it, the
-//! arrow keys skip five seconds, and the pill holds play/pause, the time, the
-//! position bar, mute and download instead of the zoom.
-
 use std::sync::Arc;
 
 use crate::theme::img;
@@ -255,8 +246,6 @@ impl Render for ImageViewer {
             f32::from(viewport.width) - 2. * SIDE,
             f32::from(viewport.height) - TOP - BOTTOM,
         );
-        // Fitted like the previous client's `max-width/height: 100%`, then
-        // scaled by the zoom.
         let fitted = natural.map_or(area, |natural| fit_within(natural, area));
         let size = (fitted.0 * self.zoom, fitted.1 * self.zoom);
         let (left, top) = picture_origin((SIDE, TOP), area, size, self.pan);

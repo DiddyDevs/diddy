@@ -110,11 +110,6 @@ pub fn card_theme(profile: Option<&UserProfile>, cx: &App) -> Theme {
     }
 }
 
-/// The card's surface colour, solid even when the owner chose glass: the
-/// previous client draws glass at 70 % with a backdrop blur, and GPUI cannot
-/// blur what lies behind an element, so without it the timeline reads
-/// through the card. The `glass` flag stays in the profile for clients that
-/// can blur.
 pub fn card_surface(theme: &Theme) -> Hsla {
     theme.popover
 }
@@ -967,7 +962,6 @@ impl Render for ProfileCard {
             .overflow_y_scroll()
             .rounded_lg()
             .map(|el| match accent {
-                // The previous client's accent ring.
                 Some(accent) => el.border_2().border_color(accent),
                 None => el.border_1().border_color(card_theme.border),
             })

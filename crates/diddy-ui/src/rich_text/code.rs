@@ -14,7 +14,6 @@ use syntect::highlighting::{
 };
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
-/// Blocks with more lines than this start collapsed (the previous client's 14).
 pub const COLLAPSE_AFTER_LINES: usize = 14;
 /// The height of a collapsed block's content.
 pub const COLLAPSED_HEIGHT: f32 = 300.;

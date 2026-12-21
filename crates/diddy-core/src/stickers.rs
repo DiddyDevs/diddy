@@ -1,21 +1,3 @@
-//! Sticker and custom emoji packs (MSC2545 image packs), and sending stickers.
-//!
-//! Read exactly where the previous client (Cinny) reads them:
-//!
-//! - the user's own pack: account data `im.ponies.user_emotes`;
-//! - packs of the room and of all spaces above it: state `im.ponies.room_emotes`,
-//!   every state key;
-//! - global packs: the `(room, state key)` pairs the account data
-//!   `im.ponies.emote_rooms` enables, looked up in rooms the client knows.
-//!
-//! Order and de-duplication follow Cinny's emoji board: the user's pack, then
-//! the global packs, then room packs that are not global already. Each image
-//! is a sticker, a custom emoji (emoticon) or both: its own `usage` wins, the
-//! pack's `usage` is the fallback, and with neither it is both.
-//!
-//! Everything that interprets the JSON is a pure function over
-//! `serde_json::Value`, so the rules are tested without a homeserver.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 

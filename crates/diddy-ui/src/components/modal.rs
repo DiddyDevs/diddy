@@ -1,6 +1,3 @@
-//! Dialogs centred over a dimmed backdrop, as the previous client's sheets
-//! and alerts (`components/sheet/Sheet.css.ts`).
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -528,14 +525,10 @@ impl RenderOnce for Alert {
     }
 }
 
-/// A size of the previous client's type scale, following the text size
-/// setting.
 fn rems_of(pixels_at_default: f32) -> gpui::Rems {
     rems(pixels_at_default / 16.)
 }
 
-/// The dimmed window behind a dialog. The previous client also blurs it,
-/// which GPUI cannot.
 fn backdrop(id: ElementId, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)

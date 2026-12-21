@@ -206,7 +206,6 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .on_click(move |_, _, cx| dismiss(&state, false, cx))
     };
     Some(
-        // Bottom right, over the app, as in the previous client.
         h_flex()
             .absolute()
             .right(px(16.))

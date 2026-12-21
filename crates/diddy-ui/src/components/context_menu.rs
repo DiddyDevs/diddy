@@ -21,12 +21,9 @@ use crate::theme::{ActiveTheme, Theme, font_size, radius};
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Width of the previous client's menus; longer labels make the menu wider,
-/// up to [`MAX_WIDTH`].
 pub const MENU_WIDTH: Pixels = px(160.);
 const MAX_WIDTH: Pixels = px(320.);
 const ITEM_HEIGHT: Pixels = px(32.);
-/// Folds `R300` as the previous client sets it (`config.css.ts`).
 const ITEM_RADIUS: Pixels = px(6.);
 /// Padding around each group and the gap between its rows (folds `S100`).
 const GROUP_PADDING: Pixels = px(4.);
@@ -145,8 +142,6 @@ impl ContextMenu {
         self
     }
 
-    /// A row with a label and a 16 px icon at the end, as every row of the
-    /// previous client's menus has.
     pub fn item_with_icon(
         mut self,
         label: impl Into<SharedString>,

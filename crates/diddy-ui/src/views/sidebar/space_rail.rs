@@ -1,8 +1,3 @@
-//! The space rail's tiles: Home, the spaces, Explore, "+" and the
-//! unverified shield, with the previous client's tooltips beside them, the
-//! accent pill on hover, the right-click menus and the "+" popover
-//! (`app/components/sidebar/`, `app/pages/client/sidebar/`).
-
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -145,7 +140,6 @@ impl Sidebar {
             )
             .child(divider())
             .child(group().child(explore).child(create))
-            // The previous client's sticky part: a separator, then the shield.
             .child(divider())
             .children(shield.map(|shield| group().child(shield)))
             .into_any_element()

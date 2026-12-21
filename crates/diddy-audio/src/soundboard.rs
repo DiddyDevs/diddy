@@ -12,8 +12,6 @@ use crate::track::{TrackPcm, to_i16};
 pub type ClipId = uuid::Uuid;
 
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// Names of downloaded sounds are cut to this length, as the previous client
-/// does.
 pub const MAX_NAME_CHARS: usize = 40;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

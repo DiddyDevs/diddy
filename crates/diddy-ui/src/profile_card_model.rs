@@ -4,7 +4,6 @@
 use diddy_core::moderation::ModerationAction;
 use diddy_core::{MemberStanding, RoomSummary, SpaceSummary};
 
-/// Width of the card, as the previous client's popout.
 pub const CARD_WIDTH: f32 = 340.;
 /// Width of the large profile window.
 pub const LARGE_CARD_WIDTH: f32 = 600.;
@@ -69,7 +68,6 @@ pub struct RoomEntry {
     pub avatar_url: Option<String>,
 }
 
-/// Mutual rooms under the headings of the previous client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MutualGroups {
     pub spaces: Vec<RoomEntry>,
@@ -167,8 +165,6 @@ pub fn invite_candidates(
     entries
 }
 
-/// Black or white, whichever reads better on a background of the given
-/// sRGB colour (the previous client's `readableTextOn`).
 pub fn dark_text_on(red: f32, green: f32, blue: f32) -> bool {
     (red * 299. + green * 587. + blue * 114.) / 1000. * 255. > 150.
 }

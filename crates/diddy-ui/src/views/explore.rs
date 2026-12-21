@@ -1,10 +1,3 @@
-//! Explore, as in the previous client (`app/pages/client/explore/`): the
-//! Featured page with the client's featured spaces and rooms, and a server
-//! page with a search field, the All / Spaces / Rooms filter, the page size
-//! and Previous / Next, both as a grid of room cards. What is shown is picked
-//! in the "Explore Community" column ([`super::explore_nav`]); the rules are
-//! in [`crate::explore_model`].
-
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -40,7 +33,6 @@ const GRID_GAP: f32 = 16.;
 enum Featured {
     Loading,
     Loaded(Box<PublicRoom>),
-    /// Shown with what the address says, as the previous client does.
     Failed,
 }
 

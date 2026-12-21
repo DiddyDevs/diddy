@@ -201,7 +201,6 @@ fn playback_cache_text(size: Option<u64>) -> String {
     )
 }
 
-/// How long "Copy Path" reads "Copied", as in the previous client.
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// A credit line with its links: text before, then `(label, url)` pairs.

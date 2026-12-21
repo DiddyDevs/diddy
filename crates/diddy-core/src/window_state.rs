@@ -1,7 +1,3 @@
-//! The main window's size, position and maximised state, kept across
-//! restarts like the previous client did (`electron/lib/windowFit.cjs`).
-//! A saved state from another display setup is moved back onto a screen.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -37,8 +33,6 @@ impl WindowState {
     }
 }
 
-/// Smallest side a saved window may have; anything smaller is a broken
-/// state (the previous client once saved a 5×5 window) and is ignored.
 const MIN_SAVED_SIDE: i32 = 200;
 
 /// Parses a saved state; `None` for anything that is not a sane rectangle.
@@ -82,11 +76,6 @@ fn overlap(a: Rect, b: Rect) -> (i64, i64) {
     (x, y)
 }
 
-/// Where to open a saved window, given the work areas of all displays
-/// (the first is the primary one). Like the previous client it goes on the
-/// display it overlaps most, or the primary one when it overlaps none, and
-/// is fitted into that display. `min` is the window's minimum size; a
-/// display smaller than that keeps the minimum. `None` without displays.
 pub fn restore(saved: Rect, areas: &[Rect], min: (i32, i32)) -> Option<Rect> {
     let primary = *areas.first()?;
     let area = areas

@@ -1,15 +1,3 @@
-//! The "Welcome to Diddy" guide a new account sees over Home, like the
-//! previous client's `DiddyOnboarding`: four steps with Skip, Back,
-//! Next/Finish and step dots. Finishing or skipping remember it per
-//! account in `onboarding.json`, so it shows once; Escape only closes it
-//! until the next start.
-//!
-//! The second step lists the Diddy rooms of the joined spaces. It only shows
-//! their state: Diddy joins them by itself in the background (see
-//! `options_rooms_upkeep`) and tells with a toast, and a room the user left
-//! on purpose stays left. The list looks again every ten minutes and when the
-//! joined spaces change.
-
 use std::time::{Duration, Instant};
 
 use diddy_core::diddy_rooms::{DiddyRoom, SCAN_INTERVAL_SECS};
@@ -36,7 +24,6 @@ use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, veri
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, radius};
 
-/// What one step of the guide shows; the text is the previous client's.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     pub title: &'static str,
@@ -117,8 +104,6 @@ pub(crate) const STEPS: [Step; 4] = [
     },
 ];
 
-/// The widest the sheet gets: the previous client's sheet is `94vw` of a
-/// window, which on a wide window made it a strip across the whole screen.
 const SHEET_MAX_WIDTH: f32 = 560.;
 
 /// The body is at least as high as the tallest plain step, so the buttons
@@ -230,7 +215,6 @@ impl OnboardingGuide {
             }
         })
         .detach();
-        // The previous client looks again every ten minutes.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -630,7 +614,6 @@ impl Render for OnboardingGuide {
         }
         let theme = cx.theme().clone();
         let step = self.step;
-        // Step 2 lists the Diddy rooms that were found, like the previous client.
         let content = if step == 1 && !self.found.is_empty() {
             let rooms = self.found.clone();
             self.join_panel(&rooms, &theme)
@@ -767,8 +750,6 @@ impl OnboardingGuide {
             .into_any_element()
     }
 
-    /// The previous client's `JoinPanel`: the Diddy rooms with their state.
-    /// Diddy joins them by itself, so there is nothing to press.
     fn join_panel(&self, rooms: &[DiddyRoom], theme: &Theme) -> AnyElement {
         let soft = theme.foreground.opacity(0.75);
         let all_joined = rooms.iter().all(|room| room.joined);

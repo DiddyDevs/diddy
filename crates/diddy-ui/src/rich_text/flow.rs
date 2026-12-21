@@ -221,7 +221,6 @@ pub fn split_pictures(runs: &[InlineRun]) -> Vec<Piece<'_>> {
     pieces
 }
 
-/// Pictures in a message are at most this wide (the previous client's 296 px).
 pub const PICTURE_MAX_WIDTH: f32 = 296.;
 
 /// The size to draw a picture of its own at: its own size, scaled down to fit

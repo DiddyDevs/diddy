@@ -18,7 +18,6 @@ use crate::rich_text::{
 use crate::state::AppState;
 use crate::theme::Theme;
 
-/// Messages of nothing but emoji are drawn this large (the previous client's 1.504 em).
 pub const JUMBO_EMOJI_SIZE: f32 = 22.5;
 const JUMBO_LINE_HEIGHT: f32 = 30.;
 

@@ -259,8 +259,6 @@ impl Workspace {
                     this.board = None;
                     cx.notify();
                 }
-                // Like the previous client's editor, Escape first leaves the
-                // formatting at the cursor.
                 InputEvent::PressEscape if this.exit_formatting(window, cx) => {}
                 InputEvent::Change => {
                     if this.composer.read(cx).value().is_empty() {
@@ -644,8 +642,6 @@ impl Workspace {
         let hover = theme.list_hover;
         let search_hover = theme.foreground.opacity(0.11);
         let state = self.state.read(cx);
-        // A direct chat shows its partner's presence and, without a room
-        // picture, their avatar, as the previous client does.
         let partner = room
             .is_direct
             .then_some(room.dm_user_id.as_deref())
@@ -685,7 +681,6 @@ impl Workspace {
             .gap(px(12.))
             // The card's top right corner, when the room is its right edge.
             .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
-            // `--diddy-material`, as in the previous client.
             .bg(theme.material)
             .border_b_1()
             .border_color(theme.border)
@@ -779,8 +774,6 @@ impl Workspace {
                         .gap(px(8.))
                         .rounded(radius::CONTROL)
                         .cursor_pointer()
-                        // `--diddy-hover` with a 6 % ring, a step lighter under
-                        // the pointer, like the previous client's search field.
                         .bg(hover)
                         .border_1()
                         .border_color(theme.foreground.opacity(0.06))
@@ -834,9 +827,6 @@ impl Workspace {
         .detach();
     }
 
-    /// The composer card of the previous client: add, input, voice, formatting,
-    /// sticker, emoji and send, in a column of at most 900 px, with the "Seen
-    /// by" row under it.
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
@@ -844,8 +834,6 @@ impl Workspace {
             || self.attachments.read(cx).has_staged();
         let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
         let board_tab = self.board.as_ref().map(|board| board.read(cx).tab());
-        // The icon buttons of the previous client: quiet at 60 %, a round
-        // fill on hover and while their board or toolbar is open.
         let button = |id: &'static str, glyph: Icon, tip: &'static str, active: bool| {
             div()
                 .id(id)
@@ -895,8 +883,6 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add_menu = match this.add_menu {
                                     Some(_) => None,
-                                    // 10 px above the pointer, opening
-                                    // upwards like the previous client's.
                                     None => {
                                         Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
                                     }
@@ -945,8 +931,6 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        // The button shrinks a little while pressed, like the
-                        // previous client's `scale(0.94)`.
                         div()
                             .size(px(32.))
                             .flex_none()
@@ -1045,7 +1029,6 @@ impl Workspace {
                             .child(notice)
                     })),
             )
-            // The "Seen by" line of the previous client, 28 px high.
             .child(self.render_seen_by(cx))
     }
 
@@ -1284,9 +1267,6 @@ impl Render for Workspace {
                     .min_h_0()
                     .items_stretch()
                     .child(super::sidebar::cached_rail(&self.rail))
-                    // The card of the previous client: list, room and side
-                    // panels on one raised surface, with the window colour
-                    // showing around it.
                     .child(
                         h_flex()
                             .flex_1()
@@ -1323,8 +1303,6 @@ impl Render for Workspace {
                                             panel
                                         }
                                     }))
-                                    // Like the previous client, only a wide
-                                    // window has room for the members.
                                     .children(members),
                             }),
                     ),
@@ -1352,8 +1330,6 @@ impl Render for Workspace {
             .children(self.text_viewer.clone())
             .children(self.pdf_viewer.clone())
             .children(self.quick_search_view())
-            // Over everything, like the previous client's guide; the settings
-            // it opens cover it until they close.
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
             // Painted last: hides a plugin page's webview when no page area was painted.
             .child(
@@ -1369,7 +1345,6 @@ impl Render for Workspace {
 
 /// Sending and receiving media: attachments and the picture viewer.
 impl Workspace {
-    /// The previous client's add menu next to the composer: a file or a poll.
     fn render_add_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.add_menu?;
         let room_id = self.state.read(cx).selected_room.clone()?;

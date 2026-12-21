@@ -19,7 +19,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::membership::MemberSort;
 use crate::update::UpdateChannel;
 
-/// The previous client's "Page Zoom": between 75 % and 150 %.
 pub const FONT_SCALE_MIN: u16 = 75;
 pub const FONT_SCALE_MAX: u16 = 150;
 pub const FONT_SCALE_DEFAULT: u16 = 100;
@@ -53,9 +52,6 @@ pub enum Accent {
     Green,
     Violet,
     Orange,
-    /// The theme's own primary colour, as in the previous client (blue in
-    /// light mode, lavender in dark mode). Last, because `serde(other)` must
-    /// be; unknown values map here.
     #[default]
     #[serde(other)]
     Default,
@@ -72,7 +68,6 @@ impl Accent {
     ];
 }
 
-/// How messages are laid out in the timeline (previous client: "Message Layout").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MessageLayout {
@@ -96,7 +91,6 @@ impl MessageLayout {
     }
 }
 
-/// Space between messages (previous client: "Message Spacing").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageSpacing {
@@ -132,8 +126,6 @@ impl MessageSpacing {
         }
     }
 
-    /// Gap between two messages in px, the previous client's `config.space`
-    /// steps `S0`..`S500` (0, 2, 4, 6, 8, 12 at the default text size).
     pub fn pixels(self) -> f32 {
         match self {
             Self::None => 0.,
@@ -243,8 +235,6 @@ impl CallDevicePreferences {
 /// Id of the "Custom" theme: its colours come from `custom_accent`,
 /// `custom_background` and `custom_text`.
 pub const THEME_CUSTOM: &str = "custom";
-/// The previous client's default colours of the Custom theme
-/// (`DEFAULT_CUSTOM_THEME` in its `state/customTheme.ts`).
 pub const CUSTOM_ACCENT_DEFAULT: &str = "#FF4FA3";
 pub const CUSTOM_BACKGROUND_DEFAULT: &str = "#0E0E12";
 pub const CUSTOM_TEXT_DEFAULT: &str = "#F2F2F5";
@@ -305,11 +295,8 @@ pub fn clamp_panel_opacity(percent: i32) -> u8 {
     percent.clamp(PANEL_OPACITY_MIN.into(), PANEL_OPACITY_MAX.into()) as u8
 }
 
-/// Id of the previous client's default dark theme.
 pub const THEME_DARK: &str = "dark";
-/// Id of the previous client's default light theme.
 pub const THEME_LIGHT: &str = "light";
-/// Date format of the previous client, shown as `10 Dec 2026`.
 pub const DATE_FORMAT_DEFAULT: &str = "D MMM YYYY";
 /// Places where animated profile pictures can play, as stored.
 pub const ANIMATED_AVATAR_PLACES: [&str; 5] =
@@ -363,9 +350,6 @@ pub struct Settings {
     pub direct_messages_in_spaces: bool,
     /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner.
     pub show_startup_stats: bool,
-    /// Room list categories each account folded, by user ID, like the
-    /// previous client's `closedNavCategories` (`home|room`, `space|sub-space`).
-    /// A category that starts folded is listed once opened instead.
     pub folded_categories: BTreeMap<String, Vec<String>>,
     /// Where animated profile pictures play: `profile-card`, `chat`,
     /// `member-list`, `account` and `calls`; elsewhere they stand still.
@@ -402,7 +386,6 @@ pub struct Settings {
     pub send_read_receipts: bool,
     /// Times on a 24-hour clock instead of `9:05 AM`.
     pub hour24_clock: bool,
-    /// Date pattern with the previous client's tokens (`D MMM YYYY`).
     pub date_format: String,
 
     // Notifications and sounds
@@ -550,7 +533,6 @@ impl Default for Settings {
             show_notifications: true,
             notification_content: NotificationContent::Full,
             notification_sounds: true,
-            // The previous client starts with the invitation sound off.
             disabled_sounds: vec!["invitation".into()],
             sound_volume: 100,
             noise_suppression: true,
@@ -741,9 +723,6 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-/// Formats a date with the previous client's day.js tokens: `YY`, `YYYY`,
-/// `M`, `MM`, `MMM`, `MMMM`, `D`, `DD`, `d` (Sunday = 0), `dd`, `ddd`, `dddd`.
-/// Text in `[brackets]` is kept as written. `weekday` counts from Sunday.
 pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32) -> String {
     const MONTHS: [&str; 12] = [
         "January",

@@ -122,8 +122,6 @@ impl Membership {
     }
 }
 
-/// The order of the member list within a power level (previous client's
-/// sort menu). Kept in the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberSort {
@@ -445,8 +443,6 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
     Ok(local.to_owned())
 }
 
-/// What the user reads when the server rate-limits creating a chat, as the
-/// old client words it: the wait in whole minutes, rounded up, at least one.
 pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
     let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
     format!("Server rate-limited your request for {minutes} minutes!")

@@ -1,7 +1,3 @@
-//! What the settings search finds, after the previous client's
-//! `settingsSearch.ts`: every page lists the titles of its settings so that
-//! "noise suppression" or "time format" lead to the right page.
-
 use super::Page;
 
 pub struct Entry {

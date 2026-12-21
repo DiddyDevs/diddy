@@ -1,12 +1,3 @@
-//! Records the microphone for a voice message.
-//!
-//! The `cpal` stream lives on its own thread (it must stay on the thread that
-//! made it on some platforms). The audio callback only downmixes and hands the
-//! samples over; that thread resamples, measures the loudness and encodes
-//! Ogg/Opus as the audio arrives (see [`crate::voice_encode`]). Unlike calls,
-//! there is no echo cancellation or noise suppression: a voice message is
-//! recorded as the microphone hears it, like the previous client does.
-
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;

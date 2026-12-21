@@ -1,15 +1,3 @@
-//! The app's log file, so users can attach it to a bug report: one plain text
-//! file in the platform's log folder, rotated at 2 MB (`app.log` and
-//! `app.log.old`), the same names and places as the previous client:
-//!
-//! - macOS: `~/Library/Logs/Diddy/app.log`
-//! - Windows: `%LOCALAPPDATA%\Diddy\Logs\app.log`
-//! - Linux: `$XDG_STATE_HOME/diddy/app.log` (default `~/.local/state/diddy/app.log`)
-//!
-//! `DIDDY_LOG_DIR=<dir>` replaces the folder on every system.
-//!
-//! It holds technical events and errors only, never message texts.
-
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};

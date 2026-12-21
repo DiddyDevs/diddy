@@ -1,14 +1,3 @@
-//! Password reset by email ("Forget Password?", issue #57): the rules that
-//! need no homeserver. The commands live in `service/password_reset.rs`.
-//!
-//! The previous client (Lndr2501/diddy, `pages/auth/reset-password/`) asks
-//! for the account's email address and the new password, has the homeserver
-//! mail a link (`POST /account/password/email/requestToken`), and once the
-//! user has opened it sets the password with `POST /account/password`,
-//! authenticated by the `m.login.email.identity` stage. Servers that hand
-//! their accounts to an OAuth 2.0 issuer (MSC3861, next-gen auth) do not offer
-//! this; their account page does it instead.
-
 use matrix_sdk::ruma::api::client::uiaa::{AuthData, AuthType, UiaaInfo};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{ClientSecret, OwnedClientSecret, OwnedSessionId};
@@ -57,8 +46,6 @@ pub fn normalize_reset_email(input: &str) -> Result<String, &'static str> {
     }
 }
 
-/// The new password and its confirmation, as the previous client's
-/// `ConfirmPasswordMatch` checks them.
 pub fn check_new_password(password: &str, confirmation: &str) -> Result<(), &'static str> {
     if password.is_empty() {
         return Err("Enter a new password.");

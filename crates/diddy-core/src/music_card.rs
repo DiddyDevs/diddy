@@ -1,12 +1,3 @@
-//! Music cards: a song shared from Apple Music or Spotify (the iOS share
-//! sheet), drawn like iMessage's lyrics card. A normal text message carries
-//! the plain text for every other client and the card in
-//! `content["app.diddy.music"]`. Same rules as the previous client
-//! (`cinny/src/app/plugins/musicCard.ts`).
-//!
-//! Untrusted input: strings are cut, the artwork only as `mxc://`, links only
-//! https, and the preview audio only from the services' audio hosts.
-
 use reqwest::Url;
 use serde_json::Value;
 

@@ -1,10 +1,3 @@
-//! The previous client's date and time pickers (`components/time-date`):
-//! columns of chips for day, month and year, and for hour, minutes and the
-//! period. Send Later and Jump to Time show them under their value chips.
-//!
-//! What a column offers and what a click picks is in
-//! [`crate::send_later_model::PickerRange`]; this is the layout.
-
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDateTime, Timelike};

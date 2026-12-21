@@ -1,9 +1,3 @@
-//! The rules of the "Jump to Time" dialog (#208), as the previous client's
-//! `features/room/jump-to-time/JumpToTime.tsx` has them: the range the
-//! pickers offer, the presets and the wording of the chosen moment. Local
-//! time, with the time zone as an argument to be testable; the view passes
-//! `chrono::Local`.
-
 use chrono::{Days, NaiveTime, TimeZone};
 
 use crate::send_later_model::{datetime_of, local, to_ms};
@@ -13,7 +7,6 @@ use crate::timeline_model::clock_label_with;
 /// while the room's creation time is unknown.
 pub const MATRIX_EPOCH_MS: u64 = 1_388_534_400_000;
 
-/// A preset chip of the dialog, in the previous client's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JumpPreset {
     Today,
@@ -22,7 +15,6 @@ pub enum JumpPreset {
 }
 
 impl JumpPreset {
-    /// The previous client's wording (`room.jumpToTime` in `en.json`).
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "Today",
@@ -63,8 +55,6 @@ pub fn presets<Tz: TimeZone>(now: u64, created_ms: Option<u64>, tz: &Tz) -> Vec<
     presets
 }
 
-/// The date chip's wording: "11 December 2026" (the previous client's
-/// `D MMMM YYYY`).
 pub fn date_label<Tz: TimeZone>(at: u64, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,

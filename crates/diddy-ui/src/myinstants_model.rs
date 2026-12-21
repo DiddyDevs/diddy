@@ -1,6 +1,3 @@
-//! Wording and selection of the MyInstants import, with the previous client's
-//! texts (`call.myInstantsImport.*`).
-
 use std::collections::HashSet;
 
 use diddy_core::myinstants::Sound;

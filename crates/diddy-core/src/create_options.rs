@@ -1,7 +1,3 @@
-//! The choices of the "create room" and "create space" dialogs and the room
-//! state they stand for, as the previous client builds it
-//! (`create-room/utils.ts`).
-
 use serde_json::{Map, Value, json};
 
 /// Who can join.

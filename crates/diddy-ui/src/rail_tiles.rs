@@ -1,8 +1,3 @@
-//! The space rail's tiles as the previous client has them: their tooltips,
-//! their right-click menus and the "+" popover (`app/pages/client/sidebar/`).
-//!
-//! Kept free of GPUI so the wording and the rules can be tested.
-
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,8 +7,6 @@ use crate::icons::Icon;
 use crate::list_menu::SpaceEntry;
 use crate::rail::{SpaceIndex, Unread};
 
-/// The previous client's tooltips (`nav.home.home`,
-/// `nav.explore.exploreCommunity`, `nav.create.addSpace`).
 pub const HOME_TOOLTIP: &str = "Home";
 pub const EXPLORE_TOOLTIP: &str = "Explore Community";
 pub const ADD_TOOLTIP: &str = "Add Space";
@@ -89,9 +82,6 @@ pub fn folder_preview(
     (unread, preview)
 }
 
-/// The groups of a space tile's right-click menu, split by hairlines: less
-/// than the list header's menu, like the previous client's `SpaceMenu`
-/// (`SpaceTabs.tsx`). A sub-space `pinned` to the rail can be unpinned.
 pub fn space_tile_menu(pinned: bool) -> Vec<Vec<SpaceEntry>> {
     use SpaceEntry::*;
     let mut first = vec![MarkAsRead];

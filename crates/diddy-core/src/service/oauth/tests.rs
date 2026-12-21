@@ -329,12 +329,6 @@ impl MockServer {
         self.state().access_expired = true;
     }
 
-    /// Expires the access token of an app that was quit. Quitting ends the
-    /// process in real life; here the client of the finished session may still
-    /// have a request on its way, or one it is handling the answer to. Such a
-    /// request would run into the expired token and refresh it with the token
-    /// that the session being started is about to use too, and one of the two
-    /// is turned away. So this waits until the old client is silent.
     fn expire_access_token_after_quit(&self) {
         const QUIET: Duration = Duration::from_secs(1);
         let deadline = std::time::Instant::now() + Duration::from_secs(60);

@@ -121,7 +121,6 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// Every bundled file: the app's own SVGs and the old client's icon set.
 fn all_files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
     FILES.iter().chain(crate::icons::ICON_FILES)
 }
@@ -130,15 +129,6 @@ fn all_files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
 /// `"monospace"` is not a family name GPUI can resolve.
 pub const MONO_FONT: &str = "IBM Plex Mono";
 
-/// Fonts compiled in, all SIL OFL 1.1 (`assets/fonts/LICENSE-*.txt`).
-///
-/// Inter is the previous client's UI font on Linux and Windows. GPUI has no
-/// system UI font to rely on there: without a registered family every bold,
-/// italic and semibold run silently draws as regular text. Registering the
-/// family makes the look the same on every machine. macOS uses its own system
-/// font (as the previous client did) and only takes the monospace family from
-/// here. IBM Plex Mono stays for code until the old client's monospace
-/// fallback chain is matched.
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../../../assets/fonts/Inter-Italic.ttf"),

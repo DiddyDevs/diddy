@@ -24,8 +24,6 @@ pub(super) struct Pages {
     message_search: Option<Entity<MessageSearchView>>,
     /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
     create_chat: Option<Entity<CreateChatView>>,
-    /// The Inbox's pages live while they are shown, so each opening loads
-    /// them afresh, as the previous client does.
     notifications: Option<Entity<NotificationsView>>,
     saved: Option<Entity<SavedView>>,
     invites: Option<Entity<InvitesView>>,

@@ -1,13 +1,3 @@
-//! Settings → About → "Clear Cache & Reload" (#86): drops the local copy of
-//! the account's data and syncs it from the server again.
-//!
-//! The previous client deleted its whole store but the crypto data and
-//! reloaded the page. Here the session stops, the state store (rooms, members,
-//! account data, the sync position), the event cache (timelines) and the media
-//! cache are deleted, and the session is restored as on start-up. The crypto
-//! store (device keys, room keys, cross-signing) and the session file stay, so
-//! no sign-in is needed and no key is lost.
-
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;

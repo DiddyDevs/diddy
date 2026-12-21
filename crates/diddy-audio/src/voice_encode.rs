@@ -1,11 +1,3 @@
-//! The pure half of voice recording: resampling the microphone to 48 kHz,
-//! measuring loudness for the waveform and encoding Ogg/Opus as it comes in.
-//!
-//! Ogg/Opus is what Element and the previous client record, so their players
-//! take it as is, and it keeps a 15-minute message near 3 MB where WAV would
-//! need 80. `opus-pure` is a pure-Rust encoder: no C toolchain, and no second
-//! libopus beside the one inside libwebrtc.
-
 use anyhow::{Context, Result};
 use opus_pure::{Application, MAX_PACKET_BYTES, OggOpusWriter, OpusEncoder, OpusHead};
 
@@ -15,7 +7,6 @@ pub const SAMPLE_RATE: u32 = 48_000;
 const FRAME: usize = SAMPLE_RATE as usize / 50;
 /// Element records voice messages at 24 kb/s, which is plenty for speech.
 const BITRATE: i32 = 24_000;
-/// One loudness level per 100 ms, as the previous client measures.
 pub const LEVEL_WINDOW: usize = SAMPLE_RATE as usize / 10;
 /// The MIME type of what [`OggOpusStream::finish`] returns.
 pub const MIME_TYPE: &str = "audio/ogg";

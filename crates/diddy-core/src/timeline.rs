@@ -102,8 +102,6 @@ pub enum EventCategory {
     RoomDetails,
     /// A call starting, and someone joining or leaving one.
     Call,
-    /// Everything the previous client draws only with "Show Hidden Events":
-    /// other state (permissions, join rules, …) and unknown event types.
     Hidden,
 }
 
@@ -131,9 +129,6 @@ impl TimelineFilter {
         }
     }
 
-    /// Whether `event` is drawn, like the previous client: deleted messages
-    /// and events without a renderer only with "Show Hidden Events", and the
-    /// commands of bot card buttons never.
     pub fn shows(&self, event: &EventItem) -> bool {
         // A command a bot card's button typed; the card shows what it did.
         if event.card_action {
@@ -1108,10 +1103,6 @@ const CALL_PLUMBING_EVENT_TYPES: [&str; 2] = [
     "org.matrix.msc3401.call.member",
 ];
 
-/// A message whose type this client does not know, such as a custom
-/// `msgtype`. The SDK's default filter drops these; the previous client shows
-/// them as "Unsupported message", so the timelines let them through. Edits
-/// stay hidden, as for every other message.
 pub(crate) fn is_unknown_message_type(event: &AnySyncTimelineEvent) -> bool {
     let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) = event
     else {
@@ -1383,7 +1374,6 @@ mod tests {
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
         let defaults = TimelineFilter::from_settings(&crate::settings::Settings::default());
-        // Profile changes are hidden by default, like in the previous client.
         assert!(defaults.shows(&state(EventCategory::Membership)));
         assert!(!defaults.shows(&state(EventCategory::Profile)));
         assert!(defaults.shows(&state(EventCategory::RoomDetails)));

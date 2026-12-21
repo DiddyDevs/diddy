@@ -359,7 +359,6 @@ pub(crate) fn system_key(e: &GlobalHotKeyEvent, cx: &mut App) {
     }
 }
 
-/// Handle the previous client's second-launch command without raising a window.
 pub fn agent_voice_launch(args: &[String], cx: &mut App) -> bool {
     let Some(i) = args.iter().position(|a| a == "--agent-voice") else {
         return false;

@@ -1,6 +1,3 @@
-//! What a voice room starts with besides its type, as the previous client
-//! creates one (`create-room/utils.ts`): an open call.
-
 use matrix_sdk::ruma::events::AnyInitialStateEvent;
 use matrix_sdk::ruma::serde::Raw;
 use serde_json::json;

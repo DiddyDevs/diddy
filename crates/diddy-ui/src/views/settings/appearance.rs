@@ -321,7 +321,6 @@ impl SettingsView {
         sections
     }
 
-    /// "Emoji: <font>", installed or not, like the previous client's row.
     fn emoji_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, line) = emoji_font_model::row(
             self.appearance.emoji_font,
@@ -986,10 +985,6 @@ fn theme_tiles(
         .into_any_element()
 }
 
-/// A preview of a theme as the previous client draws it: a sidebar with
-/// three dots, a surface with a text line and two bubbles, 16 : 10. A thin outline keeps a
-/// light theme apart from a light card; the ring around it shows the choice: the accent for
-/// the theme in use (with a check), grey for one saved for the other appearance.
 fn theme_tile(
     cx: &gpui::App,
     group: &'static str,

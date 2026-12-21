@@ -13,9 +13,6 @@ use crate::state::Page;
 use crate::theme::{Theme, font_size, radius};
 
 impl Sidebar {
-    /// "Lobby" and "Search" above the rooms of a space: two compact buttons
-    /// side by side, set apart from the room rows by a faint fill, the open
-    /// one highlighted, as in the previous client (`Space.tsx`, `QuickRow`).
     pub(super) fn space_actions(
         &self,
         selection: &RailSelection,

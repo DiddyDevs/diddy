@@ -29,7 +29,6 @@ impl RoomKind {
     }
 }
 
-/// The pages of the previous client, in the order of its navigation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,

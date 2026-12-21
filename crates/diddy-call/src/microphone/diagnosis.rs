@@ -1,6 +1,3 @@
-//! Why the microphone of the call does not work (`micProblem.ts` of the
-//! previous client), and when to open it again.
-
 use std::time::{Duration, Instant};
 
 use crate::view::MicProblem;

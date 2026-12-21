@@ -41,7 +41,6 @@ use crate::space_model::changed_rows;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-/// Space rail width, list column width and header height of the previous client.
 pub const RAIL_WIDTH: f32 = 66.;
 const LIST_WIDTH: f32 = 272.;
 pub const HEADER_HEIGHT: f32 = 54.;
@@ -157,7 +156,6 @@ impl Sidebar {
             &menu,
             window,
             |this, _, event: &StatusMenuEvent, window, cx| match event {
-                // Picking a status closes the menu, as in the previous client.
                 StatusMenuEvent::PresenceSelected(presence) => {
                     this.apply_status(Some(*presence), cx);
                     this.status_menu = None;
@@ -299,11 +297,6 @@ impl Sidebar {
             .on_click(on_click)
     }
 
-    /// A foldable category of the room list, like the previous client's
-    /// `RoomNavCategoryButton`: a 26 px pill over the whole width with a
-    /// 16 px chevron at 75 % opacity (full on hover) and the name in sentence
-    /// case, 12 px semibold at 75 %. `indent` moves it in for nested
-    /// sub-spaces.
     pub(super) fn category_header(
         &self,
         id: SharedString,
@@ -457,8 +450,6 @@ impl Sidebar {
                 .enumerate()
                 .map(|(index, entry)| match entry {
                     ListEntry::Room { room } => Entry::Room((*room).clone()),
-                    // As in the previous client, a category below another
-                    // one is set 16 px apart from it.
                     ListEntry::Header {
                         space,
                         category,
@@ -509,8 +500,6 @@ impl Sidebar {
         };
         self.sync_list(room_list_rows::rows(parts), &selection);
 
-        // With no rooms at all, the previous client's "No Rooms" page fills
-        // the column; there is nothing to scroll past.
         let body = match empty_state {
             Some(kind) => {
                 let empty_state = self.render_empty_state(kind, &theme, cx);
@@ -759,8 +748,6 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The Inbox's rows: Notifications, Invites and Saved, the open page
-    /// selected, as in the previous client (`app/pages/client/inbox/Inbox.tsx`).
     fn render_inbox_nav(
         &self,
         open: Option<&Page>,
@@ -822,9 +809,6 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// The previous client's "No Rooms" page (`HomeEmpty` and
-    /// `NavEmptyLayout`): a centred icon, title and line, and the buttons
-    /// that get the user started.
     fn render_empty_state(
         &self,
         kind: rail::EmptyList,
@@ -933,12 +917,9 @@ impl Sidebar {
             name: title.clone(),
         };
         let menu_open = self.room_menu_open() == Some(room.id.as_str());
-        // Like the previous client, hovering a row or opening its menu swaps
-        // its badges and bell for the "⋮" button.
         let options = menu_open || self.hovered_room.as_deref() == Some(room.id.as_str());
         let hovered_id = room.id.clone();
         let hover = theme.list_hover;
-        // Unread rooms are set in semibold, like the previous client.
         let weight = if unread.notifications > 0 {
             FontWeight::SEMIBOLD
         } else {
@@ -965,8 +946,6 @@ impl Sidebar {
         });
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());
-            // The partner's presence, ringed in the room list's tone (the
-            // avatar's default ring), like the previous client.
             let presence = room
                 .dm_user_id
                 .as_ref()
@@ -1069,9 +1048,6 @@ impl Sidebar {
             )
     }
 
-    /// The user panel: avatar with name and status, then the call controls and
-    /// the settings button, as in the previous client
-    /// (`app/components/user-panel/UserPanel.tsx`).
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
@@ -1085,8 +1061,6 @@ impl Sidebar {
         let status = components::panel_status(own.presence, own.status_message.as_deref());
         let panel = theme.foreground.opacity(0.05);
         let hover = theme.list_hover;
-        // 26 px like the previous client's buttons, so the name keeps its
-        // room while the device chevrons show.
         let control = |id: &'static str, glyph: Icon, color: gpui::Hsla| {
             div()
                 .id(id)
@@ -1242,8 +1216,6 @@ impl Sidebar {
                                         .w_full()
                                         .h(px(44.))
                                         .pl(px(4.))
-                                        // 6 px in the previous client, whose Inter 4 is about
-                                        // 2 px narrower on a name than the bundled Inter.
                                         .pr(px(3.))
                                         .gap(px(8.))
                                         .rounded(radius::CONTROL)
@@ -1324,7 +1296,6 @@ struct AudioTips {
     off: &'static str,
 }
 
-/// The previous client's wording (`common.userPanel.*`).
 const MIC_TIPS: AudioTips = AudioTips {
     idle: "Join a call to use the microphone",
     on: "Mute microphone",
@@ -1443,9 +1414,6 @@ impl Render for SpaceRail {
     }
 }
 
-/// Someone types in a room that is not open: the previous client's small
-/// outlined pill with three still dots (folds `Badge` 300, `TypingIndicator`
-/// 300 without animation).
 fn typing_badge(theme: &Theme) -> impl IntoElement {
     let dot = || {
         div()

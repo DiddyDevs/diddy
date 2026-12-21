@@ -38,7 +38,6 @@ impl SponsorCategory {
         Self::Filler,
     ];
 
-    /// What the old client skips by default.
     pub const DEFAULT: [Self; 3] = [Self::Sponsor, Self::Selfpromo, Self::Interaction];
 
     /// The name the API uses.
@@ -205,7 +204,6 @@ mod tests {
 
     #[test]
     fn the_hash_prefix_is_four_hex_characters_of_sha256() {
-        // sha256("dQw4w9WgXcQ") starts with "5d62"; the old client sends the same prefix
         let prefix = hash_prefix(ID);
         assert_eq!(prefix.len(), 4);
         assert_eq!(prefix, hex::encode(&Sha256::digest(ID)[..2]));

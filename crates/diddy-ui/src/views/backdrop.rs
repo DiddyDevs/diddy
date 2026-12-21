@@ -1,22 +1,3 @@
-//! What the Diddy and occasion themes paint behind the card and the space
-//! rail (previous client: `cinny/src/index.css`, `body.<theme>-theme`): two
-//! soft glows on the theme's window colour and, for Valentine, Easter,
-//! Halloween, Christmas and New Year, a layer of small shapes.
-//!
-//! Both are SVGs built from [`crate::theme_data::BACKDROPS`] and drawn as
-//! images: the glows stretched over the window (the previous client sized
-//! them in percent of the window, so stretching keeps them right), the shapes
-//! as 720 px tiles (a multiple of every layer's tile) that move by two pixels
-//! four times a second, the previous client's 720 px in 90 s. Every step
-//! redraws the whole window, so fewer, larger steps halve that work. Snow, petals
-//! and confetti fall, hearts rise, Halloween's stars stand still. The layer
-//! only moves while the window is active, so an idle Diddy in the background
-//! does not redraw.
-//!
-//! A background the user chose (Settings → Appearance → Background) takes
-//! the place of the theme's: the gradient, a picture, GIF or video over it, or both
-//! ([`crate::background_model`]).
-
 mod video;
 pub(crate) use video::video_error;
 
@@ -40,7 +21,6 @@ use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
 pub const TILE: u32 = 720;
 /// Pixels the shapes move per [`STEP`]; a divisor of [`TILE`].
 const STEP_PX: u32 = 2;
-/// Two pixels per step at the previous client's 8 px a second.
 const STEP: Duration = Duration::from_millis(250);
 
 /// `0xRRGGBB` as an SVG colour.
@@ -261,8 +241,6 @@ impl BackdropView {
     }
 }
 
-/// The user's background: the gradient, then the picture, GIF or video stretched
-/// to cover the window, as the previous client's `object-fit: cover`.
 fn user_background(
     background: AppBackground,
     frame: Option<Arc<gpui::RenderImage>>,
@@ -422,7 +400,6 @@ mod tests {
         assert_eq!(shape_offset(Motion::Rise, 0), 0.);
         assert_eq!(shape_offset(Motion::Rise, 1), 718.);
         assert_eq!(shape_offset(Motion::Still, 300), 0.);
-        // The previous client's pace: 8 px a second.
         assert_eq!(STEP_PX as f32 / STEP.as_secs_f32(), 8.);
         assert_eq!(TILE % STEP_PX, 0);
     }

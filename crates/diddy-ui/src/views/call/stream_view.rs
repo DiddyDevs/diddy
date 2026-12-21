@@ -1,7 +1,3 @@
-//! The stream shown large: wheel and pinch zoom, dragging, full screen, keys
-//! and the toolbar over it (`useStreamView.ts` of the previous client). The
-//! rules are in `call_state`.
-
 use std::time::Instant;
 
 use gpui::prelude::*;

@@ -22,8 +22,6 @@ pub enum ButtonVariant {
     /// No background until hovered.
     #[default]
     Ghost,
-    /// Filled red, for an action that destroys data, as the previous client's
-    /// critical buttons.
     Danger,
     /// Pale red with red text (folds critical `fill="Soft"`), for the
     /// drastic alternative next to a [`ButtonVariant::Danger`] one.
@@ -33,8 +31,6 @@ pub enum ButtonVariant {
     SuccessSoft,
 }
 
-/// The buttons of the previous client's dialogs are all filled: a "Cancel"
-/// is its soft grey one, not bare text.
 fn sheet_variant(variant: ButtonVariant) -> ButtonVariant {
     match variant {
         ButtonVariant::Ghost => ButtonVariant::Secondary,

@@ -1,13 +1,3 @@
-//! Bot cards: a bot sends a normal message (`body` stays the plain text for
-//! every other client) and structured data in `content["dev.diddy.card"]`,
-//! which Diddy draws as a card. The same protocol as the previous client
-//! (`cinny/src/app/plugins/botCard.ts`, `docs/bot-cards.md` there).
-//!
-//! Everything here is untrusted input from the network: only known kinds,
-//! strings are cleaned and cut, numbers must be finite, images only as
-//! `mxc://` URIs, links only http(s), and buttons only send text that looks
-//! like a bot command.
-
 use anyhow::Context as _;
 use matrix_sdk::ruma::RoomId;
 use reqwest::Url;
@@ -132,8 +122,6 @@ pub struct UpNextItem {
     pub artist: Option<String>,
 }
 
-/// The player buttons of a track card. When present the card is drawn as a
-/// player and `actions` are left out (older clients still use them).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerControls {
     pub prev: Option<String>,
@@ -743,8 +731,6 @@ mod tests {
 
     use super::*;
 
-    /// The previous client's shared fixtures: every case parses (or not) as
-    /// they say.
     #[test]
     fn the_previous_clients_fixtures_parse() {
         let fixtures: Value =

@@ -71,14 +71,6 @@ pub fn member_tag(power: i64, tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
     }
 }
 
-/// The member list like the previous client's: the members with the chosen
-/// membership that match the search, ordered by power level and then by the
-/// chosen sort. Those who are online are grouped under their power tag, bots
-/// follow under "Bots", and everyone offline comes last under "Offline".
-///
-/// `present` tells whether somebody is online (or idle, or busy): `None`
-/// when nothing is known. If nothing is known about anybody but the user,
-/// the server does not share presence and there is no "Offline" group.
 pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
@@ -183,8 +175,6 @@ pub fn member_badge(presence: Option<Presence>) -> Option<Presence> {
     presence.filter(|presence| *presence != Presence::Invisible)
 }
 
-/// The previous client shows the member search only from this many joined
-/// members (`MEMBER_SEARCH_MIN`), or while a search is typed.
 pub const MEMBER_SEARCH_MIN: u64 = 20;
 
 pub fn member_search_visible(joined: u64, query: &str) -> bool {
@@ -200,9 +190,6 @@ pub fn member_result_label(results: usize) -> String {
     }
 }
 
-/// A count as the previous client's `millify` writes it next to "Members":
-/// 999, 1K, 1.2K, 15.3K, 2M. Like `millify`, the unit follows the number's
-/// size before rounding, so 999,999 is "1000K".
 pub fn compact_count(count: u64) -> String {
     const UNITS: [(u128, &str); 3] = [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")];
     let wide = u128::from(count);

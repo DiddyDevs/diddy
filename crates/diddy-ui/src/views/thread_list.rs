@@ -19,8 +19,6 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::local_day_label;
 
-/// The previous client's thread drawer is 400 px wide; the thread panel next to
-/// this list is too, so opening a thread does not move the room.
 pub(super) const PANEL_WIDTH: Pixels = px(400.);
 /// Every row has the same three lines, so the list can be virtualised.
 const ROW_HEIGHT: Pixels = px(72.);
@@ -112,8 +110,6 @@ impl ThreadList {
     }
 }
 
-/// The header of a side panel next to the room, the previous client's drawer
-/// header: as tall as the room's own, a title and a close button.
 pub fn drawer_header(
     title: &'static str,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

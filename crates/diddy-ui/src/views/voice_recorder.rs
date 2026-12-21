@@ -1,10 +1,3 @@
-//! The composer's microphone button. A click starts recording; while it runs
-//! the button becomes a small capsule (discard, red dot, time, send), like the
-//! previous client's. Send hands the clip to the workspace, which sends it
-//! with the reply target; errors go there too, under the composer. The
-//! polished recorder bar with a live waveform is part of the composer work of
-//! #45.
-
 use std::time::Duration;
 
 use diddy_audio::{VoiceRecorder, VoiceRecording};
@@ -176,8 +169,6 @@ impl VoiceRecorderButton {
         cx.notify();
     }
 
-    /// Discards a recording that belongs to another room than `selected`,
-    /// like the previous client does when the composer goes away.
     pub fn room_changed(&mut self, selected: Option<&str>, cx: &mut Context<Self>) {
         if self.room_id.is_some() && self.room_id.as_deref() != selected {
             self.cancel(cx);

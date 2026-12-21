@@ -1,7 +1,3 @@
-//! The "create room" and "create space" dialog, like the previous client's:
-//! tiles for the type and the access, name, topic and address, and the
-//! options below. The rules are in [`crate::create_model`].
-
 use std::time::Duration;
 
 use diddy_core::create_options::{can_knock, creators_supported};
