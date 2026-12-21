@@ -14,6 +14,10 @@ use serde::Deserialize;
 
 use crate::plan::{gh, output};
 
+/// `ci.yml`'s summary job, the one required check: it fails whenever another job did, so its
+/// failure is never one of its own.
+pub const SUMMARY_JOB: &str = "CI passed";
+
 /// The first run and at most two re-runs.
 pub const MAX_ATTEMPTS: u32 = 3;
 
@@ -81,7 +85,7 @@ pub fn retry_decision(attempt: u32, jobs: &[Job]) -> Retry {
     let own: Vec<&str> = jobs
         .iter()
         .filter(|job| matches!(job.conclusion(), "failure" | "timed_out"))
-        .filter(|job| !job.infrastructure_failed())
+        .filter(|job| !job.infrastructure_failed() && job.name != SUMMARY_JOB)
         .map(|job| job.name.as_str())
         .collect();
     if !own.is_empty() {
@@ -225,6 +229,36 @@ mod tests {
             "No runner for: macOS / aarch64-apple-darwin. Re-running the failed jobs \
              (attempt 2 of 3)."
         );
+    }
+
+    #[test]
+    fn the_summary_job_failing_with_a_job_without_a_runner_is_retried() {
+        let jobs = [
+            job("Changes", "success", &[]),
+            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job("Checks / ubuntu-latest", "success", &[]),
+            job(
+                SUMMARY_JOB,
+                "failure",
+                &["Process completed with exit code 1."],
+            ),
+        ];
+        assert!(retry_decision(1, &jobs).retry);
+        // A real failure next to it still stops the retry.
+        let real = [
+            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job(
+                "Checks / fmt",
+                "failure",
+                &["Process completed with exit code 1."],
+            ),
+            job(
+                SUMMARY_JOB,
+                "failure",
+                &["Process completed with exit code 1."],
+            ),
+        ];
+        assert!(!retry_decision(1, &real).retry);
     }
 
     #[test]

@@ -11,6 +11,8 @@
 //!                                  curl and unzip)
 //! cargo xtask retry                re-run the failed jobs of a CI or release run that failed
 //!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
+//! cargo xtask ci-scope             decide which checks a pull request needs (reads GH_REPO,
+//!                                  PR_NUMBER, writes $GITHUB_OUTPUT)
 //! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
 //!                                  superseded (reads GH_REPO, GIT_REF)
 //! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
@@ -26,6 +28,7 @@
 //! ```
 
 mod caches;
+mod ci_scope;
 mod claims;
 mod files;
 mod gate;
@@ -52,6 +55,7 @@ fn main() -> Result<()> {
         (Some("plan"), None, None, None) => plan::run(),
         (Some("retry"), None, None, None) => retry::run(),
         (Some("prune-caches"), None, None, None) => caches::run(),
+        (Some("ci-scope"), None, None, None) => ci_scope::run(),
         (Some("claim"), None, None, None) => claims::run_command(),
         (Some("claim-sweep"), None, None, None) => claims::run_sweep(),
         (Some("set-version"), Some(raw), flag @ (None | Some("--if-newer")), None) => {
@@ -75,7 +79,7 @@ fn main() -> Result<()> {
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | \
+             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | cargo xtask ci-scope | \
              cargo xtask claim | cargo xtask claim-sweep | \
              cargo xtask plugins [--check] | cargo xtask i18n [--check]"
         ),
