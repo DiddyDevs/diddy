@@ -70,6 +70,20 @@ fn stamps_of(file: &StampFile, user_id: &str, settings: &Settings) -> Stamps {
     })
 }
 
+/// Whether an answer that was fetched for `user_id` is still one to apply.
+///
+/// The account, the switch and the running sync are checked again after the
+/// answer arrives: a user can turn sync off, sign out or go offline while it
+/// was in flight.
+fn reconcile_still_wanted(
+    own_user_id: Option<&str>,
+    user_id: &str,
+    sync: &SyncState,
+    sync_settings: bool,
+) -> bool {
+    sync_settings && own_user_id == Some(user_id) && matches!(sync, SyncState::Running)
+}
+
 impl SettingsSync {
     fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
@@ -184,8 +198,15 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or(Value::Null);
     let write = this.update(cx, |this, cx| {
-        // Switched accounts while asking: the next run is for the new one.
-        if this.state.read(cx).own_user_id() != Some(user_id.as_str()) {
+        // Switched accounts, went offline, or turned sync off while asking:
+        // the next run is for the new state, and this answer is discarded.
+        let state = this.state.read(cx);
+        if !reconcile_still_wanted(
+            state.own_user_id(),
+            &user_id,
+            &state.sync,
+            prefs::current(cx).sync_settings,
+        ) {
             return None;
         }
         let path = prefs::sync_file(cx);
@@ -207,4 +228,70 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
         core.push_synced_settings(write.to_string()).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diddy_core::settings_sync::{StampFile, merge};
+
+    const ACCOUNT: &str = "@alice:example.org";
+
+    #[test]
+    fn turning_sync_off_during_a_fetch_discards_the_answer() {
+        // The switch is turned off while the account's answer is in flight.
+        assert!(!reconcile_still_wanted(
+            Some(ACCOUNT),
+            ACCOUNT,
+            &SyncState::Running,
+            false,
+        ));
+        // Offline and another account also discard the answer.
+        assert!(!reconcile_still_wanted(
+            Some(ACCOUNT),
+            ACCOUNT,
+            &SyncState::Offline,
+            true,
+        ));
+        assert!(!reconcile_still_wanted(
+            Some("@bob:example.org"),
+            ACCOUNT,
+            &SyncState::Running,
+            true,
+        ));
+        // Turning sync back on reconciles again with the fresh timestamps.
+        assert!(reconcile_still_wanted(
+            Some(ACCOUNT),
+            ACCOUNT,
+            &SyncState::Running,
+            true,
+        ));
+    }
+
+    #[test]
+    fn a_discarded_answer_leaves_the_local_stamps_ready_to_reconcile() {
+        // Local change made while sync was off: stamped when it was changed.
+        let changed_here = serde_json::json!({ "hour24_clock": false })
+            .as_object()
+            .cloned()
+            .expect("shared values");
+        let stamp_file = StampFile::decode(r#"{"@alice:example.org":{"hour24_clock":3000}}"#);
+        let stamps = stamp_file
+            .get(ACCOUNT)
+            .expect("the account has stamps")
+            .clone();
+        // The account went on and changed another key.
+        let account_values = serde_json::json!({
+            "values": { "date_format": "absolute" },
+            "at": { "date_format": 2500 }
+        });
+        let merged = merge(&changed_here, &stamps, &account_values);
+        assert_eq!(merged.apply["date_format"], serde_json::json!("absolute"));
+        assert_eq!(merged.at["hour24_clock"], 3000);
+        assert_eq!(merged.at["date_format"], 2500);
+        let write = merged
+            .write
+            .expect("the local change is newer than the account");
+        assert_eq!(write["values"]["hour24_clock"], serde_json::json!(false));
+    }
 }
