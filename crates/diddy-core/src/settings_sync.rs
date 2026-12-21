@@ -350,6 +350,7 @@ mod tests {
             "sync_settings",
             "check_updates_at_start",
             "background_file",
+            "share_system_sound",
         ] {
             assert!(!shared.contains_key(key), "{key}");
         }
