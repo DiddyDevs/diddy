@@ -11,8 +11,12 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use diddy_watch_together::page::{PAGE, page_messages};
+use diddy_watch_together::view::{
+    ButtonPress, CLOSE, CallView, LINK_EXPLANATION, MUTED, Press, QUALITY, START, STOP, VOLUME,
+    press,
+};
 use diddy_watch_together::{
-    CallDevice, Event, Output, SettingValue, View, WATCH_EVENT, WatchPlugin, WatchPrefs,
+    CallDevice, Event, Output, SettingValue, WATCH_EVENT, WatchPlugin, WatchPrefs,
 };
 
 wit_bindgen::generate!({
@@ -89,26 +93,80 @@ fn event(event: wit::PluginEvent) -> Option<Event> {
         wit::PluginEvent::Page(wit::PageReport::Connected(origin)) => Event::PageConnected(origin),
         wit::PluginEvent::Page(wit::PageReport::Message(data)) => Event::PlayerMessage(data),
         wit::PluginEvent::SettingsChanged => Event::Prefs(prefs()),
-        wit::PluginEvent::WatchAction(action) => match action {
-            wit::WatchAction::Start(input) => Event::Start(input),
-            wit::WatchAction::StopForEveryone => Event::StopForEveryone,
-            wit::WatchAction::CloseForMe => Event::CloseForMe,
-            wit::WatchAction::Reopen => Event::Reopen,
+        wit::PluginEvent::UiAction(action) => match press(&action.id, action.value)? {
+            Press::Start(input) => Event::Start(input),
+            Press::StopForEveryone => Event::StopForEveryone,
+            Press::CloseForMe => Event::CloseForMe,
+            Press::Reopen => Event::Reopen,
         },
     })
 }
 
-fn view(view: View) -> wit::WatchView {
-    wit::WatchView {
-        video: view.video.map(|video| wit::WatchVideo {
-            session: video.session,
-            video_id: video.video_id,
-            changed_by: video.changed_by,
+fn view(view: CallView) -> wit::CallView {
+    let youtube = |label: &str, url: &str| wit::PanelLink {
+        label: label.into(),
+        url: url.into(),
+    };
+    wit::CallView {
+        button: view.button.map(|button| wit::CallButton {
+            icon: button.icon.into(),
+            label: button.label.into(),
+            lit: button.lit,
+            press: match button.press {
+                ButtonPress::Action(id) => wit::ButtonPress::Action(id.into()),
+                ButtonPress::LinkDialog => wit::ButtonPress::Dialog(wit::CallDialog {
+                    id: START.into(),
+                    title: "Watch together".into(),
+                    description: LINK_EXPLANATION.into(),
+                    placeholder: "https://youtu.be/…".into(),
+                    submit: "Start for everyone".into(),
+                }),
+            },
         }),
-        closed: view.closed,
-        toast: view.toast.map(|(id, text)| wit::WatchToast { id, text }),
-        error: view.error,
-        quality: view.quality,
+        panel: view.panel.map(|panel| {
+            let mut controls = vec![
+                wit::PanelControl::Volume(wit::VolumeControl {
+                    setting: VOLUME.into(),
+                    mute_setting: Some(MUTED.into()),
+                    tooltip: "Your video volume".into(),
+                    mute_tooltip: "Mute video".into(),
+                    unmute_tooltip: "Unmute video".into(),
+                }),
+                wit::PanelControl::Choice(wit::ChoiceControl {
+                    setting: QUALITY.into(),
+                    caption: "Quality".into(),
+                    tooltip: "Your video quality".into(),
+                }),
+            ];
+            controls.extend(panel.now_playing.map(wit::PanelControl::Text));
+            wit::CallPanel {
+                icon: panel.icon.into(),
+                title: panel.title.into(),
+                page: Some(panel.page),
+                browser_text: "The video plays in your browser".into(),
+                browser_button: "Open player".into(),
+                actions: vec![
+                    wit::PanelAction::Link(youtube("YouTube", &panel.video_url)),
+                    wit::PanelAction::Button(wit::PanelButton {
+                        id: CLOSE.into(),
+                        label: "Close for me".into(),
+                        danger: false,
+                    }),
+                    wit::PanelAction::Button(wit::PanelButton {
+                        id: STOP.into(),
+                        label: "Stop for everyone".into(),
+                        danger: true,
+                    }),
+                ],
+                error: panel.error.map(|text| wit::PanelError {
+                    text,
+                    link: Some(youtube("Open on YouTube", &panel.video_url)),
+                }),
+                controls,
+                hint: panel.hint,
+            }
+        }),
+        toast: view.toast.map(|(id, text)| wit::CallToast { id, text }),
     }
 }
 
@@ -135,7 +193,7 @@ fn perform(plugin: &mut WatchPlugin, outputs: Vec<Output>) {
                 host::http_get(&url).map(|id| plugin.request_sent(id, request))
             }
             Output::SetTicks(interval) => host::set_ticks(interval),
-            Output::View(shown) => host::set_watch_view(&view(shown)),
+            Output::View(shown) => host::set_call_view(&view(shown)),
         };
         if let Err(error) = result {
             host::log(LogLevel::Warn, &error);

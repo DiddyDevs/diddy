@@ -99,7 +99,7 @@ impl Permission {
             Permission::UserId => "See your Matrix ID",
             Permission::Call => "See who is in your calls and send messages to their devices",
             Permission::Network => "Connect to the web sites it names",
-            Permission::Page => "Show a web page of its own in your calls",
+            Permission::Page => "Add its own button, panel and web page to your calls",
         }
     }
 }

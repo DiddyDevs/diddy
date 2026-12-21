@@ -14,9 +14,9 @@ use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, hint, row, row_with, section, switch};
 use crate::components::{h_flex, v_flex};
 use crate::plugin_calls;
+use crate::plugin_page_model::embedding_available;
 use crate::plugins::Plugins;
 use crate::theme::ActiveTheme as _;
-use crate::watch_together_model::embedding_available;
 
 #[derive(Default)]
 pub struct PluginsState {
@@ -644,13 +644,13 @@ mod tests {
             permission_lines(&[Permission::Network, Permission::Page], &[], sites),
             [
                 "• Connect to the web sites it names: sponsor.ajay.app",
-                "• Show a web page of its own in your calls, with content from \
+                "• Add its own button, panel and web page to your calls, with content from \
                  www.youtube-nocookie.com",
             ]
         );
         assert_eq!(
             permission_lines(&[Permission::Page], &[], none),
-            ["• Show a web page of its own in your calls"]
+            ["• Add its own button, panel and web page to your calls"]
         );
         let browser = Sites {
             page_in_browser: true,
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(
             permission_lines(&[Permission::Page], &[], browser),
             [
-                "• Show a web page of its own in your calls, with content from \
+                "• Add its own button, panel and web page to your calls, with content from \
               www.youtube-nocookie.com (it opens in your browser, where it could also go to \
               other sites)"
             ]

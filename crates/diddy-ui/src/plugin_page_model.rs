@@ -1,17 +1,15 @@
-//! The rules of the Watch together UI (#89), apart from GPUI and the webview: what the plugin
-//! hears of the call, the choices of the call view (the plugin's settings), which label the call bar's button has, what the link
-//! dialog says, the hint under the player, where the player is shown and where exactly.
-//!
-//! The previous client's `WatchTogether.tsx` is the reference for the wording.
+//! The rules of a plugin's part of the call view (permission `page`), apart from GPUI and the
+//! webview: what the plugin hears of the call, where its page is shown and where exactly, which
+//! pages it may go to, and how the panel's controls read and change the plugin's settings.
 
-use diddy_core::settings::Settings;
 use diddy_core::{CallParticipant, SessionState};
 use diddy_plugins::manager::PluginSetting;
-use diddy_plugins::{CallDevice, CallInfo, SettingKind, SettingValue, WatchView};
+use diddy_plugins::{CallDevice, CallInfo, SettingKind, SettingValue};
 
 use crate::audio_model::seek_fraction;
+use crate::icons::Icon;
 
-/// Where the YouTube page of the backend is shown.
+/// Where the plugin's page is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presentation {
     /// In a child webview in the panel above the stage.
@@ -37,8 +35,8 @@ pub fn presentation(embedding_available: bool, embedding_failed: bool) -> Presen
     }
 }
 
-/// The session whose player page has to be opened in the browser now: only in
-/// [`Presentation::Browser`], once per visible session (and again after "Show the video").
+/// The page key (see `call-panel`) whose page has to be opened in the browser now: only in
+/// [`Presentation::Browser`], once per key the panel shows (and again after it was hidden).
 pub fn browser_session_to_open<'a>(
     presentation: Presentation,
     visible_session: Option<&'a str>,
@@ -50,15 +48,9 @@ pub fn browser_session_to_open<'a>(
 
 /// The plugin's page as the browser opens it. The marker tells the page that it runs in a tab:
 /// browsers block sound from a tab nobody has clicked in, while the embedded webview is allowed
-/// to play on its own, so watch together's page asks for a click first.
+/// to play on its own, so a page that plays sound may ask for a click first.
 pub fn browser_url(player_url: &str) -> String {
     format!("{player_url}#browser")
-}
-
-/// The video on YouTube itself ("Open on YouTube"), until the plugin names its own links (#757).
-/// The plugin host lets only real video ids (URL-safe characters) into the view.
-pub fn watch_url(video_id: &str) -> String {
-    format!("https://www.youtube.com/watch?v={video_id}")
 }
 
 /// The devices in the call, `(user id, device id)`, own device included (the backend wants it),
@@ -97,176 +89,118 @@ pub fn call_info(
     })
 }
 
-/// This device's choices for the video as the call view shows them: the watch together
-/// plugin's settings (`plugin.json`), until the plugin describes its controls itself (#757).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchChoices {
-    pub volume: u8,
-    pub muted: bool,
-    /// The `value` of the chosen quality option.
-    pub quality: String,
-    /// The quality options: value and label.
-    pub qualities: Vec<(String, String)>,
-    pub sponsorblock: bool,
-}
-
-/// The quality option that lets YouTube decide.
-pub const AUTO_QUALITY: &str = "auto";
-
-/// Ids of the plugin's settings the call view changes.
-pub const VOLUME: &str = "volume";
-pub const MUTED: &str = "muted";
-pub const QUALITY: &str = "quality";
-pub const SPONSORBLOCK: &str = "sponsorblock";
-
-/// The choices from the plugin's settings; what it does not declare keeps a default.
-pub fn watch_choices(settings: &[PluginSetting]) -> WatchChoices {
-    let mut choices = WatchChoices {
-        volume: 80,
-        muted: false,
-        quality: AUTO_QUALITY.to_owned(),
-        qualities: Vec::new(),
-        sponsorblock: false,
-    };
-    for setting in settings {
-        match (setting.spec.id.as_str(), &setting.value) {
-            (VOLUME, SettingValue::Number(volume)) => {
-                choices.volume = u8::try_from((*volume).clamp(0, 100)).unwrap_or(100);
-            }
-            (MUTED, SettingValue::Toggle(muted)) => choices.muted = *muted,
-            (QUALITY, SettingValue::Choice(quality)) => {
-                choices.quality = quality.clone();
-                if let SettingKind::Choice { options, .. } = &setting.spec.kind {
-                    choices.qualities = options
-                        .iter()
-                        .map(|option| (option.value.clone(), option.label.clone()))
-                        .collect();
-                }
-            }
-            (SPONSORBLOCK, SettingValue::Toggle(on)) => choices.sponsorblock = *on,
-            _ => {}
-        }
-    }
-    choices
-}
-
-impl WatchChoices {
-    /// The label of the chosen quality.
-    pub fn quality_label(&self) -> &str {
-        self.qualities
-            .iter()
-            .find(|(value, _)| *value == self.quality)
-            .map_or(self.quality.as_str(), |(_, label)| label.as_str())
+/// The icon of a name the plugin used (one of `diddy_plugins::call_view::ICONS`, which the
+/// plugin host checked; anything else is a play icon).
+pub fn plugin_icon(name: &str) -> Icon {
+    match name {
+        "star" => Icon::Star,
+        "heart" => Icon::Heart,
+        "globe" => Icon::Globe,
+        "ball" => Icon::Ball,
+        "cup" => Icon::Cup,
+        "bulb" => Icon::Bulb,
+        "monitor" => Icon::Monitor,
+        "photo" => Icon::Photo,
+        "info" => Icon::Info,
+        "flag" => Icon::Flag,
+        "clock" => Icon::Clock,
+        "code" => Icon::Code,
+        "explore" => Icon::Explore,
+        "headphone" => Icon::Headphone,
+        "leaf" => Icon::Leaf,
+        "smile" => Icon::Smile,
+        "sun" => Icon::Sun,
+        "bell" => Icon::Bell,
+        "video-camera" => Icon::VideoCamera,
+        _ => Icon::Play,
     }
 }
 
-/// Watch together's choices from settings files before they were the plugin's settings, as
-/// values of its settings (the plugin's manifest checks them).
-pub fn legacy_watch_settings(settings: &Settings) -> Vec<(&'static str, SettingValue)> {
-    let mut values = Vec::new();
-    if let Some(on) = settings.watch_together_sponsorblock {
-        values.push((SPONSORBLOCK, SettingValue::Toggle(on)));
-    }
-    if let Some(volume) = settings.watch_together_volume {
-        values.push((VOLUME, SettingValue::Number(volume.clamp(0, 100))));
-    }
-    if let Some(muted) = settings.watch_together_muted {
-        values.push((MUTED, SettingValue::Toggle(muted)));
-    }
-    if let Some(quality) = &settings.watch_together_quality {
-        values.push((QUALITY, SettingValue::Choice(quality.clone())));
-    }
-    values
-}
-
-/// Whether YouTube plays another quality than the chosen one (only worth telling the user when
-/// the choice is not Auto).
-pub fn quality_ignored(choice: &str, reported: Option<&str>) -> bool {
-    choice != AUTO_QUALITY && reported.is_some_and(|reported| reported != choice)
-}
-
-/// The label of a quality name YouTube reports.
-pub fn quality_label(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "auto" => "Auto",
-        "tiny" => "144p",
-        "small" => "240p",
-        "medium" => "360p",
-        "large" => "480p",
-        "hd720" => "720p",
-        "hd1080" => "1080p",
-        "hd1440" => "1440p",
-        "hd2160" => "2160p",
-        "highres" => "Highest",
-        _ => return None,
-    })
-}
-
-/// What the button in the call bar looks like and does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WatchButton {
-    pub label: &'static str,
-    /// Highlighted: a video is running.
-    pub lit: bool,
-    /// A click shows the video again instead of asking for a link.
-    pub reopens: bool,
-}
-
-/// The button of the call bar, or `None` while watching together cannot work (`view` is `None`:
-/// no call, or the plugin is switched off).
-pub fn button(view: Option<&WatchView>) -> Option<WatchButton> {
-    let view = view?;
-    let running = view.running();
-    let hidden = view.hidden();
-    Some(WatchButton {
-        label: if hidden {
-            "Show the video"
-        } else if running {
-            "Watch another video together"
-        } else {
-            "Watch together"
-        },
-        lit: running,
-        reopens: hidden,
-    })
-}
-
-/// The text of the link dialog.
-pub const LINK_EXPLANATION: &str = "Paste a YouTube link. Everybody in the call gets the video; play, pause and seeking are shared, volume and quality stay yours.";
-
-/// "Start for everyone" can be pressed once something was typed.
+/// A dialog can be submitted once something was typed.
 pub fn can_submit(input: &str) -> bool {
     !input.trim().is_empty()
 }
 
-/// The line under the player: the volume is only yours, and when YouTube ignored the chosen
-/// quality or SponsorBlock is on, why the picture or the video behaves so.
-pub fn hint_line(choice: &str, reported: Option<&str>, sponsorblock: bool) -> String {
-    let mut hint = String::from(
-        "Volume and quality are yours only. Use headphones: the video plays on your device and speakers would leak into your microphone.",
-    );
-    if quality_ignored(choice, reported) {
-        hint.push_str(
-            " YouTube decides the quality itself and ignored your choice; the gear in the player changes it for you only.",
-        );
-    }
-    if sponsorblock {
-        hint.push_str(" Sponsor segments are skipped with SponsorBlock.");
-    }
-    hint
+/// The value of a click or drag at `x` on a slider that starts at `left`, is `width` wide and
+/// covers `min..=max`, on a step of `step` from `min`.
+pub fn slider_value(x: f32, left: f32, width: f32, min: i64, max: i64, step: i64) -> i64 {
+    let fraction = f64::from(seek_fraction(x, left, width));
+    let span = (max - min).max(0) as f64;
+    let raw = min + (fraction * span).round() as i64;
+    let step = step.max(1);
+    let snapped = min + ((raw - min + step / 2) / step) * step;
+    snapped.clamp(min, max.max(min))
 }
 
-/// "now 720p", when YouTube reported a quality it plays.
-pub fn now_playing(reported: Option<&str>) -> Option<String> {
-    let name = reported.filter(|name| *name != "unknown")?;
-    let label = quality_label(name).unwrap_or(name);
-    Some(format!("now {label}"))
+/// How far along `min..=max` the slider's `value` is, 0 to 1.
+pub fn slider_fraction(value: i64, min: i64, max: i64) -> f32 {
+    if max <= min {
+        return 0.;
+    }
+    ((value.clamp(min, max) - min) as f64 / (max - min) as f64) as f32
 }
 
-/// The volume (0 to 100) of a click or drag at `x` on a slider that starts at `left` and is
-/// `width` wide.
-pub fn volume_at(x: f32, left: f32, width: f32) -> u8 {
-    (seek_fraction(x, left, width) * 100.).round() as u8
+/// The setting `id` of the plugin's settings.
+pub fn setting<'a>(settings: &'a [PluginSetting], id: &str) -> Option<&'a PluginSetting> {
+    settings.iter().find(|setting| setting.spec.id == id)
+}
+
+/// A `toggle` setting's value.
+pub fn toggle_value(settings: &[PluginSetting], id: &str) -> Option<bool> {
+    match setting(settings, id)?.value {
+        SettingValue::Toggle(on) => Some(on),
+        _ => None,
+    }
+}
+
+/// A `range` setting: its value, `min`, `max` and `step`.
+pub fn range_value(settings: &[PluginSetting], id: &str) -> Option<(i64, i64, i64, i64)> {
+    let setting = setting(settings, id)?;
+    match (&setting.spec.kind, &setting.value) {
+        (SettingKind::Range { min, max, step, .. }, SettingValue::Number(value)) => {
+            Some((*value, *min, *max, *step))
+        }
+        _ => None,
+    }
+}
+
+/// A `choice` setting: the chosen value and every option as value and label.
+pub fn choice_value(
+    settings: &[PluginSetting],
+    id: &str,
+) -> Option<(String, Vec<(String, String)>)> {
+    let setting = setting(settings, id)?;
+    match (&setting.spec.kind, &setting.value) {
+        (SettingKind::Choice { options, .. }, SettingValue::Choice(value)) => Some((
+            value.clone(),
+            options
+                .iter()
+                .map(|option| (option.value.clone(), option.label.clone()))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// The label of the chosen option (the value itself if no option has it).
+pub fn chosen_label(value: &str, options: &[(String, String)]) -> String {
+    options
+        .iter()
+        .find(|(option, _)| option == value)
+        .map_or_else(|| value.to_owned(), |(_, label)| label.clone())
+}
+
+/// `settings` with the values the call view set and the plugin host has not stored yet.
+pub fn with_pending(
+    mut settings: Vec<PluginSetting>,
+    pending: &[(String, SettingValue)],
+) -> Vec<PluginSetting> {
+    for (id, value) in pending {
+        if let Some(setting) = settings.iter_mut().find(|s| s.spec.id == *id) {
+            setting.value = value.clone();
+        }
+    }
+    settings
 }
 
 /// How tall the player is in a window of this height (logical pixels): a good part of the stage
@@ -337,7 +271,7 @@ pub fn navigation_allowed(url: &str, page_url: &str, frame_hosts: &[String]) -> 
 /// What decides whether the native webview is on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerShown {
-    /// The snapshot says a video is on and not closed for you.
+    /// The plugin's panel shows its page.
     pub video_visible: bool,
     /// The player area is laid out in this frame (the call view is the screen, the panel is
     /// part of it).
@@ -393,32 +327,11 @@ mod tests {
     }
 
     #[test]
-    fn the_video_links_to_youtube() {
-        assert_eq!(
-            watch_url("dQw4w9WgXcQ"),
-            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        );
-    }
-
-    #[test]
     fn the_browser_gets_the_click_gate() {
         assert_eq!(
             browser_url("http://127.0.0.1:4000/abc/"),
             "http://127.0.0.1:4000/abc/#browser"
         );
-    }
-    use diddy_plugins::WatchVideo;
-
-    fn view(running: bool, closed: bool) -> WatchView {
-        WatchView {
-            video: running.then(|| WatchVideo {
-                session: "abcdefgh".into(),
-                video_id: "dQw4w9WgXcQ".into(),
-                changed_by: "@a:x".into(),
-            }),
-            closed,
-            ..WatchView::default()
-        }
     }
 
     fn member(user: &str, device: Option<&str>, local: bool) -> CallParticipant {
@@ -478,74 +391,57 @@ mod tests {
         assert!(call_info("!r:x", &SessionState::Restoring, &members).is_none());
     }
 
-    fn setting(spec: serde_json::Value, value: SettingValue) -> PluginSetting {
+    fn plugin_setting(spec: serde_json::Value, value: SettingValue) -> PluginSetting {
         PluginSetting {
             spec: serde_json::from_value(spec).unwrap(),
             value,
         }
     }
 
-    #[test]
-    fn the_plugins_settings_become_the_choices_of_the_call_view() {
-        let settings = [
-            setting(
+    fn settings() -> Vec<PluginSetting> {
+        vec![
+            plugin_setting(
                 serde_json::json!({"id":"volume","label":"V","type":"range","min":0,"max":100,"default":80}),
                 SettingValue::Number(35),
             ),
-            setting(
+            plugin_setting(
                 serde_json::json!({"id":"muted","label":"M","type":"toggle","default":false}),
                 SettingValue::Toggle(true),
             ),
-            setting(
+            plugin_setting(
                 serde_json::json!({"id":"quality","label":"Q","type":"choice","default":"auto",
                     "options":[{"value":"auto","label":"Auto"},{"value":"large","label":"480p"}]}),
                 SettingValue::Choice("large".into()),
             ),
-            setting(
-                serde_json::json!({"id":"sponsorblock","label":"S","type":"toggle","default":false}),
-                SettingValue::Toggle(true),
-            ),
-        ];
-        let choices = watch_choices(&settings);
-        assert_eq!((choices.volume, choices.muted), (35, true));
-        assert_eq!(choices.quality, "large");
-        assert_eq!(choices.quality_label(), "480p");
-        assert_eq!(choices.qualities.len(), 2);
-        assert!(choices.sponsorblock);
-        let none = watch_choices(&[]);
-        assert_eq!((none.volume, none.quality.as_str()), (80, AUTO_QUALITY));
-        assert_eq!(none.quality_label(), AUTO_QUALITY);
+        ]
     }
 
     #[test]
-    fn old_choices_become_the_plugins_settings() {
-        assert!(legacy_watch_settings(&Settings::default()).is_empty());
-        let old = Settings {
-            watch_together_sponsorblock: Some(true),
-            watch_together_volume: Some(400),
-            watch_together_muted: Some(false),
-            watch_together_quality: Some("hd720".into()),
-            ..Settings::default()
-        };
-        assert_eq!(
-            legacy_watch_settings(&old),
-            [
-                (SPONSORBLOCK, SettingValue::Toggle(true)),
-                (VOLUME, SettingValue::Number(100)),
-                (MUTED, SettingValue::Toggle(false)),
-                (QUALITY, SettingValue::Choice("hd720".into())),
-            ]
+    fn controls_read_the_settings_they_are_bound_to() {
+        let settings = settings();
+        assert_eq!(range_value(&settings, "volume"), Some((35, 0, 100, 1)));
+        assert_eq!(toggle_value(&settings, "muted"), Some(true));
+        let (chosen, options) = choice_value(&settings, "quality").unwrap();
+        assert_eq!(chosen, "large");
+        assert_eq!(chosen_label(&chosen, &options), "480p");
+        assert_eq!(chosen_label("gone", &options), "gone");
+        // Of another kind, or missing: nothing.
+        assert_eq!(range_value(&settings, "muted"), None);
+        assert_eq!(toggle_value(&settings, "nope"), None);
+        assert!(choice_value(&settings, "volume").is_none());
+    }
+
+    #[test]
+    fn pending_values_are_shown_until_stored() {
+        let shown = with_pending(
+            settings(),
+            &[
+                ("volume".into(), SettingValue::Number(50)),
+                ("nope".into(), SettingValue::Number(1)),
+            ],
         );
-    }
-
-    #[test]
-    fn a_different_quality_is_only_noticed_for_a_chosen_one() {
-        assert!(quality_ignored("hd1080", Some("large")));
-        assert!(!quality_ignored("hd1080", Some("hd1080")));
-        assert!(!quality_ignored(AUTO_QUALITY, Some("large")));
-        assert!(!quality_ignored("hd1080", None));
-        assert_eq!(quality_label("tiny"), Some("144p"));
-        assert_eq!(quality_label("nope"), None);
+        assert_eq!(range_value(&shown, "volume"), Some((50, 0, 100, 1)));
+        assert_eq!(shown.len(), 3);
     }
 
     #[test]
@@ -578,23 +474,16 @@ mod tests {
     }
 
     #[test]
-    fn the_button_says_what_a_click_does() {
-        let idle = button(Some(&view(false, false))).unwrap();
-        assert_eq!(idle.label, "Watch together");
-        assert!(!idle.lit && !idle.reopens);
-
-        let running = button(Some(&view(true, false))).unwrap();
-        assert_eq!(running.label, "Watch another video together");
-        assert!(running.lit && !running.reopens);
-
-        let hidden = button(Some(&view(true, true))).unwrap();
-        assert_eq!(hidden.label, "Show the video");
-        assert!(hidden.lit && hidden.reopens);
-    }
-
-    #[test]
-    fn there_is_no_button_while_it_cannot_work() {
-        assert_eq!(button(None), None);
+    fn every_icon_a_plugin_may_name_has_its_own() {
+        let icons: Vec<Icon> = diddy_plugins::call_view::ICONS
+            .iter()
+            .map(|name| plugin_icon(name))
+            .collect();
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(!icons[..index].contains(icon), "{index}");
+        }
+        assert_eq!(plugin_icon("play"), Icon::Play);
+        assert_eq!(plugin_icon("unknown"), Icon::Play);
     }
 
     #[test]
@@ -604,43 +493,17 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_adds_only_what_applies() {
-        let base = hint_line(AUTO_QUALITY, None, false);
-        assert!(base.starts_with("Volume and quality are yours only."));
-        assert!(!base.contains("ignored"));
-        assert!(!base.contains("SponsorBlock"));
-
-        // Auto never counts as ignored; neither does a matching or unknown quality.
-        assert_eq!(hint_line(AUTO_QUALITY, Some("tiny"), false), base);
-        assert_eq!(hint_line("hd720", Some("hd720"), false), base);
-        assert_eq!(hint_line("hd720", None, false), base);
-
-        let ignored = hint_line("hd1080", Some("medium"), false);
-        assert!(ignored.starts_with(&base));
-        assert!(ignored.contains("ignored your choice"));
-
-        let both = hint_line("hd1080", Some("medium"), true);
-        assert!(both.ends_with(" Sponsor segments are skipped with SponsorBlock."));
-        assert!(both.contains("ignored your choice"));
-        assert!(hint_line(AUTO_QUALITY, None, true).contains("SponsorBlock"));
-    }
-
-    #[test]
-    fn the_reported_quality_reads_as_a_label() {
-        assert_eq!(now_playing(Some("hd720")).as_deref(), Some("now 720p"));
-        assert_eq!(now_playing(Some("unknown")), None);
-        assert_eq!(now_playing(None), None);
-        assert_eq!(now_playing(Some("weird")).as_deref(), Some("now weird"));
-    }
-
-    #[test]
-    fn the_slider_gives_a_whole_volume_within_range() {
-        assert_eq!(volume_at(150., 100., 200.), 25);
-        assert_eq!(volume_at(0., 100., 200.), 0);
-        assert_eq!(volume_at(900., 100., 200.), 100);
-        assert_eq!(volume_at(f32::NAN, 100., 200.), 0);
-        assert_eq!(volume_at(101., 100., 300.), 0);
-        assert_eq!(volume_at(103., 100., 300.), 1);
+    fn the_slider_gives_a_whole_value_within_range() {
+        assert_eq!(slider_value(150., 100., 200., 0, 100, 1), 25);
+        assert_eq!(slider_value(0., 100., 200., 0, 100, 1), 0);
+        assert_eq!(slider_value(900., 100., 200., 0, 100, 1), 100);
+        assert_eq!(slider_value(f32::NAN, 100., 200., 0, 100, 1), 0);
+        assert_eq!(slider_value(103., 100., 300., 0, 100, 1), 1);
+        assert_eq!(slider_value(150., 100., 200., -10, 10, 5), -5);
+        assert_eq!(slider_value(199., 100., 200., 0, 100, 25), 50);
+        assert_eq!(slider_fraction(25, 0, 100), 0.25);
+        assert_eq!(slider_fraction(500, 0, 100), 1.);
+        assert_eq!(slider_fraction(5, 5, 5), 0.);
     }
 
     #[test]

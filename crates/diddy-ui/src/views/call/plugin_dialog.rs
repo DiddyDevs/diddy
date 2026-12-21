@@ -1,37 +1,40 @@
-//! "Paste a YouTube link": the dialog of the call bar's Watch together button, as the previous
-//! client's `WatchLinkDialog`. The watch together plugin decides what counts as a link and says
-//! so; the wording of the dialog is in `watch_together_model`.
+//! A plugin's dialog with one text field (`call-dialog`), opened by its button in the call bar,
+//! as the previous client's `WatchLinkDialog` ("Paste a YouTube link"). The plugin gets the text
+//! as a `ui-action` and decides; what it refuses is shown here and the dialog stays open.
 
+use diddy_plugins::call_view::CallDialog;
 use gpui::prelude::*;
 use gpui::{Context, EventEmitter, FocusHandle, Focusable, Window, div, px};
 
 use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
+use crate::plugin_page;
+use crate::plugin_page_model::can_submit;
 use crate::theme::ActiveTheme as _;
-use crate::watch_together;
-use crate::watch_together_model::{LINK_EXPLANATION, can_submit};
 
-/// The dialog has nothing more to do: the video started, or the user gave up.
-pub struct WatchLinkClosed;
+/// The dialog has nothing more to do: the plugin took the text, or the user gave up.
+pub struct PluginDialogClosed;
 
-pub struct WatchLinkDialog {
+pub struct PluginDialog {
+    spec: CallDialog,
     input: gpui::Entity<TextInput>,
-    /// What went wrong with the link that was submitted last.
+    /// What the plugin refused the text submitted last for.
     error: Option<gpui::SharedString>,
-    /// The plugin is looking at the link.
+    /// The plugin is looking at the text.
     starting: bool,
 }
 
-impl EventEmitter<WatchLinkClosed> for WatchLinkDialog {}
+impl EventEmitter<PluginDialogClosed> for PluginDialog {}
 
-impl Focusable for WatchLinkDialog {
+impl Focusable for PluginDialog {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.input.focus_handle(cx)
     }
 }
 
-impl WatchLinkDialog {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder("https://youtu.be/…"));
+impl PluginDialog {
+    pub fn new(spec: CallDialog, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = spec.placeholder.clone();
+        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(
             &input,
             window,
@@ -48,6 +51,7 @@ impl WatchLinkDialog {
         .detach();
         input.focus_handle(cx).focus(window, cx);
         Self {
+            spec,
             input,
             error: None,
             starting: false,
@@ -55,7 +59,7 @@ impl WatchLinkDialog {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        cx.emit(WatchLinkClosed);
+        cx.emit(PluginDialogClosed);
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -64,7 +68,7 @@ impl WatchLinkDialog {
             return;
         }
         self.starting = true;
-        let started = watch_together::start(&text, cx);
+        let started = plugin_page::press(self.spec.id.clone(), Some(text.trim().to_owned()), cx);
         cx.spawn(async move |this, cx| {
             let result = started.await;
             this.update(cx, |this, cx| {
@@ -83,11 +87,11 @@ impl WatchLinkDialog {
     }
 }
 
-impl Render for WatchLinkDialog {
+impl Render for PluginDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let typed = can_submit(self.input.read(cx).value());
-        Modal::new("watch-link-dialog", "Watch together")
+        Modal::new("plugin-dialog", self.spec.title.clone())
             .width(px(460.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(
@@ -96,7 +100,7 @@ impl Render for WatchLinkDialog {
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child(LINK_EXPLANATION),
+                            .child(self.spec.description.clone()),
                     )
                     .child(self.input.clone())
                     .children(
@@ -106,12 +110,12 @@ impl Render for WatchLinkDialog {
                     ),
             )
             .footer(
-                Button::new("watch-link-cancel", "Cancel")
+                Button::new("plugin-dialog-cancel", "Cancel")
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .footer(
-                Button::new("watch-link-start", "Start for everyone")
+                Button::new("plugin-dialog-submit", self.spec.submit.clone())
                     .primary()
                     .disabled(!typed || self.starting)
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),

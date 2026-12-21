@@ -6,6 +6,7 @@
 //! `examples/plugins/hello`.
 
 mod api;
+pub mod call_view;
 mod host;
 pub mod manager;
 pub mod manifest;
@@ -26,8 +27,7 @@ mod bindings {
 
 pub use api::{
     CallDevice, CallInfo, CallMessage, CommandInvocation, CommandReply, CommandSpec, Effect,
-    HttpResponse, MessageEvent, PageReport, PluginEvent, WatchAction, WatchToast, WatchVideo,
-    WatchView,
+    HttpResponse, MessageEvent, PageReport, PluginEvent,
 };
 pub use host::{HostConfig, RateLimiter};
 pub use manifest::{Manifest, ManifestError, Permission};

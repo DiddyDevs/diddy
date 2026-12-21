@@ -16,7 +16,7 @@ use wasmtime::{Config, Engine, Store, StoreLimitsBuilder, Trap};
 
 use crate::api::{
     CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PageReport,
-    PluginEvent, WatchAction,
+    PluginEvent,
 };
 use crate::bindings::Plugin;
 use crate::bindings::diddy::plugin::types as wit;
@@ -443,11 +443,9 @@ fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
             PageReport::Message(message) => wit::PageReport::Message(message.clone()),
         }),
         PluginEvent::SettingsChanged => wit::PluginEvent::SettingsChanged,
-        PluginEvent::WatchAction(action) => wit::PluginEvent::WatchAction(match action {
-            WatchAction::Start(input) => wit::WatchAction::Start(input.clone()),
-            WatchAction::StopForEveryone => wit::WatchAction::StopForEveryone,
-            WatchAction::CloseForMe => wit::WatchAction::CloseForMe,
-            WatchAction::Reopen => wit::WatchAction::Reopen,
+        PluginEvent::UiAction(action) => wit::PluginEvent::UiAction(wit::UiAction {
+            id: action.id.clone(),
+            value: action.value.clone(),
         }),
     }
 }

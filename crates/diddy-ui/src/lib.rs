@@ -53,6 +53,8 @@ mod pdf_model;
 mod pdf_render;
 mod planned_ui;
 mod plugin_calls;
+mod plugin_page;
+mod plugin_page_model;
 mod plugins;
 mod preview_shrink;
 pub mod profile_card_model;
@@ -99,8 +101,6 @@ mod video_model;
 mod video_player;
 pub mod views;
 mod waiting;
-mod watch_together;
-mod watch_together_model;
 mod window_bounds;
 mod withdraw_model;
 
@@ -179,7 +179,7 @@ pub fn init(
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
     agent_voice::init(cx);
-    watch_together::init(cx);
+    plugin_page::init(cx);
     plugin_calls::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);

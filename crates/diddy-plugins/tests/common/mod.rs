@@ -239,14 +239,13 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (export $http "http-response" (type $http0))
   (type $report0 (variant (case "connected" string) (case "message" string)))
   (export $report "page-report" (type $report0))
-  (type $action0 (variant (case "start" string) (case "stop-for-everyone")
-    (case "close-for-me") (case "reopen")))
-  (export $action "watch-action" (type $action0))
+  (type $action0 (record (field "id" string) (field "value" (option string))))
+  (export $action "ui-action" (type $action0))
   (type $event0 (variant
     (case "call-started" $call) (case "call-devices" (list $device)) (case "call-ended")
     (case "call-message" $call_message) (case "tick")
     (case "http-response" (tuple u64 (result $http (error string))))
-    (case "page" $report) (case "settings-changed") (case "watch-action" $action)))
+    (case "page" $report) (case "settings-changed") (case "ui-action" $action)))
   (export $event "plugin-event" (type $event0))
 
   (func $init_f (result (list $spec))

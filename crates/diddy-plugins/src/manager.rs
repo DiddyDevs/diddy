@@ -704,7 +704,7 @@ impl PluginManager {
     }
 
     /// Hands `event` to the plugins it is for: call messages to the plugins
-    /// that listed their type, the page and the watch actions to the
+    /// that listed their type, the page and the call view's actions to the
     /// plugin whose page the call view shows ([`PluginManager::page_plugin`]). Call events go through
     /// [`PluginManager::set_call`]; ticks and HTTP answers through
     /// [`PluginManager::dispatch_to`].
@@ -726,7 +726,7 @@ impl PluginManager {
                     false,
                 ));
             }
-            PluginEvent::Page(_) | PluginEvent::WatchAction(_) => {
+            PluginEvent::Page(_) | PluginEvent::UiAction(_) => {
                 dispatch.extend(self.deliver(event, |info| info.may(Permission::Page), true));
             }
             PluginEvent::CallStarted(_)

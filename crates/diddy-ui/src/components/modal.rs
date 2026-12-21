@@ -326,7 +326,7 @@ impl ParentElement for Modal {
 
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::watch_together::cover();
+        crate::plugin_page::cover();
         let theme = cx.theme().clone();
         let focus = dialog_focus(&self.id, window, cx);
         let (cancel, confirm) = if self.ignore_keys {
@@ -456,7 +456,7 @@ impl ParentElement for Alert {
 
 impl RenderOnce for Alert {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::watch_together::cover();
+        crate::plugin_page::cover();
         let theme = cx.theme().clone();
         let focus = dialog_focus(&self.id, window, cx);
         let (cancel, confirm) = if self.ignore_keys {

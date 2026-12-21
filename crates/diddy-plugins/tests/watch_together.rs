@@ -3,10 +3,11 @@
 //! events of a call. Its rules are tested in `diddy-watch-together`; this
 //! checks the WIT glue, the permissions and the routing of the manager.
 
+use diddy_plugins::call_view::{ButtonPress, CallView, UiAction, check_call_view};
 use diddy_plugins::manager::{Action, Dispatch, PluginManager};
 use diddy_plugins::{
     Builtin, CallDevice, CallInfo, CallMessage, Effect, HttpResponse, Limits, PageReport,
-    PluginEvent, SettingValue, WatchAction,
+    PluginEvent, SettingValue,
 };
 
 const WASM: &[u8] = include_bytes!("../../../assets/plugins/watch-together.wasm");
@@ -33,6 +34,21 @@ fn call() -> CallInfo {
 fn manager(root: &std::path::Path) -> PluginManager {
     let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
     PluginManager::with_builtins(root, Limits::default(), vec![builtin]).expect("manager")
+}
+
+/// The user pressed `id` in the plugin's part of the call view.
+fn press(id: &str, value: Option<String>) -> PluginEvent {
+    PluginEvent::UiAction(UiAction {
+        id: id.into(),
+        value,
+    })
+}
+
+fn view_of(effects: &[&Effect]) -> Option<CallView> {
+    effects.iter().rev().find_map(|e| match e {
+        Effect::SetCallView(view) => Some((**view).clone()),
+        _ => None,
+    })
 }
 
 fn effects(dispatch: &Dispatch) -> Vec<&Effect> {
@@ -76,9 +92,7 @@ fn a_call_with_a_video_runs_through_the_plugin() {
             if event_type == EVENT && to == &[device("@al:x", "AL")])));
 
     // A text that is no link is refused for the user to read.
-    let refused = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(
-        "https://example.org".into(),
-    )));
+    let refused = manager.dispatch_event(&press("start", Some("https://example.org".into())));
     assert_eq!(
         refused.replies,
         [(
@@ -88,9 +102,10 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     );
 
     // A video starts for everybody.
-    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(format!(
-        "https://www.youtube.com/watch?v={ID}&t=1m"
-    ))));
+    let start = manager.dispatch_event(&press(
+        "start",
+        Some(format!("https://www.youtube.com/watch?v={ID}&t=1m")),
+    ));
     assert_eq!(start.replies[0].1, Ok(()));
     let start = effects(&start);
     assert!(start.iter().any(|e| matches!(e,
@@ -105,15 +120,19 @@ fn a_call_with_a_video_runs_through_the_plugin() {
         })
         .expect("the state goes to the call");
     assert!(state.contains(r#""kind":"state""#) && state.contains(ID));
-    let view = start
+    let view = view_of(&start).expect("the view shows the video");
+    let panel = view.panel.as_ref().expect("a panel with the page");
+    assert!(panel.page.is_some());
+    assert_eq!(panel.title, "Watch together");
+    assert!(view.button.as_ref().unwrap().lit);
+    // What the plugin describes passes the host's checks (the effect would not exist else),
+    // also against its own settings.
+    let settings = manager.summaries()[0]
+        .settings
         .iter()
-        .find_map(|e| match e {
-            Effect::SetWatchView(view) => Some(view.clone()),
-            _ => None,
-        })
-        .expect("the view shows the video");
-    assert!(view.visible());
-    assert_eq!(view.video.expect("a video").changed_by, "@me:x");
+        .map(|s| (s.spec.id.clone(), s.value.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(check_call_view(&view, &settings), Ok(()));
 
     // The page reports in and gets the video, told its origin; a tick keeps it in line.
     let connected = manager.dispatch_event(&PluginEvent::Page(PageReport::Connected(
@@ -135,11 +154,12 @@ fn a_call_with_a_video_runs_through_the_plugin() {
         Effect::SendCallMessage { to, .. } if to == &[device("@al:x", "AL")])));
 
     // Closing it for me hides it; the end of the call unloads and stops the ticks.
-    let closed = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::CloseForMe));
-    assert!(
-        effects(&closed)
-            .iter()
-            .any(|e| matches!(e, Effect::SetWatchView(v) if v.hidden()))
+    let closed = manager.dispatch_event(&press("close", None));
+    let view = view_of(&effects(&closed)).expect("a new view");
+    assert!(view.panel.is_none());
+    assert_eq!(
+        view.button.unwrap().press,
+        ButtonPress::Action("reopen".into())
     );
     let ended = manager.set_call(None);
     let ended = effects(&ended);
@@ -155,7 +175,7 @@ fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
         .set_setting("watch-together", "sponsorblock", SettingValue::Toggle(true))
         .expect("a setting of the plugin");
     manager.set_call(Some(call()));
-    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
+    let start = manager.dispatch_event(&press("start", Some(ID.into())));
     let (id, url) = effects(&start)
         .iter()
         .find_map(|e| match e {
@@ -242,6 +262,6 @@ fn a_switched_off_plugin_hears_nothing() {
     manager.set_enabled("watch-together", false).expect("off");
     assert!(manager.set_call(Some(call())).actions.is_empty());
     assert!(manager.page_plugin().is_none());
-    let start = manager.dispatch_event(&PluginEvent::WatchAction(WatchAction::Start(ID.into())));
+    let start = manager.dispatch_event(&press("start", Some(ID.into())));
     assert!(start.replies.is_empty());
 }

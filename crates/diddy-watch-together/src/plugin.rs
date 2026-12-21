@@ -5,11 +5,12 @@
 
 use std::collections::HashMap;
 
-use crate::engine::{Effect, Engine, WatchSnapshot};
+use crate::engine::{Effect, Engine};
 use crate::player::{PlayerCommand, PlayerReport};
 use crate::prefs::WatchPrefs;
 use crate::protocol::{CallDevice, Incoming, WATCH_EVENT};
 use crate::sponsorblock::{SponsorCategory, request_url, segments_of_response};
+use crate::view::{CallView, call_view};
 use crate::youtube::parse_youtube_url;
 
 /// How often the player is compared with the shared state (ms).
@@ -52,47 +53,6 @@ pub enum Event {
     Reopen,
 }
 
-/// What the call view shows (the WIT `watch-view`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct View {
-    pub video: Option<ViewVideo>,
-    pub closed: bool,
-    pub toast: Option<(u64, String)>,
-    pub error: Option<String>,
-    pub quality: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ViewVideo {
-    pub session: String,
-    pub video_id: String,
-    pub changed_by: String,
-}
-
-impl View {
-    fn of(snapshot: &WatchSnapshot) -> Self {
-        let video = snapshot
-            .shared
-            .as_ref()
-            .filter(|shared| shared.is_running())
-            .map(|shared| ViewVideo {
-                session: shared.session.clone(),
-                video_id: shared.video_id.clone(),
-                changed_by: shared.sender.clone(),
-            });
-        Self {
-            closed: snapshot.hidden(),
-            video,
-            toast: snapshot
-                .toast
-                .as_ref()
-                .map(|toast| (toast.id, toast.text.clone())),
-            error: snapshot.error.as_ref().map(|error| error.text.clone()),
-            quality: snapshot.quality.current.clone(),
-        }
-    }
-}
-
 /// What the glue asks of the host.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
@@ -111,7 +71,7 @@ pub enum Output {
         request: Request,
     },
     SetTicks(Option<u32>),
-    View(View),
+    View(CallView),
 }
 
 /// What a SponsorBlock request was for.
@@ -129,7 +89,7 @@ pub struct WatchPlugin {
     prefs: WatchPrefs,
     requests: HashMap<u64, Request>,
     /// The view the host shows, to send it only when it changed.
-    shown: Option<View>,
+    shown: Option<CallView>,
     /// The origin of the page, once one connected.
     origin: String,
 }
@@ -172,6 +132,7 @@ impl WatchPlugin {
             Event::Prefs(prefs) => {
                 self.prefs = prefs.clone();
                 match &mut self.engine {
+                    // The hint line may change too: `outputs` sends the view if it did.
                     Some(engine) => engine.set_prefs(prefs, now),
                     None => Vec::new(),
                 }
@@ -279,11 +240,8 @@ impl WatchPlugin {
     }
 
     fn view_change(&mut self) -> Option<Output> {
-        let view = self
-            .engine
-            .as_ref()
-            .map(|engine| View::of(&engine.snapshot()))
-            .unwrap_or_default();
+        let snapshot = self.engine.as_ref().map(Engine::snapshot);
+        let view = call_view(snapshot.as_ref(), &self.prefs);
         if self.shown.as_ref() == Some(&view) {
             return None;
         }
@@ -323,7 +281,7 @@ mod tests {
         plugin.handle(event, now, |_| 0).expect("handled")
     }
 
-    fn views(out: &[Output]) -> Vec<&View> {
+    fn views(out: &[Output]) -> Vec<&CallView> {
         out.iter()
             .filter_map(|o| match o {
                 Output::View(view) => Some(view),
@@ -344,7 +302,9 @@ mod tests {
         let content: Value = serde_json::from_str(content).unwrap();
         assert_eq!(content, request_content("!r:x"));
         assert_eq!(to, &[device("@al:x", "AL")]);
-        assert_eq!(views(&out), [&View::default()]);
+        let view = views(&out)[0];
+        assert_eq!(view.button.as_ref().unwrap().label, "Watch together");
+        assert!(view.panel.is_none());
     }
 
     #[test]
@@ -370,9 +330,8 @@ mod tests {
             start: 30.0
         })));
         let view = views(&out)[0];
-        assert_eq!(view.video.as_ref().unwrap().video_id, ID);
-        assert_eq!(view.video.as_ref().unwrap().changed_by, "@me:x");
-        assert!(!view.closed);
+        assert!(view.panel.as_ref().unwrap().video_url.ends_with(ID));
+        assert!(view.button.as_ref().unwrap().lit);
     }
 
     #[test]
@@ -399,7 +358,9 @@ mod tests {
         handle(&mut plugin, Event::Start(ID.into()), T0);
         assert!(views(&handle(&mut plugin, Event::Tick, T0 + 500)).is_empty());
         let out = handle(&mut plugin, Event::CloseForMe, T0 + 600);
-        assert!(views(&out)[0].closed);
+        let view = views(&out)[0];
+        assert!(view.panel.is_none());
+        assert_eq!(view.button.as_ref().unwrap().label, "Show the video");
     }
 
     #[test]
@@ -435,7 +396,14 @@ mod tests {
             o,
             Output::Player(PlayerCommand::Load { video_id, .. }) if video_id == ID
         )));
-        assert_eq!(views(&out)[0].video.as_ref().unwrap().changed_by, "@al:x");
+        assert!(
+            views(&out)[0]
+                .panel
+                .as_ref()
+                .unwrap()
+                .video_url
+                .ends_with(ID)
+        );
     }
 
     #[test]
@@ -481,7 +449,7 @@ mod tests {
         let out = handle(&mut plugin, Event::CallEnded, T0 + 1000);
         assert_eq!(out[0], Output::SetTicks(None));
         assert_eq!(out[1], Output::Player(PlayerCommand::Unload));
-        assert_eq!(views(&out), [&View::default()]);
+        assert_eq!(views(&out), [&CallView::default()]);
         // Nothing happens without a call.
         assert!(handle(&mut plugin, Event::Tick, T0 + 2000).is_empty());
     }

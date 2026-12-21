@@ -1,5 +1,5 @@
-//! The player page in a child webview (macOS: WKWebView, Windows: WebView2), placed over the
-//! player area of the call view. Native views draw above everything GPUI draws, so the owner
+//! A plugin's page in a child webview (macOS: WKWebView, Windows: WebView2), placed over the
+//! page area of the call view. Native views draw above everything GPUI draws, so the owner
 //! hides it whenever the area is not on screen or something is over it.
 //!
 //! wry puts a child at logical pixels from the top left of the window's content (macOS: of the
@@ -10,7 +10,7 @@ use gpui::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
 
-use crate::watch_together_model::LogicalRect;
+use crate::plugin_page_model::LogicalRect;
 
 #[derive(Default)]
 pub struct Embedded {
@@ -28,7 +28,7 @@ fn wry_rect(rect: LogicalRect) -> Rect {
 
 impl Embedded {
     /// Shows the page at `url` in `rect`, creating the webview the first time; `allowed` decides
-    /// where it may navigate (see `watch_together_model::navigation_allowed`). An error means
+    /// where it may navigate (see `plugin_page_model::navigation_allowed`). An error means
     /// the platform has no webview to offer (the owner then falls back to the browser).
     pub fn show(
         &mut self,
@@ -43,8 +43,8 @@ impl Embedded {
                 .with_bounds(wry_rect(rect))
                 .with_autoplay(true)
                 .with_background_color((0, 0, 0, 255))
-                // Links of the YouTube player ("Watch on YouTube", ...) do not open windows
-                // of their own; the panel has a "YouTube" button for the browser.
+                // Links of the page (a player's "Watch on YouTube", ...) do not open windows of
+                // their own; the plugin's panel can have a link for the browser.
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
                 .with_navigation_handler(move |target| {
                     let allow = allowed(target.clone());

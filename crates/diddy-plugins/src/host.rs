@@ -13,9 +13,13 @@ use wasmtime::StoreLimits;
 use wasmtime::component::ResourceTable;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use crate::api::{CallDevice, CallInfo, Effect, WatchToast, WatchVideo, WatchView};
+use crate::api::{CallDevice, CallInfo, Effect};
 use crate::bindings::diddy::plugin::host::{Host, LogLevel};
 use crate::bindings::diddy::plugin::types::{self as wit, Host as TypesHost};
+use crate::call_view::{
+    ButtonPress, CallButton, CallDialog, CallPanel, CallToast, CallView, ChoiceControl,
+    PanelAction, PanelControl, PanelError, PanelLink, VolumeControl, check_call_view,
+};
 use crate::manifest::Permission;
 use crate::settings::SettingValue;
 use crate::storage::Storage;
@@ -32,9 +36,6 @@ const MAX_NOTIFICATION_BODY_BYTES: usize = 1024;
 pub const MAX_CALL_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 2048;
 const MIN_TICK_MS: u32 = 100;
-/// Longest text the call view shows (an error, a toast).
-const MAX_VIEW_TEXT_BYTES: usize = 512;
-const MAX_VIEW_ID_BYTES: usize = 256;
 /// Largest document of a plugin's page.
 pub const MAX_PAGE_BYTES: usize = 512 * 1024;
 /// Largest text a plugin posts to its page.
@@ -188,57 +189,74 @@ pub fn check_page_message(message: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A YouTube video id: 11 characters of the URL-safe base64 alphabet. The call view links to
-/// the video on YouTube until plugins describe their own view (#757).
-fn is_video_id(id: &str) -> bool {
-    id.len() == 11
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// Whether the call view can show `view`: short texts without control
-/// characters, a real video id.
-pub fn check_view(view: &WatchView) -> Result<(), String> {
-    let text = |text: &str, max: usize| text.len() <= max && !text.chars().any(char::is_control);
-    let video_ok = view.video.as_ref().is_none_or(|video| {
-        text(&video.session, MAX_VIEW_ID_BYTES)
-            && text(&video.changed_by, MAX_VIEW_ID_BYTES)
-            && is_video_id(&video.video_id)
-    });
-    let texts_ok = view
-        .toast
-        .as_ref()
-        .is_none_or(|toast| text(&toast.text, MAX_VIEW_TEXT_BYTES))
-        && view
-            .error
-            .as_deref()
-            .is_none_or(|error| text(error, MAX_VIEW_TEXT_BYTES))
-        && view
-            .quality
-            .as_deref()
-            .is_none_or(|quality| text(quality, 32));
-    if video_ok && texts_ok {
-        Ok(())
-    } else {
-        Err("the view has an invalid field".into())
-    }
-}
-
-fn watch_view(view: wit::WatchView) -> WatchView {
-    WatchView {
-        video: view.video.map(|video| WatchVideo {
-            session: video.session,
-            video_id: video.video_id,
-            changed_by: video.changed_by,
+fn call_view(view: wit::CallView) -> CallView {
+    let link = |link: wit::PanelLink| PanelLink {
+        label: link.label,
+        url: link.url,
+    };
+    CallView {
+        button: view.button.map(|button| CallButton {
+            icon: button.icon,
+            label: button.label,
+            lit: button.lit,
+            press: match button.press {
+                wit::ButtonPress::Action(id) => ButtonPress::Action(id),
+                wit::ButtonPress::Dialog(dialog) => ButtonPress::Dialog(CallDialog {
+                    id: dialog.id,
+                    title: dialog.title,
+                    description: dialog.description,
+                    placeholder: dialog.placeholder,
+                    submit: dialog.submit,
+                }),
+            },
         }),
-        closed: view.closed,
-        toast: view.toast.map(|toast| WatchToast {
+        panel: view.panel.map(|panel| CallPanel {
+            icon: panel.icon,
+            title: panel.title,
+            page: panel.page,
+            browser_text: panel.browser_text,
+            browser_button: panel.browser_button,
+            actions: panel
+                .actions
+                .into_iter()
+                .map(|action| match action {
+                    wit::PanelAction::Button(button) => PanelAction::Button {
+                        id: button.id,
+                        label: button.label,
+                        danger: button.danger,
+                    },
+                    wit::PanelAction::Link(target) => PanelAction::Link(link(target)),
+                })
+                .collect(),
+            error: panel.error.map(|error| PanelError {
+                text: error.text,
+                link: error.link.map(link),
+            }),
+            controls: panel
+                .controls
+                .into_iter()
+                .map(|control| match control {
+                    wit::PanelControl::Volume(volume) => PanelControl::Volume(VolumeControl {
+                        setting: volume.setting,
+                        mute_setting: volume.mute_setting,
+                        tooltip: volume.tooltip,
+                        mute_tooltip: volume.mute_tooltip,
+                        unmute_tooltip: volume.unmute_tooltip,
+                    }),
+                    wit::PanelControl::Choice(choice) => PanelControl::Choice(ChoiceControl {
+                        setting: choice.setting,
+                        caption: choice.caption,
+                        tooltip: choice.tooltip,
+                    }),
+                    wit::PanelControl::Text(text) => PanelControl::Text(text),
+                })
+                .collect(),
+            hint: panel.hint,
+        }),
+        toast: view.toast.map(|toast| CallToast {
             id: toast.id,
             text: toast.text,
         }),
-        error: view.error,
-        quality: view.quality,
     }
 }
 
@@ -500,11 +518,18 @@ impl Host for HostState {
         self.queue(Effect::PagePost(message))
     }
 
-    fn set_watch_view(&mut self, view: wit::WatchView) -> Result<(), String> {
+    fn set_call_view(&mut self, view: wit::CallView) -> Result<(), String> {
         self.require(Permission::Page)?;
-        let view = watch_view(view);
-        check_view(&view)?;
-        self.queue(Effect::SetWatchView(view))
+        let view = call_view(view);
+        {
+            let settings = self
+                .config
+                .settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            check_call_view(&view, &settings)?;
+        }
+        self.queue(Effect::SetCallView(Box::new(view)))
     }
 }
 
@@ -591,24 +616,6 @@ mod tests {
         assert!(check_page_message("").is_ok());
         assert!(check_page_message(r#"{"cmd":"unload"}"#).is_ok());
         assert!(check_page_message(&"x".repeat(MAX_PAGE_MESSAGE_BYTES + 1)).is_err());
-    }
-
-    #[test]
-    fn the_view_has_short_clean_texts() {
-        let mut view = WatchView {
-            video: Some(WatchVideo {
-                session: "s1".into(),
-                video_id: "dQw4w9WgXcQ".into(),
-                changed_by: "@al:x".into(),
-            }),
-            ..WatchView::default()
-        };
-        assert!(check_view(&view).is_ok());
-        view.error = Some("x".repeat(MAX_VIEW_TEXT_BYTES + 1));
-        assert!(check_view(&view).is_err());
-        view.error = None;
-        view.video.as_mut().unwrap().video_id = "nope".into();
-        assert!(check_view(&view).is_err());
     }
 
     #[test]
