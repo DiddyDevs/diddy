@@ -3,6 +3,7 @@
 //! keeps a single window and deleting an account requires confirmation.
 
 use diddy_core::ConnectionProfile;
+use diddy_i18n::t;
 use gpui::prelude::*;
 use gpui::{
     Entity, EventEmitter, Focusable as _, FontWeight, Pixels, Point, SharedString, Window, actions,
@@ -266,7 +267,10 @@ impl ConnectionsView {
         })
         .disabled(self.busy)
         .item_with_icon(
-            format!("Introduction: {}", super::intro::TITLE),
+            t!(
+                "Introduction: {{title}}",
+                title = diddy_i18n::text(super::intro::TITLE)
+            ),
             Icon::Info,
             |_, window, cx| {
                 window.dispatch_action(Box::new(OpenIntro), cx);

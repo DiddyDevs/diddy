@@ -5,6 +5,7 @@ use crate::components::{Button, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme as _;
 use crate::views::auth::TAGLINE;
+use diddy_i18n::t;
 
 /// The project's repository; "Source Code" opens it.
 pub(crate) const REPO_URL: &str = "https://github.com/DiddyDevs/diddy";
@@ -40,14 +41,14 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
                 .text_size(px(22.))
                 .line_height(px(30.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Welcome to Diddy"),
+                .child(t!("Welcome to Diddy")),
         )
         .child(
             div()
                 .flex()
                 .text_size(px(15.))
                 .text_color(theme.foreground)
-                .child(div().child(format!("{TAGLINE}\u{a0}")))
+                .child(div().child(format!("{}\u{a0}", diddy_i18n::text(TAGLINE))))
                 .child(link(
                     "welcome-version",
                     format!("v{}", env!("CARGO_PKG_VERSION")),
@@ -60,14 +61,14 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
                 .w(px(300.))
                 .gap(px(12.))
                 .child(
-                    Button::new("welcome-source", "Source Code")
+                    Button::new("welcome-source", t!("Source Code"))
                         .primary()
                         .tall()
                         .before(icon(Icon::Code, px(16.)).color(theme.primary_foreground))
                         .on_click(|_, _, cx| cx.open_url(REPO_URL)),
                 )
                 .child(
-                    Button::new("welcome-releases", "What's New")
+                    Button::new("welcome-releases", t!("What's New"))
                         .soft()
                         .tall()
                         .before(icon(Icon::Heart, px(16.)).color(theme.primary_on_container))

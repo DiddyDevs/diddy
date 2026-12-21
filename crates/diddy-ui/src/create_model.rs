@@ -2,6 +2,7 @@ use diddy_core::create_options::restricted_supported;
 use diddy_core::{RoomAccess, RoomSummary};
 
 use crate::icons::Icon;
+use diddy_i18n::{t, t_mark};
 
 /// What is being created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,9 +14,9 @@ pub enum Kind {
 
 pub fn title(kind: Kind) -> &'static str {
     match kind {
-        Kind::ChatRoom => "New Chat Room",
-        Kind::VoiceRoom => "New Voice Room",
-        Kind::Space => "New Space",
+        Kind::ChatRoom => t!("New Chat Room"),
+        Kind::VoiceRoom => t!("New Voice Room"),
+        Kind::Space => t!("New Space"),
     }
 }
 
@@ -40,9 +41,18 @@ pub fn access(picked: Option<RoomAccess>, choices: &[RoomAccess]) -> RoomAccess 
 /// Title and explanation of an access tile.
 pub fn access_text(access: RoomAccess) -> (&'static str, &'static str) {
     match access {
-        RoomAccess::Restricted => ("Restricted", "Only member of parent space can join."),
-        RoomAccess::Private => ("Private", "Only people with invite can join."),
-        RoomAccess::Public => ("Public", "Anyone with the address can join."),
+        RoomAccess::Restricted => (
+            t_mark!("Restricted"),
+            t_mark!("Only member of parent space can join."),
+        ),
+        RoomAccess::Private => (
+            t_mark!("Private"),
+            t_mark!("Only people with invite can join."),
+        ),
+        RoomAccess::Public => (
+            t_mark!("Public"),
+            t_mark!("Anyone with the address can join."),
+        ),
     }
 }
 
@@ -75,7 +85,8 @@ pub enum Address {
     Taken,
 }
 
-pub const ADDRESS_TAKEN: &str = "This address is already taken. Please select a different one.";
+pub const ADDRESS_TAKEN: &str =
+    t_mark!("This address is already taken. Please select a different one.");
 
 /// Why the form cannot be sent, or `None`.
 pub fn refusal(
@@ -86,12 +97,12 @@ pub fn refusal(
 ) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some(if kind == Kind::Space {
-            "Give the space a name."
+            t!("Give the space a name.")
         } else {
-            "Give the room a name."
+            t!("Give the room a name.")
         })
     } else if access == RoomAccess::Public && address == Address::Taken {
-        Some(ADDRESS_TAKEN)
+        Some(diddy_i18n::text(ADDRESS_TAKEN))
     } else {
         None
     }

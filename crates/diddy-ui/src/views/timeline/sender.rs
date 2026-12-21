@@ -10,6 +10,7 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::message_actions::{MessageIntent, sender_link};
 use crate::views::styled_name::{name_style_of, styled_name};
+use diddy_i18n::t;
 
 /// The colour of a sender's name in this room, or `None` for the text colour.
 pub fn name_colour(
@@ -48,8 +49,8 @@ fn bot_tag(theme: &Theme) -> AnyElement {
         .text_size(px(10.))
         .line_height(px(10.))
         .font_weight(FontWeight::BOLD)
-        .child("BOT")
-        .tooltip(|_, cx| Tooltip::text("This account is a bot", cx))
+        .child(t!("BOT"))
+        .tooltip(|_, cx| Tooltip::text(t!("This account is a bot"), cx))
         .into_any_element()
 }
 

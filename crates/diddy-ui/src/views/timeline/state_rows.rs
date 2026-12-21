@@ -18,6 +18,7 @@ use crate::message_model::Available;
 use crate::state_rows_model::{self as rows, UpdateRun};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model as model;
+use diddy_i18n::t;
 
 impl TimelineView {
     /// Finds the runs of updates again after the items changed and tells the
@@ -184,7 +185,7 @@ impl TimelineView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let key = run.key.clone();
-        let label = if open { "Hide" } else { "Show" };
+        let label = if open { t!("Hide") } else { t!("Show") };
         let content = h_flex()
             .flex_1()
             .min_w_0()
@@ -374,7 +375,7 @@ impl TimelineView {
         let room_id = self.room_id.clone().unwrap_or_default();
         let invite = info.can_invite.then(|| {
             let room_id = room_id.clone();
-            Button::new("intro-invite", "Invite Member")
+            Button::new("intro-invite", t!("Invite Member"))
                 .secondary()
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(MessageIntent::InviteToRoom(room_id.clone()))

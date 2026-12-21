@@ -11,6 +11,7 @@ use crate::timeline_model::{
     TYPING_DOTS_CYCLE, TYPING_DOTS_FPS, TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease,
     typing_dot_opacity, typing_pill_rise,
 };
+use diddy_i18n::t;
 
 fn capsule_shadow() -> Vec<gpui::BoxShadow> {
     let layer = |y: f32, blur: f32, alpha: f32| gpui::BoxShadow {
@@ -94,7 +95,7 @@ pub fn typing_pill(
                 .rounded_full()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .tooltip(|_, cx| Tooltip::text("Drop Typing Status", cx))
+                .tooltip(|_, cx| Tooltip::text(t!("Drop Typing Status"), cx))
                 .on_click(move |_, window, cx| on_dismiss(window, cx))
                 .child(icon(Icon::Cross, px(12.))),
         )

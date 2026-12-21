@@ -13,7 +13,7 @@ use crate::theme::{self, ActiveTheme as _};
 
 /// What Diddy says about itself under the sign-in card, on the welcome page
 /// and in About.
-pub const TAGLINE: &str = "Pure Rust. Blazing Fast. No Rug.";
+pub const TAGLINE: &str = diddy_i18n::t_mark!("Pure Rust. Blazing Fast. No Rug.");
 
 /// Width of the sign-in card (folds `AuthCard` maxWidth).
 pub const CARD_WIDTH: Pixels = px(460.);
@@ -248,7 +248,7 @@ fn footer(cx: &App) -> Div {
         .pb(px(8.))
         .text_size(px(13.))
         .text_color(theme.foreground)
-        .child(TAGLINE)
+        .child(diddy_i18n::text(TAGLINE))
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
         .child("Powered by Matrix")
 }

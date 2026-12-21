@@ -12,6 +12,7 @@ use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineI
 
 use crate::icons::Icon;
 use crate::timeline_model::clock_label;
+use diddy_i18n::{t, tn};
 
 /// Fewer updates in a row are shown as they are.
 pub const MIN_UPDATE_RUN: usize = 3;
@@ -157,19 +158,16 @@ pub fn summarize_updates(kinds: &[StateKind]) -> String {
     }
     let mut parts = Vec::new();
     if joined > 0 {
-        parts.push(format!("{joined} joined"));
+        parts.push(tn!("{{count}} joined", "{{count}} joined", joined));
     }
     if invited > 0 {
-        parts.push(format!("{invited} invited"));
+        parts.push(tn!("{{count}} invited", "{{count}} invited", invited));
     }
     if left > 0 {
-        parts.push(format!("{left} left"));
+        parts.push(tn!("{{count}} left", "{{count}} left", left));
     }
     if other > 0 {
-        parts.push(format!(
-            "{other} {}",
-            if other == 1 { "change" } else { "changes" }
-        ));
+        parts.push(tn!("{{count}} change", "{{count}} changes", other));
     }
     parts.join(" · ")
 }
@@ -209,7 +207,7 @@ pub fn created_by_text(creator: &str, timestamp_ms: u64) -> Option<String> {
 pub fn intro_topic(topic: Option<&str>) -> &str {
     match topic {
         Some(topic) => topic,
-        None => "This is the beginning of conversation.",
+        None => t!("This is the beginning of conversation."),
     }
 }
 
@@ -228,9 +226,9 @@ pub fn row_bottom_padding(ix: usize, len: usize) -> f32 {
 /// What the button for an upgraded room says.
 pub fn old_room_label(joined: bool) -> &'static str {
     if joined {
-        "Open Old Room"
+        t!("Open Old Room")
     } else {
-        "Join Old Room"
+        t!("Join Old Room")
     }
 }
 

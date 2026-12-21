@@ -374,7 +374,7 @@ impl SettingsView {
                     .text_color(theme.muted_foreground)
                     .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
             )
-            .child(div().text_size(fs(14.)).child(TAGLINE))
+            .child(div().text_size(fs(14.)).child(diddy_i18n::text(TAGLINE)))
             .child(h_flex().gap(px(8.)).child(source).child(releases))
             .into_any_element();
 
@@ -397,7 +397,7 @@ impl SettingsView {
                     row(
                         cx,
                         "Welcome guide",
-                        Some(crate::views::intro::TITLE.into()),
+                        Some(diddy_i18n::text(crate::views::intro::TITLE).into()),
                         Some(
                             kit::button(
                                 cx,
@@ -792,7 +792,7 @@ impl SettingsView {
                         ),
                     ],
                 ),
-                hint(cx, super::diagnostics::HELP),
+                hint(cx, diddy_i18n::text(super::diagnostics::HELP)),
             ],
         )
     }

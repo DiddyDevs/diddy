@@ -10,12 +10,17 @@ use super::SettingsView;
 use super::kit::fs;
 use crate::components::{Button, Modal, Toggle, h_flex, v_flex};
 use crate::theme::ActiveTheme as _;
+use diddy_i18n::{t, t_mark};
 
 /// What the Diagnostics section says about the log files.
-pub const HELP: &str = "Logs stay on this device. Diddy keeps the current log (app.log) and the one before it (app.log.old); each file is replaced when it reaches 2 MB, so only the most recent events are kept. They hold technical events and errors, no message texts, but also server names, room and user IDs and web addresses. Anyone who can open a file you attach to a public issue can read it. \"Save diagnostic report…\" writes a copy in which these details are replaced by placeholders, and shows it first. Verbose logging (DIDDY_LOG, see the README) writes more detail: look at the report before you share it.";
+pub const HELP: &str = t_mark!(
+    "Logs stay on this device. Diddy keeps the current log (app.log) and the one before it (app.log.old); each file is replaced when it reaches 2 MB, so only the most recent events are kept. They hold technical events and errors, no message texts, but also server names, room and user IDs and web addresses. Anyone who can open a file you attach to a public issue can read it. \"Save diagnostic report…\" writes a copy in which these details are replaced by placeholders, and shows it first. Verbose logging (DIDDY_LOG, see the README) writes more detail: look at the report before you share it."
+);
 
 /// What the dialog says when the details are kept in the report.
-pub const WARNING: &str = "Without this the report keeps server names, room and user IDs, web addresses and other details of your account. Do not attach it to a public issue.";
+pub const WARNING: &str = t_mark!(
+    "Without this the report keeps server names, room and user IDs, web addresses and other details of your account. Do not attach it to a public issue."
+);
 
 /// How many lines of the report the dialog shows.
 const PREVIEW_LINES: usize = 200;
@@ -46,9 +51,9 @@ pub fn lines_label(lines: usize) -> String {
         grouped.push(digit);
     }
     if lines == 1 {
-        "1 line".to_owned()
+        t!("{{count}} line", count = 1)
     } else {
-        format!("{grouped} lines")
+        t!("{{count}} lines", count = grouped)
     }
 }
 
@@ -113,8 +118,9 @@ impl SettingsView {
                     Ok(reports) => dialog.reports = Some(reports),
                     Err(err) => {
                         this.about.report = None;
-                        this.about.error =
-                            Some(format!("The log files could not be read: {err}").into());
+                        this.about.error = Some(
+                            t!("The log files could not be read: {{error}}", error = err).into(),
+                        );
                     }
                 }
                 cx.notify();
@@ -151,7 +157,10 @@ impl SettingsView {
         cx.spawn_in(window, async move |this, cx| {
             let path = match prompt.await {
                 Ok(Ok(Some(path))) => Ok(Some(path)),
-                Ok(Err(err)) => Err(format!("Could not open the file dialog: {err:#}")),
+                Ok(Err(err)) => Err(t!(
+                    "Could not open the file dialog: {{error}}",
+                    error = format!("{err:#}")
+                )),
                 // Cancelled: the dialog stays, to change the choice.
                 _ => Ok(None),
             };
@@ -161,7 +170,9 @@ impl SettingsView {
                     cx.background_spawn(async move {
                         diddy_core::private_file::write(&path, text)
                             .map(|()| Some(shown))
-                            .map_err(|err| format!("The file could not be saved: {err}"))
+                            .map_err(|err| {
+                                t!("The file could not be saved: {{error}}", error = err)
+                            })
                     })
                     .await
                 }
@@ -172,7 +183,8 @@ impl SettingsView {
                 match result {
                     Ok(Some(path)) => {
                         this.about.report = None;
-                        this.about.notice = Some(format!("Saved to {}.", path.display()).into());
+                        this.about.notice =
+                            Some(t!("Saved to {{path}}.", path = path.display()).into());
                     }
                     Ok(None) => {
                         if let Some(dialog) = this.about.report.as_mut() {
@@ -204,49 +216,51 @@ impl SettingsView {
                 "{} · {}",
                 lines_label(report.lines),
                 if dialog.redact {
-                    "identifying details replaced"
+                    t!("identifying details replaced")
                 } else {
-                    "NOT redacted"
+                    t!("NOT redacted")
                 }
             )
             .into(),
-            None => "Reading the log files…".into(),
+            None => t!("Reading the log files…").into(),
         };
-        let preview_box =
-            dialog.shown().map(|report| {
-                let (lines, hidden) = preview(&report.text, PREVIEW_LINES);
-                v_flex()
-                    .id("report-preview")
-                    .h(px(260.))
-                    .w_full()
-                    .overflow_y_scroll()
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.card_line)
-                    .bg(theme.background)
-                    .font_family(crate::assets::MONO_FONT)
-                    .text_size(fs(11.))
-                    .line_height(fs(15.))
-                    .children(lines.into_iter().map(|line| {
+        let preview_box = dialog.shown().map(|report| {
+            let (lines, hidden) = preview(&report.text, PREVIEW_LINES);
+            v_flex()
+                .id("report-preview")
+                .h(px(260.))
+                .w_full()
+                .overflow_y_scroll()
+                .p(px(8.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.card_line)
+                .bg(theme.background)
+                .font_family(crate::assets::MONO_FONT)
+                .text_size(fs(11.))
+                .line_height(fs(15.))
+                .children(lines.into_iter().map(|line| {
+                    div()
+                        .w_full()
+                        .truncate()
+                        .child(SharedString::from(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        }))
+                }))
+                .when(hidden > 0, |el| {
+                    el.child(
                         div()
-                            .w_full()
-                            .truncate()
-                            .child(SharedString::from(if line.is_empty() {
-                                " ".to_owned()
-                            } else {
-                                line.to_owned()
-                            }))
-                    }))
-                    .when(hidden > 0, |el| {
-                        el.child(div().pt(px(6.)).text_color(theme.muted_foreground).child(
-                            format!(
-                                "… and {} more. The saved file has all of them.",
-                                lines_label(hidden)
-                            ),
-                        ))
-                    })
-            });
+                            .pt(px(6.))
+                            .text_color(theme.muted_foreground)
+                            .child(t!(
+                                "… and {{count}} more. The saved file has all of them.",
+                                count = lines_label(hidden)
+                            )),
+                    )
+                })
+        });
 
         let redact = h_flex()
             .gap(px(12.))
@@ -258,14 +272,14 @@ impl SettingsView {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Replace identifying details"),
+                            .child(t!("Replace identifying details")),
                     )
                     .child(
                         div()
                             .text_size(fs(12.))
                             .text_color(theme.muted_foreground)
                             .child(
-                                "User and room IDs, server names, web addresses, e-mail addresses, IP addresses and tokens become placeholders such as @user1, !room1 and server1.",
+                                t!("User and room IDs, server names, web addresses, e-mail addresses, IP addresses and tokens become placeholders such as @user1, !room1 and server1."),
                             ),
                     ),
             )
@@ -285,7 +299,7 @@ impl SettingsView {
 
         let save = {
             let view = view.clone();
-            Button::new("report-save", "Save…")
+            Button::new("report-save", t!("Save…"))
                 .primary()
                 .disabled(dialog.reports.is_none())
                 .loading(dialog.saving)
@@ -296,7 +310,7 @@ impl SettingsView {
         };
         let cancel = {
             let view = view.clone();
-            Button::new("report-cancel", "Cancel")
+            Button::new("report-cancel", t!("Cancel"))
                 .secondary()
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.close_report(cx)).ok();
@@ -304,7 +318,7 @@ impl SettingsView {
         };
 
         Some(
-            Modal::new("diagnostic-report", "Save diagnostic report")
+            Modal::new("diagnostic-report", t!("Save diagnostic report"))
                 .width(px(560.))
                 .on_escape({
                     let view = view.clone();
@@ -317,7 +331,7 @@ impl SettingsView {
                         .text_size(fs(12.))
                         .text_color(theme.muted_foreground)
                         .child(
-                            "This is exactly what will be saved: the current and the previous log file. Nothing is sent anywhere.",
+                            t!("This is exactly what will be saved: the current and the previous log file. Nothing is sent anywhere."),
                         ),
                 )
                 .child(redact)
@@ -327,7 +341,7 @@ impl SettingsView {
                             .text_size(fs(12.))
                             .text_color(theme.danger)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(WARNING),
+                            .child(diddy_i18n::text(WARNING)),
                     )
                 })
                 .child(

@@ -12,6 +12,7 @@ use crate::icons::Icon;
 use crate::lobby_model::{ADD_ROOM, ADD_SPACE, AddEntry, Item, ItemEntry, item_menu};
 use crate::space_order;
 use crate::theme::{ActiveTheme as _, radius};
+use diddy_i18n::t;
 
 /// The open menu of the lobby.
 pub(super) struct OpenMenu {
@@ -205,7 +206,7 @@ impl LobbyView {
                 for entry in ADD_ROOM {
                     let view = cx.weak_entity();
                     let space_id = space_id.clone();
-                    let beta = (entry == AddEntry::VoiceRoom).then(|| "Beta".into());
+                    let beta = (entry == AddEntry::VoiceRoom).then(|| t!("Beta").into());
                     menu = menu.item(entry.label(), beta, false, move |_, window, cx| {
                         view.update(cx, |this, cx| this.add(entry, space_id.clone(), window, cx))
                             .ok();
@@ -371,7 +372,16 @@ impl LobbyView {
             this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => show(this),
-                    Err(err) => this.error = Some(format!("{name}: {err:#}").into()),
+                    Err(err) => {
+                        this.error = Some(
+                            t!(
+                                "{{name}}: {{error}}",
+                                name = name,
+                                error = format!("{err:#}")
+                            )
+                            .into(),
+                        )
+                    }
                 }
                 cx.notify();
             })
