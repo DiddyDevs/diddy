@@ -575,19 +575,19 @@ pub(super) fn shortcut(format: Format, mac: bool) -> String {
 /// The old toolbar's tooltip title of a format.
 pub(super) fn title(format: Format) -> &'static str {
     match format {
-        Format::Bold => "Bold",
-        Format::Italic => "Italic",
-        Format::Underline => "Underline",
-        Format::Strike => "Strike Through",
-        Format::Code => "Inline Code",
-        Format::Spoiler => "Spoiler",
-        Format::Quote => "Block Quote",
-        Format::CodeBlock => "Block Code",
-        Format::OrderedList => "Ordered List",
-        Format::UnorderedList => "Unordered List",
-        Format::Heading(1) => "Heading 1",
-        Format::Heading(2) => "Heading 2",
-        Format::Heading(_) => "Heading 3",
+        Format::Bold => diddy_i18n::t!("Bold"),
+        Format::Italic => diddy_i18n::t!("Italic"),
+        Format::Underline => diddy_i18n::t!("Underline"),
+        Format::Strike => diddy_i18n::t!("Strike Through"),
+        Format::Code => diddy_i18n::t!("Inline Code"),
+        Format::Spoiler => diddy_i18n::t!("Spoiler"),
+        Format::Quote => diddy_i18n::t!("Block Quote"),
+        Format::CodeBlock => diddy_i18n::t!("Block Code"),
+        Format::OrderedList => diddy_i18n::t!("Ordered List"),
+        Format::UnorderedList => diddy_i18n::t!("Unordered List"),
+        Format::Heading(1) => diddy_i18n::t!("Heading 1"),
+        Format::Heading(2) => diddy_i18n::t!("Heading 2"),
+        Format::Heading(_) => diddy_i18n::t!("Heading 3"),
     }
 }
 
@@ -806,28 +806,32 @@ impl Workspace {
 
         // The heading button shows the line's level and a cross that takes the
         // heading away; without one it opens the menu of the three levels.
-        let heading_button = base(("format", 100), "Heading".to_owned(), heading.is_some())
-            .px(px(6.))
-            .gap(px(2.))
-            .child(icon(
-                glyph(Format::Heading(heading.unwrap_or(1).clamp(1, 3))),
-                px(20.),
-            ))
-            .child(icon(
-                if heading.is_some() {
-                    Icon::Cross
-                } else {
-                    Icon::ChevronBottom
-                },
-                px(20.),
-            ))
-            .on_click(cx.listener(move |this, _, window, cx| match heading {
-                Some(level) => this.format_selection(Format::Heading(level), window, cx),
-                None => {
-                    this.heading_menu_open = !this.heading_menu_open;
-                    cx.notify();
-                }
-            }));
+        let heading_button = base(
+            ("format", 100),
+            diddy_i18n::t!("Heading").to_owned(),
+            heading.is_some(),
+        )
+        .px(px(6.))
+        .gap(px(2.))
+        .child(icon(
+            glyph(Format::Heading(heading.unwrap_or(1).clamp(1, 3))),
+            px(20.),
+        ))
+        .child(icon(
+            if heading.is_some() {
+                Icon::Cross
+            } else {
+                Icon::ChevronBottom
+            },
+            px(20.),
+        ))
+        .on_click(cx.listener(move |this, _, window, cx| match heading {
+            Some(level) => this.format_selection(Format::Heading(level), window, cx),
+            None => {
+                this.heading_menu_open = !this.heading_menu_open;
+                cx.notify();
+            }
+        }));
         let heading_menu = self.heading_menu_open.then(|| {
             deferred(
                 anchored()
@@ -858,9 +862,9 @@ impl Workspace {
         });
 
         let exit_button = can_exit.then(|| {
-            let tip = format!(
-                "Exit Formatting  Escape, {} + E",
-                if mac { "⌘" } else { "Ctrl" }
+            let tip = diddy_i18n::t!(
+                "Exit Formatting  Escape, {{modifier}} + E",
+                modifier = if mac { "⌘" } else { "Ctrl" }
             );
             h_flex().child(separator()).child(
                 base(("format", 300), tip, false)
@@ -876,9 +880,9 @@ impl Workspace {
         let markdown_button = base(
             ("format", 400),
             if markdown {
-                "Disable Markdown"
+                diddy_i18n::t!("Disable Markdown")
             } else {
-                "Enable Markdown"
+                diddy_i18n::t!("Enable Markdown")
             }
             .to_owned(),
             false,

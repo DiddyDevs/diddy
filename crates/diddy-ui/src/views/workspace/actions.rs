@@ -512,8 +512,8 @@ impl Workspace {
             .loading(pending.deleting)
             .on_click(cx.listener(|this, _, _, cx| this.confirm_delete(cx)));
         Some(
-            Alert::new("delete-message", DELETE_TITLE)
-                .text(DELETE_WARNING)
+            Alert::new("delete-message", diddy_i18n::text(DELETE_TITLE))
+                .text(diddy_i18n::text(DELETE_WARNING))
                 .child(
                     v_flex()
                         .gap_2()
@@ -524,7 +524,11 @@ impl Workspace {
                         )
                         .child(pending.reason.clone())
                         .when(pending.failed, |el| {
-                            el.child(div().text_color(theme.danger).child(DELETE_FAILED))
+                            el.child(
+                                div()
+                                    .text_color(theme.danger)
+                                    .child(diddy_i18n::text(DELETE_FAILED)),
+                            )
                         }),
                 )
                 .button(confirm)

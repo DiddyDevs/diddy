@@ -69,8 +69,8 @@ pub enum ReadersDialog {
 pub fn seen_by_text(users: &[UserRef]) -> Option<String> {
     match users {
         [] => None,
-        [one] => Some(format!("Seen by {}", one.name)),
-        many => Some(format!("Seen by {}", many.len())),
+        [one] => Some(diddy_i18n::t!("Seen by {{name}}", name = one.name)),
+        many => Some(diddy_i18n::t!("Seen by {{count}}", count = many.len())),
     }
 }
 
@@ -213,7 +213,7 @@ impl Workspace {
                 }))
         });
         Some(
-            Modal::new("readers", "Seen by")
+            Modal::new("readers", diddy_i18n::t!("Seen by"))
                 .width(px(360.))
                 .on_close(cx.listener(|this, _, _, cx| {
                     this.readers = None;

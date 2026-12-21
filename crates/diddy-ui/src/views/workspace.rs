@@ -754,10 +754,16 @@ impl Workspace {
             )
             .when(compact_search, |el| {
                 el.child(
-                    header::header_button("room-search", Icon::Search, "Search", false, &theme)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
-                        ),
+                    header::header_button(
+                        "room-search",
+                        Icon::Search,
+                        diddy_i18n::t!("Search"),
+                        false,
+                        &theme,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                    ),
                 )
             })
             .when(!compact_search, |el| {
@@ -879,16 +885,21 @@ impl Workspace {
                     .pr(px(4.))
                     .gap(px(4.))
                     .child(
-                        button("attach", Icon::PlusCircle, "Add attachment or poll", false)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_menu = match this.add_menu {
-                                    Some(_) => None,
-                                    None => {
-                                        Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
-                                    }
-                                };
-                                cx.notify();
-                            })),
+                        button(
+                            "attach",
+                            Icon::PlusCircle,
+                            diddy_i18n::t!("Add attachment or poll"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_menu = match this.add_menu {
+                                Some(_) => None,
+                                None => {
+                                    Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
+                                }
+                            };
+                            cx.notify();
+                        })),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(div().mb(px(8.)).child(self.voice.clone()))
@@ -900,7 +911,7 @@ impl Workspace {
                             } else {
                                 Icon::Alphabet
                             },
-                            "Formatting",
+                            diddy_i18n::t!("Formatting"),
                             self.toolbar_open,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -912,7 +923,7 @@ impl Workspace {
                         button(
                             "sticker",
                             Icon::Sticker,
-                            "Stickers",
+                            diddy_i18n::t!("Stickers"),
                             board_tab == Some(BoardTab::Sticker),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -923,7 +934,7 @@ impl Workspace {
                         button(
                             "emoji",
                             Icon::Smile,
-                            "Emoji",
+                            diddy_i18n::t!("Emoji"),
                             board_tab == Some(BoardTab::Emoji),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -977,7 +988,12 @@ impl Workspace {
                                                 },
                                             ])
                                     })
-                                    .tooltip(|_, cx| Tooltip::text(send_later::SEND_TOOLTIP, cx))
+                                    .tooltip(|_, cx| {
+                                        Tooltip::text(
+                                            diddy_i18n::text(send_later::SEND_TOOLTIP),
+                                            cx,
+                                        )
+                                    })
                                     .on_mouse_down(
                                         gpui::MouseButton::Right,
                                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {

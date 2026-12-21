@@ -156,7 +156,11 @@ pub(super) fn room_layout(width: f32, members: bool, thread: bool, chat: bool) -
 
 /// The tooltip of the members button.
 pub fn members_tooltip(open: bool) -> &'static str {
-    if open { "Hide Members" } else { "Show Members" }
+    if open {
+        diddy_i18n::t!("Hide Members")
+    } else {
+        diddy_i18n::t!("Show Members")
+    }
 }
 
 /// The ID a direct chat's avatar takes its colour from: the other person's,
@@ -278,23 +282,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let bounds = self.header.menu_button.clone();
-        header_button("room-menu", Icon::VerticalDots, "More Options", open, theme)
-            .child(record_bounds(bounds.clone()))
-            // A press outside closes the open menu before the button hears
-            // of it.
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.header.menu_was_open = open),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if std::mem::take(&mut this.header.menu_was_open) {
-                    this.membership_close_menu(cx);
-                    return;
-                }
-                if let Some(button) = bounds.get() {
-                    this.open_room_menu(room_menu::corner_below(button), cx);
-                }
-            }))
+        header_button(
+            "room-menu",
+            Icon::VerticalDots,
+            diddy_i18n::t!("More Options"),
+            open,
+            theme,
+        )
+        .child(record_bounds(bounds.clone()))
+        // A press outside closes the open menu before the button hears
+        // of it.
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |this, _, _, _| this.header.menu_was_open = open),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if std::mem::take(&mut this.header.menu_was_open) {
+                this.membership_close_menu(cx);
+                return;
+            }
+            if let Some(button) = bounds.get() {
+                this.open_room_menu(room_menu::corner_below(button), cx);
+            }
+        }))
     }
 
     pub(super) fn open_topic(&mut self, room_id: String, cx: &mut Context<Self>) {

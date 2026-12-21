@@ -10,7 +10,7 @@ use diddy_core::bot_commands::{
     BotCommandList, MAX_SUGGESTIONS, match_bot_arguments, match_bot_commands,
 };
 use diddy_core::moderation::ModerationAction;
-use diddy_core::slash_commands::{SlashCommand, Targets, describe_past, parse_slash_command};
+use diddy_core::slash_commands::{SlashCommand, Targets, parse_slash_command};
 use diddy_core::{CoreFuture, Mention, RoomAvatar};
 use gpui::prelude::*;
 use gpui::{AnyElement, PathPromptOptions, SharedString, Window, div};
@@ -64,12 +64,30 @@ fn substitute_mentions(text: &str, mentions: &[Mention]) -> String {
     text
 }
 
-/// "Joined 2 rooms." and what went wrong.
-fn batch_summary(past: &str, noun: &str, done: usize, failures: &[String]) -> String {
-    let mut text = match done {
-        0 => String::new(),
-        1 => format!("{past} 1 {noun}."),
-        many => format!("{past} {many} {noun}s."),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchUnit {
+    Room,
+    User,
+}
+
+fn batch_summary(past: &str, unit: BatchUnit, done: usize, failures: &[String]) -> String {
+    let mut text = if done == 0 {
+        String::new()
+    } else {
+        match unit {
+            BatchUnit::Room => diddy_i18n::tn!(
+                "{{past}} {{count}} room.",
+                "{{past}} {{count}} rooms.",
+                done,
+                past = past
+            ),
+            BatchUnit::User => diddy_i18n::tn!(
+                "{{past}} {{count}} user.",
+                "{{past}} {{count}} users.",
+                done,
+                past = past
+            ),
+        }
     };
     for failure in failures {
         if !text.is_empty() {
@@ -90,22 +108,71 @@ fn describe_targets(targets: &Targets) -> String {
         targets
             .servers
             .iter()
-            .map(|server| format!("everybody on {server}")),
+            .map(|server| diddy_i18n::t!("everybody on {{server}}", server = server)),
     );
     parts.join(", ")
 }
 
+/// A number as shown in the confirmation: "1.5".
+fn duration_text(value: f64) -> String {
+    if (value - value.round()).abs() < 0.05 {
+        format!("{}", value.round() as u64)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+/// The interval of a `/delete`: "2 hours", "1 day", "1.5 days".
+fn past_label(past_ms: u64) -> String {
+    let ms = past_ms as f64;
+    let (value, unit) = if past_ms >= 86_400_000 {
+        (ms / 86_400_000.0, "day")
+    } else if past_ms >= 3_600_000 {
+        (ms / 3_600_000.0, "hour")
+    } else if past_ms >= 60_000 {
+        (ms / 60_000.0, "minute")
+    } else {
+        (ms / 1_000.0, "second")
+    };
+    let value = duration_text(value);
+    let singular = value
+        .parse::<f64>()
+        .ok()
+        .is_some_and(|n| (n - 1.).abs() < f64::EPSILON);
+    if singular {
+        match unit {
+            "day" => diddy_i18n::t!("{{count}} day", count = value),
+            "hour" => diddy_i18n::t!("{{count}} hour", count = value),
+            "minute" => diddy_i18n::t!("{{count}} minute", count = value),
+            _ => diddy_i18n::t!("{{count}} second", count = value),
+        }
+    } else {
+        match unit {
+            "day" => diddy_i18n::t!("{{count}} days", count = value),
+            "hour" => diddy_i18n::t!("{{count}} hours", count = value),
+            "minute" => diddy_i18n::t!("{{count}} minutes", count = value),
+            _ => diddy_i18n::t!("{{count}} seconds", count = value),
+        }
+    }
+}
+
 /// What the confirmation of a `/delete` says.
 fn delete_prompt(targets: &Targets, past_ms: u64, reason: Option<&str>) -> String {
-    let mut text = format!(
-        "This deletes the messages of {} from the last {} for everyone in the room. It cannot be undone.",
-        describe_targets(targets),
-        describe_past(past_ms)
-    );
-    if let Some(reason) = reason {
-        text.push_str(&format!(" Reason: {reason}"));
+    let targets = describe_targets(targets);
+    let past = past_label(past_ms);
+    match reason {
+        Some(reason) => diddy_i18n::t!(
+            "This deletes the messages of {{targets}} from the last {{past}} for everyone in the room. It cannot be undone. Reason: {{reason}}",
+            targets = targets,
+            past = past,
+            reason = reason
+        ),
+        None => diddy_i18n::t!(
+            "This deletes the messages of {{targets}} from the last {{past}} for everyone in the room. It cannot be undone.",
+            targets = targets,
+            past = past
+        ),
     }
-    text
 }
 
 impl Workspace {
@@ -178,10 +245,19 @@ impl Workspace {
                 for address in addresses {
                     match core.join_room(address.clone()).await {
                         Ok(_) => joined += 1,
-                        Err(err) => failures.push(format!("Could not join {address}: {err:#}")),
+                        Err(err) => failures.push(diddy_i18n::t!(
+                            "Could not join {{address}}: {{error}}",
+                            address = address,
+                            error = format!("{:#}", err)
+                        )),
                     }
                 }
-                Ok(batch_summary("Joined", "room", joined, &failures))
+                Ok(batch_summary(
+                    diddy_i18n::t!("Joined"),
+                    BatchUnit::Room,
+                    joined,
+                    &failures,
+                ))
             }),
             SlashCommand::Leave { rooms }
                 if rooms.is_empty()
@@ -201,7 +277,14 @@ impl Workspace {
                 cx.spawn(async move |this, cx| {
                     if let Err(err) = request.await {
                         this.update(cx, |this, cx| {
-                            this.set_notice(format!("Could not close the DM: {err:#}"), false, cx)
+                            this.set_notice(
+                                diddy_i18n::t!(
+                                    "Could not close the DM: {{error}}",
+                                    error = format!("{:#}", err)
+                                ),
+                                false,
+                                cx,
+                            )
                         })
                         .ok();
                     }
@@ -228,10 +311,19 @@ impl Workspace {
                 for room in rooms {
                     match core.leave_room(room.clone()).await {
                         Ok(()) => left += 1,
-                        Err(err) => failures.push(format!("Could not leave {room}: {err:#}")),
+                        Err(err) => failures.push(diddy_i18n::t!(
+                            "Could not leave {{room}}: {{error}}",
+                            room = room,
+                            error = format!("{:#}", err)
+                        )),
                     }
                 }
-                Ok(batch_summary("Left", "room", left, &failures))
+                Ok(batch_summary(
+                    diddy_i18n::t!("Left"),
+                    BatchUnit::Room,
+                    left,
+                    &failures,
+                ))
             }),
             SlashCommand::Invite { users, reason } => self.moderate(
                 ModerationAction::Invite,
@@ -279,7 +371,12 @@ impl Workspace {
                     core.ignore_user(user).await?;
                     done += 1;
                 }
-                Ok(batch_summary("Ignored", "user", done, &[]))
+                Ok(batch_summary(
+                    diddy_i18n::t!("Ignored"),
+                    BatchUnit::User,
+                    done,
+                    &[],
+                ))
             }),
             SlashCommand::Unignore { users } => Box::pin(async move {
                 let mut done = 0;
@@ -287,16 +384,24 @@ impl Workspace {
                     core.unignore_user(user).await?;
                     done += 1;
                 }
-                Ok(batch_summary("Unignored", "user", done, &[]))
+                Ok(batch_summary(
+                    diddy_i18n::t!("Unignored"),
+                    BatchUnit::User,
+                    done,
+                    &[],
+                ))
             }),
             SlashCommand::MyRoomNick { nick } => Box::pin(async move {
                 core.set_own_room_name(room_id, nick.clone()).await?;
-                Ok(format!("Your name in this room is now {nick}."))
+                Ok(diddy_i18n::t!(
+                    "Your name in this room is now {{nick}}.",
+                    nick = nick
+                ))
             }),
             SlashCommand::MyRoomAvatar { mxc: Some(mxc) } => Box::pin(async move {
                 core.set_own_room_avatar(room_id, RoomAvatar::Mxc(mxc))
                     .await?;
-                Ok("Your picture in this room was changed.".to_owned())
+                Ok(diddy_i18n::t!("Your picture in this room was changed.").to_owned())
             }),
             SlashCommand::MyRoomAvatar { mxc: None } => {
                 self.pick_room_avatar(room_id, window, cx);
@@ -309,13 +414,16 @@ impl Workspace {
             SlashCommand::ConvertToDm => Box::pin(async move {
                 let partner = core.set_room_direct(room_id, true).await?;
                 Ok(match partner {
-                    Some(partner) => format!("This room is now a direct chat with {partner}."),
-                    None => "This room is now a direct chat.".to_owned(),
+                    Some(partner) => diddy_i18n::t!(
+                        "This room is now a direct chat with {{partner}}.",
+                        partner = partner
+                    ),
+                    None => diddy_i18n::t!("This room is now a direct chat.").to_owned(),
                 })
             }),
             SlashCommand::ConvertToRoom => Box::pin(async move {
                 core.set_room_direct(room_id, false).await?;
-                Ok("This direct chat is now a room.".to_owned())
+                Ok(diddy_i18n::t!("This direct chat is now a room.").to_owned())
             }),
             SlashCommand::Delete {
                 targets,
@@ -337,7 +445,10 @@ impl Workspace {
             }
             SlashCommand::Acl(change) => Box::pin(async move {
                 let acl = core.change_server_acl(room_id, change).await?;
-                Ok(format!("The server list was changed. {}", acl.summary()))
+                Ok(diddy_i18n::t!(
+                    "The server list was changed. {{summary}}",
+                    summary = acl.summary()
+                ))
             }),
         };
         self.report(task, cx);
@@ -367,7 +478,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
@@ -379,14 +490,18 @@ impl Workspace {
                         this.report(
                             Box::pin(async move {
                                 task.await?;
-                                Ok("Your picture in this room was changed.".to_owned())
+                                Ok(diddy_i18n::t!("Your picture in this room was changed.")
+                                    .to_owned())
                             }),
                             cx,
                         );
                     }
                 }
                 Ok(Err(err)) => this.set_notice(
-                    format!("Could not open the file dialog: {err:#}"),
+                    diddy_i18n::t!(
+                        "Could not open the file dialog: {{error}}",
+                        error = format!("{:#}", err)
+                    ),
                     false,
                     cx,
                 ),
@@ -431,7 +546,7 @@ impl Workspace {
             pending.event_types,
             pending.reason,
         );
-        self.set_notice("Deleting messages…".to_owned(), true, cx);
+        self.set_notice(diddy_i18n::t!("Deleting messages…").to_owned(), true, cx);
         self.report(Box::pin(async move { Ok(request.await?.summary()) }), cx);
     }
 
@@ -453,7 +568,10 @@ impl Workspace {
                     div()
                         .text_center()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Only: {}", pending.event_types.join(", ")))
+                        .child(diddy_i18n::t!(
+                            "Only: {{types}}",
+                            types = pending.event_types.join(", ")
+                        ))
                 }))
                 .button(confirm)
                 .button(cancel)
@@ -590,14 +708,30 @@ mod tests {
 
     #[test]
     fn batches_are_summarised() {
-        assert_eq!(batch_summary("Joined", "room", 1, &[]), "Joined 1 room.");
-        assert_eq!(batch_summary("Joined", "room", 3, &[]), "Joined 3 rooms.");
         assert_eq!(
-            batch_summary("Left", "room", 1, &["Could not leave !a:x: no".to_owned()]),
+            batch_summary("Joined", BatchUnit::Room, 1, &[]),
+            "Joined 1 room."
+        );
+        assert_eq!(
+            batch_summary("Joined", BatchUnit::Room, 3, &[]),
+            "Joined 3 rooms."
+        );
+        assert_eq!(
+            batch_summary(
+                "Left",
+                BatchUnit::Room,
+                1,
+                &["Could not leave !a:x: no".to_owned()]
+            ),
             "Left 1 room. Could not leave !a:x: no."
         );
         assert_eq!(
-            batch_summary("Left", "room", 0, &["Could not leave !a:x.".to_owned()]),
+            batch_summary(
+                "Left",
+                BatchUnit::Room,
+                0,
+                &["Could not leave !a:x.".to_owned()]
+            ),
             "Could not leave !a:x."
         );
     }

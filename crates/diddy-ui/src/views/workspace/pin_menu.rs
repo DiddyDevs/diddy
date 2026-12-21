@@ -48,7 +48,7 @@ pub fn shows_pin_button(pins: usize, open: bool) -> bool {
 pub fn pin_body(preview: Option<&Result<MessagePreview, ()>>) -> Option<PinBody> {
     Some(match preview? {
         Ok(MessagePreview::Found { body, .. }) => PinBody::Text(body.clone()),
-        Ok(MessagePreview::Gone) => PinBody::Note("This message has been deleted"),
+        Ok(MessagePreview::Gone) => PinBody::Note(diddy_i18n::t!("This message has been deleted")),
         Ok(MessagePreview::NotJoined) | Err(()) => PinBody::Failed,
     })
 }
@@ -213,36 +213,42 @@ impl Workspace {
         }
         let bounds = self.pins.button.clone();
         Some(
-            header_button("room-pins", Icon::Pin, "Pinned Messages", open, theme)
-                .child(record_bounds(bounds))
-                .children((count > 0).then(|| {
-                    // folds `Badge` 400, Secondary, solid.
-                    h_flex()
-                        .absolute()
-                        .left(px(-3.))
-                        .top(px(-3.))
-                        .h(px(16.))
-                        .min_w(px(16.))
-                        .px(px(4.))
-                        .justify_center()
-                        .rounded_full()
-                        .bg(theme.foreground.opacity(0.85))
-                        .text_color(theme.background)
-                        .text_size(px(font_size::CAPTION2))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(count.to_string())
-                }))
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(move |this, _, _, _| this.pins.was_open = open),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if std::mem::take(&mut this.pins.was_open) {
-                        this.close_pins(cx);
-                    } else {
-                        this.open_pins(cx);
-                    }
-                })),
+            header_button(
+                "room-pins",
+                Icon::Pin,
+                diddy_i18n::t!("Pinned Messages"),
+                open,
+                theme,
+            )
+            .child(record_bounds(bounds))
+            .children((count > 0).then(|| {
+                // folds `Badge` 400, Secondary, solid.
+                h_flex()
+                    .absolute()
+                    .left(px(-3.))
+                    .top(px(-3.))
+                    .h(px(16.))
+                    .min_w(px(16.))
+                    .px(px(4.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.85))
+                    .text_color(theme.background)
+                    .text_size(px(font_size::CAPTION2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(count.to_string())
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.pins.was_open = open),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.pins.was_open) {
+                    this.close_pins(cx);
+                } else {
+                    this.open_pins(cx);
+                }
+            })),
         )
     }
 
@@ -280,10 +286,9 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(diddy_i18n::t!("No Pinned Messages")),
                         )
-                        .child(div().text_center().text_size(px(font_size::BODY)).child(
-                            "Users with sufficient power level can pin a message \
-                                     from its context menu.",
-                        )),
+                        .child(div().text_center().text_size(px(font_size::BODY)).child(diddy_i18n::t!(
+                            "Users with sufficient power level can pin a message from its context menu."
+                        ))),
                 )
         });
         let hover = theme.list_hover;

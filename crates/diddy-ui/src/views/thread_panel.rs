@@ -878,14 +878,17 @@ impl ThreadPanel {
                         .gap_2()
                         .text_xs()
                         .text_color(theme.danger)
-                        .child(format!("Not sent: {error}"))
+                        .child(diddy_i18n::t!("Not sent: {{error}}", error = error))
                         .when_some(retry_id, |row, id| {
                             let retry = cx.listener(move |this: &mut Self, _, _, cx| {
                                 this.retry(id.clone(), cx)
                             });
                             row.child(
-                                Button::new(ElementId::named_usize("thread-retry", ix), "Retry")
-                                    .on_click(retry),
+                                Button::new(
+                                    ElementId::named_usize("thread-retry", ix),
+                                    diddy_i18n::t!("Retry"),
+                                )
+                                .on_click(retry),
                             )
                         })
                         .when_some(discard_id, |row, id| {
@@ -893,8 +896,11 @@ impl ThreadPanel {
                                 this.discard(id.clone(), cx)
                             });
                             row.child(
-                                Button::new(ElementId::named_usize("thread-discard", ix), "Remove")
-                                    .on_click(discard),
+                                Button::new(
+                                    ElementId::named_usize("thread-discard", ix),
+                                    diddy_i18n::t!("Remove"),
+                                )
+                                .on_click(discard),
                             )
                         }),
                 )
@@ -1164,7 +1170,7 @@ impl Render for ThreadPanel {
             .border_l_1()
             .border_color(theme.border)
             .child(drawer_header(
-                "Thread",
+                diddy_i18n::t!("Thread"),
                 move |_, _, cx| {
                     view.update(cx, |_, cx| cx.emit(ThreadPanelEvent::Close))
                         .ok();
