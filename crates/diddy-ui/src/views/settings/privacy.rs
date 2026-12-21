@@ -31,60 +31,66 @@ pub struct Item {
 /// account when "Sync settings between devices" is on.
 fn scope_of(settings: &Settings, key: &str) -> &'static str {
     if !is_synced(key) {
-        "Kept on this device only."
+        diddy_i18n::t!("Kept on this device only.")
     } else if settings.sync_settings {
-        "Shared with your other devices."
+        diddy_i18n::t!("Shared with your other devices.")
     } else {
-        "Kept on this device (settings sync is off)."
+        diddy_i18n::t!("Kept on this device (settings sync is off).")
     }
 }
 
 /// What the link preview switches say together.
 pub fn link_preview_value(url_preview: bool, in_encrypted_rooms: bool) -> String {
     match (url_preview, in_encrypted_rooms) {
-        (false, _) => "Off".to_owned(),
-        (true, true) => "On, also in encrypted rooms".to_owned(),
-        (true, false) => "On, not in encrypted rooms".to_owned(),
+        (false, _) => diddy_i18n::t!("Off").to_owned(),
+        (true, true) => diddy_i18n::t!("On, also in encrypted rooms").to_owned(),
+        (true, false) => diddy_i18n::t!("On, not in encrypted rooms").to_owned(),
     }
 }
 
 /// What the typing and read receipt switches say together.
 pub fn activity_value(send_typing: bool, send_read_receipts: bool) -> String {
-    format!(
-        "Typing status: {} · Read receipts: {}",
-        if send_typing { "sent" } else { "not sent" },
-        if send_read_receipts {
-            "public"
-        } else {
-            "private"
-        },
+    let typing = if send_typing {
+        diddy_i18n::t!("sent")
+    } else {
+        diddy_i18n::t!("not sent")
+    };
+    let receipts = if send_read_receipts {
+        diddy_i18n::t!("public")
+    } else {
+        diddy_i18n::t!("private")
+    };
+    diddy_i18n::t!(
+        "Typing status: {{typing}} · Read receipts: {{receipts}}",
+        typing = typing,
+        receipts = receipts
     )
 }
 
 /// What the update switches say together.
 pub fn update_value(check: bool, channel: UpdateChannel) -> String {
     match (check, channel) {
-        (false, _) => "Off".to_owned(),
-        (true, UpdateChannel::Stable) => "On, stable releases".to_owned(),
-        (true, UpdateChannel::Nightly) => "On, including nightly builds".to_owned(),
+        (false, _) => diddy_i18n::t!("Off").to_owned(),
+        (true, UpdateChannel::Stable) => diddy_i18n::t!("On, stable releases").to_owned(),
+        (true, UpdateChannel::Nightly) => diddy_i18n::t!("On, including nightly builds").to_owned(),
     }
 }
 
 /// What the soundboard download switch says.
 pub fn sound_download_value(automatic: bool) -> String {
     if automatic {
-        "Synced sounds are downloaded automatically".to_owned()
+        diddy_i18n::t!("Synced sounds are downloaded automatically").to_owned()
     } else {
-        "Only when you ask".to_owned()
+        diddy_i18n::t!("Only when you ask").to_owned()
     }
 }
 
 /// Which devices get our call media keys.
 pub fn call_keys_value(verified_only: bool) -> String {
     if verified_only {
-        "Only verified devices".to_owned()
+        diddy_i18n::t!("Only verified devices").to_owned()
     } else {
-        "Every device of the people in the call".to_owned()
+        diddy_i18n::t!("Every device of the people in the call").to_owned()
     }
 }
 
@@ -93,85 +99,103 @@ pub fn items(settings: &Settings) -> Vec<Item> {
     vec![
         Item {
             id: "privacy-link-previews",
-            title: "Link previews",
+            title: diddy_i18n::t!("Link previews"),
             value: link_preview_value(settings.url_preview, settings.url_preview_encrypted),
             scope: scope_of(settings, "url_preview"),
-            detail: "A preview requests the linked page. In unencrypted rooms your homeserver loads it. In encrypted rooms Diddy loads it itself, so the linked site sees this device's network address and the link never reaches your homeserver. Posts on X are loaded from FxTwitter, an outside service.",
+            detail: diddy_i18n::t!(
+                "A preview requests the linked page. In unencrypted rooms your homeserver loads it. In encrypted rooms Diddy loads it itself, so the linked site sees this device's network address and the link never reaches your homeserver. Posts on X are loaded from FxTwitter, an outside service."
+            ),
             page: Page::Chat,
         },
         Item {
             id: "privacy-activity",
-            title: "Typing & read receipts",
+            title: diddy_i18n::t!("Typing & read receipts"),
             value: activity_value(
                 settings.send_typing_notifications,
                 settings.send_read_receipts,
             ),
             scope: scope_of(settings, "send_read_receipts"),
-            detail: "Typing status and public read receipts go to your homeserver and are shown to the other people in the room. A private receipt only marks your own place.",
+            detail: diddy_i18n::t!(
+                "Typing status and public read receipts go to your homeserver and are shown to the other people in the room. A private receipt only marks your own place."
+            ),
             page: Page::Chat,
         },
         Item {
             id: "privacy-notifications",
-            title: "Notification content",
+            title: diddy_i18n::t!("Notification content"),
             value: format!(
                 "{}{}",
                 settings.notification_content.label(),
                 if settings.show_notifications {
                     ""
                 } else {
-                    " (desktop notifications are off)"
+                    diddy_i18n::t!(" (desktop notifications are off)")
                 }
             ),
             scope: scope_of(settings, "notification_content"),
-            detail: "What system and in-app notifications show. The lock screen and the notification centre belong to this device.",
+            detail: diddy_i18n::t!(
+                "What system and in-app notifications show. The lock screen and the notification centre belong to this device."
+            ),
             page: Page::Notifications,
         },
         Item {
             id: "privacy-call-keys",
-            title: "Call encryption keys",
+            title: diddy_i18n::t!("Call encryption keys"),
             value: call_keys_value(settings.call_verified_devices_only),
             scope: scope_of(settings, "call_verified_devices_only"),
-            detail: "In an encrypted room, calls are end-to-end encrypted: each device in the call sends its key to the others, encrypted for each device, and the call server only passes on what it cannot read. By default the people in the call get your key on all their devices and you take theirs, verified or not, as in Element; \"Only verified devices\" limits that to devices their owner verified.",
+            detail: diddy_i18n::t!(
+                "In an encrypted room, calls are end-to-end encrypted: each device in the call sends its key to the others, encrypted for each device, and the call server only passes on what it cannot read. By default the people in the call get your key on all their devices and you take theirs, verified or not, as in Element; \"Only verified devices\" limits that to devices their owner verified."
+            ),
             page: Page::Calls,
         },
         Item {
             id: "privacy-sounds",
-            title: "Soundboard downloads",
+            title: diddy_i18n::t!("Soundboard downloads"),
             value: sound_download_value(settings.soundboard_auto_download),
             scope: scope_of(settings, "soundboard_auto_download"),
-            detail: "Your list of MyInstants sounds is saved to your account. A missing sound is downloaded from MyInstants, an outside service that sees this device's network address.",
+            detail: diddy_i18n::t!(
+                "Your list of MyInstants sounds is saved to your account. A missing sound is downloaded from MyInstants, an outside service that sees this device's network address."
+            ),
             page: Page::Calls,
         },
         Item {
             id: "privacy-updates",
-            title: "Update checks",
+            title: diddy_i18n::t!("Update checks"),
             value: update_value(settings.check_updates_at_start, settings.update_channel),
             scope: scope_of(settings, "check_updates_at_start"),
-            detail: "Diddy asks GitHub for new releases about once an hour. GitHub sees your IP address; nothing of your Matrix account is sent.",
+            detail: diddy_i18n::t!(
+                "Diddy asks GitHub for new releases about once an hour. GitHub sees your IP address; nothing of your Matrix account is sent."
+            ),
             page: Page::About,
         },
         Item {
             id: "privacy-diagnostics",
-            title: "Diagnostics",
-            value: "Logs stay on this device".to_owned(),
-            scope: "Kept on this device only.",
-            detail: "Nothing is sent. \"Save diagnostic report…\" writes a copy of the logs with user and room IDs, server names and web addresses replaced.",
+            title: diddy_i18n::t!("Diagnostics"),
+            value: diddy_i18n::t!("Logs stay on this device").to_owned(),
+            scope: diddy_i18n::t!("Kept on this device only."),
+            detail: diddy_i18n::t!(
+                "Nothing is sent. \"Save diagnostic report…\" writes a copy of the logs with user and room IDs, server names and web addresses replaced."
+            ),
             page: Page::About,
         },
         Item {
             id: "privacy-local-data",
-            title: "Local data",
-            value: "Cached data per account, one playback cache for all".to_owned(),
-            scope: "Kept on this device only.",
-            detail: "Each account's cache can be cleared without signing out. The playback cache is shared by all accounts on this device. Signing out removes an account's local data.",
+            title: diddy_i18n::t!("Local data"),
+            value: diddy_i18n::t!("Cached data per account, one playback cache for all").to_owned(),
+            scope: diddy_i18n::t!("Kept on this device only."),
+            detail: diddy_i18n::t!(
+                "Each account's cache can be cleared without signing out. The playback cache is shared by all accounts on this device. Signing out removes an account's local data."
+            ),
             page: Page::About,
         },
         Item {
             id: "privacy-profile",
-            title: "Profile visibility",
-            value: "Set on the profile page".to_owned(),
-            scope: "Kept on your account.",
-            detail: "Who can see your profile information is stored with your account on your homeserver.",
+            title: diddy_i18n::t!("Profile visibility"),
+            value: diddy_i18n::t!("Set on the profile page").to_owned(),
+            scope: diddy_i18n::t!("Kept on your account."),
+            detail: diddy_i18n::t!(
+                "Who can see your profile information is stored with your account on your homeserver."
+            ),
             page: Page::Profile,
         },
     ]
@@ -192,7 +216,7 @@ impl SettingsView {
                 let open = pill(
                     cx,
                     item.id,
-                    format!("Open {}", page.name()),
+                    diddy_i18n::t!("Open {{name}}", name = page.name()),
                     Tone::Secondary,
                     cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)),
                 )
@@ -214,10 +238,15 @@ impl SettingsView {
             })
             .collect();
         vec![
-            section("What Diddy shares and stores", vec![card(cx, rows)]),
+            section(
+                diddy_i18n::t!("What Diddy shares and stores"),
+                vec![card(cx, rows)],
+            ),
             hint(
                 cx,
-                "The values are the current ones. Each button opens the page where you change them.",
+                diddy_i18n::t!(
+                    "The values are the current ones. Each button opens the page where you change them."
+                ),
             ),
         ]
     }

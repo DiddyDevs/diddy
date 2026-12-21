@@ -87,7 +87,7 @@ impl SettingsView {
             files: !folder,
             directories: folder,
             multiple: false,
-            prompt: Some("Select plugin".into()),
+            prompt: Some(diddy_i18n::t!("Select plugin").into()),
         });
         self.plugins.error = None;
         cx.spawn(async move |this, cx| {
@@ -95,8 +95,13 @@ impl SettingsView {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.plugins.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.plugins.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -144,20 +149,28 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(plugins) = Plugins::try_global(cx) else {
-            return vec![hint(cx, "Plugins are unavailable on this system.")];
+            return vec![hint(
+                cx,
+                diddy_i18n::t!("Plugins are unavailable on this system."),
+            )];
         };
         if plugins.read(cx).manager().is_none() {
-            return vec![hint(cx, "Plugins are unavailable on this system.")];
+            return vec![hint(
+                cx,
+                diddy_i18n::t!("Plugins are unavailable on this system."),
+            )];
         }
         let installed = plugins.read(cx).summaries().to_vec();
 
         let mut sections = Vec::new();
         let installed_section = if installed.is_empty() {
             section(
-                "Installed Plugins",
+                diddy_i18n::t!("Installed Plugins"),
                 vec![hint(
                     cx,
-                    "No plugins installed. Plugins add slash commands and react to messages.",
+                    diddy_i18n::t!(
+                        "No plugins installed. Plugins add slash commands and react to messages."
+                    ),
                 )],
             )
         } else {
@@ -166,7 +179,7 @@ impl SettingsView {
                 .enumerate()
                 .map(|(index, plugin)| self.plugin_row(index, plugin, window, cx))
                 .collect();
-            section("Installed Plugins", vec![card(cx, rows)])
+            section(diddy_i18n::t!("Installed Plugins"), vec![card(cx, rows)])
         };
         sections.push(installed_section);
 
@@ -189,31 +202,36 @@ impl SettingsView {
                 .into_any_element()
             }
         };
-        let from_folder = choose(cx, "plugin-from-folder", "Choose folder", true);
-        let from_zip = choose(cx, "plugin-from-zip", "Choose file", false);
+        let from_folder = choose(
+            cx,
+            "plugin-from-folder",
+            diddy_i18n::t!("Choose folder"),
+            true,
+        );
+        let from_zip = choose(cx, "plugin-from-zip", diddy_i18n::t!("Choose file"), false);
         sections.push(section(
-            "Add Plugin",
+            diddy_i18n::t!("Add Plugin"),
             vec![
                 card(
                     cx,
                     vec![
                         row(
                             cx,
-                            "From a folder",
-                            Some("A folder with plugin.json and the plugin's .wasm file.".into()),
+                            diddy_i18n::t!("From a folder"),
+                            Some(diddy_i18n::t!("A folder with plugin.json and the plugin's .wasm file.").into()),
                             Some(from_folder),
                         ),
                         row(
                             cx,
-                            "From a zip file",
-                            Some("The same, packed as a .zip.".into()),
+                            diddy_i18n::t!("From a zip file"),
+                            Some(diddy_i18n::t!("The same, packed as a .zip.").into()),
                             Some(from_zip),
                         ),
                     ],
                 ),
                 hint(
                     cx,
-                    "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.",
+                    diddy_i18n::t!("A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust."),
                 ),
             ],
         ));
@@ -252,9 +270,12 @@ impl SettingsView {
 
         let problem = match &plugin.status {
             PluginStatus::Crashed { reason, disabled } => Some(if *disabled {
-                format!("Switched off after repeated failures: {reason}")
+                diddy_i18n::t!(
+                    "Switched off after repeated failures: {{reason}}",
+                    reason = reason
+                )
             } else {
-                format!("Last run failed: {reason}")
+                diddy_i18n::t!("Last run failed: {{reason}}", reason = reason)
             }),
             PluginStatus::Enabled | PluginStatus::Disabled => None,
         };
@@ -265,12 +286,17 @@ impl SettingsView {
             h_flex()
         } else if self.plugins.removing.as_deref() == Some(plugin.id.as_str()) {
             let remove = if self.plugins.busy {
-                kit::disabled_button(cx, ("plugin-remove", index), "Remove", Tone::Critical)
+                kit::disabled_button(
+                    cx,
+                    ("plugin-remove", index),
+                    diddy_i18n::t!("Remove"),
+                    Tone::Critical,
+                )
             } else {
                 button(
                     cx,
                     ("plugin-remove", index),
-                    "Remove",
+                    diddy_i18n::t!("Remove"),
                     Tone::Critical,
                     cx.listener(move |this, _, _, cx| {
                         this.plugins.removing = None;
@@ -290,7 +316,7 @@ impl SettingsView {
                 .child(button(
                     cx,
                     ("plugin-keep", index),
-                    "Cancel",
+                    diddy_i18n::t!("Cancel"),
                     Tone::Secondary,
                     cx.listener(|this, _, _, cx| {
                         this.plugins.removing = None;
@@ -302,7 +328,7 @@ impl SettingsView {
             h_flex().child(button(
                 cx,
                 ("plugin-uninstall", index),
-                "Uninstall",
+                diddy_i18n::t!("Uninstall"),
                 Tone::Quiet,
                 cx.listener(move |this, _, _, cx| {
                     this.plugins.removing = Some(id.clone());
@@ -312,14 +338,18 @@ impl SettingsView {
         };
 
         let by = if plugin.built_in {
-            "Ships with Diddy".to_owned()
+            diddy_i18n::t!("Ships with Diddy").to_owned()
         } else {
-            format!("By {}", plugin.author)
+            diddy_i18n::t!("By {{author}}", author = plugin.author)
         };
         let description = if plugin.description.is_empty() {
             by
         } else {
-            format!("{by} · {}", plugin.description)
+            diddy_i18n::t!(
+                "{{by}} · {{description}}",
+                by = by,
+                description = plugin.description
+            )
         };
         let below = v_flex()
             .gap(px(8.))
@@ -367,22 +397,32 @@ impl SettingsView {
         let manifest = &candidate.manifest;
         let (title, confirm) = match &candidate.replaces {
             Some(old) => (
-                format!(
-                    "Update {} from {} to {}?",
-                    manifest.name, old.version, manifest.version
+                diddy_i18n::t!(
+                    "Update {{name}} from {{old}} to {{new}}?",
+                    name = manifest.name,
+                    old = old.version,
+                    new = manifest.version
                 ),
-                "Update",
+                diddy_i18n::t!("Update"),
             ),
             None => (
-                format!("Install {} {}?", manifest.name, manifest.version),
-                "Install",
+                diddy_i18n::t!(
+                    "Install {{name}} {{version}}?",
+                    name = manifest.name,
+                    version = manifest.version
+                ),
+                diddy_i18n::t!("Install"),
             ),
         };
         let added = candidate.added_permissions();
         let description = if manifest.description.is_empty() {
-            format!("By {}", manifest.author)
+            diddy_i18n::t!("By {{author}}", author = manifest.author)
         } else {
-            format!("By {} · {}", manifest.author, manifest.description)
+            diddy_i18n::t!(
+                "By {{author}} · {{description}}",
+                author = manifest.author,
+                description = manifest.description
+            )
         };
         let confirm_button = if self.plugins.busy {
             kit::disabled_button(cx, "plugin-confirm", confirm, Tone::Primary)
@@ -401,7 +441,7 @@ impl SettingsView {
             .child(button(
                 cx,
                 "plugin-cancel",
-                "Cancel",
+                diddy_i18n::t!("Cancel"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| {
                     this.plugins.candidate = None;
@@ -546,41 +586,87 @@ pub struct Sites<'a> {
 /// The lines of the permission list: plain words, those in `added` marked as
 /// new, for `network` the hosts the plugin connects to and for `page` the
 /// sites its page shows content from.
+fn permission_description(permission: Permission) -> &'static str {
+    match permission {
+        Permission::ReadMessages => diddy_i18n::t!("Read the messages of rooms you open"),
+        Permission::Commands => diddy_i18n::t!("Add slash commands to the message box"),
+        Permission::SendMessages => diddy_i18n::t!("Send messages as you"),
+        Permission::Notifications => diddy_i18n::t!("Show notifications"),
+        Permission::Storage => diddy_i18n::t!("Store its own data on this device"),
+        Permission::UserId => diddy_i18n::t!("See your Matrix ID"),
+        Permission::Call => {
+            diddy_i18n::t!("See who is in your calls and send messages to their devices")
+        }
+        Permission::Network => diddy_i18n::t!("Connect to the web sites it names"),
+        Permission::Page => diddy_i18n::t!("Add its own button, panel and web page to your calls"),
+    }
+}
+
 pub fn permission_lines(
     permissions: &[Permission],
     added: &[Permission],
     sites: Sites<'_>,
 ) -> Vec<String> {
     if permissions.is_empty() {
-        return vec!["Needs no permissions.".to_owned()];
+        return vec![diddy_i18n::t!("Needs no permissions.").to_owned()];
     }
     permissions
         .iter()
         .map(|permission| {
+            let description = permission_description(*permission);
             let new = if added.contains(permission) {
-                " (new)"
+                diddy_i18n::t!(" (new)")
             } else {
                 ""
             };
-            let hosts = match permission {
-                Permission::Network if !sites.hosts.is_empty() => {
-                    format!(": {}", sites.hosts.join(", "))
-                }
+            match permission {
+                Permission::Network if !sites.hosts.is_empty() => diddy_i18n::t!(
+                    "• {{description}}: {{hosts}}{{new}}",
+                    description = description,
+                    hosts = sites.hosts.join(", "),
+                    new = new
+                ),
                 Permission::Page => {
-                    let mut text = String::new();
-                    if !sites.frame_hosts.is_empty() {
-                        text = format!(", with content from {}", sites.frame_hosts.join(", "));
+                    let frames = sites.frame_hosts.join(", ");
+                    let browser = diddy_i18n::t!(
+                        " (it opens in your browser, where it could also go to other sites)"
+                    );
+                    if sites.frame_hosts.is_empty() && !sites.page_in_browser {
+                        diddy_i18n::t!(
+                            "• {{description}}{{new}}",
+                            description = description,
+                            new = new
+                        )
+                    } else if sites.frame_hosts.is_empty() {
+                        diddy_i18n::t!(
+                            "• {{description}}{{browser}}{{new}}",
+                            description = description,
+                            browser = browser,
+                            new = new
+                        )
+                    } else if sites.page_in_browser {
+                        diddy_i18n::t!(
+                            "• {{description}}, with content from {{frames}}{{browser}}{{new}}",
+                            description = description,
+                            frames = frames,
+                            browser = browser,
+                            new = new
+                        )
+                    } else {
+                        diddy_i18n::t!(
+                            "• {{description}}, with content from {{frames}}{{new}}",
+                            description = description,
+                            frames = frames,
+                            new = new
+                        )
                     }
-                    if sites.page_in_browser {
-                        text.push_str(
-                            " (it opens in your browser, where it could also go to other sites)",
-                        );
-                    }
-                    text
                 }
-                _ => String::new(),
-            };
-            format!("• {}{hosts}{new}", permission.description())
+                _ => diddy_i18n::t!(
+                    "• {{description}}{{new}}",
+                    description = description,
+                    new = new
+                ),
+            }
         })
         .collect()
 }

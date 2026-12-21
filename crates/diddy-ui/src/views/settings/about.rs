@@ -226,12 +226,12 @@ const CREDITS: [Credit; 1] = [Credit {
         ),
         (t_mark!(" is © "), None),
         (
-            "The Matrix.org Foundation C.I.C",
+            diddy_i18n::t_mark!("The Matrix.org Foundation C.I.C"),
             Some("https://matrix.org"),
         ),
         (t_mark!(" used under the terms of "), None),
         (
-            "Apache 2.0",
+            diddy_i18n::t_mark!("Apache 2.0"),
             Some("https://www.apache.org/licenses/LICENSE-2.0"),
         ),
         (t_mark!("."), None),
@@ -590,7 +590,7 @@ impl SettingsView {
                             cx,
                             "check-updates",
                             t!("Check for updates"),
-                            Some(t!("Look for a newer version while Diddy runs.").into()),
+                            Some(t!("Look for a newer version while Diddy runs.")),
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
                         ),
@@ -697,11 +697,11 @@ impl SettingsView {
                                                 .id(("credit", i * 10 + j))
                                                 .text_color(theme.link)
                                                 .cursor_pointer()
-                                                .child(diddy_i18n::text(*text))
+                                                .child(diddy_i18n::text(text))
                                                 .on_click(move |_, _, cx| cx.open_url(url))
                                                 .into_any_element(),
                                             None => div()
-                                                .child(diddy_i18n::text(*text))
+                                                .child(diddy_i18n::text(text))
                                                 .into_any_element(),
                                         }
                                     }),

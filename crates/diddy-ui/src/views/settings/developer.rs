@@ -82,9 +82,9 @@ impl DeveloperState {
 /// What the editor says about the open event.
 fn editor_hint(exists: bool) -> &'static str {
     if exists {
-        "Edit the JSON content and save it. Shift+Enter starts a new line."
+        diddy_i18n::t!("Edit the JSON content and save it. Shift+Enter starts a new line.")
     } else {
-        "The account has no such event yet. Saving creates it."
+        diddy_i18n::t!("The account has no such event yet. Saving creates it.")
     }
 }
 
@@ -98,8 +98,13 @@ impl SettingsView {
                 match token {
                     Ok(token) => cx.write_to_clipboard(ClipboardItem::new_string(token)),
                     Err(e) => {
-                        this.developer.token_error =
-                            Some(format!("The access token could not be read: {e:#}").into())
+                        this.developer.token_error = Some(
+                            diddy_i18n::t!(
+                                "The access token could not be read: {{error}}",
+                                error = format!("{:#}", e)
+                            )
+                            .into(),
+                        )
                     }
                 }
                 cx.notify();
@@ -219,7 +224,7 @@ impl SettingsView {
         let mut options = vec![switch_row(
             cx,
             "developer-tools",
-            "Enable Developer Tools",
+            diddy_i18n::t!("Enable Developer Tools"),
             None,
             s.developer_tools,
             |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
@@ -228,36 +233,39 @@ impl SettingsView {
             let copy = kit::pill(
                 cx,
                 "copy-access-token",
-                "Copy",
+                diddy_i18n::t!("Copy"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.copy_access_token(cx)),
             )
             .into_any_element();
-            let description = Some("Copy access token to clipboard.".into());
+            let description = Some(diddy_i18n::t!("Copy access token to clipboard.").into());
             options.push(match &self.developer.token_error {
                 Some(error) => row_with(
                     cx,
-                    "Access Token",
+                    diddy_i18n::t!("Access Token"),
                     description,
                     Some(copy),
                     error_line(cx, error.clone()),
                 ),
-                None => row(cx, "Access Token", description, Some(copy)),
+                None => row(cx, diddy_i18n::t!("Access Token"), description, Some(copy)),
             });
         }
-        let mut sections = vec![section("Options", vec![card(cx, options)])];
+        let mut sections = vec![section(diddy_i18n::t!("Options"), vec![card(cx, options)])];
         if s.developer_tools {
             let read = button(
                 cx,
                 "read-account-data",
-                "Open",
+                diddy_i18n::t!("Open"),
                 Tone::Secondary,
                 cx.listener(|this, _, window, cx| this.read_account_data(window, cx)),
             );
             let mut rows = vec![row_with(
                 cx,
-                "Event type",
-                Some("The type of an account data event, such as m.push_rules.".into()),
+                diddy_i18n::t!("Event type"),
+                Some(
+                    diddy_i18n::t!("The type of an account data event, such as m.push_rules.")
+                        .into(),
+                ),
                 None,
                 h_flex()
                     .gap(px(8.))
@@ -282,7 +290,7 @@ impl SettingsView {
                 let save = button(
                     cx,
                     "save-account-data",
-                    "Save",
+                    diddy_i18n::t!("Save"),
                     Tone::Primary,
                     cx.listener(|this, _, _, cx| this.save_account_data(cx)),
                 )
@@ -302,7 +310,7 @@ impl SettingsView {
                     .child(editor)
                     .when_some(self.developer.saved.clone(), |el, saved| {
                         el.child(match saved {
-                            Ok(()) => kit::hint(cx, "Saved."),
+                            Ok(()) => kit::hint(cx, diddy_i18n::t!("Saved.")),
                             Err(error) => error_line(cx, error),
                         })
                     })
@@ -315,15 +323,18 @@ impl SettingsView {
                     below,
                 ));
             }
-            sections.push(section("Account Data", vec![card(cx, rows)]));
+            sections.push(section(
+                diddy_i18n::t!("Account Data"),
+                vec![card(cx, rows)],
+            ));
 
             let list = pill(
                 cx,
                 "list-account-data",
                 if self.developer.types.is_some() {
-                    "Refresh"
+                    diddy_i18n::t!("Refresh")
                 } else {
-                    "List"
+                    diddy_i18n::t!("List")
                 },
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.list_account_data(cx)),
@@ -331,14 +342,17 @@ impl SettingsView {
             .into_any_element();
             let mut type_rows = vec![row(
                 cx,
-                "Event types",
-                Some("All global account data events of the account.".into()),
+                diddy_i18n::t!("Event types"),
+                Some(diddy_i18n::t!("All global account data events of the account.").into()),
                 Some(list),
             )];
             match &self.developer.types {
-                Some(Ok(types)) if types.is_empty() => {
-                    type_rows.push(row(cx, "The account has no account data.", None, None))
-                }
+                Some(Ok(types)) if types.is_empty() => type_rows.push(row(
+                    cx,
+                    diddy_i18n::t!("The account has no account data."),
+                    None,
+                    None,
+                )),
                 Some(Ok(types)) => {
                     for (index, event_type) in types.iter().enumerate() {
                         let opened = event_type.clone();
@@ -350,7 +364,7 @@ impl SettingsView {
                                 pill(
                                     cx,
                                     ("open-account-data", index),
-                                    "Open",
+                                    diddy_i18n::t!("Open"),
                                     Tone::Secondary,
                                     cx.listener(move |this, _, window, cx| {
                                         this.open_account_data(opened.clone(), window, cx)
@@ -370,7 +384,10 @@ impl SettingsView {
                 ),
                 None => {}
             }
-            sections.push(section("Account Data Types", vec![card(cx, type_rows)]));
+            sections.push(section(
+                diddy_i18n::t!("Account Data Types"),
+                vec![card(cx, type_rows)],
+            ));
         }
         sections
     }

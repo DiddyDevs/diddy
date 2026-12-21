@@ -50,7 +50,9 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Calls,
-        keywords: "call voice audio sound microphone encryption keys verified unverified verification cross-signing msc4153 trust quiet loud gain agc agent dictation video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded",
+        keywords: diddy_i18n::t_mark!(
+            "call voice audio sound microphone encryption keys verified unverified verification cross-signing msc4153 trust quiet loud gain agc agent dictation video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded"
+        ),
         titles: &[
             t_mark!("Calls & Audio"),
             t_mark!("Calls"),
@@ -253,7 +255,9 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::About,
-        keywords: "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact update channel stable nightly",
+        keywords: diddy_i18n::t_mark!(
+            "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact update channel stable nightly"
+        ),
         titles: &[
             t_mark!("About"),
             t_mark!("Diddy"),

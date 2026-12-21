@@ -90,7 +90,7 @@ pub fn matching_titles(page: Page, query: &str) -> Vec<&'static str> {
                         && (text_matches(title, query) || text_matches(shown, query))
                 })
                 .take(3)
-                .map(|title| diddy_i18n::text(title))
+                .map(diddy_i18n::text)
                 .collect()
         })
         .unwrap_or_default()

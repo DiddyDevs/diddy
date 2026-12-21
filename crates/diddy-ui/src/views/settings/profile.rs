@@ -183,19 +183,19 @@ impl ProfileState {
             preview: PreviewTarget::Card,
             page_layout: None,
             stored: None,
-            name: input("Display name", window, cx),
-            color: input("Automatic, or #rrggbb", window, cx),
+            name: input(diddy_i18n::t!("Display name"), window, cx),
+            color: input(diddy_i18n::t!("Automatic, or #rrggbb"), window, cx),
             header_from: input("#3a3f5c", window, cx),
             header_to: input("#3a3f5c", window, cx),
             header_angle: input("135", window, cx),
             accent: input("#7aa2f7", window, cx),
             initial_status: PresenceSettings::default(),
             presence: Presence::Online,
-            status: input("Set a status message", window, cx),
+            status: input(diddy_i18n::t!("Set a status message"), window, cx),
             share_version: false,
             data_rooms: Vec::new(),
-            bio: input("A few words about you", window, cx),
-            pronouns: input("Pronouns", window, cx),
+            bio: input(diddy_i18n::t!("A few words about you"), window, cx),
+            pronouns: input(diddy_i18n::t!("Pronouns"), window, cx),
             links: Vec::new(),
             shown_badges: Vec::new(),
             badges: badges::BadgeEditor::new(window, cx),
@@ -626,9 +626,10 @@ impl SettingsView {
                     Ok(outcome) => {
                         if has_extras && outcome.shared_rooms == 0 {
                             this.profile.notice = Some(
-                                "Saved to your account. Others see your colour, banner and bio \
-                                 once you share a room for profile cards with them."
-                                    .into(),
+                                diddy_i18n::t!(
+                                    "Saved to your account. Others see your colour, banner and bio once you share a room for profile cards with them."
+                                )
+                                .into(),
                             );
                         }
                         this.load_profile(true, window, cx);
@@ -670,8 +671,13 @@ impl SettingsView {
                 Ok(Ok(Some(path))) => path,
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.profile.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.profile.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -689,11 +695,15 @@ impl SettingsView {
                 this.profile.error = None;
                 match written {
                     Ok(()) => {
-                        this.profile.notice = Some(format!("Saved to {}.", shown.display()).into());
+                        this.profile.notice = Some(
+                            diddy_i18n::t!("Saved to {{path}}.", path = shown.display()).into(),
+                        );
                     }
                     Err(err) => {
-                        this.profile.error =
-                            Some(format!("The file could not be saved: {err}").into());
+                        this.profile.error = Some(
+                            diddy_i18n::t!("The file could not be saved: {{error}}", error = err)
+                                .into(),
+                        );
                     }
                 }
                 cx.notify();
@@ -710,15 +720,20 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import profile".into()),
+            prompt: Some(diddy_i18n::t!("Import profile").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.profile.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.profile.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -742,8 +757,10 @@ impl SettingsView {
                         this.fill_fields(form, window, cx);
                         this.add_link_row(window, cx);
                         this.profile.notice = Some(
-                            "Imported. Check the preview, then press Save changes to keep it."
-                                .into(),
+                            diddy_i18n::t!(
+                                "Imported. Check the preview, then press Save changes to keep it."
+                            )
+                            .into(),
                         );
                     }
                     Err(message) => this.profile.error = Some(message.into()),
@@ -773,15 +790,20 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         cx.spawn(async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.profile.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.profile.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -879,21 +901,21 @@ impl SettingsView {
             buttons.push(transfer(
                 cx,
                 "profile-export",
-                "Export",
+                diddy_i18n::t!("Export"),
                 !busy,
                 Self::export_profile_file,
             ));
             buttons.push(transfer(
                 cx,
                 "profile-import",
-                "Import",
+                diddy_i18n::t!("Import"),
                 !busy,
                 Self::import_profile_file,
             ));
             buttons.push(transfer(
                 cx,
                 "profile-reset",
-                "Reset to Default",
+                diddy_i18n::t!("Reset to Default"),
                 can_reset,
                 Self::reset_profile,
             ));
@@ -905,13 +927,18 @@ impl SettingsView {
     /// cards yet.
     fn share_setup(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let create = if self.profile.creating {
-            disabled_button(cx, "profile-create-room", "Creating…", Tone::Primary)
-                .into_any_element()
+            disabled_button(
+                cx,
+                "profile-create-room",
+                diddy_i18n::t!("Creating…"),
+                Tone::Primary,
+            )
+            .into_any_element()
         } else {
             button(
                 cx,
                 "profile-create-room",
-                "Create Diddy Options room",
+                diddy_i18n::t!("Create Diddy Options room"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| this.create_data_room(window, cx)),
             )
@@ -921,8 +948,8 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Server,
-                "Share your profile with others",
-                "Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server that they are in.",
+                diddy_i18n::t!("Share your profile with others"),
+                diddy_i18n::t!("Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server that they are in."),
             ))
             .child(
                 h_flex()
@@ -949,8 +976,10 @@ impl SettingsView {
             .child(div().child(create))
             .child(kit::hint(
                 cx,
-                format!(
-                    "Then invite the others (turn on Developer Tools to see the room). Already have one? Diddy uses every room named {OPTIONS_ROOM_NAME} or with {TOPIC_TAG} in its topic."
+                diddy_i18n::t!(
+                    "Then invite the others (turn on Developer Tools to see the room). Already have one? Diddy uses every room named {{room}} or with {{topic}} in its topic.",
+                    room = OPTIONS_ROOM_NAME,
+                    topic = TOPIC_TAG
                 ),
             ))
             .into_any_element()
@@ -975,8 +1004,9 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(fs(12.)).line_height(fs(16.)).child(format!(
-                        "People in “{room}” see your profile card, name colour and badges."
+                    .child(div().text_size(fs(12.)).line_height(fs(16.)).child(diddy_i18n::t!(
+                        "People in “{{room}}” see your profile card, name colour and badges.",
+                        room = room
                     )))
                     .child(
                         div()
@@ -984,7 +1014,7 @@ impl SettingsView {
                             .line_height(fs(16.))
                             .text_color(theme.muted_foreground)
                             .child(
-                                "Diddy keeps this room out of the room list; Developer Tools show it, for example to invite people.",
+                                diddy_i18n::t!("Diddy keeps this room out of the room list; Developer Tools show it, for example to invite people."),
                             ),
                     ),
             )
@@ -1106,8 +1136,8 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Category,
-                "Card layout",
-                "How your card shows when someone clicks your name.",
+                diddy_i18n::t!("Card layout"),
+                diddy_i18n::t!("How your card shows when someone clicks your name."),
             ))
             .child(tiles)
             .into_any_element();
@@ -1120,7 +1150,11 @@ impl SettingsView {
         let card_theme = kit::segmented(
             cx,
             "card-theme",
-            &["Match app", "Light", "Dark"],
+            &[
+                diddy_i18n::t!("Match app"),
+                diddy_i18n::t!("Light"),
+                diddy_i18n::t!("Dark"),
+            ],
             theme_ix,
             pick(&view, |settings, index| CardLayoutSettings {
                 theme: [CardTheme::Auto, CardTheme::Light, CardTheme::Dark][index],
@@ -1149,27 +1183,31 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Sun,
-                "Look",
-                "Colours and motion of your card, for everyone who opens it.",
+                diddy_i18n::t!("Look"),
+                diddy_i18n::t!("Colours and motion of your card, for everyone who opens it."),
             ))
             .child(field_row(
                 cx,
-                "Card theme",
-                Some("Keep your card light or dark in every app theme."),
+                diddy_i18n::t!("Card theme"),
+                Some(diddy_i18n::t!(
+                    "Keep your card light or dark in every app theme."
+                )),
                 card_theme,
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Glass effect",
-                Some("Translucent card with blur, in clients that can blur."),
+                diddy_i18n::t!("Glass effect"),
+                Some(diddy_i18n::t!(
+                    "Translucent card with blur, in clients that can blur."
+                )),
                 glass,
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Calm card",
-                Some("No hover animations."),
+                diddy_i18n::t!("Calm card"),
+                Some(diddy_i18n::t!("No hover animations.")),
                 calm,
                 compact,
             ))
@@ -1178,7 +1216,7 @@ impl SettingsView {
         let big_layout = kit::segmented(
             cx,
             "big-layout",
-            &["Expanded", "Tabs"],
+            &[diddy_i18n::t!("Expanded"), diddy_i18n::t!("Tabs")],
             usize::from(settings.big.layout == CardLayout::Tabs),
             pick(&view, |settings, index| {
                 let mut next = settings.clone();
@@ -1194,7 +1232,11 @@ impl SettingsView {
         let big_banner = kit::segmented(
             cx,
             "big-banner",
-            &["Normal", "Tall", "Extra tall"],
+            &[
+                diddy_i18n::t!("Normal"),
+                diddy_i18n::t!("Tall"),
+                diddy_i18n::t!("Extra tall"),
+            ],
             banner_ix,
             pick(&view, |settings, index| {
                 let mut next = settings.clone();
@@ -1205,7 +1247,7 @@ impl SettingsView {
         let big_avatar = kit::segmented(
             cx,
             "big-avatar",
-            &["Normal", "Large"],
+            &[diddy_i18n::t!("Normal"), diddy_i18n::t!("Large")],
             usize::from(settings.big.large_avatar),
             pick(&view, |settings, index| {
                 let mut next = settings.clone();
@@ -1217,12 +1259,30 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Fullscreen,
-                "Big profile",
-                "The large window that opens from the picture on your card.",
+                diddy_i18n::t!("Big profile"),
+                diddy_i18n::t!("The large window that opens from the picture on your card."),
             ))
-            .child(field_row(cx, "Layout", None, big_layout, compact))
-            .child(field_row(cx, "Banner", None, big_banner, compact))
-            .child(field_row(cx, "Picture", None, big_avatar, compact))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Layout"),
+                None,
+                big_layout,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Banner"),
+                None,
+                big_banner,
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Picture"),
+                None,
+                big_avatar,
+                compact,
+            ))
             .into_any_element();
 
         let apply = modules_apply(settings.layout);
@@ -1292,8 +1352,8 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::OrderList,
-                "Modules",
-                "What your card shows below the bio, and in which order.",
+                diddy_i18n::t!("Modules"),
+                diddy_i18n::t!("What your card shows below the bio, and in which order."),
             ))
             .child(
                 v_flex()
@@ -1359,28 +1419,28 @@ impl SettingsView {
             .rounded(px(12.))
             .border_1()
             .border_color(theme.border)
-            .child(sample(Theme::light(None), "Light"))
-            .child(sample(Theme::dark(None), "Dark"))
+            .child(sample(Theme::light(None), diddy_i18n::t!("Light")))
+            .child(sample(Theme::dark(None), diddy_i18n::t!("Dark")))
             .into_any_element();
         let name_card = panel(cx, compact)
             .child(heading(
                 cx,
                 Icon::Eye,
-                "Display name",
-                "How your name looks to others, in light and dark.",
+                diddy_i18n::t!("Display name"),
+                diddy_i18n::t!("How your name looks to others, in light and dark."),
             ))
             .child(samples)
             .child(field_row(
                 cx,
-                "Display name",
+                diddy_i18n::t!("Display name"),
                 None,
                 kit::field(cx, self.profile.name.clone()),
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Pronouns",
-                Some("Shown next to your name on the card."),
+                diddy_i18n::t!("Pronouns"),
+                Some(diddy_i18n::t!("Shown next to your name on the card.")),
                 kit::field(cx, self.profile.pronouns.clone()),
                 compact,
             ))
@@ -1390,7 +1450,7 @@ impl SettingsView {
         let style = self.profile.style.clone();
         let fonts: Vec<SharedString> = NAME_FONTS
             .iter()
-            .map(|(_, label)| (*label).into())
+            .map(|(_, label)| diddy_i18n::text(label).into())
             .collect();
         let font_ix = NAME_FONTS
             .iter()
@@ -1402,7 +1462,10 @@ impl SettingsView {
             cx.notify();
         });
         let font = kit::select(cx, window, "name-font", &fonts, font_ix, pick_font);
-        let effect_labels: Vec<&str> = NAME_EFFECTS.iter().map(|(_, label)| *label).collect();
+        let effect_labels: Vec<&str> = NAME_EFFECTS
+            .iter()
+            .map(|(_, label)| diddy_i18n::text(label))
+            .collect();
         let effect_ix = NAME_EFFECTS
             .iter()
             .position(|(id, _)| *id == style.effect)
@@ -1434,19 +1497,25 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Alphabet,
-                "Name style",
-                "Font, effect and weight of your name.",
+                diddy_i18n::t!("Name style"),
+                diddy_i18n::t!("Font, effect and weight of your name."),
             ))
-            .child(field_row(cx, "Font", None, font, compact))
+            .child(field_row(cx, diddy_i18n::t!("Font"), None, font, compact))
             .child(field_row(
                 cx,
-                "Effect",
+                diddy_i18n::t!("Effect"),
                 None,
                 div().max_w_full().child(effects).into_any_element(),
                 compact,
             ))
-            .child(field_row(cx, "Bold", None, bold, compact))
-            .child(field_row(cx, "Italic", None, italic, compact))
+            .child(field_row(cx, diddy_i18n::t!("Bold"), None, bold, compact))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Italic"),
+                None,
+                italic,
+                compact,
+            ))
             .into_any_element();
 
         // Name colour: a solid colour or a gradient.
@@ -1460,7 +1529,7 @@ impl SettingsView {
         let fill = kit::segmented(
             cx,
             "name-fill",
-            &["Solid", "Gradient"],
+            &[diddy_i18n::t!("Solid"), diddy_i18n::t!("Gradient")],
             usize::from(style.gradient),
             pick_fill,
         );
@@ -1468,19 +1537,25 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Bulb,
-                "Name colour",
-                "A solid colour or a gradient. Colours are adjusted to stay readable.",
+                diddy_i18n::t!("Name colour"),
+                diddy_i18n::t!(
+                    "A solid colour or a gradient. Colours are adjusted to stay readable."
+                ),
             ))
-            .child(field_row(cx, "Fill", None, fill, compact));
+            .child(field_row(cx, diddy_i18n::t!("Fill"), None, fill, compact));
         for field in colour_fields(style.gradient) {
             colour_card = colour_card.child(match field {
-                ColourField::Presets => {
-                    field_row(cx, "Colour", None, self.colour_presets(cx), compact)
-                }
+                ColourField::Presets => field_row(
+                    cx,
+                    diddy_i18n::t!("Colour"),
+                    None,
+                    self.colour_presets(cx),
+                    compact,
+                ),
                 ColourField::Custom => field_row(
                     cx,
-                    "Custom",
-                    Some("Hex, like #e5517c. Empty for automatic."),
+                    diddy_i18n::t!("Custom"),
+                    Some(diddy_i18n::t!("Hex, like #e5517c. Empty for automatic.")),
                     colour_input(
                         cx,
                         self.profile.color.clone(),
@@ -1490,22 +1565,22 @@ impl SettingsView {
                 ),
                 ColourField::GradientStart => field_row(
                     cx,
-                    "Gradient start",
+                    diddy_i18n::t!("Gradient start"),
                     None,
                     colour_input(cx, self.profile.gradient_from.clone(), None),
                     compact,
                 ),
                 ColourField::GradientEnd => field_row(
                     cx,
-                    "Gradient end",
+                    diddy_i18n::t!("Gradient end"),
                     None,
                     colour_input(cx, self.profile.gradient_to.clone(), None),
                     compact,
                 ),
                 ColourField::Angle => field_row(
                     cx,
-                    "Angle",
-                    Some("Degrees: 0 runs upwards, 90 to the right."),
+                    diddy_i18n::t!("Angle"),
+                    Some(diddy_i18n::t!("Degrees: 0 runs upwards, 90 to the right.")),
                     div()
                         .w(px(120.))
                         .child(kit::field(cx, self.profile.gradient_angle.clone()))
@@ -1547,7 +1622,7 @@ impl SettingsView {
         let automatic = button(
             cx,
             "color-auto",
-            "Automatic",
+            diddy_i18n::t!("Automatic"),
             if chosen.is_empty() {
                 Tone::Secondary
             } else {
@@ -1617,9 +1692,9 @@ impl SettingsView {
                     }))
                 }));
         vec![panel(cx, compact)
-            .child(heading(cx, Icon::Smile, "Status", "Your availability and message appear beside your name where the server supports presence."))
+            .child(heading(cx, Icon::Smile, diddy_i18n::t!("Status"), diddy_i18n::t!("Your availability and message appear beside your name where the server supports presence.")))
             .child(options)
-            .child(field_row(cx, "Status message", Some("Leave blank to clear."), kit::field(cx, self.profile.status.clone()).into_any_element(), compact))
+            .child(field_row(cx, diddy_i18n::t!("Status message"), Some(diddy_i18n::t!("Leave blank to clear.")), kit::field(cx, self.profile.status.clone()).into_any_element(), compact))
             .into_any_element()]
     }
 
@@ -1635,16 +1710,18 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Server,
-                "Data room",
-                "Diddy writes your profile to account data and each of these shared rooms.",
+                diddy_i18n::t!("Data room"),
+                diddy_i18n::t!(
+                    "Diddy writes your profile to account data and each of these shared rooms."
+                ),
             ))
             .when(rooms.is_empty(), |el| {
                 el.child(kit::hint(
                     cx,
                     if self.profile.data_room.is_none() {
-                        "Room information unavailable."
+                        diddy_i18n::t!("Room information unavailable.")
                     } else {
-                        "No shared profile room."
+                        diddy_i18n::t!("No shared profile room.")
                     },
                 ))
             })
@@ -1659,8 +1736,8 @@ impl SettingsView {
                     ))
             }));
         let visibility = panel(cx, compact)
-            .child(heading(cx, Icon::ShieldLock, "What others see", "Your Matrix display name and avatar are public. Members of a shared data room can read the card, badges and styles shown in the preview."))
-            .child(kit::switch_row(cx, "profile-share-version", "Show my Diddy version", Some("Include your client version on your profile card."), self.profile.share_version, move |checked, _, cx| {
+            .child(heading(cx, Icon::ShieldLock, diddy_i18n::t!("What others see"), diddy_i18n::t!("Your Matrix display name and avatar are public. Members of a shared data room can read the card, badges and styles shown in the preview.")))
+            .child(kit::switch_row(cx, "profile-share-version", diddy_i18n::t!("Show my Diddy version"), Some(diddy_i18n::t!("Include your client version on your profile card.")), self.profile.share_version, move |checked, _, cx| {
                 view.update(cx, |this, cx| {
                     this.profile.share_version = checked;
                     cx.notify();
@@ -1670,8 +1747,8 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Terminal,
-                "Diagnostics",
-                "Details of your saved profile and its shared rooms.",
+                diddy_i18n::t!("Diagnostics"),
+                diddy_i18n::t!("Details of your saved profile and its shared rooms."),
             ))
             .child(kit::hint(cx, stored.user_id.clone()))
             .child(kit::hint(
@@ -1688,7 +1765,7 @@ impl SettingsView {
             .child(h_flex().child(button(
                 cx,
                 "profile-reload-rooms",
-                "Refresh",
+                diddy_i18n::t!("Refresh"),
                 Tone::Secondary,
                 cx.listener(|this, _, window, cx| this.refresh_profile(window, cx)),
             )));
@@ -1735,9 +1812,9 @@ impl SettingsView {
                 .text_size(fs(13.))
                 .text_color(theme.muted_foreground)
                 .child(if has_banner {
-                    "Loading banner…"
+                    diddy_i18n::t!("Loading banner…")
                 } else {
-                    "No banner"
+                    diddy_i18n::t!("No banner")
                 })
                 .into_any_element(),
         };
@@ -1745,9 +1822,9 @@ impl SettingsView {
             cx,
             "pick-banner",
             if has_banner {
-                "Change picture…"
+                diddy_i18n::t!("Change picture…")
             } else {
-                "Choose picture…"
+                diddy_i18n::t!("Choose picture…")
             },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Banner, cx)),
@@ -1756,7 +1833,7 @@ impl SettingsView {
             button(
                 cx,
                 "remove-banner",
-                "Remove",
+                diddy_i18n::t!("Remove"),
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.banner = Picture::Remove;
@@ -1769,33 +1846,33 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Flag,
-                "Header & accent",
-                "Header colours appear when there is no banner. Leave a field blank to reset it.",
+                diddy_i18n::t!("Header & accent"),
+                diddy_i18n::t!("Header colours appear when there is no banner. Leave a field blank to reset it."),
             ))
             .child(field_row(
                 cx,
-                "Header start",
+                diddy_i18n::t!("Header start"),
                 None,
                 colour_input(cx, self.profile.header_from.clone(), None),
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Header end",
+                diddy_i18n::t!("Header end"),
                 None,
                 colour_input(cx, self.profile.header_to.clone(), None),
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Direction",
-                Some("0 to 360 degrees"),
+                diddy_i18n::t!("Direction"),
+                Some(diddy_i18n::t!("0 to 360 degrees")),
                 kit::field(cx, self.profile.header_angle.clone()).into_any_element(),
                 compact,
             ))
             .child(field_row(
                 cx,
-                "Accent colour",
+                diddy_i18n::t!("Accent colour"),
                 None,
                 colour_input(cx, self.profile.accent.clone(), Some(theme.primary)),
                 compact,
@@ -1806,14 +1883,14 @@ impl SettingsView {
                 .child(heading(
                     cx,
                     Icon::Photo,
-                    "Banner",
-                    "The picture across the top of your profile card.",
+                    diddy_i18n::t!("Banner"),
+                    diddy_i18n::t!("The picture across the top of your profile card."),
                 ))
                 .child(banner)
                 .child(h_flex().gap(px(8.)).child(choose).children(remove))
                 .child(kit::hint(
                     cx,
-                    "A wide picture works best; it is cropped to fit. Up to 8 MB.",
+                    diddy_i18n::t!("A wide picture works best; it is cropped to fit. Up to 8 MB."),
                 ))
                 .into_any_element(),
         ]
@@ -1852,9 +1929,9 @@ impl SettingsView {
             cx,
             "pick-avatar",
             if has_avatar {
-                "Change picture…"
+                diddy_i18n::t!("Change picture…")
             } else {
-                "Choose picture…"
+                diddy_i18n::t!("Choose picture…")
             },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_picture(Slot::Avatar, cx)),
@@ -1863,7 +1940,7 @@ impl SettingsView {
             button(
                 cx,
                 "remove-avatar",
-                "Remove",
+                diddy_i18n::t!("Remove"),
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.avatar = Picture::Remove;
@@ -1877,8 +1954,8 @@ impl SettingsView {
                 .child(heading(
                     cx,
                     Icon::User,
-                    "Profile picture",
-                    "Shown next to your name everywhere, also in other Matrix apps.",
+                    diddy_i18n::t!("Profile picture"),
+                    diddy_i18n::t!("Shown next to your name everywhere, also in other Matrix apps."),
                 ))
                 .child(
                     h_flex()
@@ -1890,7 +1967,7 @@ impl SettingsView {
                                 .child(h_flex().gap(px(8.)).child(choose).children(remove))
                                 .child(kit::hint(
                                     cx,
-                                    "A square picture works best. Up to 8 MB; animated GIFs keep moving.",
+                                    diddy_i18n::t!("A square picture works best. Up to 8 MB; animated GIFs keep moving."),
                                 )),
                         ),
                 )
@@ -1913,8 +1990,8 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Message,
-                "Bio",
-                "A few words on your card, under your name.",
+                diddy_i18n::t!("Bio"),
+                diddy_i18n::t!("A few words on your card, under your name."),
             ))
             .child(kit::field(cx, self.profile.bio.clone()))
             .child(
@@ -1959,13 +2036,18 @@ impl SettingsView {
             .child(heading(
                 cx,
                 Icon::Link,
-                "Links",
-                "Websites and accounts on your card. GitHub, YouTube and others get their icon.",
+                diddy_i18n::t!("Links"),
+                diddy_i18n::t!(
+                    "Websites and accounts on your card. GitHub, YouTube and others get their icon."
+                ),
             ))
             .child(v_flex().gap(px(8.)).children(rows))
             .child(kit::hint(
                 cx,
-                format!("Up to {MAX_LINKS} https addresses. Type in the empty row to add one."),
+                diddy_i18n::t!(
+                    "Up to {{max}} https addresses. Type in the empty row to add one.",
+                    max = MAX_LINKS
+                ),
             ))
             .into_any_element();
 
@@ -2006,8 +2088,11 @@ impl SettingsView {
                             this.profile.error = None;
                         } else {
                             this.profile.error = Some(
-                                format!("At most {MAX_SHOWN_BADGES} badges can be shown first.")
-                                    .into(),
+                                diddy_i18n::t!(
+                                    "At most {{max}} badges can be shown first.",
+                                    max = MAX_SHOWN_BADGES
+                                )
+                                .into(),
                             );
                         }
                         cx.notify();
@@ -2022,7 +2107,7 @@ impl SettingsView {
                     .child(heading(
                         cx,
                         Icon::Star,
-                        "Badges",
+                        diddy_i18n::t!("Badges"),
                         &badge_summary(self.profile.shown_badges.len()),
                     ))
                     .child(h_flex().flex_wrap().gap(px(6.)).children(chips))
@@ -2177,15 +2262,18 @@ impl SettingsView {
             v_flex()
                 .w_full()
                 .gap(px(4.))
-                .child(kit::hint(cx, "In the member list and direct messages"))
+                .child(kit::hint(
+                    cx,
+                    diddy_i18n::t!("In the member list and direct messages"),
+                ))
                 .child(row)
         });
         let panel = panel(cx, compact)
             .child(heading_with(
                 cx,
                 Icon::Eye,
-                "Preview",
-                "Your unsaved changes, drawn as others see them.",
+                diddy_i18n::t!("Preview"),
+                diddy_i18n::t!("Your unsaved changes, drawn as others see them."),
                 Some(switch),
             ))
             .child(stage)
@@ -2299,24 +2387,31 @@ impl SettingsView {
             None => (unsaved_line(changed).into(), theme.foreground),
         };
         let discard = if saving {
-            disabled_button(cx, "profile-discard", "Discard", Tone::Secondary).into_any_element()
+            disabled_button(
+                cx,
+                "profile-discard",
+                diddy_i18n::t!("Discard"),
+                Tone::Secondary,
+            )
+            .into_any_element()
         } else {
             button(
                 cx,
                 "profile-discard",
-                "Discard",
+                diddy_i18n::t!("Discard"),
                 Tone::Secondary,
                 cx.listener(|this, _, window, cx| this.discard_profile(window, cx)),
             )
             .into_any_element()
         };
         let save = if saving {
-            disabled_button(cx, "profile-save", "Saving…", Tone::Primary).into_any_element()
+            disabled_button(cx, "profile-save", diddy_i18n::t!("Saving…"), Tone::Primary)
+                .into_any_element()
         } else {
             button(
                 cx,
                 "profile-save",
-                "Save changes",
+                diddy_i18n::t!("Save changes"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
             )
@@ -2378,7 +2473,7 @@ impl SettingsView {
                 let retry = button(
                     cx,
                     "profile-retry",
-                    "Retry",
+                    diddy_i18n::t!("Retry"),
                     Tone::Secondary,
                     cx.listener(|this, _, window, cx| {
                         this.profile.stored = None;
@@ -2488,7 +2583,7 @@ impl SettingsView {
 
 fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
     let format = images::decodable_format(&upload.data)
-        .ok_or_else(|| "This picture cannot be shown.".to_owned())?;
+        .ok_or_else(|| diddy_i18n::t!("This picture cannot be shown.").to_owned())?;
     let preview = Arc::new(Image::from_bytes(format, upload.data.clone()));
     Ok(Picked { upload, preview })
 }
@@ -2496,38 +2591,48 @@ fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
 /// Reads an imported file, without reading more than a profile can be.
 fn read_profile_file(path: &std::path::Path) -> Result<diddy_core::DiddyProfile, String> {
     use std::io::Read as _;
-    let file =
-        std::fs::File::open(path).map_err(|err| format!("The file could not be read: {err}"))?;
+    let file = std::fs::File::open(path)
+        .map_err(|err| diddy_i18n::t!("The file could not be read: {{error}}", error = err))?;
     let mut bytes = Vec::new();
     // One byte more than allowed tells "too big" without reading all of it.
     file.take(MAX_PROFILE_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("The file could not be read: {err}"))?;
+        .map_err(|err| diddy_i18n::t!("The file could not be read: {{error}}", error = err))?;
     if bytes.len() > MAX_PROFILE_FILE_BYTES {
-        return Err("This file is too big to be a Diddy profile.".into());
+        return Err(diddy_i18n::t!("This file is too big to be a Diddy profile.").into());
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "This is not a Diddy profile file (not valid JSON).".to_owned())?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        diddy_i18n::t!("This is not a Diddy profile file (not valid JSON).").to_owned()
+    })?;
     import_profile(&text)
 }
 
 fn layout_info(layout: CardLayout) -> (&'static str, &'static str) {
     match layout {
-        CardLayout::Compact => ("Compact", "Minimal, space-saving."),
-        CardLayout::Standard => ("Standard", "Balanced and familiar."),
-        CardLayout::Expanded => ("Expanded", "More space for details."),
-        CardLayout::Tabs => ("Tabs", "Organized in tabs."),
+        CardLayout::Compact => (
+            diddy_i18n::t!("Compact"),
+            diddy_i18n::t!("Minimal, space-saving."),
+        ),
+        CardLayout::Standard => (
+            diddy_i18n::t!("Standard"),
+            diddy_i18n::t!("Balanced and familiar."),
+        ),
+        CardLayout::Expanded => (
+            diddy_i18n::t!("Expanded"),
+            diddy_i18n::t!("More space for details."),
+        ),
+        CardLayout::Tabs => (diddy_i18n::t!("Tabs"), diddy_i18n::t!("Organized in tabs.")),
     }
 }
 
 fn module_label(module: CardModule) -> &'static str {
     match module {
-        CardModule::About => "Facts",
-        CardModule::Bio => "Bio",
-        CardModule::Activity => "Activity",
-        CardModule::Interests => "Interests",
-        CardModule::Links => "Links",
-        CardModule::SharedRooms => "Shared rooms",
+        CardModule::About => diddy_i18n::t!("Facts"),
+        CardModule::Bio => diddy_i18n::t!("Bio"),
+        CardModule::Activity => diddy_i18n::t!("Activity"),
+        CardModule::Interests => diddy_i18n::t!("Interests"),
+        CardModule::Links => diddy_i18n::t!("Links"),
+        CardModule::SharedRooms => diddy_i18n::t!("Shared rooms"),
     }
 }
 

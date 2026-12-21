@@ -93,15 +93,20 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         cx.spawn(async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.emojis.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.emojis.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -159,20 +164,23 @@ impl SettingsView {
     fn pack_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.emojis.busy;
         let upload = if busy {
-            disabled_button(cx, "pack-upload", "Upload", Tone::Primary)
+            disabled_button(cx, "pack-upload", diddy_i18n::t!("Upload"), Tone::Primary)
         } else {
             button(
                 cx,
                 "pack-upload",
-                "Upload",
+                diddy_i18n::t!("Upload"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.add_pack_image(cx)),
             )
         };
         let mut rows = vec![row(
             cx,
-            "Add Emoji",
-            Some("PNG, JPG, GIF or WebP. The file name becomes its shortcode.".into()),
+            diddy_i18n::t!("Add Emoji"),
+            Some(
+                diddy_i18n::t!("PNG, JPG, GIF or WebP. The file name becomes its shortcode.")
+                    .into(),
+            ),
             Some(upload.into_any_element()),
         )];
         let on_usage = Self::index_handler(cx, |this, index, cx| {
@@ -186,12 +194,17 @@ impl SettingsView {
             self.emojis.usage.index(),
             on_usage,
         );
-        rows.push(row(cx, "Use new images as", None, Some(usage)));
+        rows.push(row(
+            cx,
+            diddy_i18n::t!("Use new images as"),
+            None,
+            Some(usage),
+        ));
         match &self.emojis.images {
-            None => rows.push(hint(cx, "Loading…")),
+            None => rows.push(hint(cx, diddy_i18n::t!("Loading…"))),
             Some(Err(_)) => {}
             Some(Ok(images)) if images.is_empty() => {
-                rows.push(hint(cx, "No emojis yet."));
+                rows.push(hint(cx, diddy_i18n::t!("No emojis yet.")));
             }
             Some(Ok(images)) => {
                 for (index, image) in images.clone().into_iter().enumerate() {
@@ -211,13 +224,18 @@ impl SettingsView {
                         )
                         .into_any_element();
                     let remove = if busy {
-                        disabled_button(cx, ("pack-remove", index), "Remove", Tone::Critical)
+                        disabled_button(
+                            cx,
+                            ("pack-remove", index),
+                            diddy_i18n::t!("Remove"),
+                            Tone::Critical,
+                        )
                     } else {
                         let shortcode = image.shortcode.clone();
                         button(
                             cx,
                             ("pack-remove", index),
-                            "Remove",
+                            diddy_i18n::t!("Remove"),
                             Tone::Critical,
                             cx.listener(move |this, _, _, cx| {
                                 let request = this
@@ -268,7 +286,7 @@ impl SettingsView {
 
     fn favorite_rows(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(favorites) = &self.emojis.favorites else {
-            return vec![hint(cx, "Loading favorite packs…")];
+            return vec![hint(cx, diddy_i18n::t!("Loading favorite packs…"))];
         };
         let favorites = match favorites {
             Ok(packs) => packs,
@@ -278,9 +296,9 @@ impl SettingsView {
             cx,
             "pack-browse",
             if self.emojis.search.is_some() {
-                "Close"
+                diddy_i18n::t!("Close")
             } else {
-                "Browse"
+                diddy_i18n::t!("Browse")
             },
             Tone::Secondary,
             cx.listener(|this, _, window, cx| {
@@ -306,8 +324,8 @@ impl SettingsView {
         );
         let mut rows = vec![row(
             cx,
-            "Select Pack",
-            Some("Choose packs from rooms and spaces to use everywhere.".into()),
+            diddy_i18n::t!("Select Pack"),
+            Some(diddy_i18n::t!("Choose packs from rooms and spaces to use everywhere.").into()),
             Some(browse.into_any_element()),
         )];
         if let Some(input) = &self.emojis.search {
@@ -319,12 +337,12 @@ impl SettingsView {
                     .into_any_element(),
             );
             if self.emojis.busy {
-                rows.push(hint(cx, "Loading…"));
+                rows.push(hint(cx, diddy_i18n::t!("Loading…")));
             } else if let Some((id, room)) = &self.emojis.browsed {
                 let back = button(
                     cx,
                     "pack-back",
-                    "Back",
+                    diddy_i18n::t!("Back"),
                     Tone::Secondary,
                     cx.listener(|this, _, _, cx| {
                         this.emojis.browsed = None;
@@ -333,7 +351,7 @@ impl SettingsView {
                 );
                 rows.push(row(cx, id.clone(), None, Some(back.into_any_element())));
                 if room.packs.is_empty() {
-                    rows.push(hint(cx, "No packs here."));
+                    rows.push(hint(cx, diddy_i18n::t!("No packs here.")));
                 }
                 for (index, pack) in room.packs.iter().enumerate() {
                     let chosen = favorites
@@ -342,12 +360,17 @@ impl SettingsView {
                     let room_id = id.clone();
                     let key = pack.key.clone();
                     let add = if chosen {
-                        disabled_button(cx, ("pack-add", index), "Added", Tone::Secondary)
+                        disabled_button(
+                            cx,
+                            ("pack-add", index),
+                            diddy_i18n::t!("Added"),
+                            Tone::Secondary,
+                        )
                     } else {
                         button(
                             cx,
                             ("pack-add", index),
-                            "Add",
+                            diddy_i18n::t!("Add"),
                             Tone::Primary,
                             cx.listener(move |this, _, _, cx| {
                                 let request = this.state.read(cx).core().set_global_pack(
@@ -382,14 +405,14 @@ impl SettingsView {
                     input.read(cx).value(),
                 );
                 if choices.is_empty() {
-                    rows.push(hint(cx, "No matching rooms."));
+                    rows.push(hint(cx, diddy_i18n::t!("No matching rooms.")));
                 }
                 for (index, (name, id)) in choices.into_iter().enumerate() {
                     let room_id = id.clone();
                     let view = button(
                         cx,
                         ("pack-choose", index),
-                        "View",
+                        diddy_i18n::t!("View"),
                         Tone::Secondary,
                         cx.listener(move |this, _, _, cx| {
                             this.browse_pack_room(room_id.clone(), cx)
@@ -408,12 +431,17 @@ impl SettingsView {
             let id = pack.room_id.clone();
             let key = pack.state_key.clone();
             let remove = if self.emojis.busy {
-                disabled_button(cx, ("pack-unfavorite", index), "Remove", Tone::Critical)
+                disabled_button(
+                    cx,
+                    ("pack-unfavorite", index),
+                    diddy_i18n::t!("Remove"),
+                    Tone::Critical,
+                )
             } else {
                 button(
                     cx,
                     ("pack-unfavorite", index),
-                    "Remove",
+                    diddy_i18n::t!("Remove"),
                     Tone::Critical,
                     cx.listener(move |this, _, _, cx| {
                         let request = this.state.read(cx).core().set_global_pack(
@@ -450,7 +478,11 @@ impl SettingsView {
         let view = button(
             cx,
             "view-user-pack",
-            if self.emojis.editing { "Hide" } else { "View" },
+            if self.emojis.editing {
+                diddy_i18n::t!("Hide")
+            } else {
+                diddy_i18n::t!("View")
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| {
                 this.emojis.editing = !this.emojis.editing;
@@ -485,12 +517,12 @@ impl SettingsView {
         if self.emojis.editing {
             default_cards.push(self.pack_editor(cx));
         }
-        let default_pack = section("Default Pack", default_cards);
+        let default_pack = section(diddy_i18n::t!("Default Pack"), default_cards);
 
         let favorites = self.favorite_rows(window, cx);
         let mut sections = vec![
             default_pack,
-            section("Favorite Packs", vec![card(cx, favorites)]),
+            section(diddy_i18n::t!("Favorite Packs"), vec![card(cx, favorites)]),
         ];
         let error = self
             .emojis

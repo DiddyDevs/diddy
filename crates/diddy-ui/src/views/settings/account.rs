@@ -124,11 +124,16 @@ impl AccountState {
 /// screen, otherwise its name and server.
 pub fn account_detail(account: &ConnectionProfile) -> String {
     if account.current {
-        format!("{} · This window", account.name)
+        diddy_i18n::t!("{{name}} · This window", name = account.name).to_owned()
     } else if account.server.is_empty() {
         account.name.clone()
     } else {
-        format!("{} · {}", account.name, account.server)
+        diddy_i18n::t!(
+            "{{name}} · {{server}}",
+            name = account.name,
+            server = account.server
+        )
+        .to_owned()
     }
 }
 
@@ -152,7 +157,7 @@ impl SettingsView {
                     Ok(()) => cx.emit(super::SettingsEvent::Close),
                     Err(_) => {
                         this.account.accounts_error =
-                            Some("The account could not be opened.".into())
+                            Some(diddy_i18n::t!("The account could not be opened.").into())
                     }
                 }
                 cx.notify();
@@ -188,7 +193,8 @@ impl SettingsView {
             this.update(cx, |this, cx| {
                 this.account.busy = false;
                 if removed.is_err() {
-                    this.account.accounts_error = Some("The account could not be removed.".into());
+                    this.account.accounts_error =
+                        Some(diddy_i18n::t!("The account could not be removed.").into());
                 }
                 if let Ok(accounts) = accounts {
                     this.account.accounts = Some(accounts);
@@ -257,7 +263,7 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
@@ -268,8 +274,13 @@ impl SettingsView {
                     }
                 }
                 Ok(Err(err)) => {
-                    this.account.error =
-                        Some(format!("Could not open the file dialog: {err:#}").into());
+                    this.account.error = Some(
+                        diddy_i18n::t!(
+                            "Could not open the file dialog: {{error}}",
+                            error = format!("{:#}", err)
+                        )
+                        .into(),
+                    );
                     cx.notify();
                 }
                 // Cancelled.
@@ -310,7 +321,7 @@ impl SettingsView {
         let upload = button(
             cx,
             "profile-upload",
-            "Upload…",
+            diddy_i18n::t!("Upload…"),
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.pick_profile_picture(cx)),
         );
@@ -318,7 +329,7 @@ impl SettingsView {
             button(
                 cx,
                 "profile-remove",
-                "Remove",
+                diddy_i18n::t!("Remove"),
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| this.account_change(|core| core.remove_avatar(), cx)),
             )
@@ -373,13 +384,18 @@ impl SettingsView {
         let unchanged = matches!(&self.account.profile, Some(Ok(OwnProfile { display_name: Some(name), .. })) if *name == typed)
             || typed.is_empty();
         let save = if unchanged {
-            kit::disabled_button(cx, "display-name-save", "Save", Tone::Secondary)
-                .into_any_element()
+            kit::disabled_button(
+                cx,
+                "display-name-save",
+                diddy_i18n::t!("Save"),
+                Tone::Secondary,
+            )
+            .into_any_element()
         } else {
             button(
                 cx,
                 "display-name-save",
-                "Save",
+                diddy_i18n::t!("Save"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.save_display_name(cx)),
             )
@@ -387,8 +403,8 @@ impl SettingsView {
         };
         let name_row = row_with(
             cx,
-            "Display Name",
-            Some("Shown to others instead of your user ID.".into()),
+            diddy_i18n::t!("Display Name"),
+            Some(diddy_i18n::t!("Shown to others instead of your user ID.").into()),
             None,
             h_flex()
                 .gap(px(8.))
@@ -414,7 +430,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let profile = section("Profile", vec![card(cx, profile_rows)]);
+        let profile = section(diddy_i18n::t!("Profile"), vec![card(cx, profile_rows)]);
 
         // Accounts of this app.
         let accounts = self.account.accounts.clone().unwrap_or_default();
@@ -434,7 +450,7 @@ impl SettingsView {
                 let open = button(
                     cx,
                     SharedString::from(format!("open-account-{}", account.id)),
-                    "Open",
+                    diddy_i18n::t!("Open"),
                     Tone::Secondary,
                     cx.listener(move |this, _, _, cx| this.open_account(id.clone(), cx)),
                 );
@@ -445,7 +461,11 @@ impl SettingsView {
                     actions = actions.child(button(
                         cx,
                         SharedString::from(format!("remove-account-{}", account.id)),
-                        if is_armed { "Really remove?" } else { "Remove" },
+                        if is_armed {
+                            diddy_i18n::t!("Really remove?")
+                        } else {
+                            diddy_i18n::t!("Remove")
+                        },
                         if is_armed {
                             Tone::Critical
                         } else {
@@ -463,15 +483,24 @@ impl SettingsView {
             })
             .collect();
         if account_rows.is_empty() {
-            account_rows.push(row(cx, user_id.clone(), Some("This window".into()), None));
+            account_rows.push(row(
+                cx,
+                user_id.clone(),
+                Some(diddy_i18n::t!("This window").into()),
+                None,
+            ));
         }
-        let add_account = button(cx, "add-account", "Add", Tone::Primary, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::views::OpenConnections), cx)
-        });
+        let add_account = button(
+            cx,
+            "add-account",
+            diddy_i18n::t!("Add"),
+            Tone::Primary,
+            |_, window, cx| window.dispatch_action(Box::new(crate::views::OpenConnections), cx),
+        );
         account_rows.push(row(
             cx,
-            "Add an account or server",
-            Some("Sign in with another account".into()),
+            diddy_i18n::t!("Add an account or server"),
+            Some(diddy_i18n::t!("Sign in with another account").into()),
             Some(add_account.into_any_element()),
         ));
         if let Some(error) = self.account.accounts_error.clone() {
@@ -484,13 +513,14 @@ impl SettingsView {
             );
         }
         let accounts = section(
-            "Accounts",
+            diddy_i18n::t!("Accounts"),
             vec![
                 card(cx, account_rows),
                 kit::hint(
                     cx,
-                    "Every other account opens in this window with its own login. \
-                     Removing one deletes its saved login and keys; the original login stays.",
+                    diddy_i18n::t!(
+                        "Every other account opens in this window with its own login. Removing one deletes its saved login and keys; the original login stays."
+                    ),
                 ),
             ],
         );
@@ -501,7 +531,11 @@ impl SettingsView {
         let copy = button(
             cx,
             "copy-matrix-id",
-            if copied { "Copied" } else { "Copy" },
+            if copied {
+                diddy_i18n::t!("Copied")
+            } else {
+                diddy_i18n::t!("Copy")
+            },
             Tone::Secondary,
             cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(id_for_copy.clone()));
@@ -510,7 +544,7 @@ impl SettingsView {
             }),
         );
         let matrix_id = section(
-            "Matrix ID",
+            diddy_i18n::t!("Matrix ID"),
             vec![card(
                 cx,
                 vec![row(
@@ -535,14 +569,14 @@ impl SettingsView {
             None => (Vec::new(), None),
         };
         let email_text = if email.is_empty() {
-            "None".to_owned()
+            diddy_i18n::t!("None").to_owned()
         } else {
             email.join(", ")
         };
         let mut contact_rows = vec![row(
             cx,
-            "Email Address",
-            Some("Email address attached to your account.".into()),
+            diddy_i18n::t!("Email Address"),
+            Some(diddy_i18n::t!("Email address attached to your account.").into()),
             Some(
                 div()
                     .text_size(fs(13.))
@@ -559,21 +593,27 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        let contact = section("Contact Information", vec![card(cx, contact_rows)]);
+        let contact = section(
+            diddy_i18n::t!("Contact Information"),
+            vec![card(cx, contact_rows)],
+        );
 
         // Blocked users.
         let block_button = button(
             cx,
             "block-user",
-            "Block",
+            diddy_i18n::t!("Block"),
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.block_user(cx)),
         );
         let mut blocked_rows = vec![row_with(
             cx,
-            "Block User",
+            diddy_i18n::t!("Block User"),
             Some(
-                "Prevent receiving messages or invites from a user by adding their user ID.".into(),
+                diddy_i18n::t!(
+                    "Prevent receiving messages or invites from a user by adding their user ID."
+                )
+                .into(),
             ),
             None,
             h_flex()
@@ -598,7 +638,7 @@ impl SettingsView {
                             pill(
                                 cx,
                                 ("unblock", index),
-                                "Unblock",
+                                diddy_i18n::t!("Unblock"),
                                 Tone::Secondary,
                                 cx.listener(move |this, _, _, cx| {
                                     let user = unblocked.clone();
@@ -619,7 +659,10 @@ impl SettingsView {
             ),
             None => {}
         }
-        let blocked = section("Blocked Users", vec![card(cx, blocked_rows)]);
+        let blocked = section(
+            diddy_i18n::t!("Blocked Users"),
+            vec![card(cx, blocked_rows)],
+        );
         vec![profile, accounts, matrix_id, contact, blocked]
     }
 }

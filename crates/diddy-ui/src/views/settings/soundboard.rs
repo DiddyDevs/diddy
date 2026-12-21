@@ -91,11 +91,19 @@ fn library(cx: &gpui::App) -> Soundboard {
     cx.global::<Audio>().soundboard.clone()
 }
 
-const KEYS_BACKGROUND: &str = "While you are in a call, the keys play their sounds when Diddy is not in front. Other apps then no longer get these keys.";
-const KEYS_HINT: &str = "Keys play sounds in calls. In the background they need Ctrl, Alt or Super, or a key such as F13 to F24; on Wayland they work only while a Diddy window has focus.";
+const KEYS_BACKGROUND: &str = diddy_i18n::t_mark!(
+    "While you are in a call, the keys play their sounds when Diddy is not in front. Other apps then no longer get these keys."
+);
+const KEYS_HINT: &str = diddy_i18n::t_mark!(
+    "Keys play sounds in calls. In the background they need Ctrl, Alt or Super, or a key such as F13 to F24; on Wayland they work only while a Diddy window has focus."
+);
 
-const AUTO_DOWNLOAD_OFF: &str = "Sounds you or others add to the synced soundboard on another device are listed here as not downloaded. This device downloads one only when you press Download.";
-const AUTO_DOWNLOAD_WARNING: &str = "With this on, this device connects to MyInstants, an outside service, by itself to download every synced sound it does not have yet. MyInstants then sees this device's network address and the sounds it asks for. Your list of sounds still syncs through your Matrix account either way.";
+const AUTO_DOWNLOAD_OFF: &str = diddy_i18n::t_mark!(
+    "Sounds you or others add to the synced soundboard on another device are listed here as not downloaded. This device downloads one only when you press Download."
+);
+const AUTO_DOWNLOAD_WARNING: &str = diddy_i18n::t_mark!(
+    "With this on, this device connects to MyInstants, an outside service, by itself to download every synced sound it does not have yet. MyInstants then sees this device's network address and the sounds it asks for. Your list of sounds still syncs through your Matrix account either way."
+);
 
 /// A line about a problem with a clip's key, in the warning colour.
 fn warning_line(cx: &gpui::App, text: String) -> AnyElement {
@@ -124,7 +132,7 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
         pill(
             cx,
             SharedString::from(format!("clip-download-{}", sound.path)),
-            "Download",
+            diddy_i18n::t!("Download"),
             Tone::Secondary,
             move |_, _, cx| soundboard_sync::download(vec![path.clone()], cx),
         )
@@ -133,7 +141,7 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
     row(
         cx,
         sound.name.clone(),
-        Some("Not downloaded".into()),
+        Some(diddy_i18n::t!("Not downloaded").into()),
         Some(controls),
     )
 }
@@ -142,7 +150,7 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
 fn duration_label(clip: &Clip) -> String {
     match clip.duration_ms {
         Some(ms) => format!("{:.1} s", ms as f64 / 1000.0),
-        None => "Unreadable file".to_owned(),
+        None => diddy_i18n::t!("Unreadable file").to_owned(),
     }
 }
 
@@ -248,7 +256,7 @@ impl SettingsView {
         let add = pill(
             cx,
             "clip-add",
-            "Add sound",
+            diddy_i18n::t!("Add sound"),
             Tone::Primary,
             cx.listener(|this, _, _, cx| this.add_clips(cx)),
         )
@@ -256,7 +264,7 @@ impl SettingsView {
         let import = pill(
             cx,
             "clip-myinstants",
-            "Import from MyInstants",
+            diddy_i18n::t!("Import from MyInstants"),
             Tone::Secondary,
             cx.listener(|_, _, window, cx| {
                 window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
@@ -268,7 +276,7 @@ impl SettingsView {
             pill(
                 cx,
                 "clip-download-all",
-                format!("Download all ({})", missing.len()),
+                diddy_i18n::t!("Download all ({{count}})", count = missing.len()),
                 Tone::Secondary,
                 move |_, _, cx| soundboard_sync::download(paths.clone(), cx),
             )
@@ -283,11 +291,14 @@ impl SettingsView {
         // The rows borrow the view mutably, so they work on a copy.
         let clips = self.soundboard.clips.clone();
         let rows: Vec<AnyElement> = match &clips {
-            None => vec![row(cx, "Loading sounds…", None, None)],
+            None => vec![row(cx, diddy_i18n::t!("Loading sounds…"), None, None)],
             Some(clips) if clips.is_empty() && missing.is_empty() => vec![row(
                 cx,
-                "No sounds yet",
-                Some("Add short clips and play them for everyone from a call.".into()),
+                diddy_i18n::t!("No sounds yet"),
+                Some(
+                    diddy_i18n::t!("Add short clips and play them for everyone from a call.")
+                        .into(),
+                ),
                 None,
             )],
             Some(clips) => {
@@ -319,18 +330,25 @@ impl SettingsView {
                 vec![switch_row(
                     cx,
                     "soundboard-keys-background",
-                    "Keys also in the background",
-                    Some(KEYS_BACKGROUND),
+                    diddy_i18n::t!("Keys also in the background"),
+                    Some(diddy_i18n::text(KEYS_BACKGROUND)),
                     prefs::current(cx).soundboard_hotkeys_background,
                     |on, _, cx| prefs::edit(cx, |s| s.soundboard_hotkeys_background = on),
                 )],
             ));
         }
-        children.push(kit::hint(cx, format!("{CLIP_FORMATS} {KEYS_HINT}")));
+        children.push(kit::hint(
+            cx,
+            diddy_i18n::t!(
+                "{{formats}} {{keys}}",
+                formats = diddy_i18n::text(CLIP_FORMATS),
+                keys = diddy_i18n::text(KEYS_HINT)
+            ),
+        ));
         if let Some(error) = self.soundboard.error.clone() {
             children.push(error_line(cx, error));
         }
-        section_with("Soundboard", actions, children)
+        section_with(diddy_i18n::t!("Soundboard"), actions, children)
     }
 
     /// The switch for downloading synced sounds by itself, and its warning.
@@ -348,14 +366,14 @@ impl SettingsView {
             cx.notify();
         });
         let description = if on {
-            AUTO_DOWNLOAD_WARNING
+            diddy_i18n::text(AUTO_DOWNLOAD_WARNING)
         } else {
-            AUTO_DOWNLOAD_OFF
+            diddy_i18n::text(AUTO_DOWNLOAD_OFF)
         };
         let mut rows = vec![switch_row(
             cx,
             "soundboard-auto-download",
-            "Download synced sounds automatically",
+            diddy_i18n::t!("Download synced sounds automatically"),
             Some(description),
             on || self.soundboard.confirm_auto_download,
             move |on, window, cx| toggle(&on, window, cx),
@@ -364,7 +382,7 @@ impl SettingsView {
             let confirm = pill(
                 cx,
                 "soundboard-auto-download-confirm",
-                "Turn on",
+                diddy_i18n::t!("Turn on"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| {
                     this.soundboard.confirm_auto_download = false;
@@ -376,7 +394,7 @@ impl SettingsView {
             let cancel = pill(
                 cx,
                 "soundboard-auto-download-cancel",
-                "Cancel",
+                diddy_i18n::t!("Cancel"),
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.soundboard.confirm_auto_download = false;
@@ -386,8 +404,8 @@ impl SettingsView {
             let controls = h_flex().gap(px(8.)).child(cancel).child(confirm);
             rows.push(row(
                 cx,
-                "Connect to MyInstants by itself?",
-                Some(AUTO_DOWNLOAD_WARNING.into()),
+                diddy_i18n::t!("Connect to MyInstants by itself?"),
+                Some(diddy_i18n::text(AUTO_DOWNLOAD_WARNING).into()),
                 Some(controls.into_any_element()),
             ));
         }
@@ -439,9 +457,9 @@ impl SettingsView {
             cx,
             ("clip-key", id.as_u128() as u64),
             match clip.hotkey.as_deref() {
-                _ if recording => "Press a key…".to_owned(),
+                _ if recording => diddy_i18n::t!("Press a key…").to_owned(),
                 Some(key) => format_hotkey(key),
-                None => "Set key".to_owned(),
+                None => diddy_i18n::t!("Set key").to_owned(),
             },
             if recording {
                 Tone::Primary
@@ -458,21 +476,21 @@ impl SettingsView {
         let rename = pill(
             cx,
             ("clip-rename", id.as_u128() as u64),
-            "Rename",
+            diddy_i18n::t!("Rename"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.start_rename(id, name.clone(), window, cx)),
         );
         let emoji = pill(
             cx,
             ("clip-emoji", id.as_u128() as u64),
-            "Emoji",
+            diddy_i18n::t!("Emoji"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.pick_emoji(id, window, cx)),
         );
         let delete = pill(
             cx,
             ("clip-delete", id.as_u128() as u64),
-            "Delete",
+            diddy_i18n::t!("Delete"),
             Tone::Quiet,
             cx.listener(move |this, _, _, cx| {
                 this.soundboard.edit = Some(Edit::Delete(id));
@@ -524,7 +542,7 @@ impl SettingsView {
         let cancel = pill(
             cx,
             "clip-key-cancel",
-            "Cancel",
+            diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
                 this.set_recording(None, cx);
@@ -535,7 +553,7 @@ impl SettingsView {
             pill(
                 cx,
                 "clip-key-remove",
-                "Remove key",
+                diddy_i18n::t!("Remove key"),
                 Tone::Secondary,
                 cx.listener(move |this, _, _, cx| {
                     this.set_clip_hotkey(id, None, cx);
@@ -563,7 +581,7 @@ impl SettingsView {
         let cancel = pill(
             cx,
             "clip-edit-cancel",
-            "Cancel",
+            diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
                 this.soundboard.cancel_edit();
@@ -577,7 +595,7 @@ impl SettingsView {
                 let save = pill(
                     cx,
                     "clip-rename-save",
-                    "Save",
+                    diddy_i18n::t!("Save"),
                     Tone::Primary,
                     cx.listener(move |this, _, _, cx| {
                         let name = value.read(cx).value().to_owned();
@@ -595,7 +613,7 @@ impl SettingsView {
                     pill(
                         cx,
                         "clip-emoji-remove",
-                        "Remove emoji",
+                        diddy_i18n::t!("Remove emoji"),
                         Tone::Secondary,
                         cx.listener(move |this, _, _, cx| {
                             this.change_clips(move |library| library.set_emoji(id, None), cx);
@@ -613,7 +631,7 @@ impl SettingsView {
                 let confirm = pill(
                     cx,
                     "clip-delete-confirm",
-                    "Delete",
+                    diddy_i18n::t!("Delete"),
                     Tone::Critical,
                     cx.listener(move |this, _, _, cx| {
                         if this.soundboard.busy {
@@ -634,7 +652,7 @@ impl SettingsView {
                             .gap(px(8.))
                             .text_size(kit::fs(12.))
                             .child(icon(Icon::Warning, px(16.)))
-                            .child(format!("Delete “{}”?", clip.name)),
+                            .child(diddy_i18n::t!("Delete “{{name}}”?", name = clip.name)),
                     )
                     .child(buttons.child(confirm))
                     .into_any_element()

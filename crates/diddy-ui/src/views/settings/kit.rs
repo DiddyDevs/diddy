@@ -463,7 +463,7 @@ pub fn segmented(
                         }])
                 })
                 .when(!is_selected, |el| el.hover(|el| el.bg(theme.ghost_hover)))
-                .child(SharedString::from(label.to_string()))
+                .child(SharedString::from(diddy_i18n::text(label).to_string()))
                 .on_click(move |_, window, cx| on_select(index, window, cx))
         }))
         .into_any_element()
@@ -485,7 +485,7 @@ pub fn select(
     let label = options
         .get(selected)
         .cloned()
-        .unwrap_or_else(|| "Select".into());
+        .unwrap_or_else(|| diddy_i18n::t!("Select").into());
     let toggle = open.clone();
     let close = open.clone();
     div()

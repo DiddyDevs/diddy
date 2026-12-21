@@ -630,7 +630,7 @@ impl Render for SettingsView {
             .occlude()
             .id("settings-panel")
             .track_focus(&self.focus)
-            .key_context("Settings")
+            .key_context(diddy_i18n::t!("Settings"))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!self.appearance_only, |el| el.child(self.sidebar(cx)))
