@@ -17,8 +17,7 @@ on:
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-  # release.yml starts it for the version bump it pushes to main: pushes made with
-  # GITHUB_TOKEN trigger no workflows, dispatches do.
+  # By hand, e.g. for a commit whose run was cancelled.
   workflow_dispatch:
 
 # A new push to the same branch or PR supersedes the running build.

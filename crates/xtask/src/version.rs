@@ -9,8 +9,9 @@
 //! | nightly | `<next stable>-nightly<N>`           | `v0.1.0-nightly1`                    |
 //! | preview | `<next stable>-preview.<date>.<run>` | `v0.1.0-preview.20261119.43`         |
 //!
-//! After a stable ships, `finalize` in `release.yml` moves `Cargo.toml` on main to the next
-//! patch, so the nightlies that follow preview that version and their numbers start at 1.
+//! After a stable ships, `finalize` in `release.yml` pushes a branch that moves `Cargo.toml` to
+//! the next patch. Once its pull request is merged, the nightlies that follow preview that
+//! version and their numbers start at 1.
 
 use std::{cmp::Ordering, fmt};
 
@@ -83,7 +84,8 @@ pub fn stable_version(raw: &str) -> Result<String> {
 }
 
 /// The version with the patch raised by one: `0.1.0` becomes `0.1.1`. `finalize` in
-/// `release.yml` uses it to move `Cargo.toml` on main to the next version after a stable ships.
+/// `release.yml` uses it for the branch that moves `Cargo.toml` to the next version after a
+/// stable ships.
 pub fn next_patch(current: &str) -> Result<String> {
     let version = parse(current)?;
     Ok(format!(
