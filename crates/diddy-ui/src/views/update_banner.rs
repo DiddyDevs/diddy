@@ -77,16 +77,19 @@ struct Wording {
 }
 
 fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
-    let name = format!("Diddy {version}");
-    let you_have = format!("You have {current}.");
+    let name = diddy_i18n::t!("Diddy {{version}}", version = version);
+    let you_have = diddy_i18n::t!("You have {{current}}.", current = current);
     let (headline, detail) = match phase {
-        Phase::Available | Phase::Dismissed => ("is available", you_have),
-        Phase::Downloading => ("is downloading…", you_have),
-        Phase::Failed => ("couldn’t be installed", you_have),
-        Phase::RestartReady(_) => ("is ready", "Restart to use it.".into()),
+        Phase::Available | Phase::Dismissed => (diddy_i18n::t!("is available"), you_have),
+        Phase::Downloading => (diddy_i18n::t!("is downloading…"), you_have),
+        Phase::Failed => (diddy_i18n::t!("couldn’t be installed"), you_have),
+        Phase::RestartReady(_) => (
+            diddy_i18n::t!("is ready"),
+            diddy_i18n::t!("Restart to use it.").into(),
+        ),
         Phase::DiskImageOpened => (
-            "is ready",
-            "Quit Diddy, then drag the new app into Applications.".into(),
+            diddy_i18n::t!("is ready"),
+            diddy_i18n::t!("Quit Diddy, then drag the new app into Applications.").into(),
         ),
     };
     Wording {
@@ -100,12 +103,12 @@ fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
 /// no installer fits this system.
 fn action_label(phase: &Phase, has_asset: bool) -> Option<&'static str> {
     match phase {
-        Phase::Available if has_asset => Some("Update"),
-        Phase::Available => Some("Download"),
-        Phase::Downloading => Some("Downloading…"),
-        Phase::Failed if has_asset => Some("Retry"),
-        Phase::Failed => Some("Download"),
-        Phase::RestartReady(_) => Some("Restart now"),
+        Phase::Available if has_asset => Some(diddy_i18n::t!("Update")),
+        Phase::Available => Some(diddy_i18n::t!("Download")),
+        Phase::Downloading => Some(diddy_i18n::t!("Downloading…")),
+        Phase::Failed if has_asset => Some(diddy_i18n::t!("Retry")),
+        Phase::Failed => Some(diddy_i18n::t!("Download")),
+        Phase::RestartReady(_) => Some(diddy_i18n::t!("Restart now")),
         Phase::DiskImageOpened | Phase::Dismissed => None,
     }
 }

@@ -23,11 +23,11 @@ pub enum UserMenuItem {
 impl UserMenuItem {
     fn label(self) -> &'static str {
         match self {
-            Self::Profile => "Profile",
-            Self::Message => "Message",
+            Self::Profile => diddy_i18n::t!("Profile"),
+            Self::Message => diddy_i18n::t!("Message"),
             Self::Separator => "",
-            Self::CopyName => "Copy Name",
-            Self::CopyUserId => "Copy User ID",
+            Self::CopyName => diddy_i18n::t!("Copy Name"),
+            Self::CopyUserId => diddy_i18n::t!("Copy User ID"),
         }
     }
 }

@@ -622,7 +622,8 @@ impl Render for MemberPanel {
                 .into_any_element(),
             None => div().into_any_element(),
         };
-        let title_tooltip = SharedString::from(format!("{joined} Members"));
+        let title_tooltip =
+            SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
         let search = show_search.then(|| self.render_search(&theme, cx));
         let filter_open = matches!(self.menu, Some(Menu::Filter(_)));
         let sort_open = matches!(self.menu, Some(Menu::Sort(_)));
@@ -699,7 +700,7 @@ impl Render for MemberPanel {
                                     header_button(
                                         "member-invite",
                                         Icon::UserPlus,
-                                        "Invite",
+                                        diddy_i18n::t!("Invite"),
                                         false,
                                         &theme,
                                     )
@@ -711,10 +712,16 @@ impl Render for MemberPanel {
                                 )
                             })
                             .child(
-                                header_button("member-close", Icon::Cross, "Close", false, &theme)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
-                                    ),
+                                header_button(
+                                    "member-close",
+                                    Icon::Cross,
+                                    diddy_i18n::t!("Close"),
+                                    false,
+                                    &theme,
+                                )
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
+                                ),
                             ),
                     ),
             )
@@ -733,7 +740,10 @@ impl Render for MemberPanel {
                     )
             }))
             .children(incomplete.then(|| {
-                note("The server could not be reached; this list may be incomplete.".into())
+                note(
+                    diddy_i18n::t!("The server could not be reached; this list may be incomplete.")
+                        .into(),
+                )
             }))
             .child(div().h(px(8.)).flex_none())
             .child(body)
