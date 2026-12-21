@@ -9,6 +9,25 @@
     "{{name}} · {{percent}} %": "{{name}} · {{percent}} %",
     "{{language}} (own file)": "{{language}} (eigene Datei)",
     "System ({{name}})": "System ({{name}})",
+    "{{count}} joined": {
+      "one": "{{count}} beigetreten",
+      "other": "{{count}} beigetreten"
+    },
+    "{{count}} invited": {
+      "one": "{{count}} eingeladen",
+      "other": "{{count}} eingeladen"
+    },
+    "{{count}} left": {
+      "one": "{{count}} verlassen",
+      "other": "{{count}} verlassen"
+    },
+    "{{count}} changes": {
+      "one": "{{count}} Änderung",
+      "other": "{{count}} Änderungen"
+    },
+    "This is the beginning of conversation.": "Dies ist der Beginn der Unterhaltung.",
+    "Open Old Room": "Alten Raum öffnen",
+    "Join Old Room": "Altem Raum beitreten",
     "Export template": "Vorlage exportieren",
     "Load language file…": "Sprachdatei laden…",
     "Remove language file": "Sprachdatei entfernen",
@@ -19,6 +38,13 @@
     "Saved the template as {{path}}.": "Die Vorlage wurde als {{path}} gespeichert.",
     "Could not open the file dialog": "Der Dateidialog konnte nicht geöffnet werden",
     "Load language file": "Sprachdatei laden",
-    "Loaded {{name}}.": "{{name}} geladen."
+    "Loaded {{name}}.": "{{name}} geladen.",
+    "New Messages": "Neue Nachrichten",
+    "Drop Typing Status": "Tippstatus verwerfen",
+    "BOT": "BOT",
+    "This account is a bot": "Dieses Konto ist ein Bot",
+    "Hide": "Ausblenden",
+    "Show": "Anzeigen",
+    "Invite Member": "Mitglied einladen"
   }
 }

@@ -9,6 +9,25 @@
     "{{name}} · {{percent}} %": "{{name}} · {{percent}} %",
     "{{language}} (own file)": "{{language}} (own file)",
     "System ({{name}})": "System ({{name}})",
+    "{{count}} joined": {
+      "one": "{{count}} joined",
+      "other": "{{count}} joined"
+    },
+    "{{count}} invited": {
+      "one": "{{count}} invited",
+      "other": "{{count}} invited"
+    },
+    "{{count}} left": {
+      "one": "{{count}} left",
+      "other": "{{count}} left"
+    },
+    "{{count}} changes": {
+      "one": "{{count}} change",
+      "other": "{{count}} changes"
+    },
+    "This is the beginning of conversation.": "This is the beginning of conversation.",
+    "Open Old Room": "Open Old Room",
+    "Join Old Room": "Join Old Room",
     "Export template": "Export template",
     "Load language file…": "Load language file…",
     "Remove language file": "Remove language file",
@@ -19,6 +38,13 @@
     "Saved the template as {{path}}.": "Saved the template as {{path}}.",
     "Could not open the file dialog": "Could not open the file dialog",
     "Load language file": "Load language file",
-    "Loaded {{name}}.": "Loaded {{name}}."
+    "Loaded {{name}}.": "Loaded {{name}}.",
+    "New Messages": "New Messages",
+    "Drop Typing Status": "Drop Typing Status",
+    "BOT": "BOT",
+    "This account is a bot": "This account is a bot",
+    "Hide": "Hide",
+    "Show": "Show",
+    "Invite Member": "Invite Member"
   }
 }

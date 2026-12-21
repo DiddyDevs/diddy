@@ -39,9 +39,7 @@ const SOURCE_JSON: &str = include_str!("../locales/en.json");
 
 /// The translations that ship with Diddy, `locales/<code>.json`. A new one is
 /// added here and to the test below.
-const BUNDLED_JSON: &[&str] = &[
-    include_str!("../locales/de.json"),
-];
+const BUNDLED_JSON: &[&str] = &[include_str!("../locales/de.json")];
 
 /// The texts in English, as `cargo xtask i18n` collected them.
 pub fn source() -> &'static LocaleFile {
