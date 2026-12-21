@@ -107,7 +107,7 @@ impl RoomSettingsDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(result) = picked.await else { return };
@@ -115,8 +115,13 @@ impl RoomSettingsDialog {
                 let paths = match result {
                     Ok(paths) => paths,
                     Err(err) => {
-                        this.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                         return;
                     }
@@ -166,20 +171,20 @@ impl RoomSettingsDialog {
             return vec![hint(
                 cx,
                 if self.packs.busy {
-                    "Loading packs…"
+                    diddy_i18n::t!("Loading packs…")
                 } else {
-                    "Reopen this page to try again."
+                    diddy_i18n::t!("Reopen this page to try again.")
                 },
             )];
         };
         let mut sections = Vec::new();
         if self.packs.busy {
-            sections.push(hint(cx, "Updating packs…"));
+            sections.push(hint(cx, diddy_i18n::t!("Updating packs…")));
         } else if list.can_edit {
             let create = button(
                 cx,
                 "pack-create",
-                "Create Pack",
+                diddy_i18n::t!("Create Pack"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| {
                     let key = this.packs.name.read(cx).value().trim().to_owned();
@@ -203,7 +208,7 @@ impl RoomSettingsDialog {
         } else {
             sections.push(hint(
                 cx,
-                "You need permission to manage emojis and stickers.",
+                diddy_i18n::t!("You need permission to manage emojis and stickers."),
             ));
         }
         let mut rows = Vec::new();
@@ -213,7 +218,11 @@ impl RoomSettingsDialog {
             let view = button(
                 cx,
                 ("room-pack", index),
-                if open { "Hide" } else { "View" },
+                if open {
+                    diddy_i18n::t!("Hide")
+                } else {
+                    diddy_i18n::t!("View")
+                },
                 Tone::Secondary,
                 cx.listener(move |this, _, _, cx| {
                     this.packs.selected = (!open).then(|| key.clone());
@@ -232,12 +241,12 @@ impl RoomSettingsDialog {
             }
         }
         let title = if settings.is_space {
-            "Space Packs"
+            diddy_i18n::t!("Space Packs")
         } else {
-            "Room Packs"
+            diddy_i18n::t!("Room Packs")
         };
         let body = if rows.is_empty() {
-            hint(cx, "No packs yet.")
+            hint(cx, diddy_i18n::t!("No packs yet."))
         } else {
             card(cx, rows)
         };
@@ -252,7 +261,7 @@ impl RoomSettingsDialog {
             let upload = button(
                 cx,
                 "room-pack-upload",
-                "Upload",
+                diddy_i18n::t!("Upload"),
                 Tone::Primary,
                 cx.listener(move |this, _, _, cx| {
                     this.upload_pack_image(key.clone(), cx);
@@ -260,8 +269,13 @@ impl RoomSettingsDialog {
             );
             rows.push(row(
                 cx,
-                "Add Image",
-                Some("Upload a PNG, JPG, GIF or WebP. Edit its shortcode and usage below.".into()),
+                diddy_i18n::t!("Add Image"),
+                Some(
+                    diddy_i18n::t!(
+                        "Upload a PNG, JPG, GIF or WebP. Edit its shortcode and usage below."
+                    )
+                    .into(),
+                ),
                 Some(upload.into_any_element()),
             ));
         }
@@ -297,7 +311,7 @@ impl RoomSettingsDialog {
                 let save = button(
                     cx,
                     "room-pack-save",
-                    "Save",
+                    diddy_i18n::t!("Save"),
                     Tone::Primary,
                     cx.listener(move |this, _, _, cx| {
                         let shortcode = this.packs.shortcode.read(cx).value().trim().to_owned();
@@ -339,7 +353,11 @@ impl RoomSettingsDialog {
         let edit = button(
             cx,
             ("room-pack-edit", index),
-            if editing { "Cancel" } else { "Edit" },
+            if editing {
+                diddy_i18n::t!("Cancel")
+            } else {
+                diddy_i18n::t!("Edit")
+            },
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| {
                 this.packs.editing = (!editing).then(|| code.clone());
@@ -355,7 +373,7 @@ impl RoomSettingsDialog {
         let remove = button(
             cx,
             ("room-pack-remove", index),
-            "Remove",
+            diddy_i18n::t!("Remove"),
             Tone::Critical,
             cx.listener(move |this, _, _, cx| {
                 this.change_pack(key.clone(), PackChange::Remove(code.clone()), cx);

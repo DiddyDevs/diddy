@@ -209,7 +209,7 @@ impl RoomDialogs {
                     .find(|space| space.id == room_id)
                     .map(|space| space.name.clone())
             })
-            .unwrap_or_else(|| "this room".to_owned());
+            .unwrap_or_else(|| diddy_i18n::t!("this room").to_owned());
         let user = self.input("@user:example.org", window, cx);
         // Suggestions follow the typing.
         cx.subscribe_in(&user, window, |this, _, event: &InputEvent, _, cx| {
@@ -218,7 +218,7 @@ impl RoomDialogs {
             }
         })
         .detach();
-        let reason = self.input("Reason", window, cx);
+        let reason = self.input(diddy_i18n::t!("Reason"), window, cx);
         user.focus_handle(cx).focus(window, cx);
         self.show(
             Dialog::Invite {
@@ -340,7 +340,10 @@ impl RoomDialogs {
             }) => {
                 let user_id = user.read(cx).value().trim().to_owned();
                 if !rail::looks_like_user_id(&user_id) {
-                    self.fail("Enter a Matrix ID like @alice:example.org.", cx);
+                    self.fail(
+                        diddy_i18n::t!("Enter a Matrix ID like @alice:example.org."),
+                        cx,
+                    );
                     return;
                 }
                 let reason = reason.read(cx).value().trim().to_owned();
@@ -386,7 +389,9 @@ impl RoomDialogs {
                             user.update(cx, |input, cx| input.set_value("", window, cx));
                             reason.update(cx, |input, cx| input.set_value("", window, cx));
                             suggestions.clear();
-                            *invited = Some(format!("Invited {user_id}.").into());
+                            *invited = Some(
+                                diddy_i18n::t!("Invited {{user_id}}.", user_id = user_id).into(),
+                            );
                         }
                     }
                     Err(err) => this.error = Some(format!("{err:#}").into()),
@@ -518,7 +523,7 @@ fn join_address_error(err: AddressError) -> Option<&'static str> {
         AddressError::IsUser
         | AddressError::MissingServer
         | AddressError::UnsupportedLink
-        | AddressError::Invalid => Some("Invalid Address"),
+        | AddressError::Invalid => Some(diddy_i18n::t!("Invalid Address")),
     }
 }
 
@@ -536,44 +541,49 @@ impl Render for RoomDialogs {
             return div().into_any_element();
         };
         match dialog {
-            Dialog::Join { address } => {
-                self.modal("Join with Address".into(), "Open", cx)
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(div().child(
-                                "Enter public address to join the community. Addresses looks like:",
-                            ))
-                            .child(
-                                v_flex()
-                                    .pl_4()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .children(JOIN_EXAMPLES.iter().map(|example| {
-                                        h_flex().gap_2().child("•").child(*example)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(diddy_i18n::t!("Address")),
-                            )
-                            .child(address.clone())
-                            .children(self.error.clone().map(|error| {
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.danger)
-                                    .child(error)
-                            })),
-                    )
-                    .into_any_element()
-            }
+            Dialog::Join { address } => self
+                .modal(
+                    diddy_i18n::t!("Join with Address").into(),
+                    diddy_i18n::t!("Open"),
+                    cx,
+                )
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().child(diddy_i18n::t!(
+                            "Enter public address to join the community. Addresses looks like:"
+                        )))
+                        .child(
+                            v_flex()
+                                .pl_4()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .children(
+                                    JOIN_EXAMPLES
+                                        .iter()
+                                        .map(|example| h_flex().gap_2().child("•").child(*example)),
+                                ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(diddy_i18n::t!("Address")),
+                        )
+                        .child(address.clone())
+                        .children(self.error.clone().map(|error| {
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.danger)
+                                .child(error)
+                        })),
+                )
+                .into_any_element(),
             Dialog::Create(form) => self.render_create(form, window, cx),
             Dialog::Leave {
                 name, space, check, ..
@@ -593,14 +603,22 @@ impl Render for RoomDialogs {
                     ),
                     LeaveCheck::Done(None) | LeaveCheck::Failed => None,
                 };
-                self.alert(format!("Leave {name}?"), "Leave", cx)
-                    .text(wording.consequence)
-                    .children(warning)
-                    .children(self.render_error(&theme))
-                    .into_any_element()
+                self.alert(
+                    diddy_i18n::t!("Leave {{name}}?", name = name),
+                    diddy_i18n::t!("Leave"),
+                    cx,
+                )
+                .text(wording.consequence)
+                .children(warning)
+                .children(self.render_error(&theme))
+                .into_any_element()
             }
             Dialog::Forget { name, .. } => self
-                .alert(format!("Forget {name}?"), "Forget", cx)
+                .alert(
+                    diddy_i18n::t!("Forget {{name}}?", name = name),
+                    diddy_i18n::t!("Forget"),
+                    cx,
+                )
                 .text(diddy_i18n::t!(
                     "The room and its history are removed from your account. Joining it again \
                      may take a new invite."
@@ -662,37 +680,41 @@ impl Render for RoomDialogs {
                             }))
                     })
                     .collect();
-                self.modal(format!("Invite to {name}"), "Invite", cx)
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(diddy_i18n::t!("User ID")),
-                            )
-                            .child(user.clone()),
-                    )
-                    .children((!suggestions.is_empty()).then(|| v_flex().children(rows)))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(diddy_i18n::t!("Reason (Optional)")),
-                            )
-                            .child(reason.clone()),
-                    )
-                    .children(
-                        invited
-                            .clone()
-                            .map(|text| div().text_color(theme.success).child(text)),
-                    )
-                    .children(self.render_error(&theme))
-                    .into_any_element()
+                self.modal(
+                    diddy_i18n::t!("Invite to {{name}}", name = name),
+                    diddy_i18n::t!("Invite"),
+                    cx,
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(diddy_i18n::t!("User ID")),
+                        )
+                        .child(user.clone()),
+                )
+                .children((!suggestions.is_empty()).then(|| v_flex().children(rows)))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(diddy_i18n::t!("Reason (Optional)")),
+                        )
+                        .child(reason.clone()),
+                )
+                .children(
+                    invited
+                        .clone()
+                        .map(|text| div().text_color(theme.success).child(text)),
+                )
+                .children(self.render_error(&theme))
+                .into_any_element()
             }
             Dialog::Failed { title } => Modal::new("room-dialog", title.clone())
                 .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
@@ -715,13 +737,13 @@ struct LeaveWording {
 fn leave_wording(space: bool) -> LeaveWording {
     if space {
         LeaveWording {
-            checking: "Checking who else is in the space…",
-            consequence: "Are you sure you want to leave this space?",
+            checking: diddy_i18n::t!("Checking who else is in the space…"),
+            consequence: diddy_i18n::t!("Are you sure you want to leave this space?"),
         }
     } else {
         LeaveWording {
-            checking: "Checking who else is in the room…",
-            consequence: "You will stop receiving messages from this room.",
+            checking: diddy_i18n::t!("Checking who else is in the room…"),
+            consequence: diddy_i18n::t!("You will stop receiving messages from this room."),
         }
     }
 }

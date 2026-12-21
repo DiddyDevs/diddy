@@ -51,8 +51,13 @@ enum DirectoryListing {
 impl GeneralState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         Self {
-            name: input(RoomSetting::Name, "Room name", window, cx),
-            topic: input(RoomSetting::Topic, "What is this room about?", window, cx),
+            name: input(RoomSetting::Name, diddy_i18n::t!("Room name"), window, cx),
+            topic: input(
+                RoomSetting::Topic,
+                diddy_i18n::t!("What is this room about?"),
+                window,
+                cx,
+            ),
             saving: Vec::new(),
             addresses: AddressesState::new(window, cx),
             confirm_encryption: false,
@@ -137,8 +142,8 @@ impl RoomSettingsDialog {
             let rows = match part {
                 GeneralPart::Profile => vec![
                     self.picture_row(settings, cx),
-                    self.text_row(settings, RoomSetting::Name, "Name", cx),
-                    self.text_row(settings, RoomSetting::Topic, "Topic", cx),
+                    self.text_row(settings, RoomSetting::Name, diddy_i18n::t!("Name"), cx),
+                    self.text_row(settings, RoomSetting::Topic, diddy_i18n::t!("Topic"), cx),
                 ],
                 // Without a known partner (the room list has not caught up
                 // yet) the header waits rather than show an empty name.
@@ -226,7 +231,13 @@ impl RoomSettingsDialog {
             .map(|room| room.notification_level)
             .unwrap_or_default();
         let control = if self.general.changing_notifications {
-            disabled_button(cx, "room-notifications", "Saving…", Tone::Secondary).into_any_element()
+            disabled_button(
+                cx,
+                "room-notifications",
+                diddy_i18n::t!("Saving…"),
+                Tone::Secondary,
+            )
+            .into_any_element()
         } else {
             let labels: Vec<SharedString> = NotificationLevel::ALL
                 .into_iter()
@@ -246,8 +257,8 @@ impl RoomSettingsDialog {
         };
         kit::row(
             cx,
-            "Notifications",
-            Some("Choose how you are notified for messages in this room.".into()),
+            diddy_i18n::t!("Notifications"),
+            Some(diddy_i18n::t!("Choose how you are notified for messages in this room.").into()),
             Some(control),
         )
     }
@@ -294,7 +305,7 @@ impl RoomSettingsDialog {
                     button(
                         cx,
                         "room-directory-retry",
-                        "Retry",
+                        diddy_i18n::t!("Retry"),
                         Tone::Secondary,
                         cx.listener(|this, _, _, cx| {
                             this.load_directory_listing(cx);
@@ -307,7 +318,7 @@ impl RoomSettingsDialog {
         };
         kit::row(
             cx,
-            "Publish to Directory",
+            diddy_i18n::t!("Publish to Directory"),
             describe(
                 Some(directory_description(is_space)),
                 failure.as_deref().into_iter().chain(note).chain(denial),
@@ -353,7 +364,7 @@ impl RoomSettingsDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose picture".into()),
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
@@ -364,7 +375,13 @@ impl RoomSettingsDialog {
                     }
                 }
                 Ok(Err(err)) => {
-                    this.error = Some(format!("Could not open the file dialog: {err:#}").into());
+                    this.error = Some(
+                        diddy_i18n::t!(
+                            "Could not open the file dialog: {{error}}",
+                            error = format!("{:#}", err)
+                        )
+                        .into(),
+                    );
                     cx.notify();
                 }
                 _ => {}
@@ -378,9 +395,9 @@ impl RoomSettingsDialog {
         let denial = settings.access.denial(RoomSetting::Avatar);
         let locked = denial.is_some() || self.busy.is_some();
         let upload_label = if self.busy == Some(RoomSetting::Avatar) {
-            "Uploading…"
+            diddy_i18n::t!("Uploading…")
         } else {
-            "Upload"
+            diddy_i18n::t!("Upload")
         };
         let upload = if locked {
             disabled_button(cx, "room-avatar-change", upload_label, Tone::Secondary)
@@ -395,12 +412,17 @@ impl RoomSettingsDialog {
         };
         let remove = settings.avatar_url.is_some().then(|| {
             if locked {
-                disabled_button(cx, "room-avatar-remove", "Remove", Tone::Quiet)
+                disabled_button(
+                    cx,
+                    "room-avatar-remove",
+                    diddy_i18n::t!("Remove"),
+                    Tone::Quiet,
+                )
             } else {
                 button(
                     cx,
                     "room-avatar-remove",
-                    "Remove",
+                    diddy_i18n::t!("Remove"),
                     Tone::Quiet,
                     cx.listener(|this, _, _, cx| this.change(RoomChange::RemoveAvatar, cx)),
                 )
@@ -416,7 +438,7 @@ impl RoomSettingsDialog {
         kit::row_between(
             cx,
             Some(avatar.into_any_element()),
-            "Picture",
+            diddy_i18n::t!("Picture"),
             denial.map(|reason| reason.to_owned().into()),
             Some(
                 h_flex()
@@ -444,9 +466,9 @@ impl RoomSettingsDialog {
                 let changed = input.read(cx).value().trim() != current.trim();
                 let id = ("room-save", setting as usize);
                 let label = if self.busy == Some(setting) {
-                    "Saving…"
+                    diddy_i18n::t!("Saving…")
                 } else {
-                    "Save"
+                    diddy_i18n::t!("Save")
                 };
                 let save = if changed && self.busy.is_none() {
                     button(
@@ -474,7 +496,7 @@ impl RoomSettingsDialog {
                 .text_size(fs(13.))
                 .text_color(cx.theme().muted_foreground)
                 .child(if current.is_empty() {
-                    "Not set".to_owned()
+                    diddy_i18n::t!("Not set").to_owned()
                 } else {
                     current
                 })
@@ -554,9 +576,11 @@ impl RoomSettingsDialog {
         };
         kit::row(
             cx,
-            "Message History Visibility",
+            diddy_i18n::t!("Message History Visibility"),
             describe(
-                Some("Changes to history visibility apply only to future messages."),
+                Some(diddy_i18n::t!(
+                    "Changes to history visibility apply only to future messages."
+                )),
                 denial,
             ),
             Some(control),
@@ -580,7 +604,11 @@ impl RoomSettingsDialog {
             ),
             Some(false) => {
                 let busy = self.busy == Some(RoomSetting::Encryption);
-                let label = if busy { "Enabling…" } else { "Enable" };
+                let label = if busy {
+                    diddy_i18n::t!("Enabling…")
+                } else {
+                    diddy_i18n::t!("Enable")
+                };
                 Some(if denial.is_some() || self.busy.is_some() {
                     disabled_button(cx, "room-encrypt", label, Tone::Primary).into_any_element()
                 } else {
@@ -603,7 +631,7 @@ impl RoomSettingsDialog {
         let denial = denial.filter(|_| settings.encrypted == Some(false));
         kit::row(
             cx,
-            "Room Encryption",
+            diddy_i18n::t!("Room Encryption"),
             describe(Some(encryption_description(settings.encrypted)), denial),
             control,
         )
@@ -622,7 +650,7 @@ impl RoomSettingsDialog {
         let cancel = button(
             cx,
             "room-encrypt-cancel",
-            "Cancel",
+            diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
                 this.general.confirm_encryption = false;
@@ -632,7 +660,7 @@ impl RoomSettingsDialog {
         let confirm = button(
             cx,
             "room-encrypt-confirm",
-            "Enable E2E Encryption",
+            diddy_i18n::t!("Enable E2E Encryption"),
             Tone::Primary,
             cx.listener(|this, _, _, cx| {
                 this.general.confirm_encryption = false;
@@ -641,7 +669,7 @@ impl RoomSettingsDialog {
             }),
         );
         Some(
-            Modal::new("room-encrypt-dialog", "Enable Encryption")
+            Modal::new("room-encrypt-dialog", diddy_i18n::t!("Enable Encryption"))
                 .width(px(400.))
                 .on_escape(cx.listener(|this, _, _, cx| {
                     this.general.confirm_encryption = false;
@@ -654,8 +682,9 @@ impl RoomSettingsDialog {
                             "Are you sure? Once enabled, encryption cannot be disabled!"
                         ))
                         .child(div().text_color(theme.muted_foreground).child(
-                            "New members may not be able to read older messages, and some \
-                             bots and bridges stop working.",
+                            diddy_i18n::t!(
+                                "New members may not be able to read older messages, and some bots and bridges stop working."
+                            ),
                         )),
                 )
                 .footer(cancel)
@@ -683,7 +712,7 @@ impl RoomSettingsDialog {
         };
         kit::row(
             cx,
-            "Allow everybody to call",
+            diddy_i18n::t!("Allow everybody to call"),
             describe(Some(calls_description(on)), denial),
             Some(control),
         )
@@ -695,9 +724,9 @@ impl RoomSettingsDialog {
             cx,
             "room-id-copy",
             if self.general.copied {
-                "Copied"
+                diddy_i18n::t!("Copied")
             } else {
-                "Copy"
+                diddy_i18n::t!("Copy")
             },
             Tone::Secondary,
             cx.listener(move |this, _, _, cx| {
@@ -708,7 +737,7 @@ impl RoomSettingsDialog {
         );
         kit::row(
             cx,
-            "Room ID",
+            diddy_i18n::t!("Room ID"),
             Some(settings.room_id.clone().into()),
             Some(copy.into_any_element()),
         )
@@ -797,44 +826,54 @@ fn join_options(knock_supported: bool, current: JoinRuleSetting) -> Vec<JoinRule
 /// Title and description of the join rule row.
 fn join_wording(is_space: bool) -> (&'static str, &'static str) {
     if is_space {
-        ("Space Access", "Change how people can join the space.")
+        (
+            diddy_i18n::t!("Space Access"),
+            diddy_i18n::t!("Change how people can join the space."),
+        )
     } else {
-        ("Room Access", "Change how people can join the room.")
+        (
+            diddy_i18n::t!("Room Access"),
+            diddy_i18n::t!("Change how people can join the room."),
+        )
     }
 }
 
 fn join_label(rule: JoinRuleSetting) -> &'static str {
     match rule {
-        JoinRuleSetting::Invite => "Invite Only",
-        JoinRuleSetting::Knock => "Knock & Invite",
-        JoinRuleSetting::Public => "Public",
-        JoinRuleSetting::Restricted => "Space Members",
-        JoinRuleSetting::Other => "Unsupported",
+        JoinRuleSetting::Invite => diddy_i18n::t!("Invite Only"),
+        JoinRuleSetting::Knock => diddy_i18n::t!("Knock & Invite"),
+        JoinRuleSetting::Public => diddy_i18n::t!("Public"),
+        JoinRuleSetting::Restricted => diddy_i18n::t!("Space Members"),
+        JoinRuleSetting::Other => diddy_i18n::t!("Unsupported"),
     }
 }
 
 fn join_note(rule: JoinRuleSetting) -> Option<&'static str> {
     match rule {
-        JoinRuleSetting::Restricted => Some(
-            "Currently members of certain spaces can join. Choosing another option replaces that.",
-        ),
-        JoinRuleSetting::Other => Some("The current rule is one Diddy does not know."),
+        JoinRuleSetting::Restricted => Some(diddy_i18n::t!(
+            "Currently members of certain spaces can join. Choosing another option replaces that."
+        )),
+        JoinRuleSetting::Other => Some(diddy_i18n::t!(
+            "The current rule is one Diddy does not know."
+        )),
         _ => None,
     }
 }
 
 fn directory_description(is_space: bool) -> &'static str {
     if is_space {
-        "List the space in the public directory to make it discoverable by others."
+        diddy_i18n::t!("List the space in the public directory to make it discoverable by others.")
     } else {
-        "List the room in the public directory to make it discoverable by others."
+        diddy_i18n::t!("List the room in the public directory to make it discoverable by others.")
     }
 }
 
 /// Why the room cannot be published as it is. A listed one can always be
 /// taken out again.
 fn directory_note(listable: bool, listed: bool) -> Option<&'static str> {
-    (!listable && !listed).then_some("Set access to Public or Knock & Invite to publish it.")
+    (!listable && !listed).then_some(diddy_i18n::t!(
+        "Set access to Public or Knock & Invite to publish it."
+    ))
 }
 
 fn history_options(current: HistorySetting) -> Vec<HistorySetting> {
@@ -852,27 +891,29 @@ fn history_options(current: HistorySetting) -> Vec<HistorySetting> {
 
 fn history_label(history: HistorySetting) -> &'static str {
     match history {
-        HistorySetting::Shared => "All Messages",
-        HistorySetting::Invited => "After Invite",
-        HistorySetting::Joined => "After Join",
-        HistorySetting::WorldReadable => "All Messages (Guests)",
-        HistorySetting::Other => "Unsupported",
+        HistorySetting::Shared => diddy_i18n::t!("All Messages"),
+        HistorySetting::Invited => diddy_i18n::t!("After Invite"),
+        HistorySetting::Joined => diddy_i18n::t!("After Join"),
+        HistorySetting::WorldReadable => diddy_i18n::t!("All Messages (Guests)"),
+        HistorySetting::Other => diddy_i18n::t!("Unsupported"),
     }
 }
 
 fn encryption_description(encrypted: Option<bool>) -> &'static str {
     match encrypted {
-        Some(true) => "Messages in this room are protected by end-to-end encryption.",
-        Some(false) => "Once enabled, encryption cannot be disabled!",
-        None => "The server has not said whether encryption is on.",
+        Some(true) => {
+            diddy_i18n::t!("Messages in this room are protected by end-to-end encryption.")
+        }
+        Some(false) => diddy_i18n::t!("Once enabled, encryption cannot be disabled!"),
+        None => diddy_i18n::t!("The server has not said whether encryption is on."),
     }
 }
 
 fn calls_description(everybody: bool) -> &'static str {
     if everybody {
-        "Everybody in the room can start and join calls."
+        diddy_i18n::t!("Everybody in the room can start and join calls.")
     } else {
-        "Only people with the power level for it can start calls."
+        diddy_i18n::t!("Only people with the power level for it can start calls.")
     }
 }
 

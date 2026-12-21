@@ -252,7 +252,10 @@ impl RoomSettingsDialog {
 
         let mut rows = vec![controls];
         rows.extend(self.member_rows_view(rights, cx));
-        let mut sections = vec![kit::section("Members", vec![kit::card(cx, rows)])];
+        let mut sections = vec![kit::section(
+            diddy_i18n::t!("Members"),
+            vec![kit::card(cx, rows)],
+        )];
         if self.members.members.is_some() {
             let matched = self.members.list.matched;
             sections.push(kit::hint(cx, count_label(filter, matched)));
@@ -279,7 +282,7 @@ impl RoomSettingsDialog {
                     let retry = kit::button(
                         cx,
                         "room-members-retry",
-                        "Retry",
+                        diddy_i18n::t!("Retry"),
                         Tone::Secondary,
                         cx.listener(|this, _, _, cx| this.load_members(cx)),
                     );
@@ -304,7 +307,7 @@ impl RoomSettingsDialog {
         if list.rows.is_empty() {
             let searching = !self.members.search.read(cx).value().is_empty();
             let text = if searching {
-                "No Results".to_owned()
+                diddy_i18n::t!("No Results").to_owned()
             } else {
                 no_members_label(self.members.filter)
             };
@@ -378,7 +381,11 @@ impl RoomSettingsDialog {
                 kit::disabled_button(
                     cx,
                     SharedString::from(format!("room-member-unban-{}", member.user_id)),
-                    if busy { "Unbanning…" } else { "Unban" },
+                    if busy {
+                        diddy_i18n::t!("Unbanning…")
+                    } else {
+                        diddy_i18n::t!("Unban")
+                    },
                     Tone::Secondary,
                 )
                 .into_any_element()
@@ -386,7 +393,7 @@ impl RoomSettingsDialog {
                 kit::button(
                     cx,
                     SharedString::from(format!("room-member-unban-{}", member.user_id)),
-                    "Unban",
+                    diddy_i18n::t!("Unban"),
                     Tone::Secondary,
                     cx.listener(move |this, _, _, cx| this.unban(user_id.clone(), cx)),
                 )
