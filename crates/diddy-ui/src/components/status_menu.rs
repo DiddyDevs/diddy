@@ -11,6 +11,7 @@ use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, unread_bad
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme, Theme, font_size, radius};
+use diddy_i18n::{t, t_mark};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatusMenuEvent {
@@ -42,26 +43,28 @@ pub struct StatusOption {
 pub const STATUS_OPTIONS: [StatusOption; 4] = [
     StatusOption {
         presence: Presence::Online,
-        label: "Online",
-        short: "Online",
+        label: t_mark!("Online"),
+        short: t_mark!("Online"),
         description: None,
     },
     StatusOption {
         presence: Presence::Idle,
-        label: "Idle",
-        short: "Idle",
+        label: t_mark!("Idle"),
+        short: t_mark!("Idle"),
         description: None,
     },
     StatusOption {
         presence: Presence::DoNotDisturb,
-        label: "Do Not Disturb",
-        short: "Busy",
-        description: Some("Mutes sounds and notifications. Unread badges stay."),
+        label: t_mark!("Do Not Disturb"),
+        short: t_mark!("Busy"),
+        description: Some(t_mark!(
+            "Mutes sounds and notifications. Unread badges stay."
+        )),
     },
     StatusOption {
         presence: Presence::Invisible,
-        label: "Invisible",
-        short: "Invisible",
+        label: t_mark!("Invisible"),
+        short: t_mark!("Invisible"),
         description: None,
     },
 ];
@@ -78,7 +81,7 @@ fn option(presence: Presence) -> &'static StatusOption {
 pub fn panel_status(presence: Presence, message: Option<&str>) -> String {
     match message.map(str::trim) {
         Some(message) if !message.is_empty() => message.to_owned(),
-        _ => option(presence).short.to_owned(),
+        _ => diddy_i18n::text(option(presence).short).to_owned(),
     }
 }
 
@@ -133,7 +136,7 @@ impl StatusMenu {
     ) -> Self {
         let message = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Set a status message")
+                .placeholder(t!("Set a status message"))
                 .default_value(status_message.unwrap_or_default())
         });
         cx.subscribe_in(
@@ -252,14 +255,14 @@ impl StatusMenu {
                                     .text_size(px(font_size::CAPTION))
                                     .line_height(px(16.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(option.label),
+                                    .child(diddy_i18n::text(option.label)),
                             )
                             .children(option.description.map(|description| {
                                 div()
                                     .text_size(px(font_size::CAPTION))
                                     .line_height(px(15.6))
                                     .text_color(theme.muted_foreground)
-                                    .child(description)
+                                    .child(diddy_i18n::text(description))
                             })),
                     )
                     .children(selected.then(|| icon(Icon::Check, px(16.))))
@@ -286,7 +289,7 @@ impl StatusMenu {
                         .cursor_pointer()
                         .text_color(theme.muted_foreground)
                         .hover(|el| el.bg(theme.list_hover))
-                        .tooltip(|_, cx| super::Tooltip::text("Clear status", cx))
+                        .tooltip(|_, cx| super::Tooltip::text(t!("Clear status"), cx))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.message
                                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -371,7 +374,7 @@ impl StatusMenu {
                     .line_height(px(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .opacity(0.7)
-                    .child("Connections"),
+                    .child(t!("Connections")),
             )
             .child(v_flex().p(px(8.)).gap(px(4.)).children(rows))
             .when(self.accounts_failed, |el| {
@@ -380,9 +383,9 @@ impl StatusMenu {
                         .p(px(8.))
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.danger)
-                        .child(
-                            "The connection list could not be loaded. Your account is unchanged.",
-                        ),
+                        .child(t!(
+                            "The connection list could not be loaded. Your account is unchanged."
+                        )),
                 )
             })
     }
@@ -451,7 +454,7 @@ impl Render for StatusMenu {
                         action_row(
                             "open-connections",
                             Icon::Plus,
-                            "Add an account or server …",
+                            t!("Add an account or server …"),
                             hover,
                         )
                         .on_click(
@@ -459,7 +462,7 @@ impl Render for StatusMenu {
                         ),
                     )
                     .child(
-                        action_row("open-settings", Icon::Setting, "Settings", hover).on_click(
+                        action_row("open-settings", Icon::Setting, t!("Settings"), hover).on_click(
                             cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenSettings)),
                         ),
                     ),
