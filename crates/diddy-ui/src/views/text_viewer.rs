@@ -52,9 +52,9 @@ impl TextViewer {
         focus.focus(window, cx);
         let load = if text_too_big(media.size) {
             Load::Failed(
-                format!(
-                    "This file is too big to open here (more than {} KiB). Download it instead.",
-                    MAX_TEXT_BYTES / 1024
+                diddy_i18n::t!(
+                    "This file is too big to open here (more than {{kib}} KiB). Download it instead.",
+                    kib = MAX_TEXT_BYTES / 1024
                 )
                 .into(),
             )
@@ -78,12 +78,15 @@ impl TextViewer {
         let request = core.fetch_media_source(self.media.source.clone(), FetchFormat::File);
         cx.spawn(async move |this, cx| {
             let result = match request.await {
-                Ok(bytes) if bytes.len() as u64 > MAX_TEXT_BYTES => Err(format!(
-                    "This file is too big to open here (more than {} KiB). Download it instead.",
-                    MAX_TEXT_BYTES / 1024
+                Ok(bytes) if bytes.len() as u64 > MAX_TEXT_BYTES => Err(diddy_i18n::t!(
+                    "This file is too big to open here (more than {{kib}} KiB). Download it instead.",
+                    kib = MAX_TEXT_BYTES / 1024
                 )),
                 Ok(bytes) => Ok(cx.background_spawn(async move { text_page(&bytes) }).await),
-                Err(err) => Err(format!("The file could not be loaded: {err:#}")),
+                Err(err) => Err(diddy_i18n::t!(
+                "The file could not be loaded: {{error}}",
+                error = format!("{:#}", err)
+            )),
             };
             this.update(cx, |this, cx| {
                 this.load = match result {
@@ -138,13 +141,17 @@ impl Render for TextViewer {
         let state = media_cache::save_state(&self.media.source, cx);
         let saving = matches!(state, Some(SaveState::Saving));
         let status = match &state {
-            Some(SaveState::Saving) => Some(("Saving…".to_owned(), theme.muted_foreground)),
-            Some(SaveState::Saved(path)) => {
-                Some((format!("Saved to {}", path.display()), theme.success))
+            Some(SaveState::Saving) => {
+                Some((diddy_i18n::t!("Saving…").to_owned(), theme.muted_foreground))
             }
-            Some(SaveState::Failed(error)) => {
-                Some((format!("Could not save: {error}"), theme.danger))
-            }
+            Some(SaveState::Saved(path)) => Some((
+                diddy_i18n::t!("Saved to {{path}}", path = path.display()),
+                theme.success,
+            )),
+            Some(SaveState::Failed(error)) => Some((
+                diddy_i18n::t!("Could not save: {{error}}", error = error),
+                theme.danger,
+            )),
             None => None,
         };
         let media = self.media.clone();
@@ -190,9 +197,9 @@ impl Render for TextViewer {
                                         .pt_4()
                                         .font_family(crate::theme::ui_font())
                                         .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "{hidden} more lines are not shown. Download the \
-                                             file to read them."
+                                        .child(diddy_i18n::t!(
+                                            "{{hidden}} more lines are not shown. Download the file to read them.",
+                                            hidden = hidden
                                         )),
                                 )
                             }),
@@ -271,7 +278,11 @@ impl Render for TextViewer {
                             .child(
                                 Button::new(
                                     "text-viewer-copy",
-                                    if self.copied { "Copied" } else { "Copy All" },
+                                    if self.copied {
+                                        diddy_i18n::t!("Copied")
+                                    } else {
+                                        diddy_i18n::t!("Copy All")
+                                    },
                                 )
                                 .ghost()
                                 .disabled(!ready)

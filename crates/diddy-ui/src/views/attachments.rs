@@ -187,14 +187,17 @@ impl Attachments {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(diddy_i18n::t!("Attach").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) => this.stage_paths(&paths, cx),
                 Ok(Err(err)) => {
-                    this.notice = Some(format!("Could not open the file dialog: {err:#}"));
+                    this.notice = Some(diddy_i18n::t!(
+                        "Could not open the file dialog: {{error}}",
+                        error = format!("{err:#}")
+                    ));
                     cx.notify();
                 }
                 _ => {}
@@ -215,11 +218,18 @@ impl Attachments {
             let metadata = match std::fs::metadata(path) {
                 Ok(metadata) if metadata.is_file() => metadata,
                 Ok(_) => {
-                    self.notice = Some(format!("{name} is a folder; only files can be sent."));
+                    self.notice = Some(diddy_i18n::t!(
+                        "{{name}} is a folder; only files can be sent.",
+                        name = name
+                    ));
                     continue;
                 }
                 Err(err) => {
-                    self.notice = Some(format!("Could not read {name}: {err}"));
+                    self.notice = Some(diddy_i18n::t!(
+                        "Could not read {{name}}: {{error}}",
+                        name = name,
+                        error = err
+                    ));
                     continue;
                 }
             };
@@ -293,8 +303,9 @@ impl Attachments {
         preview: Option<Preview>,
     ) -> Option<u64> {
         if self.staged.len() >= MAX_STAGED {
-            self.notice = Some(format!(
-                "At most {MAX_STAGED} files can be attached at once."
+            self.notice = Some(diddy_i18n::t!(
+                "At most {{max}} files can be attached at once.",
+                max = MAX_STAGED
             ));
             return None;
         }
@@ -303,7 +314,7 @@ impl Attachments {
             return None;
         }
         if size == 0 {
-            self.notice = Some(format!("{name} is empty."));
+            self.notice = Some(diddy_i18n::t!("{{name}} is empty.", name = name));
             return None;
         }
         // A collapsed board would hide what was just added.
@@ -714,7 +725,7 @@ impl Render for Attachments {
             )
             .when(!self.staged.is_empty(), |el| {
                 el.child(
-                    chip("board-send", "Send", true, &theme)
+                    chip("board-send", diddy_i18n::t!("Send"), true, &theme)
                         .child(icon(Icon::Send, px(14.)))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(AttachmentsEvent::SendRequested);
@@ -724,7 +735,11 @@ impl Render for Attachments {
                     el.child(
                         chip(
                             "board-remove",
-                            if many { "Remove all" } else { "Remove" },
+                            if many {
+                                diddy_i18n::t!("Remove all")
+                            } else {
+                                diddy_i18n::t!("Remove")
+                            },
                             false,
                             &theme,
                         )

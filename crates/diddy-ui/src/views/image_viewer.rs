@@ -253,13 +253,15 @@ impl Render for ImageViewer {
 
         let state = media_cache::save_state(&self.media.source, cx);
         let status = match &state {
-            Some(SaveState::Saving) => Some(("Saving…".to_owned(), ON_DARK_SOFT)),
-            Some(SaveState::Saved(path)) => {
-                Some((format!("Saved to {}", path.display()), theme.success))
-            }
-            Some(SaveState::Failed(error)) => {
-                Some((format!("Could not save: {error}"), theme.danger))
-            }
+            Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), ON_DARK_SOFT)),
+            Some(SaveState::Saved(path)) => Some((
+                diddy_i18n::t!("Saved to {{path}}", path = path.display()),
+                theme.success,
+            )),
+            Some(SaveState::Failed(error)) => Some((
+                diddy_i18n::t!("Could not save: {{error}}", error = error),
+                theme.danger,
+            )),
             None => None,
         };
         let media = self.media.clone();
@@ -550,15 +552,18 @@ impl ImageViewer {
                 div()
                     .text_sm()
                     .text_color(theme.danger)
-                    .child(SharedString::from(format!("Could not play: {error}"))),
+                    .child(SharedString::from(diddy_i18n::t!(
+                        "Could not play: {{error}}",
+                        error = error
+                    ))),
             )
             .child(
                 Button::new(
                     "viewer-play-outside",
                     if opening {
-                        "Opening\u{2026}"
+                        diddy_i18n::t!("Opening…")
                     } else {
-                        "Play in your video player"
+                        diddy_i18n::t!("Play in your video player")
                     },
                 )
                 .disabled(opening)

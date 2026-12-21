@@ -53,15 +53,21 @@ struct Player {
 
 fn open_background(path: &str) -> Result<std::fs::File> {
     let metadata = std::fs::metadata(path)?;
-    ensure!(metadata.is_file(), "Choose a regular file.");
-    ensure!(metadata.len() <= MAX_BYTES, "The video exceeds 128 MiB.");
+    ensure!(metadata.is_file(), diddy_i18n::t!("Choose a regular file."));
+    ensure!(
+        metadata.len() <= MAX_BYTES,
+        diddy_i18n::t!("The video exceeds 128 MiB.")
+    );
     Ok(std::fs::File::open(path)?)
 }
 
 impl Player {
     fn open(path: &str) -> Result<Self> {
         let file = VideoFile::from_file(open_background(path)?)?;
-        ensure!(!file.info().duration.is_zero(), "The video is empty.");
+        ensure!(
+            !file.info().duration.is_zero(),
+            diddy_i18n::t!("The video is empty.")
+        );
         let stream = VideoStream::start_sampled(file, Duration::ZERO, MAX_SIZE, INTERVAL)?;
         Ok(Self {
             stream,
@@ -146,7 +152,10 @@ impl BackdropView {
                             tracing::warn!("Could not play the background video: {err:#}");
                             cx.set_global(VideoError {
                                 path: video.path.clone(),
-                                message: format!("Could not play this video. {err:#}"),
+                                message: diddy_i18n::t!(
+                                    "Could not play this video. {{error}}",
+                                    error = format!("{:#}", err)
+                                ),
                             });
                             cx.refresh_windows();
                         }

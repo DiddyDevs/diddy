@@ -75,7 +75,8 @@ impl Focusable for MyInstantsImport {
 
 impl MyInstantsImport {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(model::PLACEHOLDER));
+        let input = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::text(model::PLACEHOLDER)));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.search(cx),
             InputEvent::Change => cx.notify(),
@@ -127,7 +128,7 @@ impl MyInstantsImport {
         self.error = None;
         cx.notify();
         match target {
-            None => self.error = Some(model::NO_INPUT.into()),
+            None => self.error = Some(diddy_i18n::text(model::NO_INPUT).into()),
             Some(Target::Instant { url }) => {
                 let request = Self::core(cx).myinstants_instant(url);
                 self.run(cx, async move |this, cx| {
@@ -147,7 +148,7 @@ impl MyInstantsImport {
                     this.update(cx, |this, _| {
                         this.next_page = add_page(&mut this.results, found, page);
                         if this.results.is_empty() {
-                            this.status = Some(model::NOTHING_FOUND.into());
+                            this.status = Some(diddy_i18n::text(model::NOTHING_FOUND).into());
                         }
                     })
                 });
@@ -506,9 +507,9 @@ impl Render for MyInstantsImport {
             let select = Button::new(
                 "myinstants-select-all",
                 if model::all_selected(&self.results, &self.selected) {
-                    "Select none"
+                    diddy_i18n::t!("Select none")
                 } else {
-                    "Select all"
+                    diddy_i18n::t!("Select all")
                 },
             )
             .secondary()
@@ -584,7 +585,7 @@ impl Render for MyInstantsImport {
                 .child(actions)
         });
 
-        let modal = Modal::new("myinstants-import", model::TITLE)
+        let modal = Modal::new("myinstants-import", diddy_i18n::text(model::TITLE))
             .width(px(460.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(search)

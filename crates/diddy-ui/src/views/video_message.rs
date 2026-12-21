@@ -189,15 +189,18 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                 div()
                     .text_xs()
                     .text_color(theme.danger)
-                    .child(SharedString::from(format!("Could not play: {error}"))),
+                    .child(SharedString::from(diddy_i18n::t!(
+                        "Could not play: {{error}}",
+                        error = error
+                    ))),
             )
             .child(
                 Button::new(
                     ElementId::Name(SharedString::from(format!("play-outside-{key}"))),
                     if opening {
-                        "Opening\u{2026}"
+                        diddy_i18n::t!("Opening…")
                     } else {
-                        "Play in your video player"
+                        diddy_i18n::t!("Play in your video player")
                     },
                 )
                 .disabled(opening)
@@ -282,11 +285,15 @@ fn controls<V: EventEmitter<OpenViewer> + 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let open = media.clone();
-    let fullscreen = control_button(format!("video-full-{key}"), Icon::Fullscreen, "Full size")
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.stop_propagation();
-            cx.emit(OpenViewer(open.clone()));
-        }));
+    let fullscreen = control_button(
+        format!("video-full-{key}"),
+        Icon::Fullscreen,
+        diddy_i18n::t!("Full size"),
+    )
+    .on_click(cx.listener(move |_, _, _, cx| {
+        cx.stop_propagation();
+        cx.emit(OpenViewer(open.clone()));
+    }));
     playback_controls(key, media, state, Some(fullscreen.into_any_element()), cx)
 }
 
@@ -354,7 +361,11 @@ pub(super) fn playback_controls(
                 } else {
                     Icon::VolumeHigh
                 },
-                if muted { "Unmute" } else { "Mute" },
+                if muted {
+                    diddy_i18n::t!("Unmute")
+                } else {
+                    diddy_i18n::t!("Mute")
+                },
             )
             .on_click(|_, _, cx| {
                 cx.stop_propagation();

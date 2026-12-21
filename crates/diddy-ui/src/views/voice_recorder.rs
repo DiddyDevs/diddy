@@ -49,14 +49,15 @@ impl EventEmitter<VoiceEvent> for VoiceRecorderButton {}
 
 /// Why a recording is not sent: shown under the composer, so a click on
 /// Send that sends nothing says so.
-pub const TOO_SHORT: &str = "The recording was too short to send. Record a little longer.";
+pub const TOO_SHORT: &str =
+    diddy_i18n::t_mark!("The recording was too short to send. Record a little longer.");
 
 /// The clip to send for a recording, or [`TOO_SHORT`] for one too short to
 /// be meant.
 pub fn clip_from_recording(recording: VoiceRecording) -> Result<VoiceClip, &'static str> {
     let duration_ms = u64::try_from(recording.duration.as_millis()).unwrap_or(u64::MAX);
     if duration_ms < VOICE_MIN_MS || recording.bytes.is_empty() {
-        return Err(TOO_SHORT);
+        return Err(diddy_i18n::text(TOO_SHORT));
     }
     Ok(VoiceClip {
         waveform: waveform_from_levels(&recording.levels, WAVEFORM_BINS),
@@ -118,9 +119,13 @@ impl VoiceRecorderButton {
                     }
                     Err(err) => {
                         this.phase = Phase::Idle;
-                        cx.emit(VoiceEvent::Failed(format!(
-                            "Could not start the recording: {err:#}"
-                        )));
+                        cx.emit(VoiceEvent::Failed(
+                            diddy_i18n::t!(
+                                "Could not start the recording: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .to_owned(),
+                        ));
                     }
                 }
                 cx.notify();
@@ -232,7 +237,7 @@ impl Render for VoiceRecorderButton {
         let (recorder, stopping) = match &self.phase {
             Phase::Idle | Phase::Starting => {
                 let starting = matches!(self.phase, Phase::Starting);
-                return round("voice", Icon::Mic, "Record voice message")
+                return round("voice", Icon::Mic, diddy_i18n::t!("Record voice message"))
                     .text_color(theme.foreground.opacity(if starting { 0.3 } else { 0.6 }))
                     .hover(move |el| el.bg(hover).text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
@@ -256,7 +261,7 @@ impl Render for VoiceRecorderButton {
             .rounded_full()
             .bg(theme.foreground.opacity(0.06))
             .child(
-                round("voice-discard", Icon::Delete, "Discard")
+                round("voice-discard", Icon::Delete, diddy_i18n::t!("Discard"))
                     .text_color(theme.foreground.opacity(0.6))
                     .hover(move |el| el.bg(hover).text_color(theme.danger))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
@@ -293,7 +298,11 @@ impl Render for VoiceRecorderButton {
                 round(
                     "voice-send",
                     Icon::Send,
-                    if stopping { "Sending…" } else { "Send" },
+                    if stopping {
+                        diddy_i18n::t!("Sending…")
+                    } else {
+                        diddy_i18n::t!("Send")
+                    },
                 )
                 .bg(theme.primary)
                 .text_color(
@@ -340,7 +349,7 @@ mod tests {
     fn short_slips_are_not_sent() {
         assert_eq!(
             clip_from_recording(recording(VOICE_MIN_MS - 1)),
-            Err(TOO_SHORT)
+            Err(diddy_i18n::text(TOO_SHORT))
         );
     }
 
