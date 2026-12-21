@@ -16,6 +16,7 @@ use crate::create_model::{
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use diddy_i18n::{t, t_mark};
 
 /// How long the typing pauses before the address is checked.
 const ADDRESS_DELAY: Duration = Duration::from_millis(500);
@@ -143,7 +144,7 @@ impl RoomDialogs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = self.input("Name", window, cx);
+        let name = self.input(t!("Name"), window, cx);
         let topic = self.input("", window, cx);
         let address = cx.new(|cx| TextInput::new(window, cx).placeholder("my-address"));
         cx.subscribe(&address, |this, _, event: &InputEvent, cx| match event {
@@ -378,9 +379,9 @@ impl RoomDialogs {
                 }
                 if let Some(error) = created.space_error {
                     let title = if kind == Kind::Space {
-                        "Space created"
+                        t!("Space created")
                     } else {
-                        "Room created"
+                        t!("Room created")
                     };
                     this.show_error(title, error, cx);
                 }
@@ -415,8 +416,8 @@ impl RoomDialogs {
             tile(
                 SharedString::from(format!("create-access-{title}")),
                 access_icon(kind, choice),
-                title,
-                text,
+                diddy_i18n::text(title),
+                diddy_i18n::text(text),
                 choice == access,
                 &theme,
             )
@@ -425,9 +426,9 @@ impl RoomDialogs {
             }))
         });
         body = body
-            .child(field("Access", v_flex().gap(px(4.)).children(tiles)))
-            .child(field("Name", form.name.clone()))
-            .child(field("Topic (Optional)", form.topic.clone()));
+            .child(field(t!("Access"), v_flex().gap(px(4.)).children(tiles)))
+            .child(field(t!("Name"), form.name.clone()))
+            .child(field(t!("Topic (Optional)"), form.topic.clone()));
         if access == RoomAccess::Public {
             body = body.child(self.address_field(form, &theme, cx));
         }
@@ -436,8 +437,8 @@ impl RoomDialogs {
         {
             body = body.child(self.switch_card(
                 "create-in-space",
-                format!("Add to {space}").into(),
-                "Lists the room in this space.",
+                t!("Add to {{space}}", space = space).into(),
+                t!("Lists the room in this space."),
                 form.in_space,
                 |form, on| form.in_space = on,
                 &theme,
@@ -448,10 +449,10 @@ impl RoomDialogs {
         let advanced = form.advanced;
         let mut options = v_flex().gap(px(4.)).child(
             h_flex()
-                .child(label("Options"))
+                .child(label(t!("Options")))
                 .child(div().flex_1())
                 .child(
-                    Button::new("create-advanced", "Advanced Options")
+                    Button::new("create-advanced", t!("Advanced Options"))
                         .ghost()
                         .before(icon(
                             if advanced {
@@ -472,8 +473,8 @@ impl RoomDialogs {
         if kind != Kind::Space && access != RoomAccess::Public {
             options = options.child(self.switch_card(
                 "create-encrypted",
-                "End-to-End Encryption".into(),
-                "Once this feature is enabled, it can't be disabled after the room is created.",
+                t!("End-to-End Encryption").into(),
+                t!("Once this feature is enabled, it can't be disabled after the room is created."),
                 form.encrypted,
                 |form, on| form.encrypted = on,
                 &theme,
@@ -482,13 +483,13 @@ impl RoomDialogs {
         }
         if advanced && can_knock(access, &version) {
             let text = if kind == Kind::Space {
-                "Anyone can send request to join this space."
+                t!("Anyone can send request to join this space.")
             } else {
-                "Anyone can send request to join this room."
+                t!("Anyone can send request to join this room.")
             };
             options = options.child(self.switch_card(
                 "create-knock",
-                "Knock to Join".into(),
+                t!("Knock to Join").into(),
                 text,
                 form.knock,
                 |form, on| form.knock = on,
@@ -498,8 +499,8 @@ impl RoomDialogs {
         }
         options = options.child(self.switch_card(
             "create-federate",
-            "Allow Federation".into(),
-            "Users from other servers can join.",
+            t!("Allow Federation").into(),
+            t!("Users from other servers can join."),
             form.federate,
             |form, on| form.federate = on,
             &theme,
@@ -509,7 +510,7 @@ impl RoomDialogs {
             options = options.child(self.version_card(form, &theme, cx));
         }
 
-        self.modal(title(kind).into(), "Create", cx)
+        self.modal(title(kind).into(), t!("Create"), cx)
             .width(px(480.))
             .child(body.child(options))
             .children(self.render_error(&theme))
@@ -521,22 +522,22 @@ impl RoomDialogs {
             (
                 Kind::ChatRoom,
                 Icon::Hash,
-                "Chat Room",
-                "Messages, photos, and videos.",
+                t_mark!("Chat Room"),
+                t_mark!("Messages, photos, and videos."),
             ),
             (
                 Kind::VoiceRoom,
                 Icon::VolumeHigh,
-                "Voice Room",
-                "Live audio and video conversations.",
+                t_mark!("Voice Room"),
+                t_mark!("Live audio and video conversations."),
             ),
         ];
         let tiles = types.map(|(choice, glyph, title, text)| {
             tile(
                 SharedString::from(format!("create-type-{title}")),
                 glyph,
-                title,
-                text,
+                diddy_i18n::text(title),
+                diddy_i18n::text(text),
                 choice == kind,
                 theme,
             )
@@ -544,7 +545,7 @@ impl RoomDialogs {
                 cx.listener(move |this, _, _, cx| this.edit_form(cx, |form| form.kind = choice)),
             )
         });
-        field("Type", v_flex().gap(px(4.)).children(tiles))
+        field(t!("Type"), v_flex().gap(px(4.)).children(tiles))
     }
 
     fn address_field(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -557,19 +558,19 @@ impl RoomDialogs {
             .unwrap_or_default();
         let note = match form.address_state {
             Address::Unknown => None,
-            Address::Checking => Some(("Checking…", theme.muted_foreground)),
-            Address::Free => Some(("This address is available.", theme.success)),
-            Address::Taken => Some((ADDRESS_TAKEN, theme.danger)),
+            Address::Checking => Some((t!("Checking…"), theme.muted_foreground)),
+            Address::Free => Some((t!("This address is available."), theme.success)),
+            Address::Taken => Some((diddy_i18n::text(ADDRESS_TAKEN), theme.danger)),
         };
         field(
-            "Address (Optional)",
+            t!("Address (Optional)"),
             v_flex()
                 .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child("Pick a unique address to make it discoverable."),
+                        .child(t!("Pick a unique address to make it discoverable.")),
                 )
                 .child(
                     h_flex()
@@ -672,15 +673,15 @@ impl RoomDialogs {
             });
         let valid = rail::looks_like_user_id(typed.trim());
         card(theme)
-            .child(div().font_weight(FontWeight::MEDIUM).child("Founders"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(t!("Founders")))
             .child(
                 div()
                     .text_size(px(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
-                    .child(
+                    .child(t!(
                         "Special privileged users can be assigned during creation. These users \
-                         have elevated control and can only be modified during an upgrade.",
-                    ),
+                         have elevated control and can only be modified during an upgrade."
+                    )),
             )
             .child(
                 h_flex()
@@ -694,7 +695,7 @@ impl RoomDialogs {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(form.founder.clone()))
                     .child(
-                        Button::new("create-founder-add", "Add")
+                        Button::new("create-founder-add", t!("Add"))
                             .secondary()
                             .disabled(!valid)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -732,7 +733,7 @@ impl RoomDialogs {
                 }))
         });
         card(theme)
-            .child(div().font_weight(FontWeight::MEDIUM).child("Version"))
+            .child(div().font_weight(FontWeight::MEDIUM).child(t!("Version")))
             .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
     }
 }
