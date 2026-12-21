@@ -17,6 +17,7 @@ use crate::components::{Alert, Button, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
+use diddy_i18n::{t, t_mark};
 
 use crate::views::auth::TAGLINE;
 use crate::views::welcome::{REPO_URL, releases_url};
@@ -27,7 +28,7 @@ pub struct AboutState {
     pub(super) notice: Option<SharedString>,
     /// The "Save diagnostic report" dialog, while it is open.
     pub(super) report: Option<super::diagnostics::ReportDialog>,
-    /// "Copy Path" reads "Copied" until this task ends.
+    /// t!("Copy Path") reads t!("Copied") until this task ends.
     copied: Option<Task<()>>,
     /// The update repository as typed; a valid one is saved at once.
     repository: Entity<TextInput>,
@@ -43,11 +44,11 @@ pub struct AboutState {
     clearing_cache: bool,
     /// Why the cache could not be cleared, under its row.
     cache_error: Option<SharedString>,
-    /// "Check Now" under "Updates".
+    /// t!("Check Now") under "Updates".
     update_check: UpdateCheck,
 }
 
-/// Where "Check Now" is.
+/// Where t!("Check Now") is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum UpdateCheck {
     Idle,
@@ -57,28 +58,28 @@ enum UpdateCheck {
     Failed(String),
 }
 
-/// The line under "Check Now": what the last check found, or that a skipped
+/// The line under t!("Check Now"): what the last check found, or that a skipped
 /// version shows up again with it.
 fn update_check_text(check: &UpdateCheck, skipped: &str) -> String {
     match check {
-        UpdateCheck::Idle if !skipped.trim().is_empty() => format!(
-            "You skipped Diddy {}. Checking now shows it again.",
-            skipped.trim().trim_start_matches('v')
+        UpdateCheck::Idle if !skipped.trim().is_empty() => t!(
+            "You skipped Diddy {{version}}. Checking now shows it again.",
+            version = skipped.trim().trim_start_matches('v')
         ),
-        UpdateCheck::Idle => "Look for a newer version right away.".into(),
-        UpdateCheck::Checking => "Checking…".into(),
-        UpdateCheck::UpToDate => "Diddy is up to date.".into(),
-        UpdateCheck::Found(version) => format!("Diddy {version} is available."),
-        UpdateCheck::Failed(error) => format!("Could not check for updates. {error}"),
+        UpdateCheck::Idle => t!("Look for a newer version right away.").into(),
+        UpdateCheck::Checking => t!("Checking…").into(),
+        UpdateCheck::UpToDate => t!("Diddy is up to date.").into(),
+        UpdateCheck::Found(version) => t!("Diddy {{version}} is available.", version = version),
+        UpdateCheck::Failed(error) => t!("Could not check for updates. {{error}}", error = error),
     }
 }
 
 /// The label of the "Clear Cache & Reload" button.
 fn clear_cache_label(clearing: bool) -> &'static str {
     if clearing {
-        "Clearing…"
+        t!("Clearing…")
     } else {
-        "Clear Cache"
+        t!("Clear Cache")
     }
 }
 
@@ -187,18 +188,26 @@ fn repository_setting(typed: &str) -> Option<String> {
 }
 
 /// The text under "Clear Cache & Reload".
-const CLEAR_CACHE_TEXT: &str = "Clear this account's cached data and sync again. You'll stay signed in and keep your encryption keys.";
+const CLEAR_CACHE_TEXT: &str = t_mark!(
+    "Clear this account's cached data and sync again. You'll stay signed in and keep your encryption keys."
+);
 
 /// The text under "Clear playback cache": what it holds, how big it is, and
 /// that it is not the account's.
 fn playback_cache_text(size: Option<u64>) -> String {
-    let size = match size {
-        Some(size) => format!(" It holds {} now.", diddy_core::format_size(size)),
-        None => String::new(),
-    };
-    format!(
-        "Audio and video you played are kept on this device so they start at once next time.{size} This cache is shared by all accounts on this device, so clearing it affects every account. It is filled again as you play media."
-    )
+    match size {
+        Some(size) => {
+            let size = diddy_core::format_size(size);
+            t!(
+                "Audio and video you played are kept on this device so they start at once next time. It holds {{size}} now. This cache is shared by all accounts on this device, so clearing it affects every account. It is filled again as you play media.",
+                size = size
+            )
+        }
+        None => t!(
+            "Audio and video you played are kept on this device so they start at once next time. This cache is shared by all accounts on this device, so clearing it affects every account. It is filled again as you play media."
+        )
+        .to_owned(),
+    }
 }
 
 const COPIED_FOR: Duration = Duration::from_millis(1500);
@@ -210,22 +219,22 @@ struct Credit {
 
 const CREDITS: [Credit; 1] = [Credit {
     parts: &[
-        ("The ", None),
+        (t_mark!("The "), None),
         (
             "matrix-rust-sdk",
             Some("https://github.com/matrix-org/matrix-rust-sdk"),
         ),
-        (" is © ", None),
+        (t_mark!(" is © "), None),
         (
             "The Matrix.org Foundation C.I.C",
             Some("https://matrix.org"),
         ),
-        (" used under the terms of ", None),
+        (t_mark!(" used under the terms of "), None),
         (
             "Apache 2.0",
             Some("https://www.apache.org/licenses/LICENSE-2.0"),
         ),
-        (".", None),
+        (t_mark!("."), None),
     ],
 }];
 
@@ -242,7 +251,11 @@ impl SettingsView {
             this.update(cx, |this, cx| {
                 this.about.clearing_playback = false;
                 this.about.playback_error = result.err().map(|e| {
-                    format!("The playback cache could not be cleared completely: {e:#}").into()
+                    t!(
+                        "The playback cache could not be cleared completely: {{error}}",
+                        error = format!("{e:#}")
+                    )
+                    .into()
                 });
                 this.about.refresh_playback_cache(&this.state, cx);
                 cx.notify();
@@ -266,9 +279,13 @@ impl SettingsView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.about.clearing_cache = false;
-                this.about.cache_error = result
-                    .err()
-                    .map(|e| format!("The cache could not be cleared: {e:#}").into());
+                this.about.cache_error = result.err().map(|e| {
+                    t!(
+                        "The cache could not be cleared: {{error}}",
+                        error = format!("{e:#}")
+                    )
+                    .into()
+                });
                 cx.notify();
             })
             .ok();
@@ -282,24 +299,23 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The confirmation of "Clear Cache & Reload", over the settings.
+    /// The confirmation of t!("Clear Cache & Reload"), over the settings.
     pub(super) fn clear_cache_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.about.confirm_clear_cache {
             return None;
         }
         Some(
-            Alert::new("clear-cache-confirm", "Clear Cache & Reload?")
-                .text(
-                    "Diddy deletes this account's cached rooms and messages and syncs again, \
-                     which can take a while. You stay signed in and keep your encryption keys.",
-                )
+            Alert::new("clear-cache-confirm", t!("Clear Cache & Reload?"))
+                .text(t!(
+                    "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys."
+                ))
                 .button(
-                    Button::new("clear-cache-confirm-button", "Clear Cache")
+                    Button::new("clear-cache-confirm-button", t!("Clear Cache"))
                         .danger()
                         .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
                 )
                 .button(
-                    Button::new("clear-cache-cancel", "Cancel")
+                    Button::new("clear-cache-cancel", t!("Cancel"))
                         .secondary()
                         .on_click(cx.listener(|this, _, _, cx| this.close_clear_cache(cx))),
                 )
@@ -349,10 +365,14 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let s = prefs::current(cx);
 
-        let source = kit::pill_icon(cx, "source-code", Icon::Code, "Source Code", |_, _, cx| {
-            cx.open_url(REPO_URL)
-        });
-        let releases = kit::pill_icon(cx, "releases", Icon::Heart, "What's New", |_, _, cx| {
+        let source = kit::pill_icon(
+            cx,
+            "source-code",
+            Icon::Code,
+            t!("Source Code"),
+            |_, _, cx| cx.open_url(REPO_URL),
+        );
+        let releases = kit::pill_icon(cx, "releases", Icon::Heart, t!("What's New"), |_, _, cx| {
             cx.open_url(&releases_url())
         });
         let header = v_flex()
@@ -366,13 +386,16 @@ impl SettingsView {
                     .text_size(fs(20.))
                     .line_height(fs(28.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Diddy"),
+                    .child(t!("Diddy")),
             )
             .child(
                 div()
                     .text_size(fs(12.))
                     .text_color(theme.muted_foreground)
-                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                    .child(t!(
+                        "Version {{version}}",
+                        version = env!("CARGO_PKG_VERSION")
+                    )),
             )
             .child(div().text_size(fs(14.)).child(diddy_i18n::text(TAGLINE)))
             .child(h_flex().gap(px(8.)).child(source).child(releases))
@@ -380,29 +403,29 @@ impl SettingsView {
 
         let view = cx.weak_entity();
         let diddy = section(
-            "Diddy",
+            t!("Diddy"),
             vec![card(
                 cx,
                 vec![
                     switch_row(
                         cx,
                         "sync-settings",
-                        "Sync settings between devices",
-                        Some(
-                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device.",
-                        ),
+                        t!("Sync settings between devices"),
+                        Some(t!(
+                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device."
+                        )),
                         s.sync_settings,
                         |v, _, cx| prefs::edit(cx, |s| s.sync_settings = v),
                     ),
                     row(
                         cx,
-                        "Welcome guide",
+                        t!("Welcome guide"),
                         Some(diddy_i18n::text(crate::views::intro::TITLE).into()),
                         Some(
                             kit::button(
                                 cx,
                                 "welcome-guide",
-                                "Show again",
+                                t!("Show again"),
                                 Tone::Secondary,
                                 |_, window, cx| {
                                     window.dispatch_action(
@@ -417,15 +440,16 @@ impl SettingsView {
                 ],
             )],
         );
-        let options = section(
-            "Options",
-            vec![card(
+        let options =
+            section(
+                t!("Options"),
+                vec![card(
                 cx,
                 [
                     Some(row(
                         cx,
-                        "Clear Cache & Reload",
-                        Some(CLEAR_CACHE_TEXT.into()),
+                        t!("Clear Cache & Reload"),
+                        Some(diddy_i18n::text(CLEAR_CACHE_TEXT).into()),
                         Some({
                             let clearing = self.about.clearing_cache;
                             let clear = pill(
@@ -458,13 +482,13 @@ impl SettingsView {
                     inline_error(cx, self.about.cache_error.clone()),
                     Some(row(
                         cx,
-                        "Clear playback cache",
+                        t!("Clear playback cache"),
                         Some(playback_cache_text(self.about.playback_cache).into()),
                         Some({
                             let clear = pill(
                                 cx,
                                 "clear-playback-cache",
-                                "Clear playback cache",
+                                t!("Clear playback cache"),
                                 Tone::Secondary,
                                 {
                                     let view = view.clone();
@@ -486,13 +510,13 @@ impl SettingsView {
                     inline_error(cx, self.about.playback_error.clone()),
                     Some(row(
                         cx,
-                        "Open-source licenses",
+                        t!("Open-source licenses"),
                         Some(
-                            "Diddy comes with no warranty. It includes third-party software."
+                            t!("Diddy comes with no warranty. It includes third-party software.")
                                 .into(),
                         ),
                         Some(
-                            pill(cx, "open-licenses", "Open", Tone::Secondary, |_, _, cx| {
+                            pill(cx, "open-licenses", t!("Open"), Tone::Secondary, |_, _, cx| {
                                 crate::licenses::open(cx)
                             })
                             .h(px(32.))
@@ -505,7 +529,7 @@ impl SettingsView {
                 .flatten()
                 .collect(),
             )],
-        );
+            );
         let typed = self.about.repository.read(cx).value().to_string();
         let repository_valid = is_valid_update_repository(&typed);
         let is_default =
@@ -538,7 +562,7 @@ impl SettingsView {
                 kit::pill(
                     cx,
                     "update-repository-default",
-                    "Default",
+                    t!("Default"),
                     Tone::Secondary,
                     {
                         let view = view.clone();
@@ -557,7 +581,7 @@ impl SettingsView {
             )
             .into_any_element();
         let updates = section(
-            "Updates",
+            t!("Updates"),
             vec![
                 card(
                     cx,
@@ -565,14 +589,14 @@ impl SettingsView {
                         switch_row(
                             cx,
                             "check-updates",
-                            "Check for updates",
-                            Some("Look for a newer version while Diddy runs."),
+                            t!("Check for updates"),
+                            Some(t!("Look for a newer version while Diddy runs.").into()),
                             s.check_updates_at_start,
                             |v, _, cx| prefs::edit(cx, |s| s.check_updates_at_start = v),
                         ),
                         row(
                             cx,
-                            "Check Now",
+                            t!("Check Now"),
                             Some(
                                 update_check_text(
                                     &self.about.update_check,
@@ -582,8 +606,12 @@ impl SettingsView {
                             ),
                             Some({
                                 let checking = self.about.update_check == UpdateCheck::Checking;
-                                let check =
-                                    pill(cx, "update-check-now", "Check Now", Tone::Secondary, {
+                                let check = pill(
+                                    cx,
+                                    "update-check-now",
+                                    t!("Check Now"),
+                                    Tone::Secondary,
+                                    {
                                         let view = view.clone();
                                         move |_, _, cx| {
                                             view.update(cx, |this, cx| {
@@ -591,9 +619,10 @@ impl SettingsView {
                                             })
                                             .ok();
                                         }
-                                    })
-                                    .h(px(32.))
-                                    .px(px(16.));
+                                    },
+                                )
+                                .h(px(32.))
+                                .px(px(16.));
                                 if checking {
                                     check.opacity(0.5).cursor_default().into_any_element()
                                 } else {
@@ -603,7 +632,7 @@ impl SettingsView {
                         ),
                         row(
                             cx,
-                            "Update channel",
+                            t!("Update channel"),
                             Some(
                                 channel_description(s.update_channel, env!("CARGO_PKG_VERSION"))
                                     .into(),
@@ -623,12 +652,12 @@ impl SettingsView {
                         ),
                         row(
                             cx,
-                            "Update repository",
+                            t!("Update repository"),
                             Some(
                                 if repository_valid {
-                                    "GitHub owner/name that publishes the releases."
+                                    t!("GitHub owner/name that publishes the releases.")
                                 } else {
-                                    "Use the form owner/name."
+                                    t!("Use the form owner/name.")
                                 }
                                 .into(),
                             ),
@@ -638,13 +667,15 @@ impl SettingsView {
                 ),
                 hint(
                     cx,
-                    "Diddy shows a notice when a newer release exists. Releases of another repository open their page in the browser.",
+                    t!(
+                        "Diddy shows a notice when a newer release exists. Releases of another repository open their page in the browser."
+                    ),
                 ),
             ],
         );
         let diagnostics = self.diagnostics_section(cx);
         let credits = section(
-            "Credits",
+            t!("Credits"),
             vec![card(
                 cx,
                 vec![
@@ -666,10 +697,12 @@ impl SettingsView {
                                                 .id(("credit", i * 10 + j))
                                                 .text_color(theme.link)
                                                 .cursor_pointer()
-                                                .child(*text)
+                                                .child(diddy_i18n::text(*text))
                                                 .on_click(move |_, _, cx| cx.open_url(url))
                                                 .into_any_element(),
-                                            None => div().child(*text).into_any_element(),
+                                            None => div()
+                                                .child(diddy_i18n::text(*text))
+                                                .into_any_element(),
                                         }
                                     }),
                                 ))
@@ -694,7 +727,7 @@ impl SettingsView {
     fn diagnostics_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let path = diddy_core::log_file::log_file();
         let shown: SharedString = path.as_ref().map_or_else(
-            || "Not available".into(),
+            || t!("Not available").into(),
             |path| path.display().to_string().into(),
         );
         let view = cx.weak_entity();
@@ -702,7 +735,7 @@ impl SettingsView {
         let open = pill(
             cx,
             "log-open-folder",
-            "Open Folder",
+            t!("Open Folder"),
             Tone::Secondary,
             |_, _, cx| {
                 if let Some(dir) = diddy_core::log_file::log_dir() {
@@ -715,9 +748,9 @@ impl SettingsView {
         .h(px(32.))
         .px(px(16.));
         let copy_label = if self.about.copied.is_some() {
-            "Copied"
+            t!("Copied")
         } else {
-            "Copy Path"
+            t!("Copy Path")
         };
         let copy = match path {
             Some(path) => pill(
@@ -748,14 +781,14 @@ impl SettingsView {
                 .into_any_element(),
         };
         section(
-            "Diagnostics",
+            t!("Diagnostics"),
             vec![
                 card(
                     cx,
                     vec![
                         row(
                             cx,
-                            "Log file",
+                            t!("Log file"),
                             Some(shown),
                             Some(
                                 h_flex()
@@ -767,16 +800,17 @@ impl SettingsView {
                         ),
                         row(
                             cx,
-                            "Diagnostic report",
+                            t!("Diagnostic report"),
                             Some(
-                                "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved."
+                                t!(
+                                "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved.")
                                     .into(),
                             ),
                             Some(
                                 pill(
                                     cx,
                                     "save-report",
-                                    "Save diagnostic report…",
+                                    t!("Save diagnostic report…"),
                                     Tone::Secondary,
                                     {
                                         let view = report_view.clone();
@@ -803,8 +837,8 @@ const CHANNELS: [UpdateChannel; 2] = [UpdateChannel::Stable, UpdateChannel::Nigh
 
 fn channel_label(channel: UpdateChannel) -> &'static str {
     match channel {
-        UpdateChannel::Stable => "Stable",
-        UpdateChannel::Nightly => "Nightly",
+        UpdateChannel::Stable => t!("Stable"),
+        UpdateChannel::Nightly => t!("Nightly"),
     }
 }
 
@@ -813,11 +847,15 @@ fn channel_label(channel: UpdateChannel) -> &'static str {
 fn channel_description(channel: UpdateChannel, installed: &str) -> &'static str {
     match channel {
         UpdateChannel::Stable if is_nightly_version(installed) => {
-            "Only released versions. This nightly build stays installed until a newer stable release comes out."
+            t!(
+                "Only released versions. This nightly build stays installed until a newer stable release comes out."
+            )
         }
-        UpdateChannel::Stable => "Only released versions.",
+        UpdateChannel::Stable => t!("Only released versions."),
         UpdateChannel::Nightly => {
-            "Experimental builds with the newest changes, and released versions. They may have bugs."
+            t!(
+                "Experimental builds with the newest changes, and released versions. They may have bugs."
+            )
         }
     }
 }
