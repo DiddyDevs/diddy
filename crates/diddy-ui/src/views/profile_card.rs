@@ -192,7 +192,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
     );
     let version = diddy
         .and_then(|d| d.client_version.clone())
-        .map(|version| small(format!("Diddy {version}")));
+        .map(|version| small(diddy_i18n::t!("Diddy {{version}}", version = version)));
 
     let ring = div()
         .id("profile-card-avatar")
@@ -322,7 +322,12 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyEleme
         .and_then(|uri| images::thumbnail(uri, 16, None, cx));
     let emoji = badge.emoji.clone().filter(|_| picture.is_none());
     let tooltip: SharedString = match &badge.given_by {
-        Some(giver) => format!("{}, given by {giver}", badge.name).into(),
+        Some(giver) => diddy_i18n::t!(
+            "{{name}}, given by {{giver}}",
+            name = badge.name,
+            giver = giver
+        )
+        .into(),
         None => badge.name.clone().into(),
     };
     h_flex()
@@ -802,33 +807,43 @@ impl ProfileCard {
                 .hover(move |el| el.opacity(0.9))
         };
         if own {
-            return solid("profile-edit", Icon::Pencil, "Edit Profile", false)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileCardEvent::Edit)))
-                .into_any_element();
+            return solid(
+                "profile-edit",
+                Icon::Pencil,
+                diddy_i18n::t!("Edit Profile"),
+                false,
+            )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileCardEvent::Edit)))
+            .into_any_element();
         }
         let in_call = self.state.read(cx).calls.active_room().is_some();
         let call_tip = if in_call {
-            "Leaves your current call"
+            diddy_i18n::t!("Leaves your current call")
         } else {
-            "Call Privately"
+            diddy_i18n::t!("Call Privately")
         };
         h_flex()
             .gap_2()
             .child(
-                pill("profile-call", Icon::Phone, "Call", self.calling)
-                    .bg(theme.secondary)
-                    .border_1()
-                    .border_color(theme.secondary_line)
-                    .text_color(theme.foreground)
-                    .hover(|el| el.bg(theme.secondary_hover))
-                    .tooltip(move |_, cx| Tooltip::text(call_tip, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.call(cx))),
+                pill(
+                    "profile-call",
+                    Icon::Phone,
+                    diddy_i18n::t!("Call"),
+                    self.calling,
+                )
+                .bg(theme.secondary)
+                .border_1()
+                .border_color(theme.secondary_line)
+                .text_color(theme.foreground)
+                .hover(|el| el.bg(theme.secondary_hover))
+                .tooltip(move |_, cx| Tooltip::text(call_tip, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.call(cx))),
             )
             .child(
                 solid(
                     "profile-message",
                     Icon::Message,
-                    "Message",
+                    diddy_i18n::t!("Message"),
                     self.opening_chat,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.message(cx))),

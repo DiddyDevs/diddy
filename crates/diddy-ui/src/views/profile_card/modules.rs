@@ -147,7 +147,9 @@ fn module(
             if compact {
                 text.into_any_element()
             } else {
-                section("About me", theme).child(text).into_any_element()
+                section(diddy_i18n::t!("About me"), theme)
+                    .child(text)
+                    .into_any_element()
             }
         }
         CardModule::Activity => {
@@ -202,7 +204,7 @@ fn module(
             if interests.is_empty() {
                 return None;
             }
-            section("Interests", theme)
+            section(diddy_i18n::t!("Interests"), theme)
                 .child(
                     h_flex().flex_wrap().gap_1().children(
                         interests.iter().map(|tag| {
@@ -217,7 +219,7 @@ fn module(
             if links.is_empty() {
                 return None;
             }
-            section("Links", theme)
+            section(diddy_i18n::t!("Links"), theme)
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -244,7 +246,7 @@ fn module(
         }
         CardModule::SharedRooms => {
             let chip = shared_rooms.take()?;
-            section("Shared rooms", theme)
+            section(diddy_i18n::t!("Shared rooms"), theme)
                 .child(h_flex().child(chip))
                 .into_any_element()
         }
