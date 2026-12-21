@@ -1,7 +1,3 @@
-//! Controls of the Appearance page that the other pages do not need: a
-//! slider, the colour well of the previous client's `<input type="color">`
-//! and the picker that opens below it.
-
 use std::rc::Rc;
 
 use gpui::prelude::*;

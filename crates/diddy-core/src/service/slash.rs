@@ -392,8 +392,6 @@ pub(super) async fn apply(
     })?;
     match action {
         ModerationAction::Invite => {
-            // `Room::invite_user_by_id` takes no reason, so send the request
-            // itself; the reason goes in the invite like in the previous client.
             let mut recipient = InviteUserId::new(user_id);
             recipient.reason = reason.map(str::to_owned);
             let request =

@@ -1,12 +1,3 @@
-//! Keeps the shared settings (theme, message layout, editor, timeline and
-//! date) of this device and the account in step, as the previous client's
-//! `useSettingsSync` does: changes from other devices are taken over, changes
-//! made here are written shortly after. The rules are in
-//! [`diddy_core::settings_sync`].
-//!
-//! Only while "Sync settings between devices" is on. Changes made here are
-//! stamped either way, so turning it on later shares them.
-
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

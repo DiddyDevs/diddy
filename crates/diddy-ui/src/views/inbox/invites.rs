@@ -254,8 +254,6 @@ impl InvitesView {
         )
     }
 
-    /// Runs `bulk` for every invite of the open tab, one after the other as
-    /// the previous client does, and keeps the first failure to show.
     fn run_bulk(&mut self, bulk: Bulk, cx: &mut Context<Self>) {
         self.confirm_bulk = None;
         if self.bulk.is_some() {

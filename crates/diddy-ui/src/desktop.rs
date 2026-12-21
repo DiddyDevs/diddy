@@ -120,11 +120,6 @@ pub(crate) fn show_notification(
     body: String,
     cx: &App,
 ) {
-    // Freedesktop notification daemons may interpret markup in the body.
-    // The title (summary) is plain text in the specification and is passed
-    // as it is: escaped, a sender called "Tom & Jerry" would read "Tom &amp;
-    // Jerry" on daemons that follow it, such as Plasma. Chromium, and with it
-    // the previous client, does the same.
     #[cfg(target_os = "linux")]
     let body = escape_body_markup(&body);
 
@@ -145,8 +140,6 @@ pub(crate) fn show_notification(
 /// `!`, so it never names a room.
 const INVITES_TAG: &str = "invites";
 
-/// Tells about new invitations of the account `account_id`; clicking it
-/// opens them. A newer one replaces it, as in the previous client.
 pub(crate) fn show_invite_notification(account_id: &str, title: String, body: String, cx: &App) {
     let notification = SystemNotification {
         tag: notification_tag(account_id, INVITES_TAG).into(),
@@ -168,10 +161,6 @@ pub(crate) fn unread_total(rooms: &[RoomSummary]) -> u64 {
     })
 }
 
-/// The window title: "Diddy", the open room and the selected space in front
-/// of it with "Dynamic Page Title" ("Lounge – Friends – Diddy", as in the
-/// previous client), and the unread count first ("(6) Diddy"). Empty names are
-/// left out.
 pub(crate) fn window_title(unread: u64, room: Option<&str>, space: Option<&str>) -> String {
     let mut title = [room, space]
         .into_iter()

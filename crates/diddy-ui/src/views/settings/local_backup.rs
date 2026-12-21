@@ -1,8 +1,3 @@
-//! Settings → Devices → Local Backup: the room keys exported to and imported
-//! from a password-protected file (#81), as the previous client's
-//! `features/settings/devices/LocalBackup.tsx`. Export folds out a form with
-//! the password twice; Import asks for the file first, then its password.
-
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
@@ -22,8 +17,6 @@ pub fn can_export(password: &str, confirm: &str) -> bool {
     !password.is_empty() && password == confirm
 }
 
-/// Whether the confirmation is drawn as matching. An empty confirmation is
-/// not marked, as in the previous client.
 pub fn confirm_matches(password: &str, confirm: &str) -> bool {
     confirm.is_empty() || password == confirm
 }
@@ -83,8 +76,6 @@ impl LocalBackupState {
         }
     }
 
-    /// The settings window opened: start over, as the previous client did
-    /// when its settings mounted.
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.export_open = false;
         self.export_error = None;
@@ -199,7 +190,6 @@ impl SettingsView {
                 let backup = &mut this.local_backup;
                 backup.importing = false;
                 match result {
-                    // Done: back to the Import button, as in the previous client.
                     Ok(_) => {
                         backup.file = None;
                         backup
@@ -382,7 +372,6 @@ fn form(controls: gpui::Div, error: Option<SharedString>, cx: &App) -> AnyElemen
         .into_any_element()
 }
 
-/// A field with its label above, as the previous client's `L400` labels.
 fn labelled(label: &'static str, field: AnyElement) -> gpui::Div {
     v_flex()
         .flex_1()

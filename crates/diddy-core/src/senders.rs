@@ -1,11 +1,3 @@
-//! What the timeline shows next to a sender's name besides the name: the
-//! colour and icon of their power tag, a BOT tag, and (for Copy Link) the
-//! servers that know the room. Mirrors the previous client's
-//! `usePowerLevelTags`, `useMemberPowerTag`, `botProfile` and `via-servers`.
-//!
-//! Everything here is pure: the service reads the room's state events as JSON
-//! and hands them to these functions.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
@@ -36,7 +28,6 @@ fn tag(name: &str, color: &str) -> PowerTag {
     }
 }
 
-/// The previous client's built-in tags for the usual power levels.
 fn default_tag(power: i64) -> Option<PowerTag> {
     Some(match power {
         9001 => tag("Goku", "#ff6a00"),
@@ -198,8 +189,6 @@ pub struct RoomSenders {
     bots: HashSet<String>,
     /// Servers to put after `?via=` in a link to this room, best first.
     pub via: Vec<String>,
-    /// A direct chat: the previous client colours names there by the user ID
-    /// (`legacyUsernameColor || direct`), not by power tag.
     pub direct: bool,
 }
 
@@ -282,9 +271,6 @@ fn server_of(user_id: &str) -> Option<&str> {
         .filter(|server| !server.is_empty())
 }
 
-/// Servers for a link into a room (the previous client's `getViaServers`):
-/// the server of the most powerful user (a creator, else the highest level
-/// above the default) first, then the two most populated ones, three in all.
 pub fn via_servers(
     levels: &Value,
     creators: &HashSet<String>,

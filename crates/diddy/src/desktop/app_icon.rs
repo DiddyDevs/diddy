@@ -21,9 +21,6 @@ use resvg::tiny_skia;
 
 use super::SetTrayIcon;
 
-/// How often the icon is put on again after the start: the window system may
-/// reset it while the app finishes launching (the previous client did the
-/// same).
 const STARTUP_REAPPLY: [std::time::Duration; 2] = [
     std::time::Duration::from_millis(1500),
     std::time::Duration::from_millis(5000),

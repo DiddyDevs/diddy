@@ -1,6 +1,3 @@
-//! The top of the lobby, like the previous client's `NativeLobbyHero`: the
-//! space's large avatar, its name and its topic, centred.
-
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, div, px};
 
@@ -8,7 +5,6 @@ use super::LobbyView;
 use crate::components::{Avatar, Button, Modal, v_flex};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
-/// The previous client's hero column.
 const HERO_WIDTH: f32 = 466.;
 const AVATAR_SIZE: f32 = 72.;
 

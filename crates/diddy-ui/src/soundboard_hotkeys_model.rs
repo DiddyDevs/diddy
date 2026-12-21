@@ -1,22 +1,3 @@
-//! Keys that play soundboard clips in a call (#299), as the previous client
-//! has them (`plugins/call/soundboardHotkeys.ts`): one key per clip, heard in
-//! the window and, if the user wants it, in the background too.
-//!
-//! Rules:
-//! - a key needs a main key the system can name; Escape, Tab, Enter and
-//!   Backspace are needed to use the app, and Space alone would press the
-//!   focused button;
-//! - a key that types text (a letter without Ctrl or the platform key) plays
-//!   nothing while a text field has focus, so it never blocks typing;
-//! - in the background a key needs Ctrl, Alt or the platform key, or a key
-//!   that never types (F13 to F24, Pause, Scroll Lock, Print Screen, Insert);
-//! - two clips on one key: the first in the list plays;
-//! - a key that is also the push-to-talk or the dictation key is flagged and
-//!   never registered system-wide.
-//!
-//! Pure, so it is tested without a window or a call; `soundboard_hotkeys.rs`
-//! wires it to the keys and the call.
-
 use std::collections::HashMap;
 
 use diddy_audio::ClipId;

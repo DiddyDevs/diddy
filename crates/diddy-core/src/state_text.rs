@@ -1,8 +1,3 @@
-//! Wording of state rows in the timeline ("Ava invited Leo", "Leo joined the
-//! room"). The wording follows the previous client (`useMemberEventParser` and
-//! the `room.timeline.*` strings). Names are kept apart from the text so the UI
-//! can set them in bold and pick an icon from the kind.
-
 use matrix_sdk_ui::timeline::{AnyOtherStateEventContentChange, MembershipChange};
 
 /// What a state row is about; the UI picks its icon from this and the run
@@ -169,11 +164,6 @@ pub(crate) fn call_membership(sender: &str, joined: bool) -> StateContent {
     }
 }
 
-/// Whether a call membership gets a row, and which one: `Some(true)` for
-/// "joined the call", `Some(false)` for "ended the call". `in_call` is whether
-/// the event puts the member in a call, `was_in_call` the same for the content
-/// it replaces, if the server sent it. As in the previous client, a membership
-/// that is only renewed shows nothing; neither does one that stays empty.
 pub(crate) fn call_membership_row(in_call: bool, was_in_call: Option<bool>) -> Option<bool> {
     match (in_call, was_in_call) {
         (true, Some(true)) | (false, Some(false)) => None,

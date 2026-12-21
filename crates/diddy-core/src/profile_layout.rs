@@ -1,10 +1,3 @@
-//! The card layout of a Diddy profile (`cardLayout`): which of the four
-//! layouts the owner chose, which modules show in which order, and how the
-//! big profile window looks. Read from the profile's passthrough keys, so the
-//! stored content stays exactly as the owner's client wrote it. Mirrors the
-//! previous client's `profileExtras.ts` and `profilePreview.ts`; everything
-//! comes from other users and is checked like the rest of the profile.
-
 use serde_json::Value;
 
 use crate::profile::DiddyProfile;

@@ -1,9 +1,3 @@
-//! The "Media & Files" page, as the previous client's `NativeMediaFiles`:
-//! chips for pictures, videos and files, a grid of tiles (or a list of
-//! files) that loads older ones as it is scrolled. A picture opens in the viewer, a video
-//! jumps to its message; a file can be saved or shown in the chat. The
-//! listing is [`diddy_core::room_media`].
-
 use std::ops::Range;
 
 use diddy_core::{

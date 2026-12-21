@@ -1,7 +1,3 @@
-//! The "Addresses" section of the General page, as the previous client's:
-//! the published addresses and which of them is the main one, and below them
-//! the homeserver's own addresses, to add, publish and delete.
-
 use diddy_core::{AddressChange, PublishedAddresses, RoomChange, RoomSetting, RoomSettings};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
@@ -216,7 +212,6 @@ impl RoomSettingsDialog {
                 .enumerate()
                 .map(|(index, alias)| {
                     let is_main = published.main.as_deref() == Some(alias);
-                    // Hidden without permission, like the previous client.
                     let action = denial.is_none().then(|| {
                         let label = main_label(is_main);
                         let target = (!is_main).then(|| alias.to_owned());

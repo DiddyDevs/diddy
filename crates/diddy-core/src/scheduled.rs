@@ -1,20 +1,3 @@
-//! Send later: text messages that go out at a time the user picks, the rules
-//! and records without any Matrix client (the commands are in
-//! `service/scheduled.rs`). The previous client does the same
-//! (`features/room/send-later/sendLaterLogic.ts`).
-//!
-//! A message can wait in two places:
-//!
-//! - **On the server** (MSC4140 delayed events): the homeserver keeps the event
-//!   and sends it at the time, even when Diddy is closed. In an encrypted room
-//!   the event is encrypted when it is scheduled, with the room key of that
-//!   moment, so people or devices that join before it goes out may not be able
-//!   to read it.
-//! - **On this device**: the message is kept in `scheduled.json` and goes out
-//!   when Diddy runs at that time, or on the next start (then it counts as sent
-//!   late). This is the fallback for homeservers without MSC4140, for delays
-//!   longer than the server accepts, and for a server that refuses.
-
 use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{Mentions, relation::Reply};
 use matrix_sdk::ruma::{EventId, OwnedUserId, UserId};

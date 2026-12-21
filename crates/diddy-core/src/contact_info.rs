@@ -12,7 +12,6 @@ use matrix_sdk::ruma::api::client::push::{
 
 use crate::service::{Core, CoreFuture};
 
-/// The app ID of the email pusher, as the previous client and Element use it.
 pub const EMAIL_APP_ID: &str = "m.email";
 
 /// An email address or phone number of the account.

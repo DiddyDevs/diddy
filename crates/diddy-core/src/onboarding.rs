@@ -1,11 +1,3 @@
-//! What the "Welcome to Diddy" guide remembers per account, stored as
-//! `onboarding.json` in the account's data directory: whether the guide was
-//! finished or skipped. The previous client kept the same fields in
-//! `localStorage` under `diddyOnboarding:<user>`. Older files also list the
-//! spaces whose "this server uses Diddy" prompt was put off; that prompt is
-//! gone (Diddy joins the room by itself), and the list is ignored when a file
-//! is read and dropped when it is written again.
-
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -19,8 +11,6 @@ pub struct Onboarding {
 }
 
 impl Onboarding {
-    /// Never fails: a broken file only means the guide shows once more,
-    /// which the previous client also accepted.
     pub fn decode(raw: &str) -> Self {
         serde_json::from_str(raw).unwrap_or_else(|err| {
             warn!("ignoring a broken onboarding.json: {err}");

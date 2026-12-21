@@ -1,8 +1,3 @@
-//! What the call view shows of watch together (the WIT `call-view`), drawn by Diddy as the
-//! previous client's `WatchTogether.tsx` drew it: the call bar's button, the link dialog, the
-//! panel with the player, its buttons, the volume and quality of this device, the hint line
-//! and the toast. And what the user's presses mean (`ui-action`).
-
 use sha2::{Digest, Sha256};
 
 use crate::engine::WatchSnapshot;

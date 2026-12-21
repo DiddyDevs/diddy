@@ -31,8 +31,6 @@ impl CustomEmoji {
     }
 }
 
-/// The emoji of all packs, each shortcode once (the first pack wins, like
-/// the previous client's search list).
 pub(super) fn flatten(packs: &[StickerPack]) -> Vec<CustomEmoji> {
     let mut found: Vec<CustomEmoji> = Vec::new();
     for pack in packs {

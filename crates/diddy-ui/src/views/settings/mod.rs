@@ -1,9 +1,3 @@
-//! Settings, shown as a modal over the main window (see `DiddyRoot`), laid
-//! out like the previous client's settings window: a navigation column with
-//! a search field, grouped page links and "Log Out", and the page on the right
-//! under a breadcrumb header. An overlay instead of a second window keeps one
-//! window to theme and to close.
-
 mod about;
 mod account;
 mod appearance;
@@ -56,7 +50,6 @@ pub enum SettingsEvent {
     Close,
 }
 
-/// The pages of the navigation, in the order of the previous client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Appearance,
@@ -580,9 +573,6 @@ impl Render for SettingsView {
         let theme = cx.theme().clone();
         let (sections, actions) = self.page_body(window, cx);
 
-        // The page: a centred column with a gutter on the right where the
-        // previous client has its scrollbar. The profile editor scrolls its
-        // columns itself, so that its preview stays in view.
         let page = if self.page == Page::Profile {
             div()
                 .id(("settings-page", self.page as usize))

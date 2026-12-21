@@ -1,6 +1,3 @@
-//! The right-click menu of a message, in the previous client's order and
-//! words (see [`crate::message_menu_model`]).
-
 use std::rc::Rc;
 
 use gpui::prelude::*;

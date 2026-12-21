@@ -1,6 +1,3 @@
-//! The control bar under the stage and the menus that open from it
-//! (`CallControls` and `Controls.tsx` of the previous client).
-
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{CallSessionView, MicProblem};
 use gpui::Action as _;

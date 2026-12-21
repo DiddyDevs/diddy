@@ -1,7 +1,3 @@
-//! The joined call: the roster strip, the stage of person and stream tiles,
-//! and the control bar (`CallView`, `CallStage` and `CallRoster` of the
-//! previous client).
-
 use std::sync::Arc;
 
 use crate::theme::img;
@@ -291,9 +287,6 @@ impl CallView {
         tiles
     }
 
-    /// The right-click menu of the person whose tile was right-clicked, with
-    /// their volume for everybody but us. On a screen share's tile the
-    /// stream's volume comes first, as in the previous client.
     pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let (position, user, member_id, sound) = self.user_menu.clone()?;
         let is_me = self.state.read(cx).own_user_id() == Some(user.id.as_str());
@@ -359,8 +352,6 @@ impl CallView {
         cx.notify();
     }
 
-    /// "Volume" with the level, the "Mute for me" button and the slider, like
-    /// the previous client's `StreamVolume` block.
     fn volume_row(&self, member_id: &str, sound: Sound, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let volume = self
@@ -826,8 +817,6 @@ impl CallView {
             .into_any_element()
     }
 
-    /// Who is on the call, as chips above the stage. Clicking one opens that
-    /// person's profile card, as in the previous client.
     fn roster(
         &self,
         session: &CallSessionView,

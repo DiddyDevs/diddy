@@ -7,8 +7,6 @@ use super::Workspace;
 use crate::views::quick_search::{QuickSearch, QuickSearchClosed};
 
 impl Workspace {
-    /// Opens the quick switcher (Ctrl/⌘+K, the header's search field), or
-    /// closes it if it is open, as the shortcut does in the previous client.
     pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_search.take().is_some() {
             self.composer.focus_handle(cx).focus(window, cx);

@@ -1,6 +1,3 @@
-//! The ping of the call: the round trip to the call server, as WebRTC measures
-//! it (`measureRoundTripMs` of the previous client).
-
 use std::time::Duration;
 
 use livekit::webrtc::stats::{IceCandidatePairState, RtcStats};

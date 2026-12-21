@@ -11,7 +11,6 @@ use crate::rail::{self, RailSelection};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
-/// The width of the form, like the old client's page content.
 const CONTENT_WIDTH: f32 = 520.;
 
 pub struct CreateChatView {

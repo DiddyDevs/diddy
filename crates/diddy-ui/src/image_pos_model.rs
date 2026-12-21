@@ -1,10 +1,3 @@
-//! Where a picture with a focal point and zoom (`imagePos` of nameplates
-//! and banners) is drawn in its box, as the previous client's
-//! `positionedImgStyle` does it: the picture covers the box, the focal
-//! point decides how the overflow is split between the sides, and a zoom
-//! above 1 scales the picture around that point. The box always stays
-//! covered. Plain functions, drawn by `views/positioned_image.rs`.
-
 use diddy_core::profile::ImagePos;
 
 /// A rectangle relative to the box's top left corner, in pixels.
@@ -67,11 +60,6 @@ pub const DEFAULT_POS: ImagePos = ImagePos {
 /// Zoom steps of the "Visible part" editor's minus and plus buttons.
 pub const ZOOM_STEP: f64 = 0.25;
 
-/// The position after dragging the picture by `delta` pixels in a box of
-/// `size`, from `start`, as the previous client's `PositionEditor`: the
-/// picture follows the pointer, so the focal point moves the other way, by
-/// as many percent as the picture can move on that axis. An axis without
-/// room to move stays.
 pub fn dragged(
     start: ImagePos,
     delta: (f32, f32),

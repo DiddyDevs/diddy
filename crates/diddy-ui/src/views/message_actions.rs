@@ -189,8 +189,6 @@ pub fn hover_bar_with_more(
                 move |_, window, cx| handler(action.clone(), window, cx),
             )
         };
-    // The previous client's `MessageOptionsBar`: a capsule of material with a
-    // 10 % hairline and the layered shadow, 3 px around round 28 px buttons.
     let mut bar = h_flex()
         .gap(px(4.))
         .p(px(3.))
@@ -296,7 +294,6 @@ pub fn reaction_chips(
         let tip: SharedString = reaction_tooltip(group).into();
         let viewer_key = group.key.clone();
         let viewer = handler.clone();
-        // Quiet grey chips; ours in the primary container (previous client).
         let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
                 theme.primary_container,
@@ -334,8 +331,6 @@ pub fn reaction_chips(
             .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(fill_hover))
-                    // The previous client also shrinks the chip to 96 % while
-                    // pressed; GPUI elements have no scale transform.
                     .active(move |style| style.bg(fill_active))
                     .on_click(move |_, window, cx| {
                         handler(MessageAction::React(key.clone()), window, cx)
@@ -359,7 +354,6 @@ pub fn reaction_chips(
             )
             .into_any_element()
     });
-    // 8 px between chips and 8 px above the row, as the previous client.
     Some(
         h_flex()
             .flex_wrap()
@@ -375,18 +369,9 @@ pub fn reaction_chips(
 pub enum QuoteKind {
     /// The message it replies to; a click scrolls there.
     Reply,
-    /// The thread it belongs to, quoting the thread's first message after the
-    /// previous client's `ThreadIndicator` (Thread icon and "Thread"); a click
-    /// opens the thread.
     Thread,
 }
 
-/// The quoted message above a reply, in the previous client's Modern layout
-/// (`ReplyModernWrap`): a 20 px row above the avatar row, indented by `indent`
-/// (the avatar column), with a bend that runs from the avatar up into it. It
-/// shows a small avatar, the sender's name in their colour and the snippet.
-/// Clicking it scrolls to the original if it is loaded, or for
-/// [`QuoteKind::Thread`] opens the thread.
 #[allow(clippy::too_many_arguments)]
 pub fn reply_quote(
     row: usize,
@@ -578,8 +563,6 @@ pub enum ComposerChip {
     Edit,
 }
 
-/// The reply/edit preview of the previous client: an inset row with a cancel
-/// button, the sender in bold and the quoted text, no accent bar.
 pub fn composer_bar(
     chip: ComposerChip,
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,

@@ -66,9 +66,6 @@ pub fn guess_partner(members: &[MemberFacts], own: &str) -> Option<String> {
     oldest(true).or_else(|| oldest(false))
 }
 
-/// Who `/startdm` invites: the people named, in order, without the user
-/// themselves and without repeats. One person reuses an existing direct chat;
-/// several start a new group chat, like the previous client.
 pub fn dm_invitees(users: &[String], own: &str) -> Vec<String> {
     let mut invitees: Vec<String> = Vec::new();
     for user in users {

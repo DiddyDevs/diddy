@@ -101,9 +101,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// "Open Old Room" opens the room we upgraded from at its last event;
-    /// "Join Old Room" joins it, after which the button opens it, as in the
-    /// previous client.
     pub(super) fn open_old_room(
         &mut self,
         old_id: String,
@@ -211,8 +208,6 @@ impl TimelineView {
             timestamp_ms,
             &theme,
         );
-        // The summary keeps the gap above a group of messages, which the
-        // message spacing setting moves, as the previous client's row does.
         div()
             .w_full()
             .px(px(8.))
@@ -389,8 +384,6 @@ impl TimelineView {
             let joined = info.predecessor_joined;
             let last_event = info.predecessor_event_id.clone();
             let button = Button::new("intro-old-room", rows::old_room_label(joined));
-            // The previous client: a green soft button to open, a grey soft one
-            // with a spinner to join.
             let button = if joined {
                 button.success_soft()
             } else {
@@ -493,7 +486,6 @@ fn state_row_shell(
         )
 }
 
-/// "Created by @ava on …" with the creator in bold, as the previous client.
 fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
     let line = rows::created_by_text(creator, timestamp_ms)?;
     let bold = HighlightStyle {
@@ -503,9 +495,6 @@ fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
     Some(StyledText::new(line).with_highlights([(rows::created_by_name_range(creator), bold)]))
 }
 
-/// Show/Hide of a folded run: the previous client's small text button
-/// (folds `Button size="300" fill="None"` with `B300` text, made 22 px high
-/// with 6 px padding), at 80 % until hovered.
 fn run_toggle(
     ix: usize,
     label: &'static str,

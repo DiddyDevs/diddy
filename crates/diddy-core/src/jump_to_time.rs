@@ -1,9 +1,3 @@
-//! "Jump to Time" (#208): the first event of a room at or after a moment,
-//! from the homeserver's `/timestamp_to_event` (Matrix 1.6, MSC3030), as
-//! the previous client's `features/room/jump-to-time` asks for it.
-//!
-//! [`JumpFailure`] words what went wrong; [`Core::event_at`] is the glue.
-
 use anyhow::anyhow;
 use matrix_sdk::ruma::api::client::room::get_event_by_timestamp::v1::Request;
 use matrix_sdk::ruma::api::error::ErrorKind;

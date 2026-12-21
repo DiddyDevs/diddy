@@ -16,7 +16,6 @@ use crate::views::message_dialogs::{
     report_button_label, source_text,
 };
 
-/// The previous client's text viewer is a folds `Modal` of size 500.
 const SOURCE_MAX_WIDTH: f32 = 802.;
 const SOURCE_MAX_HEIGHT: f32 = 684.;
 /// folds `T400`, the size of the viewer's `<pre>`.
@@ -226,9 +225,6 @@ impl Workspace {
         )
     }
 
-    /// The view-source dialog, to be the last child of the workspace: the
-    /// previous client's text viewer, with a back arrow, "Source Code" and a
-    /// "Copy All" chip above the JSON.
     pub(super) fn render_source_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let source = self.message_ui.source.as_ref()?;
         let theme = cx.theme().clone();

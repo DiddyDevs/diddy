@@ -1,8 +1,3 @@
-//! Pieces the full-width pages share (message search, the inbox pages,
-//! Explore): the header, the centred content column,
-//! the small labels, filter chips, notes and the empty-page hero of the
-//! previous client.
-
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, px};
@@ -12,8 +7,6 @@ use crate::components::{Avatar, h_flex, icon, icon_20, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-/// The content column is at most this wide, as the previous client's
-/// `PageContentCenter`.
 pub const CONTENT_WIDTH: f32 = 964.;
 
 /// The page header: icon and title in the middle, like the previous
@@ -39,8 +32,6 @@ pub fn page_header(glyph: Icon, title: impl Into<SharedString>, cx: &App) -> Div
         )
 }
 
-/// The scrolling body of a page, with 16 px around its content as the
-/// previous client's `PageContent`.
 pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)

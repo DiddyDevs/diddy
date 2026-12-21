@@ -196,8 +196,6 @@ pub fn can_edit_message(is_own: bool, has_event_id: bool, kind: Editable) -> boo
     is_own && has_event_id && kind == Editable::Text
 }
 
-/// The reason sent with a report: the user's text, or the previous client's
-/// fallback when it is blank.
 pub fn report_reason(reason: &str) -> String {
     let reason = reason.trim();
     if reason.is_empty() {
@@ -223,11 +221,6 @@ pub struct MessageSource {
     pub edits: Vec<EventSource>,
 }
 
-/// Removes the legacy reply fallback (`> <@alice:example.org> quoted`, then a
-/// blank line) that older clients put in front of a reply's body. The
-/// timeline already strips it for the message itself; this covers quoted
-/// events, edit prefills and copied text. A body that merely starts with a
-/// Markdown quote is left alone, because the fallback always names the user.
 pub fn strip_reply_fallback(body: &str) -> &str {
     let is_fallback_start = |line: &str| {
         line.starts_with("> <@")
@@ -431,7 +424,6 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
             MsgLikeKind::Redacted => "Message deleted".to_owned(),
             MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
             MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
-            // The previous client's `pollPreview`.
             MsgLikeKind::Poll(poll) => {
                 quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
             }

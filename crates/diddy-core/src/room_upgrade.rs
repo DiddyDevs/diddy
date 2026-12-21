@@ -1,8 +1,3 @@
-//! Upgrading a room or space to another room version: the server makes a new
-//! room, links the old one to it with a tombstone and moves the settings.
-//! The previous client's "Upgrade Room" and "Upgrade Space"
-//! (`features/room-settings/NativeRoomAddresses.tsx`).
-
 use anyhow::{Context, Result, anyhow};
 use matrix_sdk::ruma::api::client::room::upgrade_room;
 use matrix_sdk::ruma::{OwnedUserId, RoomId, RoomVersionId};

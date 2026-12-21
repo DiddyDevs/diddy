@@ -3,10 +3,7 @@
 
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
-/// Largest box an inline picture is shown in, in logical pixels (the
-/// previous client's 400 × 320 media box).
 pub const IMAGE_MAX: (f32, f32) = (400., 320.);
-/// Videos may be a little taller than pictures, as in the previous client.
 pub const VIDEO_MAX: (f32, f32) = (400., 360.);
 /// Corner radius of an inline picture or video, like a file card's.
 pub const PICTURE_RADIUS: f32 = 12.;
@@ -85,9 +82,6 @@ pub fn file_badge(media: &MediaContent) -> String {
     }
 }
 
-/// The badge on the card of an audio file, as the previous client writes it:
-/// the subtype of its MIME type in capitals ("audio/wav" is "WAV"), else the
-/// file's extension.
 pub fn audio_badge(media: &MediaContent) -> String {
     let subtype = media
         .mimetype
@@ -199,10 +193,6 @@ pub fn blurhash_rgba(hash: &str, width: u32, height: u32) -> Option<Vec<u8>> {
     (pixels.len() == (width * height * 4) as usize).then_some(pixels)
 }
 
-/// Whether a picture, sticker or video poster waits for a click on "View"
-/// before it is downloaded, as with the previous client's "Disable Media
-/// Auto Load": until it is viewed. A spoiler already waits for its own click,
-/// and a picture we are uploading is our own and already here.
 pub fn waits_for_view(auto_load: bool, viewed: bool, spoiler: bool, uploading: bool) -> bool {
     !auto_load && !viewed && !spoiler && !uploading
 }
@@ -218,8 +208,6 @@ pub const MAX_TEXT_BYTES: u64 = 512 * 1024;
 /// The most lines the text viewer draws; the rest stays in the file.
 pub const MAX_TEXT_LINES: usize = 5000;
 
-/// Application types the previous client opens in its text viewer, besides
-/// every `text/*` type.
 const READABLE_APPLICATION_TYPES: [&str; 6] = [
     "application/json",
     "application/x-sh",

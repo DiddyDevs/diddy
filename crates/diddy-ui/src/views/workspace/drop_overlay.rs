@@ -1,6 +1,3 @@
-//! The overlay of the previous client while files are dragged over a room:
-//! a centred dialog with a file icon, "Drop Files in “room”" and a hint.
-
 use gpui::prelude::*;
 use gpui::{AnyElement, ExternalPaths, FontWeight, div, px};
 

@@ -170,7 +170,6 @@ const EMOJIS: PermissionItem = item(
 const SERVER_ACLS: PermissionItem =
     item("Change Server ACLs", Permission::State("m.room.server_acl"));
 
-/// The previous client's groups for a room, in its order.
 const ROOM_GROUPS: &[PermissionGroup] = &[
     PermissionGroup {
         name: "Messages",
@@ -554,8 +553,6 @@ pub(crate) fn with_permissions(
     own_level: Option<i64>,
 ) -> Result<Value, String> {
     let mut next = content.as_object().cloned().unwrap_or_default();
-    // Changing a default must not change the rows that only follow it, so
-    // they get the old level written down, as the previous client does.
     for &(default, level) in changes {
         let old = default.level_in(content);
         if old == level {

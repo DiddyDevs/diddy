@@ -564,7 +564,6 @@ impl Render for PdfViewer {
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(1, cx))),
                             )
                             .children(jump.map(|input| {
-                                // Above the counter, like the previous client's popout.
                                 h_flex()
                                     .absolute()
                                     .bottom(relative(1.))

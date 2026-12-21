@@ -1,9 +1,3 @@
-//! What the menu of a room offers about favourites, notifications and
-//! settings, and the dialogs those entries open. The room list builds its
-//! menu with [`room_items`], the previous client's room menu
-//! (`features/room-nav/RoomNavItem.tsx`); the room header with
-//! [`header_items`] (`features/room/RoomViewHeader.tsx`).
-
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -236,7 +230,6 @@ impl Render for RoomMenu {
     }
 }
 
-/// The previous client's wording of the favourite toggle.
 pub fn favourite_label(is_favourite: bool) -> &'static str {
     if is_favourite {
         "Remove from Favourites"
@@ -282,14 +275,12 @@ pub struct RoomFacts {
 }
 
 impl RoomEntry {
-    /// The previous client's groups of the room menu, in order.
     pub const GROUPS: [&'static [Self]; 3] = [
         &[Self::Favourite, Self::MarkAsRead, Self::Notifications],
         &[Self::Invite, Self::CopyLink, Self::Settings],
         &[Self::Leave],
     ];
 
-    /// The previous client's groups of the room header's menu, in order.
     pub const HEADER_GROUPS: [&'static [Self]; 3] = [
         &[Self::SearchMessages, Self::MarkAsRead, Self::Notifications],
         &[
@@ -302,7 +293,6 @@ impl RoomEntry {
         &[Self::Leave],
     ];
 
-    /// Its wording in the previous client (`nav.navItem` in `locales/en.json`).
     pub fn label(self, facts: &RoomFacts) -> &'static str {
         match self {
             Self::SearchMessages => "Search Messages",
@@ -368,8 +358,6 @@ pub fn corner_below(button: Bounds<Pixels>) -> Point<Pixels> {
     point(button.right() + px(5.), button.bottom() + px(10.))
 }
 
-/// The previous client's names of the notification modes
-/// (`components/RoomNotificationSwitcher.tsx`).
 pub fn mode_label(level: NotificationLevel) -> &'static str {
     match level {
         NotificationLevel::Default => "Default",
@@ -407,11 +395,6 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
     }
 }
 
-/// The previous client's room menu: favourite, "Mark as Read" and
-/// "Notifications"; "Invite", "Copy Link" and "Room Settings"; "Leave Room".
-/// "Notifications" opens the mode switcher beside it while
-/// `switcher_open`; `toggle_switcher` opens and closes it, `dismiss` closes
-/// the whole menu.
 #[allow(clippy::too_many_arguments)]
 pub fn room_items(
     menu: ContextMenu,
@@ -441,10 +424,6 @@ pub fn room_items(
     )
 }
 
-/// The previous client's menu of the room header's "⋮" button: "Search
-/// Messages" (unencrypted rooms only), "Mark as Read" and "Notifications";
-/// "Invite", "Copy Link", "Room Settings" and "Media & Files"; "Leave
-/// Room". The switcher works as in [`room_items`].
 #[allow(clippy::too_many_arguments)]
 pub fn header_items(
     menu: ContextMenu,
@@ -575,9 +554,6 @@ fn group_items(
     menu
 }
 
-/// The previous client's notification mode switcher: the four modes with
-/// their bells, the current one filled and bold. Picking one closes the
-/// room menu too.
 fn notification_switcher(
     view: Entity<RoomMenu>,
     room_id: String,

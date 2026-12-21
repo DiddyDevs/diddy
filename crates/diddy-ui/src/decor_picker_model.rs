@@ -68,8 +68,6 @@ pub fn plate_color_change(typed: &str) -> Option<Option<String>> {
     diddy_core::profile::safe_color(typed).map(Some)
 }
 
-/// The colour the nameplate's colour swatch shows while none is set, the
-/// previous client's default.
 pub const PLATE_COLOR_FALLBACK: &str = "#7aa2f7";
 
 /// The error line for an import that failed.
@@ -123,8 +121,6 @@ mod tests {
             choice_line(&decor, Slot::Nameplate),
             "Using your own nameplate."
         );
-        // An unknown preset id is no preset; the picture stays, as with
-        // "None" in the previous client.
         decor.select(Slot::Nameplate, Some("nonsense"));
         assert_eq!(
             choice_line(&decor, Slot::Nameplate),

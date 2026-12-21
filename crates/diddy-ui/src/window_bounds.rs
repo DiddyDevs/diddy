@@ -1,7 +1,3 @@
-//! Keeps the main window's size, position and maximised state across
-//! restarts, like the previous client. The rules are in
-//! [`diddy_core::window_state`]; this is the GPUI glue.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,12 +6,9 @@ use gpui::{
     App, Bounds, Context, Global, Pixels, Size, Task, Window, WindowBounds, point, px, size,
 };
 
-/// Size of the first window, as in the previous client.
 const DEFAULT_SIZE: (f32, f32) = (1200., 800.);
 /// Leaves 452 px for the room beside the rail, room list and card edge.
 pub(crate) const MIN_SIZE: (i32, i32) = (800, 540);
-/// Moving and resizing report many changes; the file is written once
-/// things settle, as in the previous client.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct StateFile(PathBuf);

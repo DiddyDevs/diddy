@@ -1,10 +1,3 @@
-//! Building blocks of the settings pages, drawn like the previous client's
-//! `InsetSection`, `InsetGroup`, `InsetRow`, switches, selects and buttons
-//! (`cinny/src/app/features/settings/inset-list`, measured from its running
-//! web build): sections have a 16 px semibold title above a rounded card,
-//! rows inside a card are separated by hairlines and carry a 13 px title, a
-//! 12 px description and their control on the right.
-
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -29,10 +22,6 @@ const CARD_TINT: f32 = 0.03;
 /// Opacity of a row's description (`RowDescription`).
 const DESCRIPTION_OPACITY: f32 = 0.65;
 
-/// Fill of a settings card: a hair above the surface in every theme, like the
-/// previous client's `InsetGroup` (3 % of `Surface.OnContainer` mixed into
-/// `Surface.Container`): `#f7f7f7` in Light, `#2c2c2c` in Dark, `#070707` on
-/// the black DAAARK page.
 pub fn card_fill(theme: &Theme) -> Hsla {
     blend(theme.background, theme.foreground, CARD_TINT)
 }
@@ -254,8 +243,6 @@ pub fn switch_row(
     )
 }
 
-/// The previous client's switch: 44 × 24, outlined with a dark dot when off,
-/// filled with a ticked knob when on.
 pub fn switch(
     cx: &App,
     id: impl Into<ElementId>,
@@ -313,8 +300,6 @@ pub enum Tone {
     Quiet,
 }
 
-/// The small buttons of the previous client (folds `Button` size 300 with
-/// `B300` text): 32 px high, 12 px padding, 6 px radius, 12 px medium text.
 pub fn button(
     cx: &App,
     id: impl Into<ElementId>,
@@ -438,8 +423,6 @@ fn button_sized(
         .child(label.into())
 }
 
-/// The previous client's `SegmentedControl`: a grey track with the selected
-/// option raised.
 pub fn segmented(
     cx: &App,
     id: &'static str,
@@ -486,9 +469,6 @@ pub fn segmented(
         .into_any_element()
 }
 
-/// The previous client's select: an outlined soft button (1.5 px
-/// `Secondary.ContainerLine` border, regular 13 px text) with a chevron that
-/// opens a menu of the options below it.
 pub fn select(
     cx: &mut App,
     window: &mut Window,

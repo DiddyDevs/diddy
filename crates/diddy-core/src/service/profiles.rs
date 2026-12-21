@@ -807,10 +807,6 @@ async fn sender_is_joined(room: &Room, sender: &str, seen: &mut HashMap<String, 
     joined
 }
 
-/// Writes the own profile into one options room the way the old client does:
-/// as a state event in an unencrypted, marked room where state writes are
-/// allowed, otherwise as a hidden message carrying `app.diddy.key` (which is
-/// end-to-end encrypted in encrypted rooms).
 async fn write_to_room(client: &Client, room: &Room, own: &str, content: &Value) -> Result<()> {
     write_options_event(client, room, PROFILE_EVENT, own, content).await
 }

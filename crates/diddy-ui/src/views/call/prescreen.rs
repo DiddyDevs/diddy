@@ -1,6 +1,3 @@
-//! Before you join: who is in the call, the switches for your microphone,
-//! sound and camera, and Join (`CallPrescreen` in the previous client).
-
 use diddy_core::{CallSessionView, CallStatus};
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, div, px};
@@ -355,7 +352,6 @@ impl CallView {
             .overflow_y_scroll()
             .py(px(24.))
             .pl(px(24.))
-            // The previous client's scroll area keeps a 16 px gutter on the right.
             .pr(px(40.))
             .flex()
             .items_center()

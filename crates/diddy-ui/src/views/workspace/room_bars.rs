@@ -1,8 +1,3 @@
-//! The bars that stand in place of the composer: "This room has been replaced
-//! and is no longer active." with a button to the new room, and "You do not
-//! have permission to post in this room". Drawn like the previous client's
-//! `RoomTombstone` and `RoomInputPlaceholder`.
-
 use std::time::Duration;
 
 use diddy_core::room_access::{JOIN_FAILED_MESSAGE, NO_PERMISSION_MESSAGE, via_servers};

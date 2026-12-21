@@ -1,11 +1,3 @@
-//! Nameplates, profile effects and profile frames of a Diddy profile
-//! (`nameplate`, `effect`, `frame`): read from the profile's passthrough
-//! keys, so the stored content stays exactly as the owner's client wrote it.
-//! Mirrors the previous client's `nameplate.ts`, `profileEffect.ts`,
-//! `profileFrame.ts` and `sanitize.ts`. Every value comes from other users:
-//! only preset ids from the fixed lists survive, media must be `mxc://` and
-//! numbers are clamped.
-
 mod pack;
 pub use pack::{Decorations, NameplateEdit, Slot};
 
@@ -186,9 +178,6 @@ pub struct NameplateLayers {
     pub image_pos: Option<ImagePos>,
 }
 
-/// `resolveNameplate`. A video nameplate keeps its video where the viewer
-/// allows animation; where nothing may move it shows its poster picture, or
-/// only its colours when it has none, as the previous client does.
 pub fn resolve_nameplate(plate: &Nameplate, animate: bool) -> Option<NameplateLayers> {
     let background = match (plate.preset, &plate.color) {
         (Some(preset), _) => Some(NameplateBackground::Gradient(&preset.stops)),

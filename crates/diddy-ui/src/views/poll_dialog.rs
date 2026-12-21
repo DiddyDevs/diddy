@@ -1,7 +1,3 @@
-//! The previous client's "Create Poll" dialog (#105): a question, two to
-//! twenty answers, whether results show while the poll is open, and how many
-//! answers a person may pick. The composer's add menu opens it.
-
 use diddy_core::polls::{self, MAX_ANSWERS, MIN_ANSWERS};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div, px};

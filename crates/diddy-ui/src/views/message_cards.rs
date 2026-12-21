@@ -1,12 +1,3 @@
-//! Cards drawn in place of a message's text: bot cards (`dev.diddy.card`:
-//! track and player, queue, help, list, stats and note) and music cards
-//! (`app.diddy.music`), like the previous client's `BotCard.tsx` and
-//! `MusicCard.tsx`. The rules live in `diddy_core::bot_card` and
-//! `diddy_core::music_card`.
-//!
-//! Buttons type a bot command into the room as you; the bot then edits its
-//! card. Without a room (no room open) the cards show without buttons.
-
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::theme::img;
@@ -383,7 +374,6 @@ fn cover(
                     .object_fit(ObjectFit::Cover),
             )
             .into_any_element(),
-        // The player's tile is colourful in every theme, like the previous client's.
         None if player => tile
             .bg(linear_gradient(
                 135.,

@@ -34,8 +34,6 @@ impl Core {
                 && let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) =
                     raw.deserialize()
             {
-                // Deprecated in the spec, but servers still send it, and the
-                // previous client opens the old room at that event.
                 #[allow(deprecated)]
                 let last_event = event
                     .content

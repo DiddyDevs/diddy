@@ -1,8 +1,3 @@
-//! The members drawer on the right of a room, like the previous client's:
-//! members grouped by power tag with bots and offline members last, a filter
-//! by membership, a sort order, a search field in bigger rooms and a
-//! right-click menu per person.
-
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -32,7 +27,6 @@ use crate::settings as prefs;
 use crate::state::{AppState, member_online};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
-/// The previous client's drawer is 280 px wide (`MembersDrawer.css.ts`).
 pub(super) const PANEL_WIDTH: Pixels = px(280.);
 /// Same as the room header, so the two hairlines line up.
 const HEADER_HEIGHT: Pixels = px(54.);
@@ -334,8 +328,6 @@ impl MemberPanel {
             let theme = cx.theme().clone();
             range
                 .map(|ix| match &list.rows[ix] {
-                    // Previous client's `MembersGroupLabel`: 11 px semibold
-                    // at 60 %, close to the members below it.
                     MemberRow::Header { label, count } => h_flex()
                         .h(ROW_HEIGHT)
                         .px(px(8.))
@@ -385,8 +377,6 @@ impl MemberPanel {
         }
     }
 
-    /// The previous client's search field: a search icon, the field and,
-    /// while something is typed, a "N Results" chip that clears it.
     fn render_search(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let typed = !self.search.read(cx).value().is_empty();
         let chip = typed.then(|| {
@@ -467,10 +457,6 @@ struct RowData {
     selected: bool,
 }
 
-/// One member (previous client's `MemberRowView`): a round avatar with a
-/// presence badge while they can be reached, the name in their profile's
-/// colour ("Bot" under it for bots), then a typing badge and a shield for
-/// admins and room creators. Offline members are dimmed until hovered.
 fn render_member(
     member: &MemberSummary,
     row: RowData,
@@ -642,8 +628,6 @@ impl Render for MemberPanel {
         let sort_open = matches!(self.menu, Some(Menu::Sort(_)));
         let sort = Self::sort(cx);
 
-        // Set apart from the chat by the room list's tone instead of a line,
-        // like the previous client.
         v_flex()
             .w(PANEL_WIDTH)
             .h_full()

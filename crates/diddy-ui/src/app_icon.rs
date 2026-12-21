@@ -1,11 +1,3 @@
-//! The icons of the app (Settings → Appearance → App Icon): five colours of
-//! the Diddy mark and five for an occasion, as in the previous client. The
-//! pictures are the previous client's (`src-tauri/app-icons`): 256 px for
-//! windows, the tray and the picker, and 512 px with the margin of the macOS
-//! icon grid for the Dock. The choice is `Settings::app_icon`; the desktop
-//! integration in the `diddy` crate puts it on the window, Dock, taskbar and
-//! tray.
-
 use std::sync::Arc;
 
 use diddy_core::settings::APP_ICON_DEFAULT;

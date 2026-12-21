@@ -1,4 +1,3 @@
-//! Ephemeral, per-call dictation indicators shared with previous Diddy clients.
 use std::collections::BTreeMap;
 
 use matrix_sdk::ruma::{

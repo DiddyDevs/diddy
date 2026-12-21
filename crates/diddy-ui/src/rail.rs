@@ -15,8 +15,6 @@ use crate::state::Page;
 /// The entry selected in the space rail.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RailSelection {
-    /// Rooms outside any space ("Rooms") and every direct chat ("Direct
-    /// Messages"), like the previous client, which has no separate DM list.
     #[default]
     Home,
     Space(String),
@@ -95,8 +93,6 @@ pub enum ListEntry<'a> {
     },
 }
 
-/// Home's "Rooms" category, named like the previous client's
-/// (`makeNavCategoryId('home', 'room')`) so the IDs stay recognisable.
 pub const HOME_ROOMS: &str = "home|room";
 /// Home's "Favourites" category.
 pub const HOME_FAVOURITES: &str = "home|favourite";
@@ -107,9 +103,6 @@ pub const HOME_DIRECT_FAVOURITES: &str = "home|direct-favourite";
 /// The rooms the user left, at the end of Home. Folded until opened.
 pub const HOME_LEFT_ROOMS: &str = "home|left";
 
-/// The category of `sub_space` in the room list of the top-level space
-/// `root`, as the previous client names it (`root|sub-space`): the same
-/// sub-space folds separately under each space that lists it.
 pub fn space_category(root: &str, sub_space: &str) -> String {
     format!("{root}|{sub_space}")
 }
@@ -148,9 +141,6 @@ impl Kept<'_> {
     }
 }
 
-/// The rooms of one category: all of them in `order` while open; folded,
-/// only those `kept` keeps, by activity like the previous client (`rooms`
-/// is most recent first). `order` and `rooms` hold the same rooms.
 fn category_rooms<'a>(
     mut rooms: Vec<&'a RoomSummary>,
     folded: bool,
@@ -201,9 +191,6 @@ fn known_spaces(spaces: &[SpaceSummary]) -> HashSet<&str> {
     spaces.iter().map(|space| space.id.as_str()).collect()
 }
 
-/// How Home orders its rooms, like the old client: A to Z by title, ignoring
-/// case and any "#", so a row does not move when a message arrives. The sort
-/// is stable, so rooms with the same title keep their recency order.
 fn home_sort_key(room: &RoomSummary) -> String {
     room.title().replace('#', "").to_lowercase()
 }
@@ -218,9 +205,6 @@ fn is_home_favourite(room: &RoomSummary) -> bool {
     room.is_favourite && !room.is_direct
 }
 
-/// Home's "Favourites", A to Z: every joined room tagged `m.favourite`, also
-/// one inside a space, but never a direct chat (as in the previous client).
-/// Folded, only the rooms `kept` keeps, by activity.
 pub fn home_favourites<'a>(
     rooms: &'a [RoomSummary],
     folded: bool,
@@ -265,9 +249,6 @@ fn direct_chats<'a>(
     category_rooms(direct, folded, kept, |_| {})
 }
 
-/// Home's "Direct Messages": every direct chat that is not a favourite, also
-/// one inside a space, most recent first (`rooms`' order), as in the
-/// previous client. Folded, only the chats `kept` keeps.
 pub fn home_direct_messages<'a>(
     rooms: &'a [RoomSummary],
     folded: bool,
@@ -276,9 +257,6 @@ pub fn home_direct_messages<'a>(
     direct_chats(rooms, is_home_dm, folded, kept)
 }
 
-/// Home's "Favourites" right above "Direct Messages": the favourite direct
-/// chats, most recent first like the others. The previous client kept them
-/// among the direct messages, where "Add to Favourites" changed nothing.
 pub fn home_direct_favourites<'a>(
     rooms: &'a [RoomSummary],
     folded: bool,
@@ -293,17 +271,10 @@ pub fn shows_home_direct_favourites(rooms: &[RoomSummary]) -> bool {
     rooms.iter().any(is_favourite_dm)
 }
 
-/// A space's "Direct Messages" category ("Direct Messages in Spaces"),
-/// named like the previous client's (`makeNavCategoryId(space,
-/// 'diddy.directs')`).
 pub fn space_direct_category(space: &str) -> String {
     space_category(space, "diddy.directs")
 }
 
-/// "Direct Messages in Spaces": below a space's rooms, every direct chat,
-/// favourites too, most recent first, folded like Home's (see
-/// [`home_direct_messages`]), as in the previous client. `None` outside a space, with the setting off, or
-/// without direct chats.
 pub fn space_direct_messages<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -355,7 +326,6 @@ pub fn room_list<'a>(
                 .iter()
                 .filter(|room| is_home_room(room, &known) && !room.is_favourite)
                 .collect();
-            // The previous client keeps no call room in Home's folds.
             let kept = Kept { call: None, ..kept };
             let folded = is_folded(toggled, HOME_ROOMS);
             category_rooms(home, folded, kept, |rooms| {
@@ -429,11 +399,6 @@ fn space_and_sub_spaces<'a>(
     out
 }
 
-/// One category of a space's room list, like the previous client: the
-/// space's own joined rooms (no direct chats) under a header, in child order
-/// while open; folded, only those [`Kept`] keeps, by activity. A space
-/// without such rooms has no category. Sub-spaces get categories of their
-/// own, all at the same level.
 fn push_category<'a>(
     space: &'a SpaceSummary,
     lookup: &Lookup<'a, '_>,
@@ -463,8 +428,6 @@ fn push_category<'a>(
     out.extend(rooms.into_iter().map(|(_, room)| ListEntry::Room { room }));
 }
 
-/// The name of a space's category in its room list: "Rooms" for the space's
-/// own rooms, as in the previous client, else the sub-space's name.
 pub fn category_title<'a>(space: &'a SpaceSummary, root: &str) -> &'a str {
     if space.id == root {
         "Rooms"
@@ -516,9 +479,6 @@ pub fn dm_presence_to_request<'a>(
         .collect()
 }
 
-/// The old client's empty states of the room list. Home counts its direct
-/// chats too (it lists them as a category), so it is only empty without any
-/// room at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyList {
     /// "No Rooms", with Create Room and Explore Community Rooms.
@@ -544,9 +504,6 @@ pub fn empty_list(
     }
 }
 
-/// The rooms of a rail entry, as its "Mark as Read" takes them: Home its
-/// "Rooms" without direct chats (as in the previous client), a space all
-/// rooms below it, including sub-spaces. Every room counts once.
 pub fn rooms_of<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -590,8 +547,6 @@ impl<'r, 's> SpaceIndex<'r, 's> {
     }
 }
 
-/// Badge of a rail entry: the sum over [`rooms_of`], and for Home also over
-/// every direct chat, as the previous client's Home tile counts them.
 pub fn unread_for(
     selection: &RailSelection,
     rooms: &[RoomSummary],
@@ -629,8 +584,6 @@ pub fn invite_badge(invites: usize) -> Unread {
     }
 }
 
-/// The rows of the Inbox list, in the previous client's order
-/// (`app/pages/client/inbox/Inbox.tsx`).
 pub const INBOX_PAGES: [Page; 3] = [Page::Notifications, Page::Invites, Page::Saved];
 
 /// Whether `page` is one of the Inbox's.
@@ -665,8 +618,6 @@ fn lists_room(selection: &RailSelection, room: &RoomSummary, spaces: &[SpaceSumm
     .any(|entry| matches!(entry, ListEntry::Room { .. }))
 }
 
-/// The rail entry whose list has `room`, staying on the current one if it
-/// does. A direct chat opens in Home, like the previous client.
 pub fn selection_showing(
     room: &RoomSummary,
     current: &RailSelection,
@@ -686,8 +637,6 @@ pub fn selection_showing(
         .unwrap_or(RailSelection::Home)
 }
 
-/// What a rail entry showed when the user left it, to show again when they
-/// come back, as the previous client does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RailView {
     /// No room open: the welcome page.
@@ -748,9 +697,6 @@ pub fn looks_like_user_id(input: &str) -> bool {
     }
 }
 
-/// The icon at the start of a room row, from its type and join rule, like
-/// the previous client's `getRoomIconSrc`: a speaker for call rooms, a hash
-/// otherwise, each with a globe when anyone can join.
 pub fn room_icon(room: &RoomSummary) -> Icon {
     match (room.is_call_room, room.is_public) {
         (true, true) => Icon::VolumeHighGlobe,
@@ -760,8 +706,6 @@ pub fn room_icon(room: &RoomSummary) -> Icon {
     }
 }
 
-/// The bell after a room's name when its notification setting is not the
-/// account default (the previous client's `getRoomNotificationModeIcon`).
 pub fn notification_bell(level: NotificationLevel) -> Option<Icon> {
     match level {
         NotificationLevel::Default => None,
@@ -771,16 +715,10 @@ pub fn notification_bell(level: NotificationLevel) -> Option<Icon> {
     }
 }
 
-/// Whether a room row shows the typing badge: like the previous client,
-/// only on a row that is neither open nor unread, which show more important
-/// things there.
 pub fn shows_typing(typing: bool, active: bool, unread: Unread) -> bool {
     typing && !active && unread.notifications == 0
 }
 
-/// The picture of a direct chat's row: the other person's profile picture,
-/// as the previous client shows it (`getDirectRoomAvatarUrl`), else the
-/// room's own, which a direct chat rarely has. Any other room keeps its own.
 pub fn dm_row_picture<'a>(
     room: &'a RoomSummary,
     partner_picture: Option<&'a str>,
@@ -794,7 +732,6 @@ pub fn dm_row_picture<'a>(
     }
 }
 
-/// The shield at the bottom of the rail, as in the previous client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnverifiedShield {
     /// Red: this session is not verified.
@@ -812,9 +749,6 @@ impl UnverifiedShield {
     }
 }
 
-/// Which shield the rail shows, if any. Only once the account uses
-/// cross-signing, like the old client; this session's own state wins over
-/// the count of other unverified sessions.
 pub fn unverified_shield(
     status: &EncryptionStatus,
     other_unverified: usize,
@@ -1464,7 +1398,6 @@ mod tests {
             vec![one]
         };
         assert!(shows_home_rooms(&only(false, false), &[]));
-        // Nothing at all: the empty category stays, as in the old client.
         assert!(shows_home_rooms(&[], &[]));
         // Only favourites or only direct chats: they take its place.
         assert!(!shows_home_rooms(&only(false, true), &[]));

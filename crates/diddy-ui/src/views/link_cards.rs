@@ -1,10 +1,3 @@
-//! Link cards under messages: title, text and picture of a page, a post on X,
-//! or a video link with a play badge. Cards load once per link and show
-//! nothing if there is nothing to show.
-//!
-//! The previous client's `UrlPreviewCard` and `XPostPreview`; the rules live
-//! in `diddy_core::link_preview` and [`crate::link_card_model`].
-
 use super::video_message;
 use crate::theme::img;
 use crate::video_player;

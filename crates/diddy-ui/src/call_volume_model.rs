@@ -1,8 +1,3 @@
-//! How loud a person in a call plays for us (#88), as the previous client's
-//! call menu sets it: a slider from 0 to 100 % and a "Mute for me" button
-//! that remembers the level, so unmuting brings it back. A screen share's
-//! sound has a volume of its own, set from the stream's tile.
-
 /// Which sound of a call member a volume is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sound {
@@ -13,7 +8,6 @@ pub enum Sound {
 }
 
 impl Sound {
-    /// The heading above the slider, in the previous client's words.
     pub fn title(self) -> &'static str {
         match self {
             Self::Voice => "Volume",
@@ -60,8 +54,6 @@ impl MemberVolume {
         self.effective() == 0.
     }
 
-    /// A click or drag on the slider at `fraction` (0 to 1) sets the level and
-    /// ends a mute, as moving the old client's slider did.
     pub fn with_level(self, fraction: f32) -> Self {
         let level = if fraction.is_finite() {
             fraction.clamp(0., 1.)

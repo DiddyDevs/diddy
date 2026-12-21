@@ -168,9 +168,6 @@ const FLOW_WIDTH: f32 = 2.2;
 /// One way of the flowing gradient (`9s ease-in-out infinite alternate`).
 const FLOW_PERIOD: Duration = Duration::from_secs(9);
 
-/// How far the flowing layer is moved left, relative to the row, at `delta`
-/// of a there-and-back cycle: eased out to 54.5 % of its own width (the same
-/// travel as the old client's `background-position` 0 % to 100 %) and back.
 fn flow_offset(delta: f32) -> f32 {
     let delta = delta.clamp(0., 1.);
     let way = if delta < 0.5 {
@@ -196,8 +193,6 @@ pub fn nameplate_backdrop(
         Some(NameplateBackground::Gradient(stops)) => {
             let colours = stops.map(|stop| parse_color(stop).unwrap_or(surface));
             Some(if layers.flow {
-                // The previous client's flowing gradient: a layer 220 % wide
-                // that slides back and forth over the row.
                 let id = ElementId::Name(format!("nameplate-flow-{}", stops.join("")).into());
                 h_flex()
                     .absolute()
@@ -321,7 +316,6 @@ fn glow(color: Hsla, blur: f32, spread: f32) -> BoxShadow {
         .spread_radius(px(spread))
 }
 
-/// The built-in frames (the previous client's CSS drawings), back and front.
 fn preset_layers(
     preset: FramePreset,
     pixels: FramePixels,

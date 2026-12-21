@@ -1,9 +1,3 @@
-//! The pictures, videos and files of a room, for "Media & Files" in its
-//! settings. The history is paged backwards and the media messages are picked
-//! out of it, as the previous client's `plugins/mediaOverview.ts` does. The
-//! server cannot filter encrypted events, so they are decrypted on the way and
-//! filtered here; those this device has no key for are left out.
-
 use std::collections::HashSet;
 
 use anyhow::{Context, Result};

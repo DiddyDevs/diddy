@@ -1,7 +1,3 @@
-//! The bar above the lobby, like the previous client's `NativeLobbyHeader`:
-//! the space's name once the hero is scrolled away, and the "Members" and
-//! "More Options" buttons.
-
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, FontWeight, MouseButton, Stateful, canvas, div, px};
 

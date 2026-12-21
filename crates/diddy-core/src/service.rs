@@ -107,13 +107,6 @@ pub struct Core {
     inner: Arc<Inner>,
 }
 
-/// A `Core` that does not keep it alive. Anything the matrix-sdk `Client`
-/// stores (event handlers, callbacks) must hold this rather than a `Core`:
-/// the client lives in the core, so a strong reference closes a cycle that
-/// keeps the runtime and the old client running after logout or shutdown.
-/// Such a zombie client goes on talking to the server, refreshes with a
-/// rotated-out token, and keeps its store open (Windows then cannot delete
-/// it).
 #[derive(Clone)]
 pub(crate) struct WeakCore(std::sync::Weak<Inner>);
 
@@ -408,8 +401,6 @@ impl Core {
             .store(send_read_receipts, Ordering::Relaxed);
     }
 
-    /// The rooms that carry Diddy profile cards stay out of the room list,
-    /// as in the previous client, unless this is on (developer tools).
     pub fn set_show_options_rooms(&self, show: bool) {
         if self.inner.show_options_rooms.swap(show, Ordering::Relaxed) != show {
             let core = self.clone();

@@ -231,11 +231,6 @@ impl Core {
         })
     }
 
-    /// The event as JSON, for the developer's "View Source", with its edits
-    /// as the previous client shows them. Encrypted events come decrypted, as
-    /// the timeline holds them, and as the server sent them (fetched on
-    /// demand; left out if that fails). Resolves to `None` if the event is
-    /// not in the timeline (yet).
     pub fn message_source(
         &self,
         room_id: String,
@@ -275,10 +270,6 @@ impl Core {
         })
     }
 
-    /// Reports a message to the room's server with a reason, so that the
-    /// server's administrators can act on it. The previous client also sent a
-    /// severity score; the SDK's report request has none, so the server applies
-    /// its own default.
     pub fn report_message(
         &self,
         room_id: String,

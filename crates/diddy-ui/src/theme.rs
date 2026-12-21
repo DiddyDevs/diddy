@@ -26,9 +26,6 @@ pub fn rem_size(font_scale: u16) -> gpui::Pixels {
     gpui::px(BASE_REM_PX * f32::from(font_scale) / 100.)
 }
 
-/// The UI font family. The previous client used the system font on macOS and
-/// Inter everywhere else; GPUI has no system UI font on Linux and Windows
-/// that we could rely on, so Inter is bundled (`assets.rs`).
 pub const fn ui_font() -> &'static str {
     if cfg!(target_os = "macos") {
         ".SystemUIFont"
@@ -37,8 +34,6 @@ pub const fn ui_font() -> &'static str {
     }
 }
 
-/// Colour emoji fonts to fall back to, like the end of the previous client's font
-/// stack. Missing ones are skipped, so each platform finds its own.
 pub const EMOJI_FONTS: [&str; 3] = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"];
 
 /// [`EMOJI_FONTS`] as the text system's fallback list.
@@ -46,7 +41,6 @@ pub fn emoji_fallbacks() -> gpui::FontFallbacks {
     gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
 }
 
-/// Radii of the previous client (`--diddy-radius-*` in its `index.css`).
 pub mod radius {
     use gpui::{Pixels, px};
 
@@ -63,11 +57,9 @@ pub mod radius {
     pub const CONTROL: Pixels = px(10.);
     /// Sheets and alerts.
     pub const SHEET: Pixels = px(20.);
-    /// Sign-in cards (previous client's `AuthCard`).
     pub const CARD_AUTH: Pixels = px(20.);
 }
 
-/// Type scale of the previous client (`--diddy-fs-*`), in px at 100 % text size.
 pub mod font_size {
     pub const CAPTION2: f32 = 11.;
     pub const CAPTION: f32 = 12.;
@@ -99,10 +91,6 @@ fn rgba_of(hex: u32, alpha: f32) -> Hsla {
     Hsla::from(rgb(hex)).opacity(alpha)
 }
 
-/// Colours of the previous client's two default themes: the folds `Light`
-/// theme with Diddy's primary, and its `Dark` theme (`cinny/src/colors.css.ts`
-/// and `index.css`). Names follow its tokens: `Background` is the window
-/// behind the card and the navigation, `Surface` the main area.
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
@@ -188,9 +176,6 @@ pub struct Theme {
     pub shadow: Hsla,
     /// Edge of floating material such as menus (`--diddy-rim`).
     pub rim: Hsla,
-    /// Fill of menus and popovers: the previous client's `--diddy-material`
-    /// (`SurfaceVariant` at 78 % in dark themes, `Surface` in light ones)
-    /// over the card. Opaque, because GPUI cannot blur what is behind it.
     pub menu: Hsla,
     /// Folds `Warning.Container` / `OnContainer`.
     pub warning_container: Hsla,
@@ -207,20 +192,14 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// The previous client's default light theme.
     pub fn light(accent: Option<Hsla>) -> Self {
         Self::from_def(def("light"), accent)
     }
 
-    /// The previous client's default dark theme.
     pub fn dark(accent: Option<Hsla>) -> Self {
         Self::from_def(def("dark"), accent)
     }
 
-    /// Builds the palette of one of the previous client's themes from its
-    /// folds colour tokens ([`ThemeDef::tokens`]); what folds derives per kind
-    /// (hover fills, hairlines, shadows) follows `index.css`. `accent`
-    /// replaces the primary colour.
     pub fn from_def(def: &ThemeDef, accent: Option<Hsla>) -> Self {
         let t = |index: usize| -> Hsla { rgb(def.tokens[index]).into() };
         let dark = def.dark;
@@ -338,9 +317,6 @@ impl Theme {
         }
     }
 
-    /// The previous client's `--diddy-shadow-2` (menus, popovers and the main
-    /// card): a hairline ring, a near and a far shadow (dark alphas
-    /// .45/.28/.36, light .12/.10/.14).
     pub fn shadow_2(&self) -> Vec<gpui::BoxShadow> {
         let alphas = if self.dark {
             [0.45, 0.28, 0.36]
@@ -350,9 +326,6 @@ impl Theme {
         layered_shadow(alphas, [(0., 0., 0.5), (4., 12., 0.), (12., 32., 0.)])
     }
 
-    /// The previous client's `--diddy-shadow-3` (sheets and alerts): like
-    /// [`Theme::shadow_2`] but deeper (dark alphas .50/.32/.50, light
-    /// .14/.14/.24).
     pub fn shadow_3(&self) -> Vec<gpui::BoxShadow> {
         let alphas = if self.dark {
             [0.50, 0.32, 0.50]
@@ -362,9 +335,6 @@ impl Theme {
         layered_shadow(alphas, [(0., 0., 0.5), (10., 24., 0.), (28., 72., 0.)])
     }
 
-    /// The same palette in grey, like the previous client's Monochrome Mode
-    /// (`filter: grayscale(1)` on the whole page): hue and saturation go,
-    /// lightness and transparency stay.
     pub fn into_monochrome(mut self) -> Self {
         for color in [
             &mut self.window,
@@ -428,9 +398,6 @@ impl Theme {
         self
     }
 
-    /// The card and the lists on it let a background behind the app show
-    /// through, like the previous client's translucent panels. `panel_percent`
-    /// is the "Panel opacity" setting.
     pub fn over_background(mut self, panel_percent: u8) -> Self {
         let (card, side_panel) = panel_alphas(panel_percent);
         self.card = self.background.opacity(card);
@@ -451,8 +418,6 @@ impl Theme {
         theme
     }
 
-    /// The sender / avatar colour of a Matrix ID or room ID: one of eight
-    /// hues picked by the previous client's hash (`--mx-uc-1..8`).
     pub fn user_color(&self, seed: &str) -> Hsla {
         // (hue, saturation %, lightness %) for light, then dark.
         const LIGHT: [(f32, f32, f32); 8] = [
@@ -526,8 +491,6 @@ pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef 
     theme_def(settings, active_theme_id(settings, system_dark))
 }
 
-/// Which of the eight user colours a Matrix ID gets: the previous client's
-/// `hashCode(id) % 8` (a 32-bit hash over UTF-16 code units, then `abs`).
 pub fn color_index(seed: &str) -> usize {
     let mut hash: i32 = 0;
     for unit in seed.encode_utf16() {
@@ -566,8 +529,6 @@ pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
 /// Whether [`img`] draws in grey; follows the global [`Theme`].
 static MONOCHROME_PICTURES: AtomicBool = AtomicBool::new(false);
 
-/// GPUI's `img`, in grey while Monochrome Mode is on. Every picture of the
-/// app goes through it, as the previous client greyed the whole page.
 pub fn img(source: impl Into<gpui::ImageSource>) -> gpui::Img {
     use gpui::StyledImage as _;
     gpui::img(source).grayscale(MONOCHROME_PICTURES.load(Ordering::Relaxed))
@@ -696,7 +657,6 @@ mod tests {
 
     #[test]
     fn color_index_matches_the_previous_clients_hash() {
-        // hashCode("@a:b") in the old client: ((h << 5) - h) + c over the code units.
         assert_eq!(color_index(""), 0);
         let mut hash: i64 = 0;
         for unit in "@ava:localhost".encode_utf16() {

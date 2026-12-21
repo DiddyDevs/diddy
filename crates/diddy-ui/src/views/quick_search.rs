@@ -1,8 +1,3 @@
-//! The quick switcher of the previous client (Ctrl/⌘+K): a search field over
-//! the workspace that finds rooms, direct chats and spaces by name and opens
-//! the chosen one. `#`, `@` and `*` restrict it to rooms, chats or spaces.
-//! The rules are in [`crate::search_model`].
-
 use std::cell::OnceCell;
 
 use gpui::prelude::*;
@@ -125,8 +120,6 @@ impl QuickSearch {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = index == self.selected;
-        // A 24 px slot like the previous client's `Avatar size="200"`: the
-        // avatar for chats and spaces, the bare 16 px room icon otherwise.
         let leading = match item.kind {
             SwitchKind::Direct | SwitchKind::Space => {
                 let avatar = Avatar::new(item.name.clone())
@@ -365,8 +358,6 @@ impl Render for QuickSearch {
                             .my(px(8.))
                             .px(px(8.))
                             .gap(px(12.))
-                            // Our glyph fills less of its box than the
-                            // previous client's, so 24 px draws it as large.
                             .child(
                                 icon(Icon::Search, px(24.)).color(theme.foreground.opacity(0.55)),
                             )

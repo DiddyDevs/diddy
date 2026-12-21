@@ -1,7 +1,3 @@
-//! The page shown while no room is open, as the previous client's
-//! `WelcomePage`: logo, title, a line with the tagline and the version link,
-//! and two buttons.
-
 use gpui::prelude::*;
 use gpui::{AnyElement, App, FontWeight, div, px};
 

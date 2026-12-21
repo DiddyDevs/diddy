@@ -79,9 +79,6 @@ impl RoomSetting {
         Self::Upgrade,
     ];
 
-    /// The state event a change sends, which is what power levels govern.
-    /// The directory is not room state; like the previous client, whoever
-    /// may set the address may list the room.
     fn state_event(self) -> StateEventType {
         match self {
             Self::Name => StateEventType::RoomName,

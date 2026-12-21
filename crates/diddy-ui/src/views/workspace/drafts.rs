@@ -1,8 +1,3 @@
-//! Drafts of the composer, one per room, like the previous client's: text
-//! typed in a room is still there after visiting another room, and after a
-//! restart. The rules are plain functions and a small map; the workspace glue
-//! only reads the composer and writes the file.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -244,9 +239,6 @@ impl Workspace {
             .update(cx, |input, cx| input.set_value(draft.text, window, cx));
     }
 
-    /// A key that reached the workspace itself: no field had it. A printable
-    /// key or Ctrl/⌘+V starts writing in the composer, Escape marks the room
-    /// read, like the previous client.
     pub(super) fn on_workspace_key_down(
         &mut self,
         event: &KeyDownEvent,

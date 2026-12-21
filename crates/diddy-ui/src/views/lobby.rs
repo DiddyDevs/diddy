@@ -31,7 +31,6 @@ use crate::space_model::{
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size};
 
-/// The previous client's content column.
 const CONTENT_WIDTH: Pixels = px(964.);
 /// How far outside the window rows are drawn ahead.
 const OVERDRAW: Pixels = px(400.);

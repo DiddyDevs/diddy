@@ -1,23 +1,3 @@
-//! The MyInstants sounds of the soundboard, kept in the account data so every
-//! device has the same ones, shared with the previous client
-//! (`cinny/src/app/utils/soundboardSync.ts`):
-//!
-//! ```json
-//! { "version": 1,
-//!   "sounds":  [{ "path": "/media/sounds/a.mp3", "name": "Airhorn", "added_ts": 1700000000000 }],
-//!   "removed": [{ "path": "/media/sounds/b.mp3", "removed_ts": 1700000000000 }] }
-//! ```
-//!
-//! Only the MyInstants path and the name are stored, no audio and no own
-//! files: a device downloads a missing sound from MyInstants itself, on its
-//! own only if the user turned that on (off by default: it means this device
-//! contacts an outside service), otherwise when the user asks for it. A
-//! removal leaves a marker for 30 days so a merge does not bring the sound
-//! back; per sound the newer of "added" and "removed" wins.
-//!
-//! What this device changed and has not written yet waits in a [`SyncFile`]
-//! next to the library, so a sound deleted while offline stays deleted.
-
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -161,7 +141,6 @@ impl Entries {
     }
 }
 
-/// Whitespace collapsed and cut, as the previous client does.
 fn clean_name(name: &str) -> String {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name: String = name.chars().take(NAME_MAX_CHARS).collect();

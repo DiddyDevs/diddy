@@ -1,14 +1,3 @@
-//! A plugin's part of the call view (permission `page`), drawn from what it describes with
-//! `set-call-view`: the button of the bar, the panel above the stage with its page, its buttons,
-//! its controls and the hint line, and the toast. Drawn like the previous client's
-//! `WatchTogether.tsx`, which the watch together plugin that ships with Diddy describes. The
-//! rules are in `plugin_page_model`, the page, the plugin's view and the webview in
-//! `plugin_page`.
-//!
-//! The page is a web page Diddy serves. Where the platform can host a webview it is a child
-//! webview that follows the page area (see `plugin_page::place`); elsewhere the panel has a card
-//! with a button that opens the page in the browser.
-
 use diddy_plugins::call_view::{
     ButtonPress, CallPanel, CallToast, ChoiceControl, PanelAction, PanelControl, VolumeControl,
 };

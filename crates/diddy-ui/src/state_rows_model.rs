@@ -193,8 +193,6 @@ where
     )
 }
 
-/// Where "@creator" stands in [`created_by_line`], which the previous client
-/// sets in bold.
 pub fn created_by_name_range(creator: &str) -> std::ops::Range<usize> {
     let start = "Created by ".len();
     start..start + 1 + creator.len()
@@ -208,7 +206,6 @@ pub fn created_by_text(creator: &str, timestamp_ms: u64) -> Option<String> {
     Some(created_by_line(creator, &time))
 }
 
-/// The topic, or the sentence the previous client shows when there is none.
 pub fn intro_topic(topic: Option<&str>) -> &str {
     match topic {
         Some(topic) => topic,
@@ -216,9 +213,6 @@ pub fn intro_topic(topic: Option<&str>) -> &str {
     }
 }
 
-/// Room under the last row of the timeline, so the newest message does not
-/// sit on the composer: the previous client's `S600` (24 px) padding below
-/// the timeline column.
 pub const TIMELINE_END_PADDING: f32 = 24.;
 
 /// Space below row `ix` of `len` rows: [`TIMELINE_END_PADDING`] under the
@@ -240,8 +234,6 @@ pub fn old_room_label(joined: bool) -> &'static str {
     }
 }
 
-/// Sizes of the room intro, from the previous client's `RoomIntro` and the
-/// timeline column around it (folds tokens at 16 px to the rem).
 pub mod intro {
     /// Avatar `size="500"`: 3.625rem.
     pub const AVATAR: f32 = 58.;
@@ -272,8 +264,6 @@ pub fn intro_avatar_radius(is_direct: bool) -> Option<f32> {
     (!is_direct).then_some(intro::ROOM_RADIUS)
 }
 
-/// How many grey placeholder messages stand above the first row while older
-/// history loads, as in the previous client's modern layout.
 pub const SKELETON_ROWS: usize = 3;
 
 /// Bar widths of one placeholder message: the name, the time at the right
@@ -285,9 +275,6 @@ pub struct SkeletonRow {
     pub message: [f32; 2],
 }
 
-/// The widths of placeholder `n`. The previous client picks them at random
-/// between 40 and 100 px (name) and 80 and 200 px (each message bar); fixed
-/// values from those ranges keep the rows from jumping on every redraw.
 pub fn skeleton_row(n: usize) -> SkeletonRow {
     const NAMES: [f32; 3] = [72., 96., 56.];
     const MESSAGES: [[f32; 2]; 3] = [[184., 112.], [136., 200.], [168., 88.]];

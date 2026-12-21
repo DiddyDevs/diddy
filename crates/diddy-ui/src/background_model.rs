@@ -1,8 +1,3 @@
-//! The background behind the app (Settings → Appearance → Background), as
-//! the previous client's `components/custom-theme/CustomThemeEffects.tsx`
-//! draws it: a gradient, picture, GIF or looping video over the whole window
-//! and translucent panels in front.
-
 use std::path::Path;
 
 use diddy_core::settings::{GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, Settings, stored_color};

@@ -173,17 +173,10 @@ pub fn hovered_row_after(current: Option<usize>, ix: usize, hovered: bool) -> Op
     }
 }
 
-/// Space above a message that starts a group. `default_gap` is the view's
-/// gap at the default "Message Spacing"; the other choices move it by the
-/// difference of their steps, as the previous client adds them to the
-/// message's own padding. Never negative.
 pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
-/// Padding above a message row: the previous client's 4 px, except for a
-/// follow-up message in the Bubble layout, whose bubble sits right under the
-/// one before (its `MessageBaseBubbleCollapsed`).
 pub fn row_padding_top(layout: MessageLayout, group_start: bool) -> f32 {
     if layout == MessageLayout::Bubble && !group_start {
         0.
@@ -192,8 +185,6 @@ pub fn row_padding_top(layout: MessageLayout, group_start: bool) -> f32 {
     }
 }
 
-/// Width of the Compact layout's column with the time and the name, which
-/// takes the avatar's place (the previous client's 170 px).
 pub const COMPACT_COLUMN: f32 = 170.;
 
 /// How a message row is put together for the "Message Layout" setting.
@@ -214,9 +205,6 @@ pub struct RowLayout {
     pub bubble_points: bool,
 }
 
-/// The parts of a message row: Modern has the avatar and the name above the
-/// text, Compact the time and name in a column before it, Bubble the avatar
-/// and the text in a bubble, as in the previous client.
 pub fn row_layout(layout: MessageLayout, group_start: bool) -> RowLayout {
     match layout {
         MessageLayout::Modern => RowLayout {
@@ -330,9 +318,6 @@ pub fn diffs_bring_new_state(items: &[TimelineItem], diffs: &[TimelineDiff]) -> 
     })
 }
 
-/// Where the bend that joins a reply's quote to the sender's avatar sits in
-/// the quote row, in pixels (the previous client's `ReplyModernWrap`): it
-/// starts at the avatar's centre, 10 px down, and ends 4 px before the quote.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QuoteGeometry {
     pub bend_left: f32,
@@ -467,8 +452,6 @@ pub fn typing_dot_opacity(phase: f32, index: usize) -> f32 {
     1. - 0.6 * t
 }
 
-/// How long the typing pill takes to slide into place when it appears (the
-/// previous client's `SlideUpAnime`, 160 ms).
 pub const TYPING_PILL_RISE: Duration = Duration::from_millis(160);
 
 /// Height of the typing pill in px.
@@ -478,8 +461,6 @@ pub const TYPING_PILL_HEIGHT: f32 = 24.;
 /// centred column so that it starts at the composer's left edge.
 pub const COMPOSER_COLUMN_WIDTH: f32 = 900.;
 
-/// CSS `ease` (`cubic-bezier(0.25, 0.1, 0.25, 1)`, the previous client's
-/// `--diddy-ease`) at `t` (0 to 1).
 pub fn css_ease(t: f32) -> f32 {
     const X1: f32 = 0.25;
     const Y1: f32 = 0.1;
@@ -583,8 +564,6 @@ where
     }
 }
 
-/// Label of a date divider relative to `today`: "Today", "Yesterday" or
-/// "9 December 2026" (the previous client's `D MMMM YYYY`).
 pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
         0 => "Today".to_owned(),

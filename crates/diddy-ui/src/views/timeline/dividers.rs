@@ -1,7 +1,3 @@
-//! The rows between messages: the day divider and the "New Messages" marker,
-//! drawn like the previous client's `DayPill` and `NewPill`
-//! (`features/room/RoomTimeline.css.ts`).
-
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, SharedString, div, px};
 

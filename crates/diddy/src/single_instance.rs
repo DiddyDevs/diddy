@@ -1,13 +1,3 @@
-//! One Diddy per profile, like the previous client: a second start hands
-//! its arguments to the running Diddy, which shows its window, and exits.
-//!
-//! The running Diddy listens on a loopback TCP port and writes the port and
-//! a random token to a file in the profile root. A second start reads the
-//! file and connects; when nobody answers (the file is left over from a
-//! crash) it becomes the running Diddy itself. Plain std sockets, so it
-//! works the same on Linux, macOS and Windows; the token keeps other
-//! programs from poking the window.
-
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};

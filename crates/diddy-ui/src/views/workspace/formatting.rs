@@ -1,9 +1,3 @@
-//! The composer's formatting toolbar and hotkeys. The composer holds Markdown
-//! text, so a format wraps the selection in its markers (or puts a line prefix
-//! in front of the selected lines) instead of toggling a rich-text mark like the
-//! previous client's editor does. The rules are pure functions on text and
-//! selection; the glue at the bottom only applies the result to the input.
-
 use std::ops::Range;
 
 use gpui::prelude::*;
@@ -532,10 +526,6 @@ fn difference(old: &str, new: &str, selection: Range<usize>) -> Edit {
     }
 }
 
-/// Whether `format` is on at the selection, for the pressed look of its
-/// toolbar button like the previous client's: the selection sits in (or
-/// covers) a pair of its markers, the line the selection starts on has its
-/// prefix, or the cursor is inside a fenced code block.
 pub(super) fn is_active(format: Format, value: &str, selection: Range<usize>) -> bool {
     if selection.start > selection.end
         || selection.end > value.len()
@@ -563,7 +553,6 @@ pub(super) fn heading_level(value: &str, cursor: usize) -> Option<u8> {
     heading_prefix_len(&value[start..line_end(value, cursor)]).map(|(level, _)| level)
 }
 
-/// The hotkey of a format, as the previous client's tooltips write it.
 pub(super) fn shortcut(format: Format, mac: bool) -> String {
     let key = match format {
         Format::Bold => "B",
@@ -657,9 +646,6 @@ macro_rules! chord {
     };
 }
 
-/// The hotkeys of the previous client's editor: Ctrl (⌘ on macOS) with
-/// B, I, U, S, [ and H for the inline formats, 7, 8, ' and ; for lists, quote
-/// and code block, 1 to 3 for headings, E to leave the formatting.
 pub(crate) fn bind_keys(cx: &mut App) {
     let c = Some(CONTEXT);
     cx.bind_keys([
@@ -755,9 +741,6 @@ impl Workspace {
         }))
     }
 
-    /// The toolbar inside the composer card, like the previous client's:
-    /// inline formats | block formats and the heading menu | "Exit" while
-    /// there is formatting at the cursor, and the Markdown switch at the end.
     pub(super) fn render_format_toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;

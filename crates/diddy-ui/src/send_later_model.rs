@@ -1,13 +1,3 @@
-//! The times of "Send Later": the quick picks, the wording of a time, and what
-//! the day, month, year, hour, minute and period columns of the picker do.
-//! Local time throughout, so daylight saving shifts are the time zone's
-//! business. Everything takes the time zone as an argument to be testable;
-//! the views pass `chrono::Local`.
-//!
-//! The rules are those of the previous client
-//! (`features/room/send-later/sendLaterLogic.ts` and
-//! `components/time-date`).
-
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 
 use crate::timeline_model::clock_label_with;

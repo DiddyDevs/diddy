@@ -1,8 +1,3 @@
-//! Send Later as the workspace sees it: the menu on the send button, the
-//! dialog that picks the time, and the bar of scheduled messages above the
-//! composer. A right-click on the send button opens the menu, like the
-//! previous client's "Send (right-click: Send Later…)".
-
 use diddy_core::scheduled::{Route, RouteChoice, RouteReason, route_explanation};
 use diddy_core::{Mention, ScheduleRequest, ScheduledDraft, ScheduledReply};
 use gpui::prelude::*;

@@ -1,8 +1,3 @@
-//! The account and status menu above the user panel, laid out like the
-//! previous client's (`app/components/user-panel/UserPanel.tsx` and
-//! `connection-recovery/AccountSwitcher.tsx`): who you are, your status, your
-//! other accounts, then "Add an account or server …" and "Settings".
-
 use std::time::{Duration, Instant};
 
 use diddy_core::{ConnectionProfile, Presence};
@@ -33,7 +28,6 @@ pub enum StatusMenuEvent {
     Close,
 }
 
-/// Width of the previous client's account menu.
 const MENU_WIDTH: f32 = 340.;
 
 /// One status of the list.
@@ -45,7 +39,6 @@ pub struct StatusOption {
     pub description: Option<&'static str>,
 }
 
-/// The statuses in the previous client's order and wording.
 pub const STATUS_OPTIONS: [StatusOption; 4] = [
     StatusOption {
         presence: Presence::Online,
@@ -125,7 +118,6 @@ pub struct StatusMenu {
     /// `None` while loading.
     accounts: Option<Vec<ConnectionProfile>>,
     accounts_failed: bool,
-    /// Focused on opening, so Escape closes the menu as in the previous client.
     focus: FocusHandle,
 }
 
@@ -274,7 +266,6 @@ impl StatusMenu {
             }))
     }
 
-    /// The status message field: new in Diddy, the previous client had none.
     fn render_message(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let has_message = !self.message.read(cx).value().is_empty();
         h_flex()

@@ -74,8 +74,6 @@ pub struct Available {
     /// Read the event's JSON; only with Developer Tools on. Set by the caller,
     /// which knows the settings.
     pub source: bool,
-    /// The poll is open and we started it or may delete other people's
-    /// messages, as the previous client allows.
     pub end_poll: bool,
     /// "Pin Message" or "Unpin Message" is offered.
     pub pin: bool,
@@ -87,8 +85,6 @@ pub struct Available {
     /// "Save message" or, with `Some(true)`, "Remove from saved". The owner
     /// fills in whether it is saved; [`Available::for_event`] says `false`.
     pub save: Option<bool>,
-    /// "Read Receipts": who has read up to here. Any event the server knows,
-    /// state rows and deleted messages too, as in the previous client.
     pub receipts: bool,
     /// Part of the message's text is selected: "Copy" copies just that. Set by
     /// the view, which knows what the user selected.
@@ -96,10 +92,6 @@ pub struct Available {
 }
 
 impl Available {
-    /// `in_thread` is true in the thread panel, where "reply in thread" makes
-    /// no sense because every reply already goes there. A thread's reply in the
-    /// room has no "reply in thread" either, as in the previous client: its
-    /// "Thread" row opens the thread.
     pub fn for_event(event: &EventItem, permissions: RoomPermissions, in_thread: bool) -> Self {
         let settled = event.event_id.is_some() && event.send_state == SendState::Sent;
         let is_message = matches!(event.content, EventContent::Message { .. });
@@ -119,7 +111,6 @@ impl Available {
             edit: present && event.relations.can_edit,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message || is_state,
-            // The previous client offers no Report on a state row.
             report: settled && !event.is_own && !is_state,
             source: false,
             end_poll: present
@@ -128,7 +119,6 @@ impl Available {
             // The thread panel does not track the room's pins.
             pin: present && permissions.can_pin && !in_thread,
             pinned: false,
-            // State rows have Copy Link too, as in the previous client.
             link: settled,
             save: present.then_some(false),
             receipts: settled,
@@ -244,7 +234,6 @@ pub fn edit_failed_text(error: &str) -> String {
 pub fn preview_text(event: &EventItem) -> Option<String> {
     match &event.content {
         EventContent::Media(media) => Some(media_summary(media)),
-        // The previous client's `pollPreview`.
         EventContent::Poll(poll) => Some(format!("📊 {}", poll.question)),
         EventContent::Message {
             body,
@@ -300,10 +289,6 @@ pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> 
     summary.max(loaded)
 }
 
-/// What the "Thread" row above a thread's reply in the room quotes: the
-/// thread's first message, as in the previous client. From the loaded
-/// timeline if it is there, else from the reply's own quote when that is the
-/// root (the first reply of a thread quotes it), else still to come.
 pub fn thread_root_quote(
     items: &[TimelineItem],
     root_event_id: &str,
@@ -348,11 +333,6 @@ pub fn is_custom_reaction(key: &str) -> bool {
     key.starts_with("mxc://")
 }
 
-/// The shortcode a reaction is named by: `thumbsup` for 👍, the key itself
-/// where there is none (custom emoji keys have none we know).
-/// The previous client takes JoyPixels' names, which are gemoji's except
-/// that 👍 and 👎 are `thumbsup` and `thumbsdown` rather than `+1` and `-1`,
-/// so a name that starts with a letter comes first.
 pub fn reaction_shortcode(key: &str) -> String {
     emojis::get(key)
         .and_then(|emoji| {
@@ -395,8 +375,6 @@ pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
         .collect()
 }
 
-/// Hover text of a reaction chip, e.g. "Ava and Leo reacted with :thumbsup:".
-/// The emoji is named by its shortcode, as in the previous client.
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
     let who = reactors_label(&group.senders, group.count);
     if is_custom_reaction(&group.key) {
@@ -478,9 +456,6 @@ pub fn sender_name_in<'a>(items: &'a [TimelineItem], user_id: &str) -> Option<&'
     })
 }
 
-/// Whether a message is for the reader: someone else mentions them (in
-/// `m.mentions` or with a pill, `pills_me`) or replies to one of their messages.
-/// Such rows get the primary tint, like the previous client.
 pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> bool {
     if event.is_own {
         return false;
@@ -836,7 +811,6 @@ mod tests {
             reaction_tooltip(&group(3, &["Ava", "Bob", "Cy"])),
             format!("Ava, Bob and Cy reacted with :{thumbs}:")
         );
-        // Three names, then the rest counted, as the previous client does.
         assert_eq!(
             reaction_tooltip(&group(5, &["A", "B", "C", "D", "E"])),
             format!("A, B, C and 2 others reacted with :{thumbs}:")
@@ -926,7 +900,6 @@ mod tests {
 
         pending.send_state = SendState::Sent;
         pending.content = EventContent::Redacted { reason: None };
-        // A deleted message keeps only Copy Link, as in the previous client.
         assert_eq!(
             Available::for_event(&pending, all, false),
             Available {

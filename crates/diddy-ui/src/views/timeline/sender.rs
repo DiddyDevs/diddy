@@ -1,7 +1,3 @@
-//! The sender's name above a message: the name in its colour, the BOT tag and
-//! the icon of the member's power tag (the previous client's `Message.tsx`
-//! header, `BotTag` and `PowerIcon`).
-
 use crate::theme::img;
 use diddy_core::{RoomSenders, UserRef};
 use gpui::prelude::*;

@@ -1,11 +1,3 @@
-//! The composer's slash commands that act on rooms and people (`/kick`,
-//! `/join`, `/acl`, …), as the previous client has them: the list with its
-//! descriptions, and the parsing of what was typed into a [`SlashCommand`].
-//!
-//! Pure rules only; running a command is `service/slash.rs`. The commands that
-//! just change the text to send (`/me`, `/notice`, `/shrug`, `/tableflip`,
-//! `/unflip`) are listed here for the menu but parsed by the composer.
-
 /// One entry of the `/` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -17,7 +9,6 @@ pub const SHRUG: &str = "¯\\_(ツ)_/¯";
 pub const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
 pub const UNFLIP: &str = "┬─┬ノ( º_ºノ)";
 
-/// All commands, in the order of the previous client's menu.
 pub const COMMANDS: [CommandSpec; 21] = [
     CommandSpec {
         name: "me",
@@ -393,10 +384,6 @@ pub fn is_mxc_uri(text: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
 }
 
-/// A domain name, optionally with a port: `example.org`, `matrix.example.org:8448`.
-///
-/// The previous client matched anywhere in a word, so `/ban @a:example.org`
-/// banned the whole server; this one has to match the whole word.
 pub fn is_server_name(text: &str) -> bool {
     let (host, port) = match text.split_once(':') {
         Some((host, port)) => (host, Some(port)),

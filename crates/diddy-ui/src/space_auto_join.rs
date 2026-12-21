@@ -1,9 +1,3 @@
-//! "Auto-Join Rooms" of a space's menu, running in the background as the
-//! previous client's `useSpaceAutoJoinWorker` does: for every space that has
-//! it on, joins the rooms that are new to the space. It runs when it is
-//! turned on, shortly after a room is added to such a space, a few seconds
-//! after start and every ten minutes as a safety net.
-
 use std::collections::HashSet;
 use std::time::Duration;
 

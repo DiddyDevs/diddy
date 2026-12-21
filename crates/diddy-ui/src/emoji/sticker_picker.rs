@@ -1,7 +1,3 @@
-//! The sticker board of the composer: one tab per pack, a grid of its
-//! stickers, click sends. Sizes follow the previous client's board (112 px
-//! cells with a 96 px picture).
-
 use crate::theme::img;
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;

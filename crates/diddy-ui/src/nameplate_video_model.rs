@@ -23,8 +23,6 @@ pub const MAX_FRAME: (u32, u32) = (640, 360);
 /// The longest file played: 15 s of video fits within this at any sensible
 /// quality, and a nameplate is never worth more than this to download.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// The previous client takes up to 15 s; the rest is slack for the
-/// container's rounding.
 pub const MAX_DURATION: Duration = Duration::from_secs(20);
 /// Decoding a bigger picture than 1080p costs too much for a backdrop.
 const MAX_PIXELS: u64 = 1920 * 1080;

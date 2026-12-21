@@ -835,8 +835,6 @@ fn directory_note(listable: bool, listed: bool) -> Option<&'static str> {
     (!listable && !listed).then_some("Set access to Public or Knock & Invite to publish it.")
 }
 
-/// The history settings to choose from, in the previous client's order. An
-/// unknown one is listed while it is the current one.
 fn history_options(current: HistorySetting) -> Vec<HistorySetting> {
     let mut options = vec![
         HistorySetting::Shared,

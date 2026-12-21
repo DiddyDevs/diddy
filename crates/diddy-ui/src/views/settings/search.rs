@@ -1,7 +1,3 @@
-//! The settings search: every word of the query has to start a word of the
-//! page's name, keywords or one of its setting titles ("noise sup" finds
-//! "Noise suppression"), as in the previous client.
-
 use super::Page;
 use super::search_index::{INDEX, title_shown};
 use crate::planned_ui::SHOW_PLANNED_FEATURES;

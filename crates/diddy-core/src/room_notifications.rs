@@ -297,8 +297,6 @@ impl Core {
         })
     }
 
-    /// Notify about every message that contains `keyword`: silently and as a
-    /// mention, as the previous client adds keywords.
     pub fn add_notification_keyword(&self, keyword: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {

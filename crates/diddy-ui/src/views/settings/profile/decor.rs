@@ -29,8 +29,6 @@ use crate::theme::ActiveTheme as _;
 use crate::views::positioned_image::{natural_size, positioned_image};
 use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop};
 
-/// Size of the "Visible part" editor: the previous client's 420 px wide
-/// frame in the 560 × 80 shape of a nameplate.
 const POSITION_EDITOR: (f32, f32) = (420., 60.);
 const POSITION_EDITOR_COMPACT: (f32, f32) = (280., 40.);
 
@@ -62,7 +60,6 @@ const EFFECT_WIDTH: f32 = 64.;
 const FRAME_CARD: (f32, f32) = (56., 72.);
 
 impl SettingsView {
-    /// The three cards, in the previous client's order.
     pub(super) fn decor_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         [
             (DecorSlot::Nameplate, Icon::Bookmark),
@@ -205,8 +202,6 @@ impl SettingsView {
         field_row(cx, "Style", None, control, compact)
     }
 
-    /// Under the gradients: "Flowing" for a preset, else the colour wash, as
-    /// in the previous client.
     fn nameplate_fill(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let plate = self.profile.decor.nameplate();
         let view = cx.weak_entity();
@@ -259,8 +254,6 @@ impl SettingsView {
         )
     }
 
-    /// "Visible part": drag the picture to choose what the rows show, and
-    /// zoom, like the previous client's position editor.
     fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plate = self.profile.decor.nameplate()?;
         let mxc = plate.image_mxc.clone()?;

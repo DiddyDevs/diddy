@@ -1,13 +1,3 @@
-//! Settings → Profile: the editor of the own profile card and name style, with
-//! a preview drawn by the same code as the card others see. It saves only
-//! after the stored profile was read completely, so parts it cannot edit
-//! survive.
-//!
-//! The page is laid out like the previous client's: a tab strip and the
-//! tab's cards on the left, a preview column that stays in view on the
-//! right (above the editor on narrow pages), and a save bar at the bottom
-//! while something is unsaved. The rules are in `profile_editor_model`.
-
 mod badges;
 mod decor;
 
@@ -1036,9 +1026,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The Layout tab, as the previous client's `LayoutEditor`: the four
-    /// layouts, the card's look, the big profile and the modules, each in
-    /// its own card.
     fn layout_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let settings = self.profile.layout.clone();
@@ -2524,7 +2511,6 @@ fn read_profile_file(path: &std::path::Path) -> Result<diddy_core::DiddyProfile,
     import_profile(&text)
 }
 
-/// The name and the line under it of a layout tile, in the previous client's words.
 fn layout_info(layout: CardLayout) -> (&'static str, &'static str) {
     match layout {
         CardLayout::Compact => ("Compact", "Minimal, space-saving."),

@@ -9,9 +9,6 @@ use gpui::{Hsla, Rgba};
 use crate::profile_model::{parse_color, readable};
 use crate::theme::Theme;
 
-/// The previous client's fonts are system fonts ("no downloads needed"); the
-/// stacks add the usual Linux and Windows equivalents. GPUI falls back to
-/// the UI font when none of them is installed.
 pub fn font_stack(font: &str) -> &'static [&'static str] {
     match font {
         "serif" => &[

@@ -12,8 +12,6 @@ use crate::state::AppState;
 use crate::theme::ActiveTheme;
 use crate::views::positioned_image::positioned_image;
 
-/// The fixed colour of a presence, the same in every theme so a status reads
-/// the same everywhere (previous client's `PRESENCE_STATE_HEX`).
 pub fn presence_color(presence: Presence) -> Hsla {
     rgb(match presence {
         Presence::Online => 0x23a55a,
@@ -24,9 +22,6 @@ pub fn presence_color(presence: Presence) -> Hsla {
     .into()
 }
 
-/// The shape that tells a presence apart without its colour: a filled circle
-/// for online, a crescent for idle, a circle with a bar for do not disturb and
-/// a ring for offline or invisible (previous client's `StatusIcon`).
 pub fn presence_shape(presence: Presence) -> &'static str {
     match presence {
         Presence::Online => assets::STATUS_ONLINE,
@@ -45,12 +40,6 @@ pub fn status_icon(presence: Presence, size: Pixels) -> impl IntoElement {
         .text_color(presence_color(presence))
 }
 
-/// Size of the presence shape on an avatar, the width of the ring around it
-/// and how far the ring reaches past the avatar's bottom right corner: 12 px
-/// with a 2 px ring 3 px out on the 36 px avatar of the user panel, as in the
-/// previous client, smaller on small avatars. Large avatars (profile card)
-/// get a fifth of their width so the dot does not swallow the picture, with
-/// the ring sitting on the avatar's edge instead of past it.
 fn badge_metrics(avatar: f32) -> (f32, f32, f32) {
     if avatar <= 36. {
         let shape = (avatar / 3.).round().max(8.);
@@ -97,15 +86,11 @@ impl Avatar {
         }
     }
 
-    /// The ID the colour is derived from (user or room ID). Defaults to the
-    /// name; the previous client colours by ID.
     pub fn seed(mut self, seed: impl Into<SharedString>) -> Self {
         self.seed = Some(seed.into());
         self
     }
 
-    /// Room and space style of the previous client: a soft tint of the colour
-    /// with the letters in that colour, instead of a solid disc.
     pub fn tinted(mut self) -> Self {
         self.tinted = true;
         self
@@ -117,8 +102,6 @@ impl Avatar {
         self
     }
 
-    /// Draw the person glyph instead of letters when there is no image, as
-    /// the previous client does for senders and members.
     pub fn person(mut self) -> Self {
         self.person = true;
         self
@@ -290,8 +273,6 @@ fn picture_rounding(radius: Option<Pixels>) -> Pixels {
     radius.unwrap_or(px(9999.))
 }
 
-/// The first character, upper-cased, as the previous client shows it. For
-/// Matrix IDs only the local part counts.
 fn initials(name: &str) -> String {
     let name = match name.strip_prefix(['@', '#', '!', '+']) {
         Some(id) => id.split(':').next().unwrap_or(id),

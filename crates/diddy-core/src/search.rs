@@ -1,15 +1,3 @@
-//! Message search over the homeserver's `/search` API (#46).
-//!
-//! Like the previous client this asks the server (`room_events`, newest or
-//! best match first) instead of keeping a local index. A homeserver can only
-//! read unencrypted events, so **messages in encrypted rooms are not found**;
-//! an encrypted room returns only what was sent before encryption was turned
-//! on. A local index for encrypted rooms is left for later.
-//!
-//! The request and response handling is split into pure functions
-//! ([`resolve_hits`], [`snippet`], [`SearchFailure`]) so the rules are
-//! testable without a server; [`Core::search_messages`] is the glue.
-
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::anyhow;
@@ -39,8 +27,6 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// The order of [`Core::search_messages`] results, as the previous client
-/// offers it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchOrder {
     /// Newest first.
@@ -76,7 +62,6 @@ pub struct SearchResults {
     pub highlights: Vec<String>,
 }
 
-/// Hits per page, as in the previous client.
 const PAGE_SIZE: u32 = 20;
 
 /// Longest snippet in characters, ellipses not counted.

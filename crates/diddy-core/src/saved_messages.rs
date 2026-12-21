@@ -1,22 +1,3 @@
-//! Saved messages (bookmarks), shared with the previous client.
-//!
-//! The list lives in the global account data event `app.diddy.saved_messages`
-//! in exactly the previous client's format (`cinny/src/app/utils/savedMessages.ts`,
-//! and `SavedMessagesLogic.swift` on iOS), so every Diddy shows the same list:
-//!
-//! ```json
-//! { "version": 1,
-//!   "saved":   [{ "room_id": "!r", "event_id": "$e", "saved_ts": 1700000000000 }],
-//!   "removed": [{ "room_id": "!r", "event_id": "$f", "removed_ts": 1700000000000 }] }
-//! ```
-//!
-//! Account data is not encrypted, so it holds only where a message is and when
-//! it was saved, never what it says. Two devices can change the list at the
-//! same time: each reads the newest list from the server before writing and
-//! merges; a removal leaves a marker (`removed`) for a while so a merge does
-//! not bring the message back. Per message the newer of "saved" and "removed"
-//! wins. Fields this client does not know are kept when it rewrites the event.
-
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -134,7 +115,6 @@ impl Entries {
     fn build(self, now: u64) -> SavedList {
         let mut list = SavedList::default();
         for ((room_id, event_id), (saved, removed)) in self.0 {
-            // `None` sorts before every time, like the old client's -1.
             match (saved, removed) {
                 (Some(saved_ts_ms), _) if saved > removed => list.saved.push(SavedMessage {
                     room_id,
@@ -153,8 +133,6 @@ impl Entries {
                 _ => {}
             }
         }
-        // Newest first; ties by (room id, event id), as the old client does
-        // with its `room\0event` key.
         list.saved.sort_by(|a, b| {
             b.saved_ts_ms
                 .cmp(&a.saved_ts_ms)

@@ -1,8 +1,3 @@
-//! Explore's rules as plain data: the servers of its nav column, the
-//! Featured list, and paging through a server's public room directory page
-//! by page as the previous client does (`app/pages/client/explore/`). The
-//! views send the queries this hands out and give the answers back.
-
 use diddy_core::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 
 /// What Explore shows.
@@ -15,8 +10,6 @@ pub enum ExploreTarget {
     Server(String),
 }
 
-/// The servers the previous client lists under "Servers" (its
-/// `config.json`, `featuredCommunities.servers`).
 pub const CONFIG_SERVERS: [&str; 4] = [
     "matrixrooms.info",
     "matrix.org",
@@ -149,8 +142,6 @@ pub fn results_title(term: &str) -> String {
     }
 }
 
-/// Columns of the card grid at `width` pixels, as the previous client's
-/// `RoomCardGrid`.
 pub fn grid_columns(width: f32) -> usize {
     if width <= 498. {
         1
@@ -181,8 +172,6 @@ pub fn members_label(count: u64) -> String {
     format!("{} Members", millify(count))
 }
 
-/// The name a card shows until the room is known: the alias without `#`
-/// and server, as the previous client's fallback.
 pub fn fallback_name(address: &str) -> String {
     let local = address
         .strip_prefix(['#', '!'])

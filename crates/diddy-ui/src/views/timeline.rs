@@ -58,19 +58,14 @@ mod state_rows;
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
 
-/// How long a message that was jumped to stays highlighted, like the
-/// previous client's `HighlightVariant`.
 const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
 
 /// Rows rendered beyond the viewport so scrolling does not show blanks.
 const OVERDRAW: Pixels = px(600.);
 
 const AVATAR_SIZE: Pixels = px(36.);
-/// The avatar column of the previous client's Modern layout: 42 px, 12 px gap.
 const GUTTER: Pixels = px(54.);
 
-/// A message being edited in place, as the previous client does: the editor
-/// takes the place of its text until it is saved or cancelled.
 struct InlineEdit {
     event_id: String,
     /// What the message said, to skip sending an unchanged edit.
@@ -710,8 +705,6 @@ impl TimelineView {
         }
     }
 
-    /// Sends the edit. An unchanged text just closes the editor; an empty one
-    /// asks to delete the message instead, as in the previous client.
     fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
@@ -830,9 +823,6 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// The editor that stands in for the text of the message being edited:
-    /// the field, then Save and Cancel on the left and the emoji button on the
-    /// right (the previous client's MessageEditor).
     fn render_editor(&self, edit: &InlineEdit, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let chip = |id: &'static str, label: &'static str| {
@@ -1464,9 +1454,6 @@ impl TimelineView {
                 ),
             )
         } else {
-            // Follow-up messages show their time in the avatar column while
-            // hovered: on one line and out of the layout, so the row is only
-            // as tall as its text, as in the previous client.
             div()
                 .w(GUTTER)
                 .flex_none()
@@ -1555,8 +1542,6 @@ impl TimelineView {
         }
         let context_event = Rc::new(event.clone());
         let handler = self.action_handler(context_event.clone(), cx);
-        // A thread's reply quotes the thread's first message under "Thread"
-        // instead of the reply fallback it carries, as in the previous client.
         let quoted = match &event.relations.thread_root {
             Some(root) => Some((
                 thread_root_quote(&self.items, root, event.relations.in_reply_to.as_ref()),
@@ -1604,8 +1589,6 @@ impl TimelineView {
             (Some(rich), Some(mentions)) => rich.mentions().iter().any(|m| mentions.is_own(m)),
             _ => false,
         };
-        // Mentions of us and replies to us: the previous client's 8 % primary
-        // tint, 12 % under the pointer.
         let for_me = is_for_me(event, self.state.read(cx).own_user_id(), pills_me);
         let hover_bg = if for_me {
             theme.primary.opacity(0.12)
@@ -1627,9 +1610,6 @@ impl TimelineView {
             .relative()
             .w_full()
             .flex_none()
-            // The previous client's rows: 12 px radius, 4/8/4/12 padding, soft
-            // fill under the pointer; the 8 px margin and the 12 px between
-            // groups are the padding of the wrapper below.
             .pl(px(12.))
             .pr(px(8.))
             .pt(px(model::row_padding_top(self.layout, group_start)))
@@ -1720,8 +1700,6 @@ impl TimelineView {
     }
 }
 
-/// The body of a message, with its link cards: as it is, or in the Bubble
-/// layout inside a bubble as wide as its text, as in the previous client.
 fn bubble(
     shape: model::RowLayout,
     theme: &crate::theme::Theme,

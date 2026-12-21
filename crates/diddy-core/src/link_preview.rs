@@ -1,11 +1,3 @@
-//! Link cards under messages: the homeserver's preview in unencrypted rooms,
-//! the app's own reading of the page in encrypted rooms (so the link never
-//! reaches the homeserver there) and FxTwitter for posts on X.
-//!
-//! Everything that decides or parses is a pure function with tests; the
-//! network glue is at the bottom. The rules are those of the previous client
-//! (`plugins/linkEmbeds.ts`, `plugins/xPost.ts`, `src-tauri/src/link_preview.rs`).
-
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -92,8 +84,6 @@ pub enum LinkCard {
     XPost(Box<XPost>),
 }
 
-/// Whether a room's settings allow cards: encrypted rooms have their own
-/// switch, as in the previous client.
 pub fn previews_enabled(encrypted: bool, url_preview: bool, url_preview_encrypted: bool) -> bool {
     if encrypted {
         url_preview_encrypted

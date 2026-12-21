@@ -1,6 +1,3 @@
-//! "Add Existing": pick joined rooms or spaces and list them in a space,
-//! like the previous client's `NativeAddExistingModal`.
-
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Entity, EventEmitter, Focusable as _, FontWeight, SharedString, Window, div, px,

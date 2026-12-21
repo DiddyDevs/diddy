@@ -1,10 +1,3 @@
-//! What the guide's "Join a Diddy server" step lists
-//! (`plugins/diddy/onboarding.ts` in the previous client): the Diddy rooms in the user's joined
-//! spaces, found through the server's `/hierarchy`, so rooms the user has not
-//! joined yet count too. A room is a Diddy room by the same markers as an
-//! options room ([`crate::profile::is_options_room`]): its name or the tag
-//! in its topic. Joining one is all it takes for Diddy to use it.
-
 use std::collections::{HashMap, HashSet};
 
 use matrix_sdk::ruma::api::client::membership::joined_rooms;
@@ -17,11 +10,9 @@ use crate::profile::{OPTIONS_ROOM_NAME, is_options_room};
 use crate::room_address::RoomAddress;
 use crate::service::{Core, CoreFuture};
 
-/// Pages of `/hierarchy` read per space, as the previous client reads them.
 const MAX_PAGES: usize = 3;
 const PAGE_SIZE: u32 = 50;
 
-/// How often the list looks again, as in the previous client.
 pub const SCAN_INTERVAL_SECS: u64 = 10 * 60;
 
 /// A Diddy room the user can see.
@@ -143,8 +134,6 @@ fn listed(chunks: &[SpaceHierarchyRoomsChunk]) -> (Vec<Listed>, HashMap<String, 
     (rooms, via)
 }
 
-/// The first pages of a space's `/hierarchy`. A space the server will not
-/// list counts as empty, as in the previous client.
 async fn space_chunks(client: &Client, space_id: &RoomId) -> Vec<SpaceHierarchyRoomsChunk> {
     let mut chunks = Vec::new();
     let mut from = None;

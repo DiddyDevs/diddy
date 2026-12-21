@@ -1,8 +1,3 @@
-//! What the composer of a room may do: write at all, or has the room been
-//! replaced by an upgrade. The previous client puts a bar in place of the
-//! composer in both cases (`features/room/RoomTombstone.tsx` and
-//! `RoomView.tsx`).
-
 use anyhow::Context as _;
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::MessageLikeEventType;

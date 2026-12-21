@@ -1,8 +1,3 @@
-//! The strip across the top of the window while the sync is not running, as
-//! in the previous client (`app/pages/client/SyncStatus.tsx`): green while
-//! connecting, amber while the connection is lost and retried, red when the
-//! homeserver cannot be reached, each with a line in its colour below.
-
 use diddy_core::SyncState;
 use gpui::prelude::*;
 use gpui::{Action as _, App, Div, div, px};

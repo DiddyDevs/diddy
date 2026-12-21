@@ -1,8 +1,3 @@
-//! The lines that stand in for a message we cannot show as text: deleted,
-//! undecryptable and unsupported messages, and locations. Wording, icons and
-//! colours follow the previous client's fallback content. The rules (wording,
-//! geo URI parsing) are pure functions with unit tests.
-
 use diddy_core::EventContent;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px};
@@ -17,7 +12,6 @@ pub const UNABLE_TO_DECRYPT: &str = "Unable to decrypt message";
 pub const NOT_DECRYPTED_YET: &str = "This message is not decrypted yet";
 pub const OPEN_LOCATION: &str = "Open Location";
 
-/// Opacity of the fallback lines, the previous client's `opacity.P300`.
 const FALLBACK_OPACITY: f32 = 0.75;
 
 /// "This message has been deleted" with the reason after it, if any.
@@ -98,8 +92,6 @@ pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
             .into_any_element();
     };
     let url = openstreetmap_url(latitude, longitude);
-    // The previous client's `MLocation`: the URI, then a small pill-shaped
-    // primary chip, for live locations too.
     div()
         .flex()
         .flex_col()

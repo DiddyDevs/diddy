@@ -1,7 +1,3 @@
-//! Own files that replace app sounds, like the previous client's "Replace" in
-//! the sound settings. They stay on this device: `sounds/<id>/<file name>` in
-//! the data directory, one file per sound, so the file name is the name shown.
-
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -14,7 +10,6 @@ use tempfile::NamedTempFile;
 use crate::AppSound;
 use crate::decode::{self, PcmClip};
 
-/// The previous client's limit (it kept the files in local storage).
 pub const MAX_CUSTOM_SOUND_BYTES: u64 = 800 * 1024;
 /// Ringing repeats the file, so a ring tone does not need more.
 const MAX_SECONDS: usize = 30;
@@ -56,8 +51,6 @@ impl CustomSounds {
         self.names().get(&sound).cloned()
     }
 
-    /// Replaces `sound` by a copy of `source`. The error says why a file
-    /// cannot be used, in the previous client's words.
     pub fn set(&self, sound: AppSound, source: &Path) -> Result<()> {
         let extension = check_extension(source)?;
         let name = file_name(source).ok_or_else(|| anyhow!(UNUSABLE))?;

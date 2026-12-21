@@ -106,9 +106,6 @@ pub struct RegistrationForm {
     pub email: EmailField,
 }
 
-/// The email field of the registration form, as in the previous client:
-/// "Email" when every flow of the server verifies an address, "Email
-/// (Optional)" when only some do, none when no flow does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmailField {
     #[default]
@@ -831,10 +828,6 @@ fn supported_flows(flows: &[AuthFlow]) -> impl Iterator<Item = &AuthFlow> + Clon
     })
 }
 
-/// The flow to follow: the first supported one that verifies an email
-/// address when one was typed, or that does not when none was, as the
-/// previous client picks its flow by the fields filled in. Otherwise the
-/// first supported one.
 fn choose_flow(flows: &[AuthFlow], with_email: bool) -> Option<&[AuthType]> {
     let supported = supported_flows(flows);
     supported
@@ -999,7 +992,6 @@ mod tests {
         assert_eq!(choose_flow(&flows[..3], true), Some(first.as_slice()));
         assert_eq!(choose_flow(&flows[..3], false), Some(first.as_slice()));
         assert_eq!(choose_flow(&flows[..2], false), None);
-        // With a choice, the address decides, as in the previous client.
         assert_eq!(choose_flow(&flows, true), Some(first.as_slice()));
         assert_eq!(
             choose_flow(&flows, false),

@@ -250,8 +250,6 @@ impl MessageSearchView {
     fn render_search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let active = !self.list.term().is_empty();
         let loading = self.list.status() == &SearchStatus::Loading && self.list.hits().is_empty();
-        // One field with a pill at its end, like the previous client's
-        // `SearchInput`: "Enter" before a search, "Clear ×" after one.
         let action = if active {
             let hover = theme.secondary_hover;
             h_flex()
@@ -413,7 +411,6 @@ impl MessageSearchView {
             .as_ref()
             .map_or_else(|| room_id.to_owned(), |room| room.title().to_owned());
         let marks = self.list.marks();
-        // The previous client's soft accent mark.
         let mark = HighlightStyle {
             background_color: Some(theme.primary.opacity(0.3)),
             ..Default::default()
@@ -426,8 +423,6 @@ impl MessageSearchView {
                 let ranges = match_ranges(&hit.snippet, marks.iter().copied());
                 let text = StyledText::new(hit.snippet.clone())
                     .with_highlights(ranges.into_iter().map(|range| (range, mark)));
-                // As in the previous client's `SearchResultGroup`: the tag
-                // colour, the hashed one only with the legacy setting.
                 let tag = senders.map(|senders| senders.tag_of(&hit.sender_id));
                 let color = sender_color(
                     &hit.sender_id,

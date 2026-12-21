@@ -38,7 +38,6 @@ pub const ORIGINAL_ID: &str = "main";
 /// Format version written to `accounts.json`.
 const VERSION: u32 = 1;
 
-/// Longest server address accepted, in bytes (as in the previous client).
 const MAX_SERVER_BYTES: usize = 2048;
 
 /// How many accounts sync in the background besides the one on screen
@@ -338,10 +337,6 @@ pub fn new_id() -> String {
     hex::encode(bytes)
 }
 
-/// Checks and normalises a server address typed into "Connect to another
-/// server", with the previous client's rules: a bare name means `https://`,
-/// plain `http://` is only allowed for a test server on this machine, and the
-/// address may carry no credentials, query or fragment.
 pub fn normalize_server(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_SERVER_BYTES {

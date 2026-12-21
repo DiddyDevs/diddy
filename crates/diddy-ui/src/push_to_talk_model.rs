@@ -1,17 +1,3 @@
-//! Push to talk (#84), as the previous client has it
-//! (`plugins/call/pushToTalk.ts`): in this mode the call's microphone is off
-//! unless the push-to-talk key is held, in the window or, read from the
-//! system, while Diddy is in the background.
-//!
-//! Rules:
-//! - holding the key (in the window or from the system) opens the microphone;
-//! - letting go of the last one closes it after the release delay, and
-//!   pressing again meanwhile keeps it open;
-//! - while deafened ("full mute") it never opens and closes at once.
-//!
-//! Pure, so it is tested without a window or a call; `push_to_talk.rs` wires
-//! it to the keys and the call.
-
 use std::time::Duration;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as SystemModifiers};

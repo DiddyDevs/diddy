@@ -22,8 +22,6 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
-/// The servers the previous client offers in its homeserver picker
-/// (`config.json` `homeserverList`).
 const SERVERS: [&str; 5] = [
     "converser.eu",
     "matrix.org",
@@ -32,12 +30,8 @@ const SERVERS: [&str; 5] = [
     "xmr.se",
 ];
 
-/// The distance between the homeserver field and the list under it (folds
-/// `PopOut offset={4}` in the previous client's `ServerPicker`).
 const MENU_GAP: Pixels = px(4.);
 
-/// Where the list of servers opens and how wide it is: directly under the
-/// field, at its width, like the previous client's pop-out.
 fn menu_placement(field: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {
     (
         field.bottom_left() + point(px(0.), MENU_GAP),
@@ -45,11 +39,6 @@ fn menu_placement(field: Bounds<Pixels>) -> (Point<Pixels>, Pixels) {
     )
 }
 
-/// The servers to list for what is typed in the field. Empty text, or text
-/// that is exactly a listed server (one just picked), lists all of them, so
-/// the chevron always opens the full list; anything else narrows the list to
-/// the servers that contain it. The previous client lists all servers
-/// whatever is typed, which leaves non-matching servers in view while typing.
 fn matching_servers<'a>(servers: &[&'a str], typed: &str) -> Vec<&'a str> {
     let typed = typed.trim().to_lowercase();
     let typed = typed
@@ -82,8 +71,6 @@ pub(super) trait ServerPicker: Sized + 'static {
     fn server_menu(&mut self) -> &mut ServerMenu;
     fn server_input(&self) -> &Entity<TextInput>;
 
-    /// The homeserver row of the previous client: a text input in the grey
-    /// row, with the picker chevron at its right end.
     fn homeserver_field(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
         let ServerMenu { open, field, .. } = self.server_menu();
@@ -511,7 +498,6 @@ impl LoginView {
         )
     }
 
-    /// The username hint of the previous client (`UsernameHint`).
     fn render_hint_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let position = self.hint_menu?;
         let server = oauth::server_label(self.homeserver.read(cx).value());
@@ -558,8 +544,6 @@ impl Render for LoginView {
         } else if buttons.is_empty() {
             None
         } else {
-            // One button per identity provider, like the previous client's
-            // `SSOLogin`.
             let mut column = v_flex().gap(px(8.));
             for (index, button) in buttons.into_iter().enumerate() {
                 let icon = button

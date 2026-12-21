@@ -1,8 +1,3 @@
-//! The rules of the in-app notification toasts, as the previous client's
-//! `toastLogic.ts`: the stack keeps the newest toast in front, a toast for
-//! the same key (a room, or the invitations) is updated in place and moves to
-//! the front instead of piling up, and the ones behind peek out below.
-
 use std::time::Duration;
 
 /// Most toasts on screen at once.

@@ -7,8 +7,6 @@
 //! the frame [`frame_at`] picks and ask for the next render only when that
 //! frame is over, usually 10 to 25 times a second.
 
-/// Frame delays at or below this play as [`DEFAULT_DELAY_MS`], as browsers
-/// (and so the previous client) do: many GIFs say 0 and mean "the default".
 pub const SHORTEST_DELAY_MS: u32 = 10;
 pub const DEFAULT_DELAY_MS: u32 = 100;
 

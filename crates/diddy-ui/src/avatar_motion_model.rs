@@ -1,10 +1,3 @@
-//! Where animated profile pictures move (Settings → Appearance → Animated
-//! profile pictures), as the previous client's `state/avatarPrefs.ts` and
-//! `components/user-avatar/UserAvatar.tsx` decide it: a GIF or animated
-//! WebP avatar moves in the places switched on, and with "Only while
-//! speaking" only while its owner speaks in the call you are in. Elsewhere
-//! the server's still thumbnail is shown.
-
 use diddy_core::{CallSessionView, CallStatus};
 
 /// A place that shows profile pictures, with the id the settings store.

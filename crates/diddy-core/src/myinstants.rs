@@ -1,11 +1,3 @@
-//! Sounds from myinstants.com for the soundboard, as the previous client
-//! imports them (Lndr2501/diddy, `cinny/src/app/plugins/myinstants.ts` and
-//! `src-tauri/src/myinstants.rs`).
-//!
-//! The first part is pure: what was typed, the addresses asked for and what
-//! is read out of the site's pages. The network part only talks to
-//! myinstants.com over https; it is not a general download proxy.
-
 use std::sync::OnceLock;
 use std::time::Duration;
 

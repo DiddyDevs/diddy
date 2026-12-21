@@ -1,12 +1,3 @@
-//! "Jump to Time" (#208): the dialog the room header's menu opens, drawn
-//! like the previous client's `features/room/jump-to-time/JumpToTime.tsx`.
-//! The user picks a time and a date, or a preset, and "Open Timeline" asks
-//! the server for the first message at or after it; the owner then opens
-//! the room there.
-//!
-//! The rules are in `jump_to_time_model`; the request in
-//! `diddy_core::jump_to_time`.
-
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 

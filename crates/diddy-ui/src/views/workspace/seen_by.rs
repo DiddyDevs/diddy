@@ -1,7 +1,3 @@
-//! The "Seen by" row under the composer, like the previous client's: the
-//! faces of the people who have read our last message, and a dialog that
-//! lists them. The wording and the face rules are plain functions.
-
 use diddy_core::{EventCategory, ItemKind, TimelineItem, UserRef};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};

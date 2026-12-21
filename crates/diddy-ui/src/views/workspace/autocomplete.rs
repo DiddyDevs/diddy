@@ -1,7 +1,3 @@
-//! Autocomplete of the composer, like the previous client's: `@` offers the
-//! room's members, `#` rooms, `:` emoji and a leading `/` commands. Up and
-//! Down choose, Tab or Enter insert, Escape closes.
-
 use std::ops::Range;
 
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
@@ -116,7 +112,6 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
         Some((name, args)) => (name, args.trim()),
         None => (rest, ""),
     };
-    // The emoticon goes first, like the previous client.
     let after = |emoticon: &str| {
         if args.is_empty() {
             emoticon.to_owned()

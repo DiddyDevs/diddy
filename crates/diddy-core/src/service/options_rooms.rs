@@ -25,7 +25,6 @@ use crate::options_rooms::{
 };
 use crate::profile::{self, OPTIONS_ROOM_NAME};
 
-/// Pages of a space's hierarchy looked through, as the previous client.
 const MAX_PAGES: usize = 5;
 const PAGE_SIZE: u32 = 50;
 

@@ -1,21 +1,3 @@
-//! Commands for features of the previous client whose backend is still open.
-//!
-//! The UI already calls these (issue #45: the look matches the previous
-//! client, so every control it shows is wired). Until the linked issue lands
-//! each command fails with [`not_implemented`]; replace the body, keep the
-//! signature. Request and result types are final, so the UI does not change.
-//!
-//! A new one looks like this:
-//!
-//! ```ignore
-//! impl Core {
-//!     /// Lists the user's polls (#N).
-//!     pub fn polls(&self) -> CoreFuture<Vec<Poll>> {
-//!         planned("Polls", issue::POLLS)
-//!     }
-//! }
-//! ```
-
 use anyhow::anyhow;
 
 use crate::service::{Core, CoreFuture};

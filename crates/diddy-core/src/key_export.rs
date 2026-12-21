@@ -1,8 +1,3 @@
-//! Settings → Devices → Local Backup: the room keys as a passphrase-protected
-//! file (#81). The file is the usual Megolm key export (`-----BEGIN MEGOLM
-//! SESSION DATA-----`), so files of the previous client, Element and other
-//! clients import here and the other way round.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
@@ -10,7 +5,6 @@ use matrix_sdk::encryption::{KeyExportError, RoomKeyImportError};
 
 use crate::service::{Core, CoreFuture};
 
-/// The file name the save dialog suggests, as in the previous client.
 pub const KEY_EXPORT_FILE_NAME: &str = "diddy-keys.txt";
 
 /// What the user is told when an import fails. The wording of the previous

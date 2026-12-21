@@ -1,8 +1,3 @@
-//! Explore's column next to the rail, "Explore Community", as in the
-//! previous client (`app/pages/client/explore/Explore.tsx`): Featured, the
-//! user's own server, the "Servers" list and "Add Server" with its dialog.
-//! The servers the user adds are remembered in the settings.
-
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{

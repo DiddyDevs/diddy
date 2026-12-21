@@ -1,8 +1,3 @@
-//! The right-click menu of a person, as the previous client draws it
-//! (`components/CallUserMenu.tsx`): their name, then Profile and Message,
-//! then Copy Name and Copy User ID. Opened from the member panel and the call
-//! tiles, where the name is followed by the person's volume (#88).
-
 use diddy_core::UserRef;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, Pixels, Point, Window, div, px};
@@ -12,7 +7,6 @@ use crate::rail::RailSelection;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size};
 
-/// The previous client's menu is at least this wide (`minWidth: 232`).
 const MIN_WIDTH: Pixels = px(232.);
 
 /// One row of the menu.

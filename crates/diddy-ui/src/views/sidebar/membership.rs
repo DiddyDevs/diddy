@@ -76,7 +76,6 @@ impl Menu {
     }
 }
 
-/// The previous client's offset between a header button and its menu.
 const MENU_OFFSET: Pixels = px(6.);
 
 impl SidebarMembership {
@@ -104,7 +103,6 @@ impl Sidebar {
         self.open_menu_at(at, false, menu, cx);
     }
 
-    /// Opens a room's menu below its "⋮" button, as the previous client does.
     pub(super) fn open_menu_below(
         &mut self,
         button: Bounds<Pixels>,
@@ -173,9 +171,6 @@ impl Sidebar {
         }
     }
 
-    /// The ⋮ at the end of the list's header. Its menu ends at the button's
-    /// right edge, a little below it, as in the previous client; a second
-    /// click closes it.
     pub(super) fn render_list_menu_button(
         &self,
         menu: Menu,

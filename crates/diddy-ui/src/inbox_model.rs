@@ -143,8 +143,6 @@ impl NotificationList {
         }
     }
 
-    /// The notifications in runs of the same room, newest first, as the
-    /// previous client groups them.
     pub fn groups(&self) -> Vec<NotificationGroup> {
         let mut groups: Vec<NotificationGroup> = Vec::new();
         for (index, item) in self.items.iter().enumerate() {
@@ -173,8 +171,6 @@ pub const NO_NOTIFICATIONS_TEXT: &str = "You don't have any new notifications to
 /// Longest preview of a saved message before it is cut, in characters.
 const SAVED_PREVIEW_CHARS: usize = 300;
 
-/// A saved message's text, cut like the previous client: 300 characters and
-/// "...".
 pub fn saved_preview(text: &str) -> String {
     if text.chars().count() > SAVED_PREVIEW_CHARS {
         let cut: String = text.chars().take(SAVED_PREVIEW_CHARS).collect();
@@ -244,15 +240,11 @@ impl InviteGroup {
         }
     }
 
-    /// Only invites from people the user knows show the room's picture; the
-    /// others show its initials, as in the previous client.
     pub fn shows_avatars(self) -> bool {
         self == Self::Primary
     }
 }
 
-/// The previous client's word list (`badwords-list` 2.0.1 by Maurice Butler,
-/// MIT, plus "torture"); see `packaging/licenses/bundled.md`.
 static BAD_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     include_str!("bad_words.txt")
         .lines()
@@ -261,9 +253,6 @@ static BAD_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Whether `text` has a word of the list on its own, as the previous client
-/// tests it: a regular expression `(\b|_)word(\b|_)` over the lowercased
-/// text, where `\b` is a boundary between ASCII word characters and others.
 pub fn has_bad_words(text: &str) -> bool {
     let lower = text.to_lowercase();
     BAD_WORDS.iter().any(|word| {
@@ -284,7 +273,6 @@ fn at_edge(outside: Option<char>, inside: Option<char>) -> bool {
     outside == Some('_') || is_word(outside) != is_word(inside)
 }
 
-/// Which tab an invite goes to, as the previous client decides it.
 pub fn invite_group(invite: &InviteSummary, details: Option<&InviteDetails>) -> InviteGroup {
     let texts = [
         Some(invite.name.as_str()),
@@ -319,7 +307,6 @@ pub fn invites_in<'a>(
         .collect()
 }
 
-/// The badges above an invite card, in the previous client's order.
 pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) -> Vec<&'static str> {
     let mut badges = Vec::new();
     if details.is_some_and(|details| details.is_encrypted) {
