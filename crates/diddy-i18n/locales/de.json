@@ -1,0 +1,24 @@
+{
+  "_meta": {
+    "code": "de",
+    "name": "Deutsch",
+    "englishName": "German",
+    "authors": []
+  },
+  "texts": {
+    "{{name}} · {{percent}} %": "{{name}} · {{percent}} %",
+    "{{language}} (own file)": "{{language}} (eigene Datei)",
+    "System ({{name}})": "System ({{name}})",
+    "Export template": "Vorlage exportieren",
+    "Load language file…": "Sprachdatei laden…",
+    "Remove language file": "Sprachdatei entfernen",
+    "Language": "Sprache",
+    "Language of the Diddy interface. Messages and names stay as they are.": "Sprache der Diddy-Oberfläche. Nachrichten und Namen bleiben, wie sie sind.",
+    "Translate Diddy": "Diddy übersetzen",
+    "Export a file with every text, translate it and load it here. How it works: docs/translating.md.": "Exportiere eine Datei mit allen Texten, übersetze sie und lade sie hier. So funktioniert es: docs/translating.md.",
+    "Saved the template as {{path}}.": "Die Vorlage wurde als {{path}} gespeichert.",
+    "Could not open the file dialog": "Der Dateidialog konnte nicht geöffnet werden",
+    "Load language file": "Sprachdatei laden",
+    "Loaded {{name}}.": "{{name}} geladen."
+  }
+}
