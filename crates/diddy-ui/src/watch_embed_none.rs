@@ -9,7 +9,13 @@ use crate::watch_together_model::LogicalRect;
 pub struct Embedded;
 
 impl Embedded {
-    pub fn show(&mut self, _: &Window, _: &str, _: LogicalRect) -> Result<(), String> {
+    pub fn show(
+        &mut self,
+        _: &Window,
+        _: &str,
+        _: LogicalRect,
+        _: impl Fn(String) -> bool + 'static,
+    ) -> Result<(), String> {
         Err("this platform has no embedded player".to_owned())
     }
 

@@ -27,9 +27,16 @@ fn wry_rect(rect: LogicalRect) -> Rect {
 }
 
 impl Embedded {
-    /// Shows the page at `url` in `rect`, creating the webview the first time. An error means
+    /// Shows the page at `url` in `rect`, creating the webview the first time; `allowed` decides
+    /// where it may navigate (see `watch_together_model::navigation_allowed`). An error means
     /// the platform has no webview to offer (the owner then falls back to the browser).
-    pub fn show(&mut self, window: &Window, url: &str, rect: LogicalRect) -> Result<(), String> {
+    pub fn show(
+        &mut self,
+        window: &Window,
+        url: &str,
+        rect: LogicalRect,
+        allowed: impl Fn(String) -> bool + 'static,
+    ) -> Result<(), String> {
         let Some(view) = &self.view else {
             let view = WebViewBuilder::new()
                 .with_url(url)
@@ -39,6 +46,13 @@ impl Embedded {
                 // Links of the YouTube player ("Watch on YouTube", ...) do not open windows
                 // of their own; the panel has a "YouTube" button for the browser.
                 .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                .with_navigation_handler(move |target| {
+                    let allow = allowed(target.clone());
+                    if !allow {
+                        tracing::info!(%target, "the plugin page may not go there");
+                    }
+                    allow
+                })
                 .build_as_child(window)
                 .map_err(|error| error.to_string())?;
             self.view = Some(view);

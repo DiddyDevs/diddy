@@ -14,6 +14,7 @@ use super::kit::{self, Tone, button, card, error_line, fs, hint, row, row_with, 
 use crate::components::{h_flex, v_flex};
 use crate::plugins::Plugins;
 use crate::theme::ActiveTheme as _;
+use crate::watch_together_model::embedding_available;
 
 #[derive(Default)]
 pub struct PluginsState {
@@ -320,6 +321,7 @@ impl SettingsView {
                 Sites {
                     hosts: &plugin.hosts,
                     frame_hosts: &plugin.frame_hosts,
+                    page_in_browser: !embedding_available(),
                 },
             ))
             .children(plugin.commands.iter().map(|command| {
@@ -406,6 +408,7 @@ impl SettingsView {
                 Sites {
                     hosts: &manifest.hosts,
                     frame_hosts: &manifest.frame_hosts,
+                    page_in_browser: !embedding_available(),
                 },
             ))
             .child(buttons)
@@ -433,6 +436,9 @@ pub struct Sites<'a> {
     pub hosts: &'a [String],
     /// What its page embeds (`page`).
     pub frame_hosts: &'a [String],
+    /// The page opens in the browser (no webview on this platform), where Diddy cannot keep it
+    /// on these sites (#760).
+    pub page_in_browser: bool,
 }
 
 /// The lines of the permission list: plain words, those in `added` marked as
@@ -458,8 +464,17 @@ pub fn permission_lines(
                 Permission::Network if !sites.hosts.is_empty() => {
                     format!(": {}", sites.hosts.join(", "))
                 }
-                Permission::Page if !sites.frame_hosts.is_empty() => {
-                    format!(", with content from {}", sites.frame_hosts.join(", "))
+                Permission::Page => {
+                    let mut text = String::new();
+                    if !sites.frame_hosts.is_empty() {
+                        text = format!(", with content from {}", sites.frame_hosts.join(", "));
+                    }
+                    if sites.page_in_browser {
+                        text.push_str(
+                            " (it opens in your browser, where it could also go to other sites)",
+                        );
+                    }
+                    text
                 }
                 _ => String::new(),
             };
@@ -513,6 +528,7 @@ mod tests {
         let sites = Sites {
             hosts: &hosts,
             frame_hosts: &frames,
+            page_in_browser: false,
         };
         assert_eq!(
             permission_lines(&[Permission::Network, Permission::Page], &[], sites),
@@ -525,6 +541,18 @@ mod tests {
         assert_eq!(
             permission_lines(&[Permission::Page], &[], none),
             ["• Show a web page of its own in your calls"]
+        );
+        let browser = Sites {
+            page_in_browser: true,
+            ..sites
+        };
+        assert_eq!(
+            permission_lines(&[Permission::Page], &[], browser),
+            [
+                "• Show a web page of its own in your calls, with content from \
+              www.youtube-nocookie.com (it opens in your browser, where it could also go to \
+              other sites)"
+            ]
         );
     }
 }

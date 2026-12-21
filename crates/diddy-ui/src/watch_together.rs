@@ -11,6 +11,7 @@
 //! webview cannot be created).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use diddy_core::plugin_host::page::PageDocument;
 use diddy_core::plugin_host::{PageReport, PageServer};
@@ -23,7 +24,7 @@ use gpui::{App, BorrowAppContext as _, Bounds, Global, Pixels, Task, Window};
 use crate::state::AppState;
 use crate::watch_together_model::{
     self as model, PlayerShown, Presentation, browser_session_to_open, embedding_available,
-    presentation, watch_url, webview_rect, webview_visible,
+    navigation_allowed, presentation, watch_url, webview_rect, webview_visible,
 };
 use crate::{plugin_calls, plugins, settings};
 
@@ -81,6 +82,8 @@ struct Watch {
     view: Option<(String, WatchView)>,
     /// The page the plugin gave (it gives it once a call starts), and which plugin that is.
     page: Option<(String, PageDocument)>,
+    /// The page's `frame-hosts`, which the webview's navigation check reads (#760).
+    frame_hosts: Arc<Mutex<Vec<String>>>,
     embed: embed::Embedded,
     /// The webview could not be created: the browser takes over for this call.
     embed_failed: bool,
@@ -106,6 +109,11 @@ pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
             watch.call = None;
             watch.view = None;
             watch.page = None;
+            watch
+                .frame_hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             watch.embed.destroy();
             watch.embed_failed = false;
         }
@@ -175,6 +183,10 @@ pub(crate) fn set_page(plugin_id: &str, html: String, cx: &mut App) {
         if let Some(call) = &watch.call {
             call.server.set_document(Some(document.clone()));
         }
+        *watch
+            .frame_hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = document.frame_hosts.clone();
         watch.page = Some((plugin_id.to_owned(), document));
     });
 }
@@ -207,6 +219,11 @@ pub(crate) fn plugins_changed(cx: &mut App) {
         let gone_by = |shown_by: &String| Some(shown_by) != driver.as_ref();
         if watch.page.as_ref().is_some_and(|(by, _)| gone_by(by)) {
             watch.page = None;
+            watch
+                .frame_hosts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             if let Some(call) = &watch.call {
                 call.server.set_document(None);
             }
@@ -370,7 +387,13 @@ pub(crate) fn place(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         match rect.filter(|_| wanted) {
             Some(rect) => {
                 let url = call.player_url.clone();
-                if let Err(error) = watch.embed.show(window, &url, rect) {
+                let page = url.clone();
+                let frame_hosts = Arc::clone(&watch.frame_hosts);
+                let allowed = move |target: String| {
+                    let hosts = frame_hosts.lock().unwrap_or_else(PoisonError::into_inner);
+                    navigation_allowed(&target, &page, &hosts)
+                };
+                if let Err(error) = watch.embed.show(window, &url, rect, allowed) {
                     tracing::warn!("the player webview could not be created: {error}");
                     watch.embed.destroy();
                     watch.embed_failed = true;
