@@ -3,6 +3,8 @@ name: Claims
 # Who works on an issue (crates/xtask/src/claims.rs has the rules):
 #   /take   a comment that starts with it assigns its author, unless someone else holds the issue
 #   /drop   gives the issue back
+# The command comment gets 👍 (assignment changed) or 👎 (only an answer) and is hidden as
+# resolved.
 # Once a day, assignments without a pull request that closes the issue and without a comment
 # from the assignee for five days lapse. The sweep only lists them until the repository variable
 # CLAIMS_LAPSE is "true".
@@ -55,6 +57,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_NODE_ID: ${{ github.event.comment.node_id }}
           COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
           COMMENT_BODY: ${{ github.event.comment.body }}
 

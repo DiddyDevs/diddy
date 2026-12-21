@@ -76,6 +76,19 @@ pub enum Action {
     Reply(String),
 }
 
+/// The reaction on the command comment: 👍 when it changed the assignment, 👎 when it only
+/// got an answer.
+pub fn reaction(actions: &[Action]) -> &'static str {
+    if actions
+        .iter()
+        .any(|action| matches!(action, Action::Assign | Action::Unassign))
+    {
+        "+1"
+    } else {
+        "-1"
+    }
+}
+
 /// What to do when `login` comments `command` on `issue`.
 pub fn answer(command: Command, issue: &Issue, login: &str) -> Vec<Action> {
     match command {
@@ -397,8 +410,9 @@ fn unassign(repo: &str, number: u64, login: &str) -> Result<()> {
     .map(|_| ())
 }
 
-/// Reads `GH_REPO`, `ISSUE_NUMBER`, `COMMENT_ID`, `COMMENT_AUTHOR` and `COMMENT_BODY` and
-/// answers the command the comment starts with.
+/// Reads `GH_REPO`, `ISSUE_NUMBER`, `COMMENT_ID`, `COMMENT_NODE_ID`, `COMMENT_AUTHOR` and
+/// `COMMENT_BODY`, answers the command the comment starts with, reacts to the comment and hides
+/// it as resolved.
 pub fn run_command() -> Result<()> {
     let repo = var("GH_REPO")?;
     let number: u64 = var("ISSUE_NUMBER")?
@@ -410,7 +424,9 @@ pub fn run_command() -> Result<()> {
         return Ok(());
     };
     let issue = read_issue(&repo, number)?.issue();
-    for action in answer(command, &issue, &login) {
+    let actions = answer(command, &issue, &login);
+    let mut reaction = reaction(&actions);
+    for action in actions {
         match action {
             Action::Assign => {
                 let json = gh(&[
@@ -430,6 +446,7 @@ pub fn run_command() -> Result<()> {
                         number,
                         &format!("GitHub did not let me assign @{login}. A maintainer can."),
                     )?;
+                    reaction = "confused";
                     continue;
                 }
                 println!("Assigned {login} to #{number}.");
@@ -448,7 +465,17 @@ pub fn run_command() -> Result<()> {
         "POST",
         &format!("repos/{repo}/issues/comments/{comment}/reactions"),
         "-f",
-        "content=+1",
+        &format!("content={reaction}"),
+    ])?;
+    // Handled commands are hidden as resolved, so they do not clutter the issue.
+    gh(&[
+        "api",
+        "graphql",
+        "-f",
+        "query=mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: RESOLVED}) \
+         { minimizedComment { isMinimized } } }",
+        "-f",
+        &format!("id={}", var("COMMENT_NODE_ID")?),
     ])
     .map(|_| ())
 }
@@ -586,6 +613,16 @@ mod tests {
         let actions = answer(Command::Drop, &issue(&["anton"], &[(9, "anton")]), "anton");
         assert_eq!(actions[0], Action::Unassign);
         assert!(matches!(&actions[1], Action::Reply(text) if text.starts_with("Close #9")));
+    }
+
+    #[test]
+    fn reacts_with_a_thumb_up_only_when_the_assignment_changed() {
+        assert_eq!(reaction(&[Action::Assign]), "+1");
+        assert_eq!(
+            reaction(&[Action::Unassign, Action::Reply("Close #9".into())]),
+            "+1"
+        );
+        assert_eq!(reaction(&[Action::Reply("@luis holds this".into())]), "-1");
     }
 
     #[test]

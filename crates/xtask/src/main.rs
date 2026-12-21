@@ -17,7 +17,8 @@
 //!                                  assets/plugins, or check that the committed ones are
 //!                                  what the sources build (needs the wasm32-wasip2 target)
 //! cargo xtask claim                answer a /take or /drop comment on an issue (reads GH_REPO,
-//!                                  ISSUE_NUMBER, COMMENT_ID, COMMENT_AUTHOR, COMMENT_BODY)
+//!                                  ISSUE_NUMBER, COMMENT_ID, COMMENT_NODE_ID,
+//!                                  COMMENT_AUTHOR, COMMENT_BODY)
 //! cargo xtask claim-sweep          unassign lapsed assignments (reads GH_REPO; changes
 //!                                  nothing unless APPLY=true)
 //! cargo xtask i18n [--check]       collect the interface texts into
