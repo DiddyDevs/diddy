@@ -126,7 +126,7 @@ impl Render for EmojiBoard {
                     .gap(px(4.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(tab("board-emoji", "Emoji", BoardTab::Emoji))
+                    .child(tab("board-emoji", diddy_i18n::t!("Emoji"), BoardTab::Emoji))
                     .child(tab("board-sticker", "Sticker", BoardTab::Sticker)),
             )
             .child(match self.tab {

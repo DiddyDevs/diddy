@@ -189,7 +189,7 @@ impl Render for JumpToTimeDialog {
         };
         let time = v_flex()
             .gap(px(4.))
-            .child(caption("Time", cx))
+            .child(caption(diddy_i18n::t!("Time"), cx))
             .child(picker_chip(
                 "jump-to-time-time",
                 time_label(self.value, hour24, &Local),
@@ -198,7 +198,7 @@ impl Render for JumpToTimeDialog {
             ));
         let date = v_flex()
             .gap(px(4.))
-            .child(caption("Date", cx))
+            .child(caption(diddy_i18n::t!("Date"), cx))
             .child(picker_chip(
                 "jump-to-time-date",
                 date_label(self.value, &Local),
@@ -243,7 +243,7 @@ impl Render for JumpToTimeDialog {
             }
         };
 
-        Modal::new("jump-to-time", "Jump to Time")
+        Modal::new("jump-to-time", diddy_i18n::t!("Jump to Time"))
             .width(px(420.))
             .on_close(close)
             .child(
@@ -258,7 +258,7 @@ impl Render for JumpToTimeDialog {
                     .child(
                         v_flex()
                             .gap(px(4.))
-                            .child(caption("Preset", cx))
+                            .child(caption(diddy_i18n::t!("Preset"), cx))
                             .child(h_flex().flex_wrap().gap(px(8.)).children(preset_chips)),
                     )
                     .children(self.error.clone().map(|message| {

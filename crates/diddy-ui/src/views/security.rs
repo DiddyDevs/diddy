@@ -380,7 +380,13 @@ impl SecurityCenter {
                     && this.session_id(cx) == session
                 {
                     if let Err(err) = result {
-                        this.error = Some(format!("Could not refresh devices: {err:#}").into());
+                        this.error = Some(
+                            diddy_i18n::t!(
+                                "Could not refresh devices: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                     }
                     cx.notify();
                 }
@@ -410,7 +416,8 @@ impl SecurityCenter {
     fn fail(&mut self, err: &anyhow::Error) {
         if is_password_required(err) {
             self.needs_password = true;
-            self.error = Some("Your server needs your account password to continue.".into());
+            self.error =
+                Some(diddy_i18n::t!("Your server needs your account password to continue.").into());
         } else {
             self.error = Some(format!("{err:#}").into());
         }
@@ -684,7 +691,9 @@ impl SecurityCenter {
             ),
             RecoveryStatus::Disabled => actions.push(self.muted(
                 cx,
-                "To set up recovery, first verify this session or enter the recovery key.",
+                diddy_i18n::t!(
+                    "To set up recovery, first verify this session or enter the recovery key."
+                ),
             )),
             RecoveryStatus::Incomplete => actions.push(
                 Button::new("panel-recover", diddy_i18n::t!("Enter recovery key"))
@@ -731,7 +740,7 @@ impl SecurityCenter {
             );
         }
 
-        Modal::new("security-panel", "Security")
+        Modal::new("security-panel", diddy_i18n::t!("Security"))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .width(px(480.))
             .child(
@@ -765,7 +774,7 @@ impl SecurityCenter {
         let device = self.verify_option(
             "choice-device",
             Icon::Phone,
-            "Use another device",
+            diddy_i18n::t!("Use another device"),
             options.other_device,
             cx.listener(|this, _, _, cx| this.start_own_verification(cx)),
             cx,
@@ -774,9 +783,9 @@ impl SecurityCenter {
             "choice-key",
             Icon::Lock,
             if options.setup {
-                "Set up recovery"
+                diddy_i18n::t!("Set up recovery")
             } else {
-                "Use recovery key"
+                diddy_i18n::t!("Use recovery key")
             },
             options.recovery_key,
             cx.listener(move |this, _, window, cx| {
@@ -809,7 +818,7 @@ impl SecurityCenter {
                         })),
                 )
         });
-        Modal::new("verify-choice", "Verify this session")
+        Modal::new("verify-choice", diddy_i18n::t!("Verify this session"))
             .width(px(460.))
             .on_close(cx.listener(|this, _, _, cx| {
                 if !this.busy {
@@ -818,8 +827,9 @@ impl SecurityCenter {
             }))
             .child(self.muted(
                 cx,
-                "Confirm it\u{2019}s really you, so this session can read your encrypted \
-                 messages and others can trust it.",
+                diddy_i18n::t!(
+                    "Confirm it’s really you, so this session can read your encrypted messages and others can trust it."
+                ),
             ))
             .child(v_flex().gap_2().child(device).child(key))
             .children(reset)
@@ -828,9 +838,9 @@ impl SecurityCenter {
                 Button::new(
                     "choice-refresh",
                     if self.refreshing_choices {
-                        "Refreshing…"
+                        diddy_i18n::t!("Refreshing…")
                     } else {
-                        "Refresh"
+                        diddy_i18n::t!("Refresh")
                     },
                 )
                 .disabled(busy || self.refreshing_choices)
@@ -910,11 +920,12 @@ impl SecurityCenter {
     }
 
     fn render_enter_key(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("enter-key", "Enter recovery key", cx)
+        self.step("enter-key", diddy_i18n::t!("Enter recovery key"), cx)
             .child(self.muted(
                 cx,
-                "Enter your recovery key or passphrase. This verifies the session and \
-                 downloads your message keys from the backup.",
+                diddy_i18n::t!(
+                    "Enter your recovery key or passphrase. This verifies the session and downloads your message keys from the backup."
+                ),
             ))
             .child(self.key_input.clone())
             .children(self.error_line(cx))
@@ -929,15 +940,18 @@ impl SecurityCenter {
 
     fn render_recovered(&self, cx: &mut Context<Self>) -> Modal {
         let theme = cx.theme().clone();
-        Modal::new("recovered", "Verify this session")
+        Modal::new("recovered", diddy_i18n::t!("Verify this session"))
             .width(px(480.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(step_indicator(STEPS.len() - 1, &theme))
-            .child(result_badge(true, "Session verified", &theme))
-            .child(div().child(
-                "Your recovery key worked. Diddy is downloading your message keys from the \
-                 backup, so older encrypted messages appear over the next moments.",
+            .child(result_badge(
+                true,
+                diddy_i18n::t!("Session verified"),
+                &theme,
             ))
+            .child(div().child(diddy_i18n::t!(
+                "Your recovery key worked. Diddy is downloading your message keys from the backup, so older encrypted messages appear over the next moments."
+            )))
             .footer(
                 Button::new("recovered-done", diddy_i18n::t!("Done"))
                     .primary()
@@ -1001,9 +1015,9 @@ impl SecurityCenter {
                     Button::new(
                         "inline-recovery-submit",
                         if setup {
-                            "Create recovery key"
+                            diddy_i18n::t!("Create recovery key")
                         } else {
-                            "Unlock"
+                            diddy_i18n::t!("Unlock")
                         },
                     )
                     .primary()
@@ -1019,7 +1033,11 @@ impl SecurityCenter {
                 actions = actions.child(
                     Button::new(
                         "inline-copy-key",
-                        if self.copied { "Copied" } else { "Copy key" },
+                        if self.copied {
+                            diddy_i18n::t!("Copied")
+                        } else {
+                            diddy_i18n::t!("Copy key")
+                        },
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(Dialog::ShowKey { key, .. }) = &this.dialog {
@@ -1052,12 +1070,12 @@ impl SecurityCenter {
     }
 
     fn render_setup(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("setup-recovery", "Set up recovery", cx)
+        self.step("setup-recovery", diddy_i18n::t!("Set up recovery"), cx)
             .child(self.muted(
                 cx,
-                "Diddy creates a recovery key and a backup of your message keys. With the key you \
-                 can restore your history after signing out of every session. A passphrase is \
-                 optional and lets you unlock recovery without the key.",
+                diddy_i18n::t!(
+                    "Diddy creates a recovery key and a backup of your message keys. With the key you can restore your history after signing out of every session. A passphrase is optional and lets you unlock recovery without the key."
+                ),
             ))
             .child(self.passphrase_input.clone())
             .children(self.password_field())
@@ -1075,17 +1093,18 @@ impl SecurityCenter {
         let theme = cx.theme().clone();
         let copy_key = key.to_owned();
         let title = if changed {
-            "Your new recovery key"
+            diddy_i18n::t!("Your new recovery key")
         } else {
-            "Your recovery key"
+            diddy_i18n::t!("Your recovery key")
         };
         // Shown only once: no key may close it by accident.
         Modal::new("show-key", title)
             .ignore_keys()
             .child(self.muted(
                 cx,
-                "Store this key somewhere safe, like a password manager. It is shown only once \
-                 and cannot be recovered. Anyone with it can read your message history.",
+                diddy_i18n::t!(
+                    "Store this key somewhere safe, like a password manager. It is shown only once and cannot be recovered. Anyone with it can read your message history."
+                ),
             ))
             .child(
                 div()
@@ -1102,9 +1121,9 @@ impl SecurityCenter {
                 Button::new(
                     "key-copy",
                     if self.copied {
-                        "Copied"
+                        diddy_i18n::t!("Copied")
                     } else {
-                        "Copy to clipboard"
+                        diddy_i18n::t!("Copy to clipboard")
                     },
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1121,11 +1140,12 @@ impl SecurityCenter {
     }
 
     fn render_change_key(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("change-key", "Change recovery key", cx)
+        self.step("change-key", diddy_i18n::t!("Change recovery key"), cx)
             .child(self.muted(
                 cx,
-                "A new recovery key replaces the current one, which stops working. Add a \
-                 passphrase if you want to be able to unlock recovery with it.",
+                diddy_i18n::t!(
+                    "A new recovery key replaces the current one, which stops working. Add a passphrase if you want to be able to unlock recovery with it."
+                ),
             ))
             .child(self.passphrase_input.clone())
             .children(self.error_line(cx))
@@ -1139,11 +1159,12 @@ impl SecurityCenter {
     }
 
     fn render_disable(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("disable-recovery", "Turn off recovery?", cx)
+        self.step("disable-recovery", diddy_i18n::t!("Turn off recovery?"), cx)
             .child(self.muted(
                 cx,
-                "This deletes your recovery key and the key backup from the server. If you sign \
-                 out of all your sessions afterwards, your encrypted history is gone for good.",
+                diddy_i18n::t!(
+                    "This deletes your recovery key and the key backup from the server. If you sign out of all your sessions afterwards, your encrypted history is gone for good."
+                ),
             ))
             .children(self.error_line(cx))
             .footer(self.cancel_button(cx))
@@ -1156,17 +1177,16 @@ impl SecurityCenter {
     }
 
     fn render_reset(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("reset-identity", "Reset identity?", cx)
+        self.step("reset-identity", diddy_i18n::t!("Reset identity?"), cx)
             .child(self.muted(
                 cx,
-                "Use this only if you lost your recovery key and have no verified session. \
-                 Diddy creates a new cross-signing identity and deletes the old key backup. Your \
-                 other sessions become unverified, and encrypted messages that only exist in the \
-                 old backup are lost.",
+                diddy_i18n::t!(
+                    "Use this only if you lost your recovery key and have no verified session. Diddy creates a new cross-signing identity and deletes the old key backup. Your other sessions become unverified, and encrypted messages that only exist in the old backup are lost."
+                ),
             ))
             .child(self.muted(
                 cx,
-                "Enter your account password if your server asks for it.",
+                diddy_i18n::t!("Enter your account password if your server asks for it."),
             ))
             .child(self.password_input.clone())
             .children(self.error_line(cx))
@@ -1219,10 +1239,17 @@ impl SecurityCenter {
             );
         }
         alert = alert.button(
-            Button::new("logout-confirm", if failed { "Retry" } else { "Log Out" })
-                .danger()
-                .loading(busy)
-                .on_click(cx.listener(|this, _, _, cx| this.sign_out(false, cx))),
+            Button::new(
+                "logout-confirm",
+                if failed {
+                    diddy_i18n::t!("Retry")
+                } else {
+                    diddy_i18n::t!("Log Out")
+                },
+            )
+            .danger()
+            .loading(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.sign_out(false, cx))),
         );
         if failed {
             alert = alert.button(
@@ -1301,7 +1328,7 @@ impl SecurityCenter {
                     .click_to_confirm()
                     .child(div().child(text.lead))
                     .children(note)
-                    .footer(cancel("Decline", cx))
+                    .footer(cancel(diddy_i18n::t!("Decline"), cx))
                     .footer(
                         Button::new("flow-accept", diddy_i18n::t!("Accept"))
                             .primary()
@@ -1318,7 +1345,7 @@ impl SecurityCenter {
                     .child(div().child(text.lead))
                     .children(waiting)
                     .children(note)
-                    .footer(cancel("Cancel", cx));
+                    .footer(cancel(diddy_i18n::t!("Cancel"), cx));
             }
             VerificationStage::Ready {
                 qr,
@@ -1328,13 +1355,13 @@ impl SecurityCenter {
                 if let Some(qr) = qr {
                     modal = modal.child(h_flex().justify_center().child(qr_code(qr, QR_MODULE)));
                 }
-                modal = modal.footer(cancel("Cancel", cx));
+                modal = modal.footer(cancel(diddy_i18n::t!("Cancel"), cx));
                 if *emoji_available {
                     let start_id = flow_id.clone();
                     let label = if qr.is_some() {
-                        "Compare emojis instead"
+                        diddy_i18n::t!("Compare emojis instead")
                     } else {
-                        "Compare emojis"
+                        diddy_i18n::t!("Compare emojis")
                     };
                     let mut button = Button::new("flow-emoji", label).on_click(cx.listener(
                         move |this, _, _, cx| {
@@ -1353,7 +1380,7 @@ impl SecurityCenter {
                 modal = modal
                     .click_to_confirm()
                     .child(div().child(text.lead))
-                    .footer(cancel("Cancel", cx))
+                    .footer(cancel(diddy_i18n::t!("Cancel"), cx))
                     .footer(
                         Button::new("flow-qr-confirm", diddy_i18n::t!("It worked"))
                             .primary()
@@ -1403,9 +1430,9 @@ impl SecurityCenter {
                         if flow.is_self_verification
                             && encryption.device != DeviceVerification::Verified
                         {
-                            "Comparison complete"
+                            diddy_i18n::t!("Comparison complete")
                         } else {
-                            "Verified"
+                            diddy_i18n::t!("Verified")
                         },
                         &theme,
                     ))
@@ -1499,7 +1526,7 @@ fn step_indicator(current: usize, theme: &Theme) -> AnyElement {
                         .text_xs()
                         .text_color(color)
                         .when(index == current, |el| el.font_weight(FontWeight::SEMIBOLD))
-                        .child(*label),
+                        .child(diddy_i18n::text(label)),
                 )
         }))
         .into_any_element()
@@ -1598,34 +1625,38 @@ fn status_rows(
     neutral: &Hsla,
 ) -> Vec<(&'static str, &'static str, Hsla)> {
     let session = match status.device {
-        DeviceVerification::Verified => ("Verified", *good),
-        DeviceVerification::Unverified => ("Not verified", *bad),
-        DeviceVerification::Unknown => ("Checking…", *neutral),
+        DeviceVerification::Verified => (diddy_i18n::t!("Verified"), *good),
+        DeviceVerification::Unverified => (diddy_i18n::t!("Not verified"), *bad),
+        DeviceVerification::Unknown => (diddy_i18n::t!("Checking…"), *neutral),
     };
     let cross_signing = if status.cross_signing.is_complete() {
-        ("Keys on this session", *good)
+        (diddy_i18n::t!("Keys on this session"), *good)
     } else if status.has_identity {
-        ("Keys missing on this session", *bad)
+        (diddy_i18n::t!("Keys missing on this session"), *bad)
     } else {
-        ("Not set up", *neutral)
+        (diddy_i18n::t!("Not set up"), *neutral)
     };
     let recovery = match status.recovery {
-        RecoveryStatus::Enabled => ("On", *good),
-        RecoveryStatus::Disabled => ("Off", *bad),
-        RecoveryStatus::Incomplete => ("On, but this session needs the key", *bad),
-        RecoveryStatus::Unknown => ("Checking…", *neutral),
+        RecoveryStatus::Enabled => (diddy_i18n::t!("On"), *good),
+        RecoveryStatus::Disabled => (diddy_i18n::t!("Off"), *bad),
+        RecoveryStatus::Incomplete => (diddy_i18n::t!("On, but this session needs the key"), *bad),
+        RecoveryStatus::Unknown => (diddy_i18n::t!("Checking…"), *neutral),
     };
     let backup = match status.backup {
-        BackupStatus::Enabled => ("On", *good),
-        BackupStatus::Downloading => ("On, restoring keys…", *good),
-        BackupStatus::Busy => ("Working…", *neutral),
-        BackupStatus::Inactive => ("Off", *neutral),
+        BackupStatus::Enabled => (diddy_i18n::t!("On"), *good),
+        BackupStatus::Downloading => (diddy_i18n::t!("On, restoring keys…"), *good),
+        BackupStatus::Busy => (diddy_i18n::t!("Working…"), *neutral),
+        BackupStatus::Inactive => (diddy_i18n::t!("Off"), *neutral),
     };
     vec![
-        ("This session", session.0, session.1),
-        ("Cross-signing", cross_signing.0, cross_signing.1),
-        ("Recovery", recovery.0, recovery.1),
-        ("Key backup", backup.0, backup.1),
+        (diddy_i18n::t!("This session"), session.0, session.1),
+        (
+            diddy_i18n::t!("Cross-signing"),
+            cross_signing.0,
+            cross_signing.1,
+        ),
+        (diddy_i18n::t!("Recovery"), recovery.0, recovery.1),
+        (diddy_i18n::t!("Key backup"), backup.0, backup.1),
     ]
 }
 
@@ -1685,9 +1716,10 @@ fn logout_notice(
 ) -> Option<LogoutNotice> {
     if check.is_some_and(|check| check.should_warn()) {
         return Some(LogoutNotice {
-            title: "No Recovery",
-            text: "This is your only session and recovery is not set up. If you sign out, you \
-                   lose access to your encrypted messages for good.",
+            title: diddy_i18n::t!("No Recovery"),
+            text: diddy_i18n::t!(
+                "This is your only session and recovery is not set up. If you sign out, you lose access to your encrypted messages for good."
+            ),
             offer_recovery: true,
         });
     }
@@ -1697,25 +1729,27 @@ fn logout_notice(
     }
     if !status.has_identity {
         return Some(LogoutNotice {
-            title: "Alert",
-            text: "Enable device verification or export your encrypted data from settings to \
-                   avoid losing access to your messages.",
+            title: diddy_i18n::t!("Alert"),
+            text: diddy_i18n::t!(
+                "Enable device verification or export your encrypted data from settings to avoid losing access to your messages."
+            ),
             offer_recovery: false,
         });
     }
     (status.device == DeviceVerification::Unverified).then_some(LogoutNotice {
-        title: "Unverified Device",
-        text: "Verify your device before logging out to save your encrypted messages.",
+        title: diddy_i18n::t!("Unverified Device"),
+        text: diddy_i18n::t!(
+            "Verify your device before logging out to save your encrypted messages."
+        ),
         offer_recovery: false,
     })
 }
 
 /// What the dialog says when the server did not end the session.
 fn logout_failure(error: &str) -> String {
-    format!(
-        "The server could not end this session ({error}). If you remove it from this device \
-         anyway, it stays signed in on the server until you remove it under Devices on another \
-         device."
+    diddy_i18n::t!(
+        "The server could not end this session ({{error}}). If you remove it from this device anyway, it stays signed in on the server until you remove it under Devices on another device.",
+        error = error
     )
 }
 

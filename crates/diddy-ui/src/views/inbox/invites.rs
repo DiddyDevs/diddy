@@ -331,7 +331,7 @@ impl InvitesView {
         });
         v_flex()
             .gap(px(4.))
-            .child(field_label("Filter", theme))
+            .child(field_label(diddy_i18n::t!("Filter"), theme))
             .child(h_flex().gap(px(8.)).children(chips))
             .into_any_element()
     }
@@ -347,11 +347,15 @@ impl InvitesView {
         let id = |what: &str| ElementId::Name(format!("{what}-{}", invite.room_id).into());
         let badges: Vec<AnyElement> = invite_badges(invite, details)
             .into_iter()
-            .map(|label| {
-                let (fill, text) = match label {
-                    "Encrypted" => (theme.success, theme.primary_foreground),
-                    "Direct Message" => (theme.primary, theme.primary_foreground),
-                    _ => (theme.secondary, theme.foreground),
+            .map(|badge| {
+                let (fill, text) = match badge {
+                    crate::inbox_model::InviteBadge::Encrypted => {
+                        (theme.success, theme.primary_foreground)
+                    }
+                    crate::inbox_model::InviteBadge::DirectMessage => {
+                        (theme.primary, theme.primary_foreground)
+                    }
+                    crate::inbox_model::InviteBadge::Space => (theme.secondary, theme.foreground),
                 };
                 div()
                     .px(px(6.))
@@ -361,7 +365,7 @@ impl InvitesView {
                     .text_color(text)
                     .text_size(px(font_size::CAPTION))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(label)
+                    .child(badge.label())
                     .into_any_element()
             })
             .collect();
@@ -427,7 +431,7 @@ impl InvitesView {
                             .flex_none()
                             .gap(px(8.))
                             .child(
-                                Button::new(id("invite-decline"), "Decline")
+                                Button::new(id("invite-decline"), diddy_i18n::t!("Decline"))
                                     .secondary()
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -435,7 +439,7 @@ impl InvitesView {
                                     })),
                             )
                             .child(
-                                Button::new(id("invite-accept"), "Accept")
+                                Button::new(id("invite-accept"), diddy_i18n::t!("Accept"))
                                     .primary()
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -494,7 +498,7 @@ impl InvitesView {
         let decline_all = (group == InviteGroup::Public && !invites.is_empty()).then(|| {
             self.render_bulk_button(
                 "invites-decline-all",
-                "Decline All",
+                diddy_i18n::t!("Decline All"),
                 Bulk::Decline,
                 false,
                 cx,
@@ -554,7 +558,7 @@ impl InvitesView {
                 .gap(px(8.))
                 .child(self.render_bulk_button(
                     "invites-spam-decline",
-                    "Decline All",
+                    diddy_i18n::t!("Decline All"),
                     Bulk::Decline,
                     true,
                     cx,
@@ -562,7 +566,7 @@ impl InvitesView {
         if !self.reported {
             buttons = buttons.child(self.render_bulk_button(
                 "invites-spam-report",
-                "Report All",
+                diddy_i18n::t!("Report All"),
                 Bulk::Report,
                 false,
                 cx,
@@ -571,7 +575,7 @@ impl InvitesView {
         if can_block {
             buttons = buttons.child(self.render_bulk_button(
                 "invites-spam-block",
-                "Block All",
+                diddy_i18n::t!("Block All"),
                 Bulk::Block,
                 false,
                 cx,
@@ -580,7 +584,11 @@ impl InvitesView {
         let show = self.show_spam;
         let toggle = Button::new(
             "invites-spam-toggle",
-            if show { "Hide All" } else { "View All" },
+            if show {
+                diddy_i18n::t!("Hide All")
+            } else {
+                diddy_i18n::t!("View All")
+            },
         )
         .secondary()
         .before(icon(
@@ -611,7 +619,7 @@ impl InvitesView {
                     .text_center()
                     .text_size(px(font_size::BODY))
                     .text_color(theme.muted_foreground)
-                    .child(SPAM_WARNING),
+                    .child(diddy_i18n::text(SPAM_WARNING)),
             )
             .child(buttons)
             .child(toggle);
@@ -660,7 +668,7 @@ impl Render for InvitesView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Mail, "Invites", cx))
+            .child(page_header(Icon::Mail, diddy_i18n::t!("Invites"), cx))
             .child(page_body("invites-body").child(column))
             .children(self.render_bulk_confirmation(window, cx))
     }

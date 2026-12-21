@@ -126,14 +126,14 @@ impl NotificationsView {
         let only = self.list.only_highlight();
         v_flex()
             .gap(px(4.))
-            .child(field_label("Filter", theme))
+            .child(field_label(diddy_i18n::t!("Filter"), theme))
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(
                         chip(
                             "notifications-all",
-                            "All Notifications",
+                            diddy_i18n::t!("All Notifications"),
                             !only,
                             Tone::Success,
                             theme,
@@ -143,7 +143,7 @@ impl NotificationsView {
                     .child(
                         chip(
                             "notifications-highlighted",
-                            "Highlighted",
+                            diddy_i18n::t!("Highlighted"),
                             only,
                             Tone::Success,
                             theme,
@@ -202,7 +202,7 @@ impl NotificationsView {
                     .child(
                         Button::new(
                             ElementId::NamedInteger("notification-open".into(), index as u64),
-                            "Open",
+                            diddy_i18n::t!("Open"),
                         )
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -287,12 +287,12 @@ impl NotificationsView {
                 card(theme)
                     .gap(px(8.))
                     .p(px(12.))
-                    .child(NO_NOTIFICATIONS)
+                    .child(diddy_i18n::text(NO_NOTIFICATIONS))
                     .child(
                         div()
                             .text_size(px(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
-                            .child(NO_NOTIFICATIONS_TEXT),
+                            .child(diddy_i18n::text(NO_NOTIFICATIONS_TEXT)),
                     )
                     .into_any_element(),
             ),
@@ -347,7 +347,11 @@ impl Render for NotificationsView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Message, "Notification Messages", cx))
+            .child(page_header(
+                Icon::Message,
+                diddy_i18n::t!("Notification Messages"),
+                cx,
+            ))
             .child(
                 page_body("notifications-body")
                     .track_scroll(&self.scroll)

@@ -184,7 +184,7 @@ impl ExploreNav {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
-        let modal = Modal::new("explore-add-server", "Add Server")
+        let modal = Modal::new("explore-add-server", diddy_i18n::t!("Add Server"))
             .on_close(cx.listener(|this, _, _, cx| {
                 this.dialog = None;
                 cx.notify();
@@ -259,7 +259,7 @@ impl Render for ExploreNav {
         let mut top = vec![self.nav_row(
             "explore-featured".into(),
             Icon::Bulb,
-            "Featured".into(),
+            diddy_i18n::t!("Featured").into(),
             target == ExploreTarget::Featured,
             ExploreTarget::Featured,
             None,
