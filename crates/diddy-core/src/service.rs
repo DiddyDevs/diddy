@@ -423,6 +423,12 @@ impl Core {
         self.inner.paths.root_dir().join("media-cache")
     }
 
+    /// The language files this device loaded, shared by all accounts of the
+    /// profile, see [`crate::languages`].
+    pub fn languages_dir(&self) -> std::path::PathBuf {
+        self.inner.paths.root_dir().join("languages")
+    }
+
     pub fn set_notifications_enabled(&self, enabled: bool) {
         self.inner.notifications.set_enabled(enabled);
     }

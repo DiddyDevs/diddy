@@ -10,7 +10,7 @@ pub struct Entry {
 
 /// Settings of planned features that 0.1.0 hides ([`crate::planned_ui`]),
 /// which the search must not name.
-const PLANNED_TITLES: [&str; 1] = ["Translate Diddy"];
+const PLANNED_TITLES: [&str; 0] = [];
 
 /// Whether the search may name the setting `title`: not one of a planned
 /// feature that is hidden (`show_planned` is
@@ -275,8 +275,7 @@ mod tests {
 
     #[test]
     fn planned_features_leave_the_settings_until_shown() {
-        assert!(!title_shown("Translate Diddy", false));
-        assert!(title_shown("Translate Diddy", true));
+        assert!(title_shown("Translate Diddy", false));
         assert!(title_shown("Language", false));
         // Every hidden title is one the index lists, so none is a typo.
         for title in PLANNED_TITLES {

@@ -4,10 +4,11 @@
 use diddy_core::settings::{
     ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
     FONT_SCALE_MAX, FONT_SCALE_MIN, GRADIENT_ANGLE_MAX, GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT,
-    GRADIENT_TO_DEFAULT, LANGUAGE_SYSTEM, PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings,
-    ThemeMode, clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity, format_hex_color,
-    parse_hex_color, stored_color,
+    GRADIENT_TO_DEFAULT, PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings, ThemeMode,
+    clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity, format_hex_color, parse_hex_color,
+    stored_color,
 };
+use diddy_i18n::t;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, Image, ImageSource, ObjectFit, PathPromptOptions,
@@ -26,7 +27,7 @@ use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
 use crate::icons::Icon;
-use crate::planned_ui::SHOW_PLANNED_FEATURES;
+use crate::language_model;
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _};
 use crate::theme_choice_model::{
@@ -91,6 +92,8 @@ pub struct AppearanceState {
     icon_previews: Vec<Arc<Image>>,
     /// The last error of a button that could not do its job.
     pub(super) error: Option<SharedString>,
+    /// What the last language file button did.
+    language_notice: Option<SharedString>,
 }
 
 impl AppearanceState {
@@ -159,6 +162,7 @@ impl AppearanceState {
             emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
             icon_previews: app_icon::previews(),
             error: None,
+            language_notice: None,
         }
     }
 }
@@ -387,92 +391,171 @@ impl SettingsView {
 
     fn language_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let settings = prefs::current(cx);
-        // Only English exists so far; the other languages arrive with #82.
-        let options: Vec<SharedString> = vec!["System (English)".into(), "English".into()];
-        let selected = usize::from(settings.language != LANGUAGE_SYSTEM);
+        let languages = diddy_i18n::languages();
+        let active = diddy_i18n::active_language();
+        let picker = language_model::picker(&languages, &active, &settings.language);
+        let options: Vec<SharedString> = picker.labels.into_iter().map(Into::into).collect();
+        let choices = picker.prefs;
         let select = kit::select(
             cx,
             window,
             "language-select",
             &options,
-            selected,
-            |index, _, cx| {
-                prefs::edit(cx, |s| {
-                    s.language = if index == 0 { LANGUAGE_SYSTEM } else { "en" }.into();
-                });
+            picker.selected,
+            move |index, _, cx| {
+                if let Some(pref) = choices.get(index).cloned() {
+                    prefs::edit(cx, |s| s.language = pref);
+                }
             },
         );
         let template = button(
             cx,
             "translation-export",
-            "Export template",
+            t!("Export template"),
             Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                let request = this
-                    .state
-                    .read(cx)
-                    .core()
-                    .export_translation_template(std::path::PathBuf::new());
-                this.translation_request(request, cx);
-            }),
+            cx.listener(|this, _, _, cx| this.export_template(cx)),
         );
         let load = button(
             cx,
             "translation-load",
-            "Load language file…",
+            t!("Load language file…"),
             Tone::Secondary,
-            cx.listener(|this, _, _, cx| {
-                let load = this
-                    .state
-                    .read(cx)
-                    .core()
-                    .load_language_file(std::path::PathBuf::new());
-                this.translation_request(Box::pin(async move { load.await.map(|_| ()) }), cx);
-            }),
+            cx.listener(|this, _, _, cx| this.load_language_file(cx)),
         );
-        let error = self.appearance.error.clone();
+        let remove = language_model::removable(&languages, &active).map(|language| {
+            let code = language.code.clone();
+            button(
+                cx,
+                "translation-remove",
+                t!("Remove language file"),
+                Tone::Secondary,
+                cx.listener(move |this, _, _, cx| this.remove_language_file(code.clone(), cx)),
+            )
+        });
         let mut rows = vec![row(
             cx,
-            "Language",
-            Some("Language of the Diddy interface. Messages and names stay as they are.".into()),
+            t!("Language"),
+            Some(
+                t!("Language of the Diddy interface. Messages and names stay as they are.").into(),
+            ),
             Some(select),
         )];
-        if SHOW_PLANNED_FEATURES {
-            rows.push(row(
-                cx,
-                "Translate Diddy",
-                Some("Export a file with every text, translate it and load it here.".into()),
-                Some(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(template)
-                        .child(load)
-                        .into_any_element(),
-                ),
-            ));
-        }
-        if let Some(error) = error {
+        rows.push(row(
+            cx,
+            t!("Translate Diddy"),
+            Some(
+                t!("Export a file with every text, translate it and load it here. How it works: docs/translating.md.")
+                    .into(),
+            ),
+            Some(
+                h_flex()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(template)
+                    .child(load)
+                    .children(remove)
+                    .into_any_element(),
+            ),
+        ));
+        let notice = match (&self.appearance.error, &self.appearance.language_notice) {
+            (Some(error), _) => Some(kit::error_line(cx, error.clone())),
+            (None, Some(notice)) => Some(kit::hint(cx, notice.clone())),
+            (None, None) => None,
+        };
+        if let Some(notice) = notice {
             rows.push(
                 div()
                     .px(px(16.))
                     .py(px(10.))
-                    .child(kit::error_line(cx, error))
+                    .child(notice)
                     .into_any_element(),
             );
         }
-        section("Language", vec![card(cx, rows)])
+        section(t!("Language"), vec![card(cx, rows)])
     }
 
-    fn translation_request(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+    fn export_template(&mut self, cx: &mut Context<Self>) {
+        let name = format!("{}.json", diddy_i18n::active_language());
+        let prompt = cx.prompt_for_new_path(&diddy_core::default_download_dir(), Some(&name));
+        let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
-            let result = request.await;
+            let result = match prompt.await {
+                Ok(Ok(Some(path))) => core
+                    .export_translation_template(path.clone())
+                    .await
+                    .map(|()| Some(t!("Saved the template as {{path}}.", path = path.display()))),
+                Ok(Err(err)) => Err(err.context(t!("Could not open the file dialog"))),
+                Ok(Ok(None)) | Err(_) => Ok(None),
+            };
+            this.update(cx, |this, cx| this.language_result(result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn load_language_file(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("Load language file").into()),
+        });
+        let core = self.state.read(cx).core().clone();
+        cx.spawn(async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(err)) => {
+                    let err = Err(err.context(t!("Could not open the file dialog")));
+                    this.update(cx, |this, cx| this.language_result(err, cx))
+                        .ok();
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => None,
+            };
+            let Some(path) = path else { return };
+            let loaded = core.load_language_file(path).await;
             this.update(cx, |this, cx| {
-                this.appearance.error = result.err().map(|e| format!("{e:#}").into());
-                cx.notify();
+                let result = loaded.map(|language| {
+                    let code = language.code.clone();
+                    prefs::edit(cx, |s| s.language = code);
+                    // The same code again: the observer sees no change.
+                    prefs::apply_language(cx);
+                    Some(t!("Loaded {{name}}.", name = language.name))
+                });
+                this.language_result(result, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    fn remove_language_file(&mut self, code: String, cx: &mut Context<Self>) {
+        let remove = self.state.read(cx).core().remove_language_file(code);
+        cx.spawn(async move |this, cx| {
+            let result = remove.await;
+            this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    prefs::apply_language(cx);
+                }
+                this.language_result(result.map(|()| None), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn language_result(&mut self, result: anyhow::Result<Option<String>>, cx: &mut Context<Self>) {
+        match result {
+            Ok(notice) => {
+                self.appearance.error = None;
+                self.appearance.language_notice = notice.map(Into::into);
+            }
+            Err(err) => {
+                self.appearance.error = Some(format!("{err:#}").into());
+                self.appearance.language_notice = None;
+            }
+        }
+        cx.notify();
     }
 
     fn theme_section(&mut self, cx: &mut Context<Self>) -> AnyElement {

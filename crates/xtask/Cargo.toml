@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The language file format, for `cargo xtask i18n`.
+diddy-i18n.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
