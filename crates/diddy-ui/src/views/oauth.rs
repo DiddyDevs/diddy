@@ -18,8 +18,9 @@ use crate::state::AppState;
 /// a pause, so every keystroke does not cost a request.
 pub(super) const DISCOVERY_DELAY: Duration = Duration::from_millis(600);
 
-const WAITING_HINT: &str =
-    "Finish signing in in your browser. Diddy continues here when you are done.";
+const WAITING_HINT: &str = diddy_i18n::t_mark!(
+    "Finish signing in in your browser. Diddy continues here when you are done."
+);
 
 /// Asks the homeserver, after `delay`, what it offers; `None` if it cannot be
 /// reached. Dropping the task drops the lookup, so a view that keeps only the
@@ -88,11 +89,11 @@ pub(super) struct BrowserButton {
 /// {name}", and a server with a single unnamed sign-in page gets "Continue
 /// with SSO" for it.
 pub(super) fn browser_buttons(options: &LoginOptions) -> Vec<BrowserButton> {
-    const GENERIC: &str = "Continue with SSO";
+    const GENERIC: &str = diddy_i18n::t_mark!("Continue with SSO");
     if options.oauth {
         return vec![BrowserButton {
             login: BrowserLogin::OAuth,
-            label: GENERIC.to_owned(),
+            label: diddy_i18n::text(GENERIC).to_owned(),
             icon_url: None,
         }];
     }
@@ -102,7 +103,7 @@ pub(super) fn browser_buttons(options: &LoginOptions) -> Vec<BrowserButton> {
     if options.sso_providers.is_empty() {
         return vec![BrowserButton {
             login: BrowserLogin::Sso(None),
-            label: GENERIC.to_owned(),
+            label: diddy_i18n::text(GENERIC).to_owned(),
             icon_url: None,
         }];
     }
@@ -114,7 +115,7 @@ pub(super) fn browser_buttons(options: &LoginOptions) -> Vec<BrowserButton> {
             let name = if name.is_empty() { &provider.id } else { name };
             BrowserButton {
                 login: BrowserLogin::Sso(Some(provider.id.clone())),
-                label: format!("Continue with {name}"),
+                label: diddy_i18n::t!("Continue with {{name}}", name = name),
                 icon_url: provider.icon_url.clone(),
             }
         })
@@ -169,10 +170,10 @@ pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div 
             div()
                 .text_size(px(13.))
                 .text_color(hint_color)
-                .child(WAITING_HINT),
+                .child(diddy_i18n::text(WAITING_HINT)),
         )
         .child(
-            Button::new(cancel_id, "Cancel")
+            Button::new(cancel_id, diddy_i18n::t!("Cancel"))
                 .secondary()
                 .large()
                 .on_click(|_, _, cx| cancel(cx)),

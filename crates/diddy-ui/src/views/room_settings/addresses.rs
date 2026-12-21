@@ -69,7 +69,7 @@ impl RoomSettingsDialog {
         let published = self.published_row(settings, cx);
         let local = self.local_row(settings, cx);
         kit::section(
-            "Addresses",
+            diddy_i18n::t!("Addresses"),
             vec![kit::card(cx, vec![published]), kit::card(cx, vec![local])],
         )
     }
@@ -194,15 +194,15 @@ impl RoomSettingsDialog {
                     div()
                         .text_size(fs(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("No Addresses"),
+                        .child(diddy_i18n::t!("No Addresses")),
                 )
                 .child(
                     div()
                         .text_size(fs(12.))
                         .text_color(theme.muted_foreground)
-                        .child(
-                            "To publish an address, it needs to be set as a local address first",
-                        ),
+                        .child(diddy_i18n::t!(
+                            "To publish an address, it needs to be set as a local address first"
+                        )),
                 )
                 .into_any_element()
         } else {
@@ -241,7 +241,7 @@ impl RoomSettingsDialog {
                                 .when(is_main, |el| el.font_weight(FontWeight::BOLD))
                                 .child(SharedString::from(alias.to_owned())),
                         )
-                        .when(is_main, |el| el.child(badge(cx, "Main")))
+                        .when(is_main, |el| el.child(badge(cx, diddy_i18n::t!("Main"))))
                         .child(div().flex_1())
                         .children(action)
                 });
@@ -250,15 +250,16 @@ impl RoomSettingsDialog {
                 .children(rows.collect::<Vec<_>>())
                 .into_any_element()
         };
-        let description =
-            "If access is Public, Published addresses will be used to join by anyone.";
+        let description = diddy_i18n::t!(
+            "If access is Public, Published addresses will be used to join by anyone."
+        );
         let description = match denial {
             Some(denial) => format!("{description} {denial}"),
             None => description.to_owned(),
         };
         kit::row_with(
             cx,
-            "Published Addresses",
+            diddy_i18n::t!("Published Addresses"),
             Some(description.into()),
             None,
             list,
@@ -270,14 +271,19 @@ impl RoomSettingsDialog {
         let toggle = button(
             cx,
             "room-addresses-expand",
-            if expanded { "Collapse" } else { "Expand" },
+            if expanded {
+                diddy_i18n::t!("Collapse")
+            } else {
+                diddy_i18n::t!("Expand")
+            },
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.toggle_local_addresses(cx)),
         )
         .into_any_element();
-        let title = "Local Addresses";
-        let description =
-            Some("Set local address so users can join through your homeserver.".into());
+        let title = diddy_i18n::t!("Local Addresses");
+        let description = Some(
+            diddy_i18n::t!("Set local address so users can join through your homeserver.").into(),
+        );
         if !expanded {
             return kit::row(cx, title, description, Some(toggle));
         }
@@ -300,7 +306,7 @@ impl RoomSettingsDialog {
                     .child(button(
                         cx,
                         "room-addresses-retry",
-                        "Retry",
+                        diddy_i18n::t!("Retry"),
                         Tone::Secondary,
                         cx.listener(|this, _, _, cx| this.load_local_addresses(cx)),
                     ))
@@ -312,7 +318,7 @@ impl RoomSettingsDialog {
             return div()
                 .text_size(fs(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child("No Addresses")
+                .child(diddy_i18n::t!("No Addresses"))
                 .into_any_element();
         }
         let selected = &self.general.addresses.selected;
@@ -351,7 +357,7 @@ impl RoomSettingsDialog {
                         .child(SharedString::from(alias.clone())),
                 )
                 .when(settings.addresses.contains(alias), |el| {
-                    el.child(badge(cx, "Published"))
+                    el.child(badge(cx, diddy_i18n::t!("Published")))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     toggle_selected(&mut this.general.addresses.selected, &target);
@@ -391,12 +397,17 @@ impl RoomSettingsDialog {
             pill(
                 cx,
                 "room-addresses-delete",
-                "Delete",
+                diddy_i18n::t!("Delete"),
                 Tone::Critical,
                 cx.listener(|this, _, _, cx| this.delete_addresses(cx)),
             )
         } else {
-            disabled_button(cx, "room-addresses-delete", "Delete", Tone::Critical)
+            disabled_button(
+                cx,
+                "room-addresses-delete",
+                diddy_i18n::t!("Delete"),
+                Tone::Critical,
+            )
         };
         h_flex()
             .gap(px(8.))
@@ -405,7 +416,7 @@ impl RoomSettingsDialog {
                     .flex_1()
                     .text_size(fs(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("{count} Selected")),
+                    .child(diddy_i18n::t!("{{count}} Selected", count = count)),
             )
             .children(publish)
             .child(delete)
@@ -429,12 +440,17 @@ impl RoomSettingsDialog {
             button(
                 cx,
                 "room-address-add",
-                "Save",
+                diddy_i18n::t!("Save"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| this.add_address(window, cx)),
             )
         } else {
-            disabled_button(cx, "room-address-add", "Save", Tone::Secondary)
+            disabled_button(
+                cx,
+                "room-address-add",
+                diddy_i18n::t!("Save"),
+                Tone::Secondary,
+            )
         };
         v_flex()
             .gap(px(6.))
@@ -486,7 +502,11 @@ fn badge(cx: &gpui::App, label: &'static str) -> AnyElement {
 
 /// The button beside a published address.
 fn main_label(is_main: bool) -> &'static str {
-    if is_main { "Unset Main" } else { "Set Main" }
+    if is_main {
+        diddy_i18n::t!("Unset Main")
+    } else {
+        diddy_i18n::t!("Set Main")
+    }
 }
 
 fn toggle_selected(selected: &mut Vec<String>, alias: &str) {
@@ -506,9 +526,15 @@ fn bulk_change(
     published: &PublishedAddresses,
 ) -> (&'static str, Option<AddressChange>) {
     let (label, change) = if selected.iter().any(|alias| published.contains(alias)) {
-        ("Unpublish", AddressChange::Unpublish(selected.to_vec()))
+        (
+            diddy_i18n::t!("Unpublish"),
+            AddressChange::Unpublish(selected.to_vec()),
+        )
     } else {
-        ("Publish", AddressChange::Publish(selected.to_vec()))
+        (
+            diddy_i18n::t!("Publish"),
+            AddressChange::Publish(selected.to_vec()),
+        )
     };
     let does_something = change.apply(published) != *published;
     (label, does_something.then_some(change))

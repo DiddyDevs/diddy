@@ -43,7 +43,7 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
     let subtitle = if joins {
         subtitle
     } else {
-        ANSWER_ENDS_CALL.to_owned()
+        diddy_i18n::text(ANSWER_ENDS_CALL).to_owned()
     };
     let ring = call.kind == IncomingCallKind::Ring;
 
@@ -67,7 +67,11 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
     let answer = circle(
         id("join"),
         GREEN,
-        if joins { "Answer" } else { "Open the call" },
+        if joins {
+            diddy_i18n::t!("Answer")
+        } else {
+            diddy_i18n::t!("Open the call")
+        },
     )
     .child(icon(Icon::Phone, px(22.)).filled(true))
     .on_click({
@@ -81,7 +85,7 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
         }
     });
     let reject = if ring {
-        circle(id("decline"), RED, "Reject")
+        circle(id("decline"), RED, diddy_i18n::t!("Reject"))
             .child(icon(Icon::PhoneDown, px(22.)).filled(true))
             .on_click({
                 let state = state.clone();
@@ -98,7 +102,7 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
                 }
             })
     } else {
-        circle(id("dismiss"), RED, "Ignore")
+        circle(id("dismiss"), RED, diddy_i18n::t!("Ignore"))
             .child(icon(Icon::Cross, px(18.)))
             .on_click({
                 let state = state.clone();

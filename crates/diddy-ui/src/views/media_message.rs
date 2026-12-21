@@ -269,7 +269,7 @@ pub(super) fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
                         .filled(true)
                         .color(theme.foreground),
                 )
-                .child("View"),
+                .child(diddy_i18n::t!("View")),
         )
         .into_any_element()
 }
@@ -311,7 +311,7 @@ pub(super) fn spoiler_cover(
                 .when_some(reason, |el, reason| {
                     el.tooltip(move |_, cx| Tooltip::text(reason.clone(), cx))
                 })
-                .child("Spoiler"),
+                .child(diddy_i18n::t!("Spoiler")),
         )
         .into_any_element()
 }
@@ -349,7 +349,10 @@ pub(super) fn play_failure(
         div()
             .text_xs()
             .text_color(theme.danger)
-            .child(format!("Could not open the video: {error}"))
+            .child(diddy_i18n::t!(
+                "Could not open the video: {{error}}",
+                error = error
+            ))
             .into_any_element(),
     )
 }
@@ -378,7 +381,7 @@ fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
                     div().px_3().pb_2().child(
                         Button::new(
                             ElementId::Name(SharedString::from(format!("open-file-{key}"))),
-                            "Open File",
+                            diddy_i18n::t!("Open File"),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(OpenViewer(open.clone()));
@@ -538,13 +541,17 @@ fn save_status(
 ) -> Option<(String, gpui::Hsla)> {
     match (&media.upload, state) {
         (Some(progress), _) => Some((upload_label(*progress), theme.muted_foreground)),
-        (None, Some(SaveState::Saving)) => Some(("Saving…".to_owned(), theme.muted_foreground)),
-        (None, Some(SaveState::Saved(path))) => {
-            Some((format!("Saved to {}", path.display()), theme.success))
+        (None, Some(SaveState::Saving)) => {
+            Some((diddy_i18n::t!("Saving…").to_owned(), theme.muted_foreground))
         }
-        (None, Some(SaveState::Failed(error))) => {
-            Some((format!("Could not save: {error}"), theme.danger))
-        }
+        (None, Some(SaveState::Saved(path))) => Some((
+            diddy_i18n::t!("Saved to {{path}}", path = path.display()),
+            theme.success,
+        )),
+        (None, Some(SaveState::Failed(error))) => Some((
+            diddy_i18n::t!("Could not save: {{error}}", error = error),
+            theme.danger,
+        )),
         (None, None) => None,
     }
 }
@@ -606,7 +613,7 @@ pub(super) fn file_row<V: 'static>(
         .child(
             Button::new(
                 ElementId::Name(SharedString::from(format!("save-{key}"))),
-                "Save",
+                diddy_i18n::t!("Save"),
             )
             .ghost()
             .disabled(saving || uploading)

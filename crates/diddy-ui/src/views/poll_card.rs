@@ -146,7 +146,7 @@ impl PollCard<'_> {
                     .text_size(px(12.))
                     .opacity(0.75)
                     .child(SharedString::from(footer(&tally, self.failed)))
-                    .when(poll.ended, |el| el.child("Ended")),
+                    .when(poll.ended, |el| el.child(diddy_i18n::t!("Ended"))),
             )
             .into_any_element()
     }

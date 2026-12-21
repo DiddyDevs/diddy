@@ -169,11 +169,11 @@ impl AppearanceState {
 
 /// The five places animated pictures can play, with their chips' labels.
 const PLACES: [(&str, &str); 5] = [
-    ("profile-card", "Profile card"),
-    ("chat", "Chat"),
-    ("member-list", "Member list"),
-    ("account", "Your account"),
-    ("calls", "Calls"),
+    ("profile-card", diddy_i18n::t_mark!("Profile card")),
+    ("chat", diddy_i18n::t_mark!("Chat")),
+    ("member-list", diddy_i18n::t_mark!("Member list")),
+    ("account", diddy_i18n::t_mark!("Your account")),
+    ("calls", diddy_i18n::t_mark!("Calls")),
 ];
 
 impl SettingsView {
@@ -217,7 +217,7 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "monochrome",
-                    "Monochrome Mode",
+                    diddy_i18n::t!("Monochrome Mode"),
                     None,
                     settings.monochrome_mode,
                     |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
@@ -225,35 +225,41 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "dynamic-title",
-                    "Dynamic Page Title",
-                    Some("Display your current room and space in the window title."),
+                    diddy_i18n::t!("Dynamic Page Title"),
+                    Some(diddy_i18n::t!(
+                        "Display your current room and space in the window title."
+                    )),
                     settings.dynamic_page_title,
                     |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
                 ),
                 switch_row(
                     cx,
                     "dms-in-spaces",
-                    "Direct Messages in Spaces",
-                    Some("List your direct messages at the bottom of every space's room list."),
+                    diddy_i18n::t!("Direct Messages in Spaces"),
+                    Some(diddy_i18n::t!(
+                        "List your direct messages at the bottom of every space's room list."
+                    )),
                     settings.direct_messages_in_spaces,
                     |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
                 ),
                 switch_row(
                     cx,
                     "startup-stats",
-                    "Startup Time & Memory",
-                    Some(
-                        "Show how fast Diddy started and how much memory it uses in the bottom-right corner.",
-                    ),
+                    diddy_i18n::t!("Startup Time & Memory"),
+                    Some(diddy_i18n::t!(
+                        "Show how fast Diddy started and how much memory it uses in the bottom-right corner."
+                    )),
                     settings.show_startup_stats,
                     |value, _, cx| prefs::edit(cx, |s| s.show_startup_stats = value),
                 ),
                 row(
                     cx,
-                    "Page Zoom",
+                    diddy_i18n::t!("Page Zoom"),
                     Some(
-                        format!(
-                            "Between {FONT_SCALE_MIN}% and {FONT_SCALE_MAX}%. Press Enter to apply."
+                        diddy_i18n::t!(
+                            "Between {{min}}% and {{max}}%. Press Enter to apply.",
+                            min = FONT_SCALE_MIN,
+                            max = FONT_SCALE_MAX
                         )
                         .into(),
                     ),
@@ -261,7 +267,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section("Display", vec![display]));
+        sections.push(section(diddy_i18n::t!("Display"), vec![display]));
         sections.push(self.emoji_section(cx));
         sections.push(self.app_icon_section(&settings.app_icon, cx));
 
@@ -278,9 +284,12 @@ impl SettingsView {
             vec![
                 row_with(
                     cx,
-                    "Pictures move in",
+                    diddy_i18n::t!("Pictures move in"),
                     Some(
-                        "Where animated profile pictures play. Elsewhere they stand still.".into(),
+                        diddy_i18n::t!(
+                            "Where animated profile pictures play. Elsewhere they stand still."
+                        )
+                        .into(),
                     ),
                     None,
                     chips.into_any_element(),
@@ -288,40 +297,49 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "avatars-speaking",
-                    "Only while speaking",
-                    Some(
-                        "Pictures stand still and move only while the person speaks in your call.",
-                    ),
+                    diddy_i18n::t!("Only while speaking"),
+                    Some(diddy_i18n::t!(
+                        "Pictures stand still and move only while the person speaks in your call."
+                    )),
                     settings.avatars_only_while_speaking,
                     |value, _, cx| prefs::edit(cx, |s| s.avatars_only_while_speaking = value),
                 ),
                 switch_row(
                     cx,
                     "nameplates",
-                    "Nameplates",
-                    Some("Moving backgrounds behind names in the member and DM lists."),
+                    diddy_i18n::t!("Nameplates"),
+                    Some(diddy_i18n::t!(
+                        "Moving backgrounds behind names in the member and DM lists."
+                    )),
                     settings.show_nameplates,
                     |value, _, cx| prefs::edit(cx, |s| s.show_nameplates = value),
                 ),
                 switch_row(
                     cx,
                     "profile-effects",
-                    "Profile effects",
-                    Some("Animated overlays other people put on their profile card."),
+                    diddy_i18n::t!("Profile effects"),
+                    Some(diddy_i18n::t!(
+                        "Animated overlays other people put on their profile card."
+                    )),
                     settings.show_profile_effects,
                     |value, _, cx| prefs::edit(cx, |s| s.show_profile_effects = value),
                 ),
                 switch_row(
                     cx,
                     "profile-frames",
-                    "Profile frames",
-                    Some("Decorative frames other people put around their profile card."),
+                    diddy_i18n::t!("Profile frames"),
+                    Some(diddy_i18n::t!(
+                        "Decorative frames other people put around their profile card."
+                    )),
                     settings.show_profile_frames,
                     |value, _, cx| prefs::edit(cx, |s| s.show_profile_frames = value),
                 ),
             ],
         );
-        sections.push(section("Animated profile pictures", vec![pictures]));
+        sections.push(section(
+            diddy_i18n::t!("Animated profile pictures"),
+            vec![pictures],
+        ));
         sections
     }
 
@@ -331,7 +349,7 @@ impl SettingsView {
             emoji_font_model::System::current(),
         );
         section(
-            "Emoji",
+            diddy_i18n::t!("Emoji"),
             vec![card(cx, vec![row(cx, title, Some(line.into()), None)])],
         )
     }
@@ -381,7 +399,7 @@ impl SettingsView {
                 }),
         );
         section(
-            "App Icon",
+            diddy_i18n::t!("App Icon"),
             vec![
                 card(cx, vec![icons.into_any_element()]),
                 kit::hint(cx, app_icon::footer(cfg!(target_os = "linux"))),
@@ -566,8 +584,10 @@ impl SettingsView {
         let mut rows = vec![switch_row(
             cx,
             "match-system",
-            "Match System Appearance",
-            Some("Switch between a light and a dark theme together with your system."),
+            diddy_i18n::t!("Match System Appearance"),
+            Some(diddy_i18n::t!(
+                "Switch between a light and a dark theme together with your system."
+            )),
             follows_system,
             |value, window, cx| {
                 let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
@@ -588,7 +608,7 @@ impl SettingsView {
             });
             rows.push(div().w_full().p(px(16.)).child(tiles).into_any_element());
         }
-        section("Theme", vec![card(cx, rows)])
+        section(diddy_i18n::t!("Theme"), vec![card(cx, rows)])
     }
 
     /// "Custom Theme": the three colours of the Custom theme.
@@ -596,9 +616,17 @@ impl SettingsView {
         let settings = prefs::current(cx);
         let mut rows = Vec::new();
         for (target, id, title) in [
-            (ColorTarget::Accent, "custom-accent", "Accent"),
-            (ColorTarget::Background, "custom-background", "Background"),
-            (ColorTarget::Text, "custom-text", "Text"),
+            (
+                ColorTarget::Accent,
+                "custom-accent",
+                diddy_i18n::t!("Accent"),
+            ),
+            (
+                ColorTarget::Background,
+                "custom-background",
+                diddy_i18n::t!("Background"),
+            ),
+            (ColorTarget::Text, "custom-text", diddy_i18n::t!("Text")),
         ] {
             rows.push(self.color_row(&settings, target, id, title, None, cx));
             rows.extend(self.picker_below(target, window, cx));
@@ -606,13 +634,13 @@ impl SettingsView {
         let view = cx.weak_entity();
         rows.push(row(
             cx,
-            "Reset Colors",
-            Some("Go back to the default custom colors.".into()),
+            diddy_i18n::t!("Reset Colors"),
+            Some(diddy_i18n::t!("Go back to the default custom colors.").into()),
             Some(
                 button(
                     cx,
                     "custom-reset",
-                    "Reset",
+                    diddy_i18n::t!("Reset"),
                     Tone::Secondary,
                     move |_, _, cx| {
                         view.update(cx, |this, cx| {
@@ -631,8 +659,11 @@ impl SettingsView {
             ),
         ));
         section(
-            "Custom Theme",
-            vec![card(cx, rows), kit::hint(cx, "Colors of the Custom theme.")],
+            diddy_i18n::t!("Custom Theme"),
+            vec![
+                card(cx, rows),
+                kit::hint(cx, diddy_i18n::t!("Colors of the Custom theme.")),
+            ],
         )
     }
 
@@ -784,10 +815,10 @@ impl SettingsView {
                 .px(px(16.))
                 .pb(px(14.))
                 .child(picker_column(vec![
-                    picker_row(cx, "Hex", hex_field.into_any_element()),
-                    picker_row(cx, "Hue", hue_slider),
-                    picker_row(cx, "Saturation", saturation_slider),
-                    picker_row(cx, "Lightness", lightness_slider),
+                    picker_row(cx, diddy_i18n::t!("Hex"), hex_field.into_any_element()),
+                    picker_row(cx, diddy_i18n::t!("Hue"), hue_slider),
+                    picker_row(cx, diddy_i18n::t!("Saturation"), saturation_slider),
+                    picker_row(cx, diddy_i18n::t!("Lightness"), lightness_slider),
                 ]))
                 .into_any_element(),
         )
@@ -806,16 +837,22 @@ impl SettingsView {
             .and_then(|path| std::path::Path::new(path).file_name())
             .map(|name| name.to_string_lossy().into_owned());
         let view = cx.weak_entity();
-        let choose = button(cx, "background-choose", "Choose File…", Tone::Secondary, {
-            let view = view.clone();
-            move |_, _, cx| {
-                view.update(cx, |this, cx| this.choose_background(cx)).ok();
-            }
-        });
+        let choose = button(
+            cx,
+            "background-choose",
+            diddy_i18n::t!("Choose File…"),
+            Tone::Secondary,
+            {
+                let view = view.clone();
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.choose_background(cx)).ok();
+                }
+            },
+        );
         let mut rows = vec![switch_row(
             cx,
             "gradient-background",
-            "Gradient Background",
+            diddy_i18n::t!("Gradient Background"),
             None,
             settings.gradient_background,
             |value, _, cx| prefs::edit(cx, |s| s.gradient_background = value),
@@ -825,9 +862,13 @@ impl SettingsView {
                 (
                     ColorTarget::GradientStart,
                     "gradient-start",
-                    "Gradient Start",
+                    diddy_i18n::t!("Gradient Start"),
                 ),
-                (ColorTarget::GradientEnd, "gradient-end", "Gradient End"),
+                (
+                    ColorTarget::GradientEnd,
+                    "gradient-end",
+                    diddy_i18n::t!("Gradient End"),
+                ),
             ] {
                 rows.push(self.color_row(settings, target, id, title, None, cx));
                 rows.extend(self.picker_below(target, window, cx));
@@ -850,19 +891,23 @@ impl SettingsView {
                     })
                 },
             );
-            rows.push(row(cx, "Angle", None, Some(angle)));
+            rows.push(row(cx, diddy_i18n::t!("Angle"), None, Some(angle)));
         }
         rows.push(row(
             cx,
-            "Image, GIF or Video",
-            Some(file_name.unwrap_or_else(|| "No file chosen.".into()).into()),
+            diddy_i18n::t!("Image, GIF or Video"),
+            Some(
+                file_name
+                    .unwrap_or_else(|| diddy_i18n::t!("No file chosen.").into())
+                    .into(),
+            ),
             Some(if file.is_some() {
                 h_flex()
                     .gap(px(8.))
                     .child(button(
                         cx,
                         "background-clear",
-                        "Remove",
+                        diddy_i18n::t!("Remove"),
                         Tone::Quiet,
                         |_, _, cx| prefs::edit(cx, |s| s.background_file = None),
                     ))
@@ -876,7 +921,7 @@ impl SettingsView {
             rows.push(switch_row(
                 cx,
                 "background-video-sound",
-                "Video Sound",
+                diddy_i18n::t!("Video Sound"),
                 None,
                 settings.background_video_sound,
                 |value, _, cx| prefs::edit(cx, |s| s.background_video_sound = value),
@@ -892,7 +937,7 @@ impl SettingsView {
                     None,
                     |value, _, cx| prefs::edit(cx, |s| s.background_volume = value as u8),
                 );
-                rows.push(row(cx, "Volume", None, Some(volume)));
+                rows.push(row(cx, diddy_i18n::t!("Volume"), None, Some(volume)));
             }
         }
         if settings.gradient_background || file.is_some() {
@@ -914,8 +959,10 @@ impl SettingsView {
             );
             rows.push(row(
                 cx,
-                "Panel Opacity",
-                Some("How opaque the panels in front of the background are.".into()),
+                diddy_i18n::t!("Panel Opacity"),
+                Some(
+                    diddy_i18n::t!("How opaque the panels in front of the background are.").into(),
+                ),
                 Some(opacity),
             ));
         }
@@ -924,8 +971,11 @@ impl SettingsView {
             children.push(kit::error_line(cx, error.to_owned()));
         }
         children.extend(file_hint(file.as_deref()).map(|hint| kit::hint(cx, hint)));
-        children.push(kit::hint(cx, "Shown behind the app with any theme."));
-        section("Background", children)
+        children.push(kit::hint(
+            cx,
+            diddy_i18n::t!("Shown behind the app with any theme."),
+        ));
+        section(diddy_i18n::t!("Background"), children)
     }
 
     fn choose_background(&mut self, cx: &mut Context<Self>) {
@@ -933,7 +983,7 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose background".into()),
+            prompt: Some(diddy_i18n::t!("Choose background").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
@@ -945,8 +995,13 @@ impl SettingsView {
                     }
                 }
                 Ok(Err(err)) => {
-                    this.appearance.error =
-                        Some(format!("Could not open the file dialog: {err:#}").into());
+                    this.appearance.error = Some(
+                        diddy_i18n::t!(
+                            "Could not open the file dialog: {{error}}",
+                            error = format!("{:#}", err)
+                        )
+                        .into(),
+                    );
                     cx.notify();
                 }
                 _ => {}
@@ -977,7 +1032,7 @@ fn slot_row(cx: &gpui::App, settings: &Settings, slot: Slot, system_dark: bool) 
     row_with(
         cx,
         slot.title(),
-        Some(choice::slot_description(slot, system_dark, chosen.name).into()),
+        Some(choice::slot_description(slot, system_dark, diddy_i18n::text(chosen.name)).into()),
         badge,
         tiles,
     )
@@ -995,7 +1050,7 @@ fn in_use_badge(cx: &gpui::App) -> AnyElement {
         .bg(theme.primary_container)
         .text_color(theme.primary_on_container)
         .child(icon(Icon::Check, px(14.)))
-        .child("In use now")
+        .child(diddy_i18n::t!("In use now"))
         .into_any_element()
 }
 
@@ -1020,7 +1075,7 @@ fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -
                 .hover(|el| el.bg(theme.list_hover))
         })
         .when(on, |el| el.child(icon(Icon::Check, px(14.))))
-        .child(label)
+        .child(diddy_i18n::text(label))
         .on_click(move |_, _, cx| {
             prefs::edit(cx, |s| {
                 if let Some(index) = s.animated_avatars.iter().position(|place| place == id) {
@@ -1076,7 +1131,7 @@ fn theme_tile(
     on_select: impl Fn(&'static str, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (id, name, tokens) = (def.id, def.name, def.tokens);
+    let (id, name, tokens) = (def.id, diddy_i18n::text(def.name), def.tokens);
     let tok = |index: usize| gpui::Hsla::from(gpui::rgb(tokens[index]));
     let ring = match state {
         TileState::InUse => theme.primary,

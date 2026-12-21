@@ -126,14 +126,14 @@ impl NotificationsView {
         let only = self.list.only_highlight();
         v_flex()
             .gap(px(4.))
-            .child(field_label("Filter", theme))
+            .child(field_label(diddy_i18n::t!("Filter"), theme))
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(
                         chip(
                             "notifications-all",
-                            "All Notifications",
+                            diddy_i18n::t!("All Notifications"),
                             !only,
                             Tone::Success,
                             theme,
@@ -143,7 +143,7 @@ impl NotificationsView {
                     .child(
                         chip(
                             "notifications-highlighted",
-                            "Highlighted",
+                            diddy_i18n::t!("Highlighted"),
                             only,
                             Tone::Success,
                             theme,
@@ -202,7 +202,7 @@ impl NotificationsView {
                     .child(
                         Button::new(
                             ElementId::NamedInteger("notification-open".into(), index as u64),
-                            "Open",
+                            diddy_i18n::t!("Open"),
                         )
                         .secondary()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -244,7 +244,7 @@ impl NotificationsView {
             )
             .when(marking, |el| el.opacity(0.6))
             .child(icon(Icon::CheckTwice, px(14.)))
-            .child("Mark as Read")
+            .child(diddy_i18n::t!("Mark as Read"))
             .on_click(cx.listener(move |this, _, _, cx| this.mark_read(room_id.clone(), cx)))
         });
         let items: Vec<AnyElement> = self.list.items()[group.items.clone()]
@@ -287,12 +287,12 @@ impl NotificationsView {
                 card(theme)
                     .gap(px(8.))
                     .p(px(12.))
-                    .child(NO_NOTIFICATIONS)
+                    .child(diddy_i18n::text(NO_NOTIFICATIONS))
                     .child(
                         div()
                             .text_size(px(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
-                            .child(NO_NOTIFICATIONS_TEXT),
+                            .child(diddy_i18n::text(NO_NOTIFICATIONS_TEXT)),
                     )
                     .into_any_element(),
             ),
@@ -302,12 +302,12 @@ impl NotificationsView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Could not load the notifications"),
+                            .child(diddy_i18n::t!("Could not load the notifications")),
                     )
                     .child(error.clone())
                     .child(
                         h_flex().child(
-                            Button::new("notifications-retry", "Retry")
+                            Button::new("notifications-retry", diddy_i18n::t!("Retry"))
                                 .secondary()
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         ),
@@ -347,7 +347,11 @@ impl Render for NotificationsView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Message, "Notification Messages", cx))
+            .child(page_header(
+                Icon::Message,
+                diddy_i18n::t!("Notification Messages"),
+                cx,
+            ))
             .child(
                 page_body("notifications-body")
                     .track_scroll(&self.scroll)

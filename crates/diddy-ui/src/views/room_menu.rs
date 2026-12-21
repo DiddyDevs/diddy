@@ -90,7 +90,11 @@ impl RoomMenu {
 
     fn mark_read(&mut self, room_id: String, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().mark_rooms_read(vec![room_id]);
-        self.report_failure(request, "Could not mark the room as read", cx);
+        self.report_failure(
+            request,
+            diddy_i18n::t!("Could not mark the room as read"),
+            cx,
+        );
     }
 
     fn copy_link(&mut self, room_id: String, cx: &mut Context<Self>) {
@@ -100,7 +104,10 @@ impl RoomMenu {
             Err(err) => {
                 tracing::warn!("Could not copy the room link: {err:#}");
                 this.update(cx, |this, cx| {
-                    this.error = Some(("Could not copy the link", format!("{err:#}").into()));
+                    this.error = Some((
+                        diddy_i18n::t!("Could not copy the link"),
+                        format!("{err:#}").into(),
+                    ));
                     cx.notify();
                 })
                 .ok();
@@ -164,7 +171,7 @@ impl RoomMenu {
         let request = self
             .state
             .update(cx, |state, cx| state.close_dm(room_id, cx));
-        self.report_failure(request, "Could not close the DM", cx);
+        self.report_failure(request, diddy_i18n::t!("Could not close the DM"), cx);
     }
 
     fn set_level(&mut self, room_id: String, level: NotificationLevel, cx: &mut Context<Self>) {
@@ -173,12 +180,16 @@ impl RoomMenu {
             .read(cx)
             .core()
             .set_room_notification_level(room_id, level);
-        self.report_failure(request, "Could not change notifications", cx);
+        self.report_failure(
+            request,
+            diddy_i18n::t!("Could not change notifications"),
+            cx,
+        );
     }
 
     fn set_favourite(&mut self, room_id: String, favourite: bool, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().set_favourite(room_id, favourite);
-        self.report_failure(request, "Could not change favourites", cx);
+        self.report_failure(request, diddy_i18n::t!("Could not change favourites"), cx);
     }
 
     fn report_failure(
@@ -211,7 +222,7 @@ impl Render for RoomMenu {
                 }))
                 .child(error)
                 .footer(
-                    Button::new("room-menu-error-close", "Close")
+                    Button::new("room-menu-error-close", diddy_i18n::t!("Close"))
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.error = None;
@@ -232,9 +243,9 @@ impl Render for RoomMenu {
 
 pub fn favourite_label(is_favourite: bool) -> &'static str {
     if is_favourite {
-        "Remove from Favourites"
+        diddy_i18n::t!("Remove from Favourites")
     } else {
-        "Add to Favourites"
+        diddy_i18n::t!("Add to Favourites")
     }
 }
 
@@ -295,17 +306,17 @@ impl RoomEntry {
 
     pub fn label(self, facts: &RoomFacts) -> &'static str {
         match self {
-            Self::SearchMessages => "Search Messages",
+            Self::SearchMessages => diddy_i18n::t!("Search Messages"),
             Self::Favourite => favourite_label(facts.is_favourite),
-            Self::MarkAsRead => "Mark as Read",
-            Self::Notifications => "Notifications",
-            Self::Invite => "Invite",
-            Self::CopyLink => "Copy Link",
-            Self::Settings => "Room Settings",
-            Self::MediaFiles => "Media & Files",
-            Self::JumpToTime => "Jump to Time",
-            Self::Leave => "Leave Room",
-            Self::CloseDm => "Close DM",
+            Self::MarkAsRead => diddy_i18n::t!("Mark as Read"),
+            Self::Notifications => diddy_i18n::t!("Notifications"),
+            Self::Invite => diddy_i18n::t!("Invite"),
+            Self::CopyLink => diddy_i18n::t!("Copy Link"),
+            Self::Settings => diddy_i18n::t!("Room Settings"),
+            Self::MediaFiles => diddy_i18n::t!("Media & Files"),
+            Self::JumpToTime => diddy_i18n::t!("Jump to Time"),
+            Self::Leave => diddy_i18n::t!("Leave Room"),
+            Self::CloseDm => diddy_i18n::t!("Close DM"),
         }
     }
 
@@ -360,10 +371,10 @@ pub fn corner_below(button: Bounds<Pixels>) -> Point<Pixels> {
 
 pub fn mode_label(level: NotificationLevel) -> &'static str {
     match level {
-        NotificationLevel::Default => "Default",
-        NotificationLevel::AllMessages => "All Messages",
-        NotificationLevel::MentionsOnly => "Mention & Keywords",
-        NotificationLevel::Mute => "Mute",
+        NotificationLevel::Default => diddy_i18n::t!("Default"),
+        NotificationLevel::AllMessages => diddy_i18n::t!("All Messages"),
+        NotificationLevel::MentionsOnly => diddy_i18n::t!("Mention & Keywords"),
+        NotificationLevel::Mute => diddy_i18n::t!("Mute"),
     }
 }
 

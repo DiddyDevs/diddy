@@ -77,16 +77,19 @@ struct Wording {
 }
 
 fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
-    let name = format!("Diddy {version}");
-    let you_have = format!("You have {current}.");
+    let name = diddy_i18n::t!("Diddy {{version}}", version = version);
+    let you_have = diddy_i18n::t!("You have {{current}}.", current = current);
     let (headline, detail) = match phase {
-        Phase::Available | Phase::Dismissed => ("is available", you_have),
-        Phase::Downloading => ("is downloading…", you_have),
-        Phase::Failed => ("couldn’t be installed", you_have),
-        Phase::RestartReady(_) => ("is ready", "Restart to use it.".into()),
+        Phase::Available | Phase::Dismissed => (diddy_i18n::t!("is available"), you_have),
+        Phase::Downloading => (diddy_i18n::t!("is downloading…"), you_have),
+        Phase::Failed => (diddy_i18n::t!("couldn’t be installed"), you_have),
+        Phase::RestartReady(_) => (
+            diddy_i18n::t!("is ready"),
+            diddy_i18n::t!("Restart to use it.").into(),
+        ),
         Phase::DiskImageOpened => (
-            "is ready",
-            "Quit Diddy, then drag the new app into Applications.".into(),
+            diddy_i18n::t!("is ready"),
+            diddy_i18n::t!("Quit Diddy, then drag the new app into Applications.").into(),
         ),
     };
     Wording {
@@ -100,12 +103,12 @@ fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
 /// no installer fits this system.
 fn action_label(phase: &Phase, has_asset: bool) -> Option<&'static str> {
     match phase {
-        Phase::Available if has_asset => Some("Update"),
-        Phase::Available => Some("Download"),
-        Phase::Downloading => Some("Downloading…"),
-        Phase::Failed if has_asset => Some("Retry"),
-        Phase::Failed => Some("Download"),
-        Phase::RestartReady(_) => Some("Restart now"),
+        Phase::Available if has_asset => Some(diddy_i18n::t!("Update")),
+        Phase::Available => Some(diddy_i18n::t!("Download")),
+        Phase::Downloading => Some(diddy_i18n::t!("Downloading…")),
+        Phase::Failed if has_asset => Some(diddy_i18n::t!("Retry")),
+        Phase::Failed => Some(diddy_i18n::t!("Download")),
+        Phase::RestartReady(_) => Some(diddy_i18n::t!("Restart now")),
         Phase::DiskImageOpened | Phase::Dismissed => None,
     }
 }
@@ -177,7 +180,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .id("update-release-notes")
             .cursor_pointer()
             .text_color(theme.link)
-            .child("Release notes")
+            .child(diddy_i18n::t!("Release notes"))
             .on_click(move |_, _, cx| cx.open_url(&url))
     });
     let skip = skips_version(&notice.phase).then(|| {
@@ -186,7 +189,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .id("skip-update")
             .cursor_pointer()
             .text_color(theme.link)
-            .child("Skip this version")
+            .child(diddy_i18n::t!("Skip this version"))
             .on_click(move |_, _, cx| dismiss(&state, true, cx))
     });
     let dismiss = {
@@ -201,7 +204,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .rounded_full()
             .cursor_pointer()
             .hover(|style| style.bg(theme.ghost_hover))
-            .tooltip(|_, cx| Tooltip::text("Close", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
             .child(icon(Icon::Cross, px(16.)))
             .on_click(move |_, _, cx| dismiss(&state, false, cx))
     };

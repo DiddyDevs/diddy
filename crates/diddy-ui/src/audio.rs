@@ -12,7 +12,8 @@ use gpui::{App, BorrowAppContext as _, Global, PathPromptOptions, Task};
 
 /// What can be imported, shown next to the "Add sound" buttons. The limits are
 /// the library's.
-pub const CLIP_FORMATS: &str = "WAV, MP3, FLAC or Ogg, up to 20 seconds and 8 MB.";
+pub const CLIP_FORMATS: &str =
+    diddy_i18n::t_mark!("WAV, MP3, FLAC or Ogg, up to 20 seconds and 8 MB.");
 
 /// Which sounds the settings let play. "Notification Sound" off silences the
 /// sounds of arriving messages whatever their own switches say.
@@ -53,12 +54,12 @@ pub fn import_clips(soundboard: Soundboard, cx: &mut App) -> Task<Result<()>> {
         files: true,
         directories: false,
         multiple: true,
-        prompt: Some("Add sound".into()),
+        prompt: Some(diddy_i18n::t!("Add sound").into()),
     });
     cx.spawn(async move |cx| {
         let paths = paths
             .await
-            .context("Could not open the file picker.")??
+            .context(diddy_i18n::t!("Could not open the file picker."))??
             .unwrap_or_default();
         cx.background_executor()
             .spawn(async move {

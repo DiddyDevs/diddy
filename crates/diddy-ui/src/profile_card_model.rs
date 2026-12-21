@@ -54,9 +54,9 @@ pub fn server_url(server: &str) -> String {
 /// The label of the mutual rooms chip: "Mutual Rooms" while loading.
 pub fn mutual_rooms_label(count: Option<usize>) -> String {
     match count {
-        None => "Mutual Rooms".to_owned(),
-        Some(1) => "1 Mutual Room".to_owned(),
-        Some(count) => format!("{count} Mutual Rooms"),
+        None => diddy_i18n::t!("Mutual Rooms").to_owned(),
+        Some(1) => diddy_i18n::t!("1 Mutual Room").to_owned(),
+        Some(count) => diddy_i18n::t!("{{count}} Mutual Rooms", count = count),
     }
 }
 
@@ -79,9 +79,9 @@ impl MutualGroups {
     /// The non-empty groups with their headings, in menu order.
     pub fn sections(&self) -> Vec<(&'static str, &[RoomEntry])> {
         [
-            ("Spaces", self.spaces.as_slice()),
-            ("Rooms", self.rooms.as_slice()),
-            ("Direct Messages", self.directs.as_slice()),
+            (diddy_i18n::t!("Spaces"), self.spaces.as_slice()),
+            (diddy_i18n::t!("Rooms"), self.rooms.as_slice()),
+            (diddy_i18n::t!("Direct Messages"), self.directs.as_slice()),
         ]
         .into_iter()
         .filter(|(_, entries)| !entries.is_empty())

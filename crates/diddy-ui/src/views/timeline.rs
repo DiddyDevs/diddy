@@ -648,7 +648,7 @@ impl TimelineView {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .multiline(true)
-                .placeholder("Edit Message")
+                .placeholder(diddy_i18n::t!("Edit Message"))
         });
         input.update(cx, |input, cx| input.set_value(&original, window, cx));
         let subscription = cx.subscribe_in(
@@ -840,7 +840,7 @@ impl TimelineView {
                 .child(label)
         };
         let hover = theme.list_hover;
-        let save = chip("edit-save", "Save")
+        let save = chip("edit-save", diddy_i18n::t!("Save"))
             .bg(theme.primary_container)
             .border_1()
             .border_color(theme.primary)
@@ -850,7 +850,7 @@ impl TimelineView {
                     .child(Spinner::new().size(px(12.)).color(theme.primary))
             })
             .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx)));
-        let cancel = chip("edit-cancel", "Cancel")
+        let cancel = chip("edit-cancel", diddy_i18n::t!("Cancel"))
             .bg(theme.surface_variant)
             .text_color(theme.foreground)
             .hover(move |chip| chip.bg(hover))
@@ -865,7 +865,7 @@ impl TimelineView {
             .cursor_pointer()
             .text_color(theme.foreground.opacity(0.6))
             .hover(move |el| el.bg(hover).text_color(theme.foreground))
-            .tooltip(|_, cx| Tooltip::text("Emoji", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Emoji"), cx))
             .child(icon(Icon::Smile, px(20.)))
             .on_click(cx.listener(|this, _, window, cx| this.open_edit_emoji(window, cx)));
         v_flex()
@@ -1507,19 +1507,22 @@ impl TimelineView {
                 .gap_2()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(format!("Not sent: {error}"))
+                .child(diddy_i18n::t!("Not sent: {{error}}", error = error))
                 .when_some(retry_id, |row, id| {
                     row.child(
-                        Button::new(ElementId::named_usize("retry", ix), "Retry").on_click(
-                            cx.listener(move |this, _, _, cx| this.retry(id.clone(), cx)),
-                        ),
+                        Button::new(ElementId::named_usize("retry", ix), diddy_i18n::t!("Retry"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.retry(id.clone(), cx)),
+                            ),
                     )
                 })
                 .when_some(discard_id, |row, id| {
                     row.child(
-                        Button::new(ElementId::named_usize("discard", ix), "Remove").on_click(
-                            cx.listener(move |this, _, _, cx| this.discard(id.clone(), cx)),
-                        ),
+                        Button::new(
+                            ElementId::named_usize("discard", ix),
+                            diddy_i18n::t!("Remove"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.discard(id.clone(), cx))),
                     )
                 })
         });
@@ -1809,9 +1812,12 @@ pub(super) fn load_failure_notice(
                         })),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("{id}-retry")), "Retry")
-                        .secondary()
-                        .on_click(move |_, window, cx| on_retry(window, cx)),
+                    Button::new(
+                        SharedString::from(format!("{id}-retry")),
+                        diddy_i18n::t!("Retry"),
+                    )
+                    .secondary()
+                    .on_click(move |_, window, cx| on_retry(window, cx)),
                 ),
         )
         .into_any_element()
@@ -2008,7 +2014,7 @@ impl Render for TimelineView {
                                 .child(floats::float_chip(
                                     "jump-to-unread",
                                     Icon::MessageUnread,
-                                    "Jump to Unread",
+                                    diddy_i18n::t!("Jump to Unread"),
                                     true,
                                     cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
                                     &theme,
@@ -2016,7 +2022,7 @@ impl Render for TimelineView {
                                 .child(floats::float_chip(
                                     "mark-as-read",
                                     Icon::CheckTwice,
-                                    "Mark as Read",
+                                    diddy_i18n::t!("Mark as Read"),
                                     false,
                                     cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
                                     &theme,
@@ -2034,7 +2040,7 @@ impl Render for TimelineView {
                                 .child(floats::float_chip(
                                     "jump-to-latest",
                                     Icon::ArrowBottom,
-                                    "Jump to Latest",
+                                    diddy_i18n::t!("Jump to Latest"),
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.jump_to_latest(cx);

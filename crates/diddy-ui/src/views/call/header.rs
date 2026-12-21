@@ -92,23 +92,28 @@ impl CallHeaderButton {
                     div()
                         .text_size(px(font_size::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Start Call"),
+                        .child(diddy_i18n::t!("Start Call")),
                 )
                 .when(elsewhere, |el| {
                     el.child(
                         div()
                             .text_size(px(font_size::CAPTION))
                             .text_color(theme.warning)
-                            .child(call_state::START_ENDS_CALL),
+                            .child(diddy_i18n::text(call_state::START_ENDS_CALL)),
                     )
                 })
                 .child(
-                    button("start-voice", Icon::Phone, "Voice", false)
+                    button("start-voice", Icon::Phone, diddy_i18n::t!("Voice"), false)
                         .on_click(cx.listener(|this, _, _, cx| this.start(false, cx))),
                 )
                 .child(
-                    button("start-video", Icon::VideoCamera, "Video", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.start(true, cx))),
+                    button(
+                        "start-video",
+                        Icon::VideoCamera,
+                        diddy_i18n::t!("Video"),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.start(true, cx))),
                 ),
         )
     }
@@ -132,8 +137,8 @@ impl Render for CallHeaderButton {
         let blocked = calls.call_blocked_in(&room_id);
         let tip = match &blocked {
             Some(reason) => reason.clone(),
-            None if elsewhere => "You're in another call".to_owned(),
-            None => "Call".to_owned(),
+            None if elsewhere => diddy_i18n::t!("You're in another call").to_owned(),
+            None => diddy_i18n::t!("Call").to_owned(),
         };
         let enabled = !here && blocked.is_none();
         let open = self.menu.is_some();

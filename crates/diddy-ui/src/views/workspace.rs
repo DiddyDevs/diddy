@@ -218,7 +218,7 @@ impl Workspace {
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Send a message...")
+                .placeholder(diddy_i18n::t!("Send a message..."))
                 .bare(true)
                 .spell_check(true)
                 .multiline(true)
@@ -754,10 +754,16 @@ impl Workspace {
             )
             .when(compact_search, |el| {
                 el.child(
-                    header::header_button("room-search", Icon::Search, "Search", false, &theme)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
-                        ),
+                    header::header_button(
+                        "room-search",
+                        Icon::Search,
+                        diddy_i18n::t!("Search"),
+                        false,
+                        &theme,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
+                    ),
                 )
             })
             .when(!compact_search, |el| {
@@ -784,7 +790,7 @@ impl Workspace {
                                 .flex_1()
                                 .text_size(px(font_size::BODY))
                                 .text_color(theme.foreground.opacity(0.5))
-                                .child("Search"),
+                                .child(diddy_i18n::t!("Search")),
                         )
                         .child(
                             div()
@@ -879,16 +885,21 @@ impl Workspace {
                     .pr(px(4.))
                     .gap(px(4.))
                     .child(
-                        button("attach", Icon::PlusCircle, "Add attachment or poll", false)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.add_menu = match this.add_menu {
-                                    Some(_) => None,
-                                    None => {
-                                        Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
-                                    }
-                                };
-                                cx.notify();
-                            })),
+                        button(
+                            "attach",
+                            Icon::PlusCircle,
+                            diddy_i18n::t!("Add attachment or poll"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_menu = match this.add_menu {
+                                Some(_) => None,
+                                None => {
+                                    Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
+                                }
+                            };
+                            cx.notify();
+                        })),
                     )
                     .child(div().flex_1().min_w_0().child(self.composer.clone()))
                     .child(div().mb(px(8.)).child(self.voice.clone()))
@@ -900,7 +911,7 @@ impl Workspace {
                             } else {
                                 Icon::Alphabet
                             },
-                            "Formatting",
+                            diddy_i18n::t!("Formatting"),
                             self.toolbar_open,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -912,7 +923,7 @@ impl Workspace {
                         button(
                             "sticker",
                             Icon::Sticker,
-                            "Stickers",
+                            diddy_i18n::t!("Stickers"),
                             board_tab == Some(BoardTab::Sticker),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -923,7 +934,7 @@ impl Workspace {
                         button(
                             "emoji",
                             Icon::Smile,
-                            "Emoji",
+                            diddy_i18n::t!("Emoji"),
                             board_tab == Some(BoardTab::Emoji),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -977,7 +988,12 @@ impl Workspace {
                                                 },
                                             ])
                                     })
-                                    .tooltip(|_, cx| Tooltip::text(send_later::SEND_TOOLTIP, cx))
+                                    .tooltip(|_, cx| {
+                                        Tooltip::text(
+                                            diddy_i18n::text(send_later::SEND_TOOLTIP),
+                                            cx,
+                                        )
+                                    })
                                     .on_mouse_down(
                                         gpui::MouseButton::Right,
                                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1121,7 +1137,7 @@ impl Workspace {
                                 .truncate()
                                 .text_size(px(font_size::HEADLINE - 2.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Chat"),
+                                .child(diddy_i18n::t!("Chat")),
                         )
                         .child(
                             div()
@@ -1133,7 +1149,7 @@ impl Workspace {
                                 .rounded(radius::CONTROL)
                                 .cursor_pointer()
                                 .hover(move |el| el.bg(theme.list_hover))
-                                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
                                 .child(icon_20(Icon::Cross))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.state.update(cx, |state, cx| {
@@ -1184,7 +1200,9 @@ impl Render for Workspace {
                 .py_2()
                 .bg(theme.danger)
                 .text_color(theme.danger_foreground)
-                .child("Your session has expired. Sign out and sign in again.")
+                .child(diddy_i18n::t!(
+                    "Your session has expired. Sign out and sign in again."
+                ))
         });
         let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
         let notices = sync.into_iter().chain(expired);
@@ -1365,14 +1383,24 @@ impl Workspace {
         let polls = self.poll_dialog.clone();
         let file_view = view.clone();
         Some(
-            menu.item("Attach file", None, false, move |_, _, cx| {
-                close(file_view.clone(), cx);
-                attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
-            })
-            .item("📊 Poll", None, false, move |_, window, cx| {
-                close(view.clone(), cx);
-                polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
-            }),
+            menu.item(
+                diddy_i18n::t!("Attach file"),
+                None,
+                false,
+                move |_, _, cx| {
+                    close(file_view.clone(), cx);
+                    attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
+                },
+            )
+            .item(
+                diddy_i18n::t!("📊 Poll"),
+                None,
+                false,
+                move |_, window, cx| {
+                    close(view.clone(), cx);
+                    polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));
+                },
+            ),
         )
     }
 

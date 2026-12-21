@@ -48,8 +48,12 @@ pub fn upload_fraction(progress: UploadProgress) -> Option<f32> {
 /// "Uploading 45%" or just "Uploading…" if the total is unknown.
 pub fn upload_label(progress: UploadProgress) -> String {
     match upload_fraction(progress) {
-        Some(fraction) => format!("Uploading {}%", (fraction * 100.).floor() as u32),
-        None => "Uploading…".to_owned(),
+        Some(fraction) => diddy_i18n::t!(
+            "Uploading {{percent}}%",
+            percent = (fraction * 100.).floor() as u32
+        )
+        .to_owned(),
+        None => diddy_i18n::t!("Uploading…").to_owned(),
     }
 }
 

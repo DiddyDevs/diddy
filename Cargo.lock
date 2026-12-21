@@ -2131,6 +2131,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "diddy-core",
+ "diddy-i18n",
  "diddy-ui",
  "gpui",
  "gpui_platform",

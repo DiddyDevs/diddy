@@ -105,8 +105,13 @@ impl SettingsView {
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
                         this.local_backup.exporting = false;
-                        this.local_backup.export_error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.local_backup.export_error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();
@@ -147,7 +152,7 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import".into()),
+            prompt: Some(diddy_i18n::t!("Import").into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
@@ -160,8 +165,13 @@ impl SettingsView {
                         }
                     }
                     Ok(Err(err)) => {
-                        this.local_backup.import_error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.local_backup.import_error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                     }
                     _ => {}
                 }
@@ -220,7 +230,11 @@ impl SettingsView {
             } else {
                 Icon::ChevronBottom
             },
-            if open { "Collapse" } else { "Expand" },
+            if open {
+                diddy_i18n::t!("Collapse")
+            } else {
+                diddy_i18n::t!("Expand")
+            },
             cx.listener(|this, _, _, cx| {
                 this.local_backup.export_open = !this.local_backup.export_open;
                 cx.notify();
@@ -237,7 +251,7 @@ impl SettingsView {
             let submit = submit_button(
                 cx,
                 "export-keys",
-                "Export",
+                diddy_i18n::t!("Export"),
                 backup.exporting,
                 cx.listener(|this, _, window, cx| this.export_keys(window, cx)),
             );
@@ -246,11 +260,11 @@ impl SettingsView {
                     .items_end()
                     .gap(px(8.))
                     .child(labelled(
-                        "New Password",
+                        diddy_i18n::t!("New Password"),
                         password_field(cx, "export-keys-password", &backup.password),
                     ))
                     .child(labelled(
-                        "Confirm Password",
+                        diddy_i18n::t!("Confirm Password"),
                         confirm_field.into_any_element(),
                     ))
                     .child(submit),
@@ -260,9 +274,9 @@ impl SettingsView {
         });
         let export_row = row_with(
             cx,
-            "Export Messages Data",
+            diddy_i18n::t!("Export Messages Data"),
             Some(
-                "Save password protected copy of encryption data on your device to decrypt messages later."
+                diddy_i18n::t!("Save password protected copy of encryption data on your device to decrypt messages later.")
                     .into(),
             ),
             Some(expand.into_any_element()),
@@ -309,7 +323,7 @@ impl SettingsView {
                 cx,
                 "import-keys",
                 Icon::ArrowRight,
-                "Import",
+                diddy_i18n::t!("Import"),
                 cx.listener(|this, _, _, cx| this.pick_key_file(cx)),
             )
             .into_any_element(),
@@ -318,7 +332,7 @@ impl SettingsView {
             let submit = submit_button(
                 cx,
                 "import-keys-decrypt",
-                "Decrypt",
+                diddy_i18n::t!("Decrypt"),
                 backup.importing,
                 cx.listener(|this, _, window, cx| this.import_keys(window, cx)),
             );
@@ -327,7 +341,7 @@ impl SettingsView {
                     .items_end()
                     .gap(px(8.))
                     .child(labelled(
-                        "Password",
+                        diddy_i18n::t!("Password"),
                         password_field(cx, "import-keys-password", &backup.import_password),
                     ))
                     .child(submit),
@@ -349,16 +363,19 @@ impl SettingsView {
         };
         let import_row = row_with(
             cx,
-            "Import Messages Data",
+            diddy_i18n::t!("Import Messages Data"),
             Some(
-                "Load password protected copy of encryption data from device to decrypt your messages."
+                diddy_i18n::t!("Load password protected copy of encryption data from device to decrypt your messages.")
                     .into(),
             ),
             Some(import_after),
             import_below,
         );
 
-        section("Local Backup", vec![card(cx, vec![export_row, import_row])])
+        section(
+            diddy_i18n::t!("Local Backup"),
+            vec![card(cx, vec![export_row, import_row])],
+        )
     }
 }
 

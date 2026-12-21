@@ -29,12 +29,15 @@ impl PdfError {
     pub fn message(self) -> &'static str {
         match self {
             Self::Protected => {
-                "This PDF is protected with a password and cannot be opened here. Download it \
-                 to open it elsewhere."
+                diddy_i18n::t!(
+                    "This PDF is protected with a password and cannot be opened here. Download it to open it elsewhere."
+                )
             }
-            Self::Invalid => "This file could not be read as a PDF. Download it instead.",
-            Self::Empty => "This PDF has no pages.",
-            Self::NoSuchPage => "This page is not in the PDF.",
+            Self::Invalid => {
+                diddy_i18n::t!("This file could not be read as a PDF. Download it instead.")
+            }
+            Self::Empty => diddy_i18n::t!("This PDF has no pages."),
+            Self::NoSuchPage => diddy_i18n::t!("This page is not in the PDF."),
         }
     }
 }

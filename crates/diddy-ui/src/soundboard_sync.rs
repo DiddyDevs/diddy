@@ -361,8 +361,11 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
                 Ok(_) => this.missing.retain(|missing| missing.path != sound.path),
                 Err(error) => {
                     if asked {
-                        this.error =
-                            Some(format!("Could not download “{}”: {error:#}", sound.name));
+                        this.error = Some(diddy_i18n::t!(
+                            "Could not download “{{name}}”: {{error}}",
+                            name = sound.name,
+                            error = format!("{:#}", error)
+                        ));
                     }
                     this.failed.insert(sound.path);
                 }

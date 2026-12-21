@@ -272,9 +272,9 @@ impl Render for SendLaterDialog {
                     Some((preview, text)) => {
                         let server = preview.choice.route == Route::Server;
                         let switch_label = if self.prefer_local {
-                            "Let the server send it instead"
+                            diddy_i18n::t!("Let the server send it instead")
                         } else {
-                            "Send from this device instead"
+                            diddy_i18n::t!("Send from this device instead")
                         };
                         let offer_switch = preview.server_possible || self.prefer_local;
                         let this = this.clone();
@@ -331,11 +331,13 @@ impl Render for SendLaterDialog {
                     div()
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child("Text messages only: attachments cannot be scheduled."),
+                        .child(diddy_i18n::t!(
+                            "Text messages only: attachments cannot be scheduled."
+                        )),
                 )
         };
 
-        Modal::new("send-later", "Send Later")
+        Modal::new("send-later", diddy_i18n::t!("Send Later"))
             .width(px(420.))
             .on_close({
                 let this = this.clone();
@@ -350,7 +352,7 @@ impl Render for SendLaterDialog {
                             .text_size(px(font_size::CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
-                            .child("Pick date and time"),
+                            .child(diddy_i18n::t!("Pick date and time")),
                     )
                     .child(
                         h_flex()
@@ -371,7 +373,7 @@ impl Render for SendLaterDialog {
                             .child({
                                 let this = this.clone();
                                 let at = self.custom_ms;
-                                Button::new("send-later-schedule", "Schedule")
+                                Button::new("send-later-schedule", diddy_i18n::t!("Schedule"))
                                     .primary()
                                     .loading(self.busy)
                                     .disabled(check != SendAtCheck::Ok)
@@ -397,7 +399,7 @@ impl Render for SendLaterDialog {
             .child(route_box)
             .footer({
                 let this = this.clone();
-                Button::new("send-later-cancel", "Cancel")
+                Button::new("send-later-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(move |_, _, cx| {
                         this.update(cx, |_, cx| cx.emit(SendLaterEvent::Cancel))
@@ -573,9 +575,9 @@ impl Render for ScheduledBar {
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .when(!self.open, |el| {
-                            el.child(format!(
-                                "Next: {}",
-                                format_send_at(next.send_at_ms, now, hour24, &Local)
+                            el.child(diddy_i18n::t!(
+                                "Next: {{time}}",
+                                time = format_send_at(next.send_at_ms, now, hour24, &Local)
                             ))
                         }),
                 )
@@ -600,17 +602,12 @@ impl Render for ScheduledBar {
                 .pb(px(8.))
                 .children(self.rows.iter().map(|row| {
                     let busy = self.busy.as_deref() == Some(row.key.as_str());
-                    let mut detail = format!(
-                        "{} · {}",
-                        format_send_at(row.send_at_ms, now, hour24, &Local),
-                        row.route.label()
+                    let detail = crate::send_later_model::queue_detail(
+                        &format_send_at(row.send_at_ms, now, hour24, &Local),
+                        row.route.label(),
+                        row.encrypted_ahead,
+                        row.own,
                     );
-                    if row.encrypted_ahead {
-                        detail.push_str(" · encrypted now");
-                    }
-                    if !row.own {
-                        detail.push_str(" · scheduled on another device");
-                    }
                     let action_button =
                         |id: &'static str, glyph: Icon, tip: &'static str, action: RowAction| {
                             let this = this.clone();
@@ -643,7 +640,7 @@ impl Render for ScheduledBar {
                                 .min_w_0()
                                 .child(div().truncate().text_size(px(font_size::BODY)).child(
                                     if row.preview.is_empty() {
-                                        "Message".to_owned()
+                                        diddy_i18n::t!("Message").to_owned()
                                     } else {
                                         row.preview.clone()
                                     },
@@ -663,19 +660,19 @@ impl Render for ScheduledBar {
                                 .child(action_button(
                                     "scheduled-edit",
                                     Icon::Pencil,
-                                    "Edit: back into the composer",
+                                    diddy_i18n::t!("Edit: back into the composer"),
                                     RowAction::Edit,
                                 ))
                                 .child(action_button(
                                     "scheduled-send",
                                     Icon::Send,
-                                    "Send now",
+                                    diddy_i18n::t!("Send now"),
                                     RowAction::SendNow,
                                 ))
                                 .child(action_button(
                                     "scheduled-cancel",
                                     Icon::Cross,
-                                    "Cancel",
+                                    diddy_i18n::t!("Cancel"),
                                     RowAction::Cancel,
                                 ))
                                 .into_any_element()

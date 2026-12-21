@@ -7,9 +7,9 @@ use crate::icons::Icon;
 use crate::list_menu::SpaceEntry;
 use crate::rail::{SpaceIndex, Unread};
 
-pub const HOME_TOOLTIP: &str = "Home";
-pub const EXPLORE_TOOLTIP: &str = "Explore Community";
-pub const ADD_TOOLTIP: &str = "Add Space";
+pub const HOME_TOOLTIP: &str = diddy_i18n::t_mark!("Home");
+pub const EXPLORE_TOOLTIP: &str = diddy_i18n::t_mark!("Explore Community");
+pub const ADD_TOOLTIP: &str = diddy_i18n::t_mark!("Add Space");
 
 /// Display data shared by the rail, folder previews and drag ghosts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub fn space_tiles(
             let tooltip = if unread.is_empty() {
                 space.name.clone()
             } else {
-                format!("Unread in {}", unread.join(", "))
+                diddy_i18n::t!("Unread in {{rooms}}", rooms = unread.join(", "))
             };
             let tile = SpaceTile {
                 id: space.id.clone(),
@@ -105,16 +105,16 @@ impl AddEntry {
     /// `nav.create.createSpace` and `nav.create.joinWithAddress`.
     pub fn title(self) -> &'static str {
         match self {
-            Self::CreateSpace => "Create Space",
-            Self::JoinWithAddress => "Join with Address",
+            Self::CreateSpace => diddy_i18n::t!("Create Space"),
+            Self::JoinWithAddress => diddy_i18n::t!("Join with Address"),
         }
     }
 
     /// `nav.create.buildASpaceFor` and `nav.create.becomeAPartOf`.
     pub fn description(self) -> &'static str {
         match self {
-            Self::CreateSpace => "Build a space for your community.",
-            Self::JoinWithAddress => "Become a part of existing community.",
+            Self::CreateSpace => diddy_i18n::t!("Build a space for your community."),
+            Self::JoinWithAddress => diddy_i18n::t!("Become a part of existing community."),
         }
     }
 

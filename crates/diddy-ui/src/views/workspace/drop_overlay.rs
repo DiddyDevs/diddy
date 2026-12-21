@@ -8,13 +8,17 @@ use crate::theme::{Theme, font_size, radius};
 /// "Drop Files in “studio-chat”"; "Room" stands in for a room without a name.
 pub(super) fn title(room_name: &str) -> String {
     let name = room_name.trim();
-    format!(
-        "Drop Files in “{}”",
-        if name.is_empty() { "Room" } else { name }
+    diddy_i18n::t!(
+        "Drop Files in “{{room}}”",
+        room = if name.is_empty() {
+            diddy_i18n::t!("Room")
+        } else {
+            name
+        }
     )
 }
 
-const HINT: &str = "Drag and drop files here or click for selection dialog";
+const HINT: &str = diddy_i18n::t_mark!("Drag and drop files here or click for selection dialog");
 
 /// Hidden until files are dragged over the row it sits in (the `room-drop`
 /// group), and out of the way of the drop itself.
@@ -48,7 +52,11 @@ pub(super) fn drop_overlay(room_name: &str, theme: &Theme) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title(room_name)),
                 )
-                .child(div().text_size(px(font_size::BODY)).child(HINT)),
+                .child(
+                    div()
+                        .text_size(px(font_size::BODY))
+                        .child(diddy_i18n::text(HINT)),
+                ),
         )
         .into_any_element()
 }

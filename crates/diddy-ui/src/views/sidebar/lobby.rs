@@ -39,8 +39,18 @@ impl Sidebar {
                 }),
             )
         };
-        let lobby = button("space-lobby", Icon::Flag, "Lobby", lobby_page);
-        let search = button("space-search", Icon::Search, "Search", search_page);
+        let lobby = button(
+            "space-lobby",
+            Icon::Flag,
+            diddy_i18n::t!("Lobby"),
+            lobby_page,
+        );
+        let search = button(
+            "space-search",
+            Icon::Search,
+            diddy_i18n::t!("Search"),
+            search_page,
+        );
         // The list's 12 px gap below the row plus the row's own 4 px.
         Some(
             h_flex()

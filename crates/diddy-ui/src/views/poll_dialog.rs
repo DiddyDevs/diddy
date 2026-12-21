@@ -61,9 +61,9 @@ impl PollDialog {
     }
 
     pub fn open(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let question = self.input("Question", window, cx);
+        let question = self.input(diddy_i18n::t!("Question"), window, cx);
         let answers = (0..MIN_ANSWERS)
-            .map(|_| self.input("Answer", window, cx))
+            .map(|_| self.input(diddy_i18n::t!("Answer"), window, cx))
             .collect();
         let max_selections = self.input("1", window, cx);
         max_selections.update(cx, |input, cx| input.set_value("1", window, cx));
@@ -90,7 +90,7 @@ impl PollDialog {
     }
 
     fn add_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input("Answer", window, cx);
+        let input = self.input(diddy_i18n::t!("Answer"), window, cx);
         if let Some(form) = &mut self.form
             && form.answers.len() < MAX_ANSWERS
         {
@@ -155,7 +155,9 @@ impl PollDialog {
                     Err(err) => {
                         tracing::warn!("sending the poll failed: {err:#}");
                         this.busy = false;
-                        this.error = Some("Could not send the poll. Please try again.".into());
+                        this.error = Some(
+                            diddy_i18n::t!("Could not send the poll. Please try again.").into(),
+                        );
                         cx.notify();
                     }
                 }
@@ -182,7 +184,10 @@ impl PollDialog {
                         .w(px(70.))
                         .flex_none()
                         .text_sm()
-                        .child(SharedString::from(format!("Answer {}", index + 1))),
+                        .child(SharedString::from(diddy_i18n::t!(
+                            "Answer {{count}}",
+                            count = index + 1
+                        ))),
                 )
                 .child(div().flex_1().min_w_0().child(input.clone()))
                 .when(removable, |row| {
@@ -198,7 +203,10 @@ impl PollDialog {
         let view = cx.weak_entity();
         let results = SegmentedControl::new(
             "poll-results",
-            vec!["Open".into(), "Hidden".into()],
+            vec![
+                diddy_i18n::t!("Open").into(),
+                diddy_i18n::t!("Hidden").into(),
+            ],
             if form.disclosed { 0 } else { 1 },
         )
         .on_select(move |index, _, cx| {
@@ -215,14 +223,14 @@ impl PollDialog {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(label("Question"))
+                    .child(label(diddy_i18n::t!("Question")))
                     .child(form.question.clone()),
             )
             .child(v_flex().gap_2().children(answers))
             .when(form.answers.len() < MAX_ANSWERS, |body| {
                 body.child(
                     h_flex().child(
-                        Button::new("poll-add-answer", "+ Add answer")
+                        Button::new("poll-add-answer", diddy_i18n::t!("+ Add answer"))
                             .ghost()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_answer(window, cx)),
@@ -233,20 +241,20 @@ impl PollDialog {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(label("Results"))
+                    .child(diddy_i18n::t!("Results"))
                     .child(h_flex().child(results))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
                         if form.disclosed {
-                            "Show results immediately."
+                            diddy_i18n::t!("Show results immediately.")
                         } else {
-                            "Show results after the end."
+                            diddy_i18n::t!("Show results after the end.")
                         },
                     )),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(label("Maximum selections"))
+                    .child(label(diddy_i18n::t!("Maximum selections")))
                     .child(form.max_selections.clone()),
             )
             .children(
@@ -254,12 +262,12 @@ impl PollDialog {
                     .clone()
                     .map(|error| div().text_sm().text_color(theme.danger).child(error)),
             );
-        Modal::new("poll-dialog", "Create Poll")
+        Modal::new("poll-dialog", diddy_i18n::t!("Create Poll"))
             .width(px(420.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(body)
             .footer(
-                Button::new("poll-dialog-cancel", "Cancel")
+                Button::new("poll-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
@@ -267,9 +275,9 @@ impl PollDialog {
                 Button::new(
                     "poll-dialog-create",
                     if self.busy {
-                        "Sending…"
+                        diddy_i18n::t!("Sending…")
                     } else {
-                        "Create Poll"
+                        diddy_i18n::t!("Create Poll")
                     },
                 )
                 .primary()

@@ -201,7 +201,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button(
             "more-reactions",
             Icon::SmilePlus,
-            "Add Reaction",
+            diddy_i18n::t!("Add Reaction"),
             MessageAction::OpenPicker,
         ));
     }
@@ -209,7 +209,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button(
             "reply",
             Icon::ReplyArrow,
-            "Reply",
+            diddy_i18n::t!("Reply"),
             MessageAction::Reply,
         ));
     }
@@ -217,7 +217,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button(
             "reply-in-thread",
             Icon::ThreadPlus,
-            "Reply in Thread",
+            diddy_i18n::t!("Reply in Thread"),
             MessageAction::ReplyInThread,
         ));
     }
@@ -225,7 +225,7 @@ pub fn hover_bar_with_more(
         bar = bar.child(button(
             "edit",
             Icon::Pencil,
-            "Edit Message",
+            diddy_i18n::t!("Edit Message"),
             MessageAction::Edit,
         ));
     }
@@ -234,20 +234,25 @@ pub fn hover_bar_with_more(
             bar = bar.child(bar_button(
                 ElementId::NamedInteger("more".into(), row as u64),
                 Icon::VerticalDots,
-                "More",
+                diddy_i18n::t!("More"),
                 theme,
                 move |event, window, cx| more(event.position(), window, cx),
             ));
         }
         _ => {
             if available.copy {
-                bar = bar.child(button("copy", Icon::File, "Copy text", MessageAction::Copy));
+                bar = bar.child(button(
+                    "copy",
+                    Icon::File,
+                    diddy_i18n::t!("Copy text"),
+                    MessageAction::Copy,
+                ));
             }
             if available.delete {
                 bar = bar.child(button(
                     "delete",
                     Icon::Delete,
-                    "Delete",
+                    diddy_i18n::t!("Delete"),
                     MessageAction::Delete,
                 ));
             }
@@ -396,12 +401,17 @@ pub fn reply_quote(
             sender_avatar.clone(),
             snippet.clone(),
         ),
-        ReplyState::Loading => (String::new(), String::new(), None, "Loading…".to_owned()),
+        ReplyState::Loading => (
+            String::new(),
+            String::new(),
+            None,
+            diddy_i18n::t!("Loading…").to_owned(),
+        ),
         ReplyState::Unavailable => (
             String::new(),
             String::new(),
             None,
-            "Original message not available".to_owned(),
+            diddy_i18n::t!("Original message not available").to_owned(),
         ),
     };
     let event_id = reply.event_id.clone();
@@ -448,7 +458,7 @@ pub fn reply_quote(
                     .text_size(px(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .child(icon(Icon::Thread, px(12.)))
-                    .child("Thread"),
+                    .child(diddy_i18n::t!("Thread")),
             )
         })
         .when(!who.is_empty(), |el| {
@@ -591,7 +601,7 @@ pub fn composer_bar(
                             div()
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("Thread"),
+                                .child(diddy_i18n::t!("Thread")),
                         ),
                 )
             })
@@ -628,7 +638,7 @@ pub fn composer_bar(
                 div()
                     .text_size(px(font_size::BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Editing message"),
+                    .child(diddy_i18n::t!("Editing message")),
             ),
     };
     h_flex()
@@ -653,7 +663,7 @@ pub fn composer_bar(
                 .rounded_full()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .tooltip(|_, cx| Tooltip::text("Cancel (Esc)", cx))
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Cancel (Esc)"), cx))
                 .on_click(move |_, window, cx| on_cancel(window, cx))
                 .child(icon(Icon::Cross, px(12.))),
         )

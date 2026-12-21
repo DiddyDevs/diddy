@@ -2,14 +2,14 @@ use diddy_core::profile::{NameStyle, safe_color};
 use diddy_core::{DiddyProfile, DiddyRoom};
 
 pub const NAME_FONTS: [(&str, &str); 8] = [
-    ("default", "Default"),
-    ("serif", "Serif"),
-    ("mono", "Monospace"),
-    ("rounded", "Rounded"),
-    ("impact", "Impact"),
-    ("script", "Script"),
-    ("fantasy", "Fantasy"),
-    ("marker", "Marker"),
+    ("default", diddy_i18n::t_mark!("Default")),
+    ("serif", diddy_i18n::t_mark!("Serif")),
+    ("mono", diddy_i18n::t_mark!("Monospace")),
+    ("rounded", diddy_i18n::t_mark!("Rounded")),
+    ("impact", diddy_i18n::t_mark!("Impact")),
+    ("script", diddy_i18n::t_mark!("Script")),
+    ("fantasy", diddy_i18n::t_mark!("Fantasy")),
+    ("marker", diddy_i18n::t_mark!("Marker")),
 ];
 
 pub const NAME_COLORS: [&str; 8] = [
@@ -73,8 +73,10 @@ pub fn edited(stored: Option<&DiddyProfile>, edit: StyleEdit) -> Option<DiddyPro
 
 pub fn save_message(result: Result<(), &str>) -> String {
     match result {
-        Ok(()) => "Saved.".to_owned(),
-        Err(reason) => format!("Could not save: {}", reason.trim()),
+        Ok(()) => diddy_i18n::t!("Saved.").to_owned(),
+        Err(reason) => {
+            diddy_i18n::t!("Could not save: {{reason}}", reason = reason.trim())
+        }
     }
 }
 

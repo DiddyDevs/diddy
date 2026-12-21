@@ -307,7 +307,11 @@ impl Sidebar {
             this.update(cx, |this, cx| match result {
                 Ok(link) => cx.write_to_clipboard(ClipboardItem::new_string(link)),
                 Err(err) => this.membership.dialogs.update(cx, |dialogs, cx| {
-                    dialogs.show_error("Could not copy the link", format!("{err:#}"), cx)
+                    dialogs.show_error(
+                        diddy_i18n::t!("Could not copy the link"),
+                        format!("{err:#}"),
+                        cx,
+                    )
                 }),
             })
             .ok();
@@ -437,7 +441,7 @@ impl Sidebar {
                     .state
                     .update(cx, |state, cx| state.reveal_room(room_id, cx)),
                 Err(err) => this.membership.dialogs.update(cx, |dialogs, cx| {
-                    dialogs.show_error("Could not rejoin", format!("{err:#}"), cx)
+                    dialogs.show_error(diddy_i18n::t!("Could not rejoin"), format!("{err:#}"), cx)
                 }),
             })
             .ok();
@@ -461,7 +465,7 @@ impl Sidebar {
             .flex_none()
             .child(self.category_header(
                 "left-rooms".into(),
-                format!("Left Rooms ({})", left.len()).into(),
+                diddy_i18n::t!("Left Rooms ({{count}})", count = left.len()).into(),
                 folded,
                 0.,
                 &theme,
@@ -511,7 +515,7 @@ impl Sidebar {
                 el.child(
                     Button::new(
                         ElementId::Name(format!("rejoin-{}", room.room_id).into()),
-                        "Rejoin",
+                        diddy_i18n::t!("Rejoin"),
                     )
                     .soft()
                     .on_click(cx.listener(move |this, _, _, cx| this.rejoin(room_id.clone(), cx))),
@@ -580,11 +584,16 @@ impl Sidebar {
             Menu::LeftRoom(room) => {
                 let rejoin_id = room.room_id.clone();
                 context
-                    .item("Rejoin", None, room.banned, move |_, _, cx| {
-                        view.update(cx, |this, cx| this.rejoin(rejoin_id.clone(), cx))
-                            .ok();
-                    })
-                    .item("Forget…", None, false, move |_, _, cx| {
+                    .item(
+                        diddy_i18n::t!("Rejoin"),
+                        None,
+                        room.banned,
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| this.rejoin(rejoin_id.clone(), cx))
+                                .ok();
+                        },
+                    )
+                    .item(diddy_i18n::t!("Forget…"), None, false, move |_, _, cx| {
                         dialogs.update(cx, |dialogs, cx| {
                             dialogs.open_forget(room.room_id.clone(), room.name.clone(), cx)
                         });

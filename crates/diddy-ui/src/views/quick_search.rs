@@ -47,7 +47,7 @@ impl QuickSearch {
         .detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .placeholder("Search")
+                .placeholder(diddy_i18n::t!("Search"))
                 .bare(true)
                 .text_size(22.);
             // Down arrives as an event instead of moving the cursor.
@@ -248,13 +248,13 @@ impl Render for QuickSearch {
         let body = if rows.is_empty() {
             let (title, text): (SharedString, SharedString) = if searching {
                 (
-                    "No Match Found".into(),
-                    format!("No match found for \"{}\".", query.text).into(),
+                    diddy_i18n::t!("No Match Found").into(),
+                    diddy_i18n::t!("No match found for \"{{query}}\".", query = query.text).into(),
                 )
             } else {
                 (
-                    "No Rooms".into(),
-                    "You do not have any Rooms to display yet.".into(),
+                    diddy_i18n::t!("No Rooms").into(),
+                    diddy_i18n::t!("You do not have any Rooms to display yet.").into(),
                 )
             };
             v_flex()
@@ -292,7 +292,11 @@ impl Render for QuickSearch {
                         .pb(px(4.))
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child(if searching { "Results" } else { "Recent" }),
+                        .child(if searching {
+                            diddy_i18n::t!("Results")
+                        } else {
+                            diddy_i18n::t!("Recent")
+                        }),
                 )
                 .children(rows)
                 .into_any_element()
@@ -308,13 +312,13 @@ impl Render for QuickSearch {
             .border_color(theme.border)
             .text_size(px(font_size::CAPTION))
             .text_color(theme.muted_foreground)
-            .child("Type ")
+            .child(diddy_i18n::t!("Type "))
             .child(div().font_weight(FontWeight::BOLD).child("#"))
-            .child("\u{a0}for rooms,\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for rooms,\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child("@"))
-            .child("\u{a0}for DMs and\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for DMs and\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child("*"))
-            .child("\u{a0}for spaces. Hotkey:\u{a0}")
+            .child(diddy_i18n::t!("\u{a0}for spaces. Hotkey:\u{a0}"))
             .child(div().font_weight(FontWeight::BOLD).child(if mac {
                 "⌘ + k"
             } else {

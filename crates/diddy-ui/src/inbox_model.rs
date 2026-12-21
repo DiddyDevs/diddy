@@ -163,8 +163,9 @@ impl NotificationList {
     }
 }
 
-pub const NO_NOTIFICATIONS: &str = "No Notifications";
-pub const NO_NOTIFICATIONS_TEXT: &str = "You don't have any new notifications to display yet.";
+pub const NO_NOTIFICATIONS: &str = diddy_i18n::t_mark!("No Notifications");
+pub const NO_NOTIFICATIONS_TEXT: &str =
+    diddy_i18n::t_mark!("You don't have any new notifications to display yet.");
 
 // --- Saved ------------------------------------------------------------------
 
@@ -191,14 +192,18 @@ pub fn saved_heading(sender: Option<&str>, room: &str, is_direct: bool) -> Strin
     }
 }
 
-pub const SAVED_LOADING: &str = "Loading...";
-pub const SAVED_GONE: &str = "This message is gone (deleted, or no longer available to you).";
-pub const SAVED_NOT_JOINED: &str =
-    "This message is in a room you are not in any more, so it cannot be shown.";
-pub const SAVED_EMPTY_TITLE: &str = "No saved messages";
-pub const SAVED_EMPTY_TEXT: &str =
-    "Right-click a message and choose Save message. Your list is the same on all your devices.";
-pub const SAVED_REMOVE_FAILED: &str = "Could not remove this bookmark. Please try again.";
+pub const SAVED_LOADING: &str = diddy_i18n::t_mark!("Loading...");
+pub const SAVED_GONE: &str =
+    diddy_i18n::t_mark!("This message is gone (deleted, or no longer available to you).");
+pub const SAVED_NOT_JOINED: &str = diddy_i18n::t_mark!(
+    "This message is in a room you are not in any more, so it cannot be shown."
+);
+pub const SAVED_EMPTY_TITLE: &str = diddy_i18n::t_mark!("No saved messages");
+pub const SAVED_EMPTY_TEXT: &str = diddy_i18n::t_mark!(
+    "Right-click a message and choose Save message. Your list is the same on all your devices."
+);
+pub const SAVED_REMOVE_FAILED: &str =
+    diddy_i18n::t_mark!("Could not remove this bookmark. Please try again.");
 
 // --- Invites ----------------------------------------------------------------
 
@@ -219,9 +224,9 @@ impl InviteGroup {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Primary => "Primary",
-            Self::Public => "Public",
-            Self::Spam => "Spam",
+            Self::Primary => diddy_i18n::t!("Primary"),
+            Self::Public => diddy_i18n::t!("Public"),
+            Self::Spam => diddy_i18n::t!("Spam"),
         }
     }
 
@@ -229,14 +234,19 @@ impl InviteGroup {
     pub fn empty_text(self) -> (&'static str, &'static str) {
         match self {
             Self::Primary => (
-                "No Primary Invites",
-                "When someone you share a room with sends you an invite, it’ll show up here.",
+                diddy_i18n::t!("No Primary Invites"),
+                diddy_i18n::t!(
+                    "When someone you share a room with sends you an invite, it’ll show up here."
+                ),
             ),
             Self::Public => (
-                "No Public Invites",
-                "Invites from people outside your rooms will appear here.",
+                diddy_i18n::t!("No Public Invites"),
+                diddy_i18n::t!("Invites from people outside your rooms will appear here."),
             ),
-            Self::Spam => ("No Spam Invites", "Invites detected as spam appear here."),
+            Self::Spam => (
+                diddy_i18n::t!("No Spam Invites"),
+                diddy_i18n::t!("Invites detected as spam appear here."),
+            ),
         }
     }
 
@@ -307,14 +317,31 @@ pub fn invites_in<'a>(
         .collect()
 }
 
-pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) -> Vec<&'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteBadge {
+    Encrypted,
+    DirectMessage,
+    Space,
+}
+
+impl InviteBadge {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Encrypted => diddy_i18n::t!("Encrypted"),
+            Self::DirectMessage => diddy_i18n::t!("Direct Message"),
+            Self::Space => diddy_i18n::t!("Space"),
+        }
+    }
+}
+
+pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) -> Vec<InviteBadge> {
     let mut badges = Vec::new();
     if details.is_some_and(|details| details.is_encrypted) {
-        badges.push("Encrypted");
+        badges.push(InviteBadge::Encrypted);
     }
     match invite.kind {
-        InviteKind::DirectMessage => badges.push("Direct Message"),
-        InviteKind::Space => badges.push("Space"),
+        InviteKind::DirectMessage => badges.push(InviteBadge::DirectMessage),
+        InviteKind::Space => badges.push(InviteBadge::Space),
         InviteKind::Room => {}
     }
     badges
@@ -322,19 +349,20 @@ pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) ->
 
 /// The sender line: "From: @alice:example.org".
 pub fn invite_from(invite: &InviteSummary) -> String {
-    format!(
-        "From: {}",
-        invite.inviter_id.as_deref().unwrap_or("Unknown")
-    )
+    let sender = invite
+        .inviter_id
+        .as_deref()
+        .unwrap_or(diddy_i18n::t!("Unknown"));
+    diddy_i18n::t!("From: {{sender}}", sender = sender)
 }
 
 pub fn invite_reason(reason: &str) -> String {
-    format!("Reason: {reason}")
+    diddy_i18n::t!("Reason: {{reason}}", reason = reason)
 }
 
 /// "3 Spam Invites".
 pub fn spam_count_title(count: usize) -> String {
-    format!("{count} Spam Invites")
+    diddy_i18n::tn!("{{count}} Spam Invite", "{{count}} Spam Invites", count)
 }
 
 /// A bulk action of the Public or Spam tab of the invites.
@@ -348,28 +376,33 @@ pub enum BulkAction {
 /// The confirmation of a bulk action on `count` invites (or, for Block,
 /// senders): title, text and the confirming button.
 pub fn bulk_confirmation(action: BulkAction, count: usize) -> (String, &'static str, &'static str) {
-    let plural = |one: &str, many: &str| {
-        if count == 1 {
-            one.to_owned()
-        } else {
-            many.to_owned()
-        }
-    };
     match action {
         BulkAction::Decline => (
-            format!("Decline {count} {}?", plural("Invite", "Invites")),
-            "Every invite in this list is declined. This cannot be undone.",
-            "Decline All",
+            diddy_i18n::tn!(
+                "Decline {{count}} Invite?",
+                "Decline {{count}} Invites?",
+                count
+            ),
+            diddy_i18n::t!("Every invite in this list is declined. This cannot be undone."),
+            diddy_i18n::t!("Decline All"),
         ),
         BulkAction::Report => (
-            format!("Report {count} {}?", plural("Invite", "Invites")),
-            "Every room in this list is reported to your homeserver's admins as spam.",
-            "Report All",
+            diddy_i18n::tn!(
+                "Report {{count}} Invite?",
+                "Report {{count}} Invites?",
+                count
+            ),
+            diddy_i18n::t!(
+                "Every room in this list is reported to your homeserver's admins as spam."
+            ),
+            diddy_i18n::t!("Report All"),
         ),
         BulkAction::Block => (
-            format!("Block {count} {}?", plural("Person", "People")),
-            "You no longer see their messages and invites. You can unblock them in Settings → Account.",
-            "Block All",
+            diddy_i18n::tn!("Block {{count}} Person?", "Block {{count}} People?", count),
+            diddy_i18n::t!(
+                "You no longer see their messages and invites. You can unblock them in Settings → Account."
+            ),
+            diddy_i18n::t!("Block All"),
         ),
     }
 }
@@ -393,8 +426,9 @@ pub fn senders_to_block<'a>(invites: &[&'a InviteSummary], ignored: &[String]) -
         .collect()
 }
 
-pub const SPAM_WARNING: &str =
-    "Some of the following invites may contain harmful content or have been sent by banned users.";
+pub const SPAM_WARNING: &str = diddy_i18n::t_mark!(
+    "Some of the following invites may contain harmful content or have been sent by banned users."
+);
 /// The reason sent with "Report All".
 pub const SPAM_REPORT_REASON: &str = "Spam Invite";
 
@@ -589,11 +623,20 @@ mod tests {
         let mut encrypted = details("!Alice", true, false);
         encrypted.is_encrypted = true;
         assert_eq!(
-            invite_badges(&dm, Some(&encrypted)),
+            invite_badges(&dm, Some(&encrypted))
+                .into_iter()
+                .map(InviteBadge::label)
+                .collect::<Vec<_>>(),
             ["Encrypted", "Direct Message"]
         );
         let space = invite("S", InviteKind::Space, None);
-        assert_eq!(invite_badges(&space, None), ["Space"]);
+        assert_eq!(
+            invite_badges(&space, None)
+                .into_iter()
+                .map(InviteBadge::label)
+                .collect::<Vec<_>>(),
+            ["Space"]
+        );
         assert_eq!(invite_from(&dm), "From: @alice:x");
         assert_eq!(invite_from(&space), "From: Unknown");
         assert_eq!(invite_reason("hi"), "Reason: hi");

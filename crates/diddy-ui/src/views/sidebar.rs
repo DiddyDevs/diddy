@@ -434,15 +434,22 @@ impl Sidebar {
             favourites: shows_favourites.then(|| Section {
                 header: header(
                     "home-favourites",
-                    "Favourites",
+                    diddy_i18n::t!("Favourites"),
                     rail::HOME_FAVOURITES,
                     favourites_folded,
                     false,
                 ),
                 rooms: owned(favourites),
             }),
-            rooms_header: (in_home && shows_rooms)
-                .then(|| header("home-rooms", "Rooms", rail::HOME_ROOMS, rooms_folded, false)),
+            rooms_header: (in_home && shows_rooms).then(|| {
+                header(
+                    "home-rooms",
+                    diddy_i18n::t!("Rooms"),
+                    rail::HOME_ROOMS,
+                    rooms_folded,
+                    false,
+                )
+            }),
             space_actions: matches!(selection, RailSelection::Space(_)),
             empty,
             entries: entries
@@ -468,7 +475,7 @@ impl Sidebar {
             direct_favourites: direct_favourites.map(|favourites| Section {
                 header: header(
                     "home-direct-favourites",
-                    "Favourites",
+                    diddy_i18n::t!("Favourites"),
                     rail::HOME_DIRECT_FAVOURITES,
                     direct_favourites_folded,
                     shows_rooms || shows_favourites,
@@ -478,7 +485,7 @@ impl Sidebar {
             direct: direct.map(|direct| Section {
                 header: header(
                     "home-direct",
-                    "Direct Messages",
+                    diddy_i18n::t!("Direct Messages"),
                     rail::HOME_DIRECT,
                     direct_folded,
                     shows_rooms || shows_favourites || shows_direct_favourites,
@@ -488,7 +495,7 @@ impl Sidebar {
             space_direct: space_direct.map(|direct| Section {
                 header: header(
                     "space-direct",
-                    "Direct Messages",
+                    diddy_i18n::t!("Direct Messages"),
                     &space_direct_category,
                     space_direct_folded,
                     has_entries,
@@ -582,7 +589,7 @@ impl Sidebar {
                     .text_color(theme.primary_on_container)
                     .text_size(px(font_size::CAPTION))
                     .cursor_pointer()
-                    .tooltip(|_, cx| Tooltip::text("Dismiss", cx))
+                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Dismiss"), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notice = None;
                         cx.notify();
@@ -656,7 +663,7 @@ impl Sidebar {
                 .p_2()
                 .text_size(px(font_size::BODY))
                 .text_color(theme.muted_foreground)
-                .child("No rooms here.")
+                .child(diddy_i18n::t!("No rooms here."))
                 .into_any_element(),
             Row::Header(header) => {
                 let category = header.category.clone();
@@ -708,7 +715,7 @@ impl Sidebar {
             .child(self.nav_row(
                 "home-create",
                 Icon::Plus,
-                "Create Room",
+                diddy_i18n::t!("Create Room"),
                 false,
                 theme,
                 move |_, window, cx| {
@@ -718,7 +725,7 @@ impl Sidebar {
             .child(self.nav_row(
                 "home-join",
                 Icon::Link,
-                "Join with Address",
+                diddy_i18n::t!("Join with Address"),
                 false,
                 theme,
                 move |_, window, cx| {
@@ -728,7 +735,7 @@ impl Sidebar {
             .child(self.nav_row(
                 "home-new-message",
                 Icon::Mention,
-                "New Message",
+                diddy_i18n::t!("New Message"),
                 creating_chat,
                 theme,
                 cx.listener(|this, _, _, cx| this.open_create_chat(cx)),
@@ -736,7 +743,7 @@ impl Sidebar {
             .child(self.nav_row(
                 "home-search",
                 Icon::Search,
-                "Message Search",
+                diddy_i18n::t!("Message Search"),
                 searching_home,
                 theme,
                 cx.listener(|this, _, _, cx| {
@@ -816,19 +823,23 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (glyph, title, line) = match kind {
-            rail::EmptyList::Home => (Icon::Hash, "No Rooms", "You do not have any rooms yet."),
+            rail::EmptyList::Home => (
+                Icon::Hash,
+                diddy_i18n::t!("No Rooms"),
+                diddy_i18n::t!("You do not have any rooms yet."),
+            ),
         };
         let buttons = match kind {
             rail::EmptyList::Home => {
                 let dialogs = self.membership.dialogs();
                 vec![
-                    Button::new("empty-create-room", "Create Room")
+                    Button::new("empty-create-room", diddy_i18n::t!("Create Room"))
                         .secondary()
                         .on_click(move |_, window, cx| {
                             dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
                         })
                         .into_any_element(),
-                    Button::new("empty-explore", "Explore Community Rooms")
+                    Button::new("empty-explore", diddy_i18n::t!("Explore Community Rooms"))
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state
@@ -1087,7 +1098,7 @@ impl Sidebar {
                 let Some(is_off) = switched_off else {
                     return control(id, on, theme.foreground)
                         .opacity(0.5)
-                        .tooltip(move |_, cx| Tooltip::text(tips.idle, cx));
+                        .tooltip(move |_, cx| Tooltip::text(diddy_i18n::text(tips.idle), cx));
                 };
                 let color = if is_off {
                     theme.danger
@@ -1099,7 +1110,7 @@ impl Sidebar {
                 control(id, if is_off { off } else { on }, color)
                     .cursor_pointer()
                     .hover(move |el| el.bg(hover))
-                    .tooltip(move |_, cx| Tooltip::text(tip, cx))
+                    .tooltip(move |_, cx| Tooltip::text(diddy_i18n::text(tip), cx))
                     .on_click(move |_, _, cx| press(&state, cx))
             };
         let mic = audio_button(
@@ -1222,7 +1233,7 @@ impl Sidebar {
                                         .cursor_pointer()
                                         .when(menu_open, |el| el.bg(hover))
                                         .hover(move |el| el.bg(hover))
-                                        .tooltip(|_, cx| Tooltip::text("Account and status", cx))
+                                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Account and status"), cx))
                                         .on_hover(cx.listener(|this, hovered: &bool, _, _| {
                                             this.over_menu_button = *hovered;
                                         }))
@@ -1274,7 +1285,7 @@ impl Sidebar {
                                     control("footer-settings", Icon::Setting, theme.foreground)
                                         .cursor_pointer()
                                         .hover(move |el| el.bg(hover))
-                                        .tooltip(|_, cx| Tooltip::text("User settings", cx))
+                                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("User settings"), cx))
                                         .on_click(cx.listener(|_, _, window, cx| {
                                             window.dispatch_action(OpenSettings.boxed_clone(), cx);
                                         })),
@@ -1297,14 +1308,14 @@ struct AudioTips {
 }
 
 const MIC_TIPS: AudioTips = AudioTips {
-    idle: "Join a call to use the microphone",
-    on: "Mute microphone",
-    off: "Unmute microphone",
+    idle: diddy_i18n::t_mark!("Join a call to use the microphone"),
+    on: diddy_i18n::t_mark!("Mute microphone"),
+    off: diddy_i18n::t_mark!("Unmute microphone"),
 };
 const SOUND_TIPS: AudioTips = AudioTips {
-    idle: "Join a call to use the headphones",
-    on: "Deafen",
-    off: "Undeafen",
+    idle: diddy_i18n::t_mark!("Join a call to use the headphones"),
+    on: diddy_i18n::t_mark!("Deafen"),
+    off: diddy_i18n::t_mark!("Undeafen"),
 };
 
 /// `menu` floating 8 px above the top left corner of the element it is put

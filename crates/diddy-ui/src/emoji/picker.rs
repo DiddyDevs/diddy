@@ -16,16 +16,16 @@ use super::{EmojiCategory, EmojiMatch, EmojiRecents, group_for_tab, search_with_
 
 const COLUMNS: usize = 8;
 const CATEGORIES: [(EmojiCategory, &str); 10] = [
-    (EmojiCategory::Recent, "Recent"),
-    (EmojiCategory::Smileys, "Smileys"),
-    (EmojiCategory::People, "People"),
-    (EmojiCategory::Animals, "Animals"),
-    (EmojiCategory::Food, "Food"),
-    (EmojiCategory::Activities, "Activities"),
-    (EmojiCategory::Travel, "Travel"),
-    (EmojiCategory::Objects, "Objects"),
-    (EmojiCategory::Symbols, "Symbols"),
-    (EmojiCategory::Flags, "Flags"),
+    (EmojiCategory::Recent, diddy_i18n::t_mark!("Recent")),
+    (EmojiCategory::Smileys, diddy_i18n::t_mark!("Smileys")),
+    (EmojiCategory::People, diddy_i18n::t_mark!("People")),
+    (EmojiCategory::Animals, diddy_i18n::t_mark!("Animals")),
+    (EmojiCategory::Food, diddy_i18n::t_mark!("Food")),
+    (EmojiCategory::Activities, diddy_i18n::t_mark!("Activities")),
+    (EmojiCategory::Travel, diddy_i18n::t_mark!("Travel")),
+    (EmojiCategory::Objects, diddy_i18n::t_mark!("Objects")),
+    (EmojiCategory::Symbols, diddy_i18n::t_mark!("Symbols")),
+    (EmojiCategory::Flags, diddy_i18n::t_mark!("Flags")),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +54,8 @@ impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
 
 impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input = cx.new(|cx| TextInput::new(window, cx).placeholder("Search emoji"));
+        let search_input =
+            cx.new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search emoji")));
         cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query = this.search_input.read(cx).value().to_owned();
@@ -201,7 +202,7 @@ impl Render for EmojiPicker {
                 } else {
                     theme.background
                 })
-                .child(label)
+                .child(diddy_i18n::text(label))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     owner.update(cx, |this, cx| {
                         this.category = category;
@@ -258,12 +259,12 @@ impl Render for EmojiPicker {
             format!("{}  :{}:", emoji.name(), shortcode)
         });
         let tones = [
-            (SkinTone::Default, "Default"),
-            (SkinTone::Light, "Light"),
-            (SkinTone::MediumLight, "Medium light"),
-            (SkinTone::Medium, "Medium"),
-            (SkinTone::MediumDark, "Medium dark"),
-            (SkinTone::Dark, "Dark"),
+            (SkinTone::Default, diddy_i18n::t!("Default")),
+            (SkinTone::Light, diddy_i18n::t!("Light")),
+            (SkinTone::MediumLight, diddy_i18n::t!("Medium light")),
+            (SkinTone::Medium, diddy_i18n::t!("Medium")),
+            (SkinTone::MediumDark, diddy_i18n::t!("Medium dark")),
+            (SkinTone::Dark, diddy_i18n::t!("Dark")),
         ];
         let tone_selector =
             h_flex()

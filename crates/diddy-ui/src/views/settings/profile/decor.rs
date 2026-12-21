@@ -95,7 +95,7 @@ impl SettingsView {
             cx,
             (slot_id(slot, "none"), 0usize),
             selected.is_none(),
-            "None",
+            diddy_i18n::t!("None"),
             div()
                 .w(px(swatch_size(slot).0))
                 .h(px(swatch_size(slot).1))
@@ -106,7 +106,7 @@ impl SettingsView {
                 .bg(theme.secondary)
                 .text_size(fs(12.))
                 .text_color(theme.muted_foreground)
-                .child("None")
+                .child(diddy_i18n::t!("None"))
                 .into_any_element(),
             cx.listener(move |this, _, _, cx| this.choose_decoration(slot, None, cx)),
         ));
@@ -126,14 +126,14 @@ impl SettingsView {
             disabled_button(
                 cx,
                 (slot_id(slot, "import"), 0usize),
-                "Importing…",
+                diddy_i18n::t!("Importing…"),
                 Tone::Secondary,
             )
         } else {
             button(
                 cx,
                 (slot_id(slot, "import"), 0usize),
-                "Import…",
+                diddy_i18n::t!("Import…"),
                 Tone::Secondary,
                 cx.listener(move |this, _, _, cx| this.import_decoration(slot, cx)),
             )
@@ -142,7 +142,7 @@ impl SettingsView {
             button(
                 cx,
                 (slot_id(slot, "clear"), 0usize),
-                "Remove",
+                diddy_i18n::t!("Remove"),
                 Tone::Quiet,
                 cx.listener(move |this, _, window, cx| this.clear_decoration(slot, window, cx)),
             )
@@ -185,7 +185,7 @@ impl SettingsView {
         let control = kit::segmented(
             cx,
             "nameplate-fit",
-            &["Fade in", "Whole row"],
+            &[diddy_i18n::t!("Fade in"), diddy_i18n::t!("Whole row")],
             usize::from(fit == NameplateFit::Full),
             move |index, _, cx| {
                 let fit = if index == 1 {
@@ -199,7 +199,7 @@ impl SettingsView {
                 .ok();
             },
         );
-        field_row(cx, "Style", None, control, compact)
+        field_row(cx, diddy_i18n::t!("Style"), None, control, compact)
     }
 
     fn nameplate_fill(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -214,8 +214,10 @@ impl SettingsView {
             });
             return field_row(
                 cx,
-                "Flowing",
-                Some("The gradient slowly moves, where animations are on."),
+                diddy_i18n::t!("Flowing"),
+                Some(diddy_i18n::t!(
+                    "The gradient slowly moves, where animations are on."
+                )),
                 control,
                 compact,
             );
@@ -225,7 +227,7 @@ impl SettingsView {
             button(
                 cx,
                 ("nameplate-color-clear", 0usize),
-                "Clear",
+                diddy_i18n::t!("Clear"),
                 Tone::Quiet,
                 cx.listener(|this, _, window, cx| {
                     this.profile
@@ -247,8 +249,10 @@ impl SettingsView {
             .into_any_element();
         field_row(
             cx,
-            "Colour",
-            Some("Hex, like #7aa2f7. Shown when no gradient is picked."),
+            diddy_i18n::t!("Colour"),
+            Some(diddy_i18n::t!(
+                "Hex, like #7aa2f7. Shown when no gradient is picked."
+            )),
             control,
             compact,
         )
@@ -333,7 +337,7 @@ impl SettingsView {
             button(
                 cx,
                 ("nameplate-position-reset", 0usize),
-                "Reset",
+                diddy_i18n::t!("Reset"),
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.edit_nameplate(NameplateEdit::ImagePos(None), cx)
@@ -343,14 +347,14 @@ impl SettingsView {
             disabled_button(
                 cx,
                 ("nameplate-position-reset", 0usize),
-                "Reset",
+                diddy_i18n::t!("Reset"),
                 Tone::Quiet,
             )
         };
         let controls = h_flex()
             .gap(px(8.))
             .items_center()
-            .child(div().text_size(fs(13.)).child("Zoom"))
+            .child(div().text_size(fs(13.)).child(diddy_i18n::t!("Zoom")))
             .child(zoom(-1., "−", 0, cx))
             .child(
                 div()
@@ -367,11 +371,11 @@ impl SettingsView {
                     div()
                         .text_size(fs(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Visible part"),
+                        .child(diddy_i18n::t!("Visible part")),
                 )
                 .child(kit::hint(
                     cx,
-                    "Drag the picture to choose the visible part.",
+                    diddy_i18n::t!("Drag the picture to choose the visible part."),
                 ))
                 .child(frame)
                 .child(controls)
@@ -417,7 +421,7 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import".into()),
+            prompt: Some(diddy_i18n::t!("Import").into()),
         });
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
@@ -425,8 +429,13 @@ impl SettingsView {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
-                        this.profile.error =
-                            Some(format!("Could not open the file dialog: {err:#}").into());
+                        this.profile.error = Some(
+                            diddy_i18n::t!(
+                                "Could not open the file dialog: {{error}}",
+                                error = format!("{:#}", err)
+                            )
+                            .into(),
+                        );
                         cx.notify();
                     })
                     .ok();

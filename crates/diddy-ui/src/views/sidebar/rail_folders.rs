@@ -173,7 +173,7 @@ impl Sidebar {
             .cursor_pointer()
             .hover(move |el| el.bg(hover))
             .child(icon(Icon::ChevronTop, px(24.)).filled(true))
-            .tooltip(|_, cx| Tooltip::text("Close folder", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close folder"), cx))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_category(&category, cx)));
         let edge = |bottom: bool, cx: &mut Context<Self>| {
             let target = DropTarget::FolderEdge {

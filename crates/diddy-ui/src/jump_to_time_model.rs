@@ -17,9 +17,9 @@ pub enum JumpPreset {
 impl JumpPreset {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Today => "Today",
-            Self::Yesterday => "Yesterday",
-            Self::Beginning => "Beginning",
+            Self::Today => diddy_i18n::t!("Today"),
+            Self::Yesterday => diddy_i18n::t!("Yesterday"),
+            Self::Beginning => diddy_i18n::t!("Beginning"),
         }
     }
 }

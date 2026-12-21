@@ -51,12 +51,12 @@ impl Page {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Members => "Members",
-            Self::MediaFiles => "Media & Files",
-            Self::Permissions => "Permissions",
-            Self::Packs => "Emojis & Stickers",
-            Self::Developer => "Developer Tools",
+            Self::General => diddy_i18n::t!("General"),
+            Self::Members => diddy_i18n::t!("Members"),
+            Self::MediaFiles => diddy_i18n::t!("Media & Files"),
+            Self::Permissions => diddy_i18n::t!("Permissions"),
+            Self::Packs => diddy_i18n::t!("Emojis & Stickers"),
+            Self::Developer => diddy_i18n::t!("Developer Tools"),
         }
     }
 
@@ -102,9 +102,9 @@ pub fn shown_page(asked: Page, kind: RoomKind, developer: bool) -> Page {
 /// What the sheet is called, in the breadcrumb of its pages.
 pub fn sheet_label(kind: RoomKind) -> &'static str {
     match kind {
-        RoomKind::Room => "Room settings",
-        RoomKind::Space => "Space settings",
-        RoomKind::Direct => "Chat settings",
+        RoomKind::Room => diddy_i18n::t!("Room settings"),
+        RoomKind::Space => diddy_i18n::t!("Space settings"),
+        RoomKind::Direct => diddy_i18n::t!("Chat settings"),
     }
 }
 
@@ -132,13 +132,13 @@ impl GeneralPart {
     /// share one card.
     pub fn section(self) -> &'static str {
         match self {
-            Self::Profile | Self::Partner => "Profile",
-            Self::Notifications => "Notifications",
+            Self::Profile | Self::Partner => diddy_i18n::t!("Profile"),
+            Self::Notifications => diddy_i18n::t!("Notifications"),
             Self::JoinRule | Self::History | Self::Encryption | Self::Directory | Self::Calls => {
-                "Options"
+                diddy_i18n::t!("Options")
             }
-            Self::Addresses => "Addresses",
-            Self::RoomId | Self::Upgrade => "Advanced Options",
+            Self::Addresses => diddy_i18n::t!("Addresses"),
+            Self::RoomId | Self::Upgrade => diddy_i18n::t!("Advanced Options"),
         }
     }
 }

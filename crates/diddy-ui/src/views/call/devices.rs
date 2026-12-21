@@ -92,9 +92,9 @@ impl DeviceMenu {
 
     fn title(&self) -> &'static str {
         match self.kind {
-            CallDeviceKind::Microphone => "Microphone",
-            CallDeviceKind::Speakers => "Speakers",
-            CallDeviceKind::Camera => "Camera",
+            CallDeviceKind::Microphone => diddy_i18n::t!("Microphone"),
+            CallDeviceKind::Speakers => diddy_i18n::t!("Speakers"),
+            CallDeviceKind::Camera => diddy_i18n::t!("Camera"),
         }
     }
 }
@@ -115,12 +115,12 @@ impl Render for DeviceMenu {
                 .child(text)
         };
         let default_label = match self.kind {
-            CallDeviceKind::Camera => "Default camera",
-            _ => "System default",
+            CallDeviceKind::Camera => diddy_i18n::t!("Default camera"),
+            _ => diddy_i18n::t!("System default"),
         };
         let body = match &self.devices {
             _ if self.kind == CallDeviceKind::Camera && !CAMERA_CAPTURE_AVAILABLE => {
-                note("Unavailable in this build".into()).into_any_element()
+                note(diddy_i18n::t!("Unavailable in this build").into()).into_any_element()
             }
             None => h_flex()
                 .p(px(12.))
@@ -149,7 +149,7 @@ impl Render for DeviceMenu {
                         )
                     }))
                     .when(devices.is_empty(), |el| {
-                        el.child(note("No devices detected.".into()))
+                        el.child(note(diddy_i18n::t!("No devices detected.").into()))
                     })
                     .into_any_element()
             }

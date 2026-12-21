@@ -93,7 +93,7 @@ pub(super) trait ServerPicker: Sized + 'static {
             cx.listener(move |this, _, _, _| this.server_menu().was_open = open),
         );
         auth::field(
-            "Homeserver",
+            diddy_i18n::t!("Homeserver"),
             div()
                 .relative()
                 .child(auth::input_row(
@@ -205,20 +205,20 @@ impl LoginView {
         // only their text.
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Homeserver, e.g. matrix.org")
+                .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value("matrix.org")
                 .bare(true)
                 .text_size(15.)
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Username")
+                .placeholder(diddy_i18n::t!("Username"))
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Password")
+                .placeholder(diddy_i18n::t!("Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
@@ -329,7 +329,7 @@ impl LoginView {
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         if homeserver.is_empty() {
-            self.error = Some("Enter a homeserver.".into());
+            self.error = Some(diddy_i18n::t!("Enter a homeserver.").into());
             cx.notify();
             return;
         }
@@ -407,7 +407,7 @@ impl LoginView {
             || request.username.trim().is_empty()
             || request.password.is_empty()
         {
-            self.error = Some("Please fill in all fields.".into());
+            self.error = Some(diddy_i18n::t!("Please fill in all fields.").into());
             cx.notify();
             return;
         }
@@ -450,7 +450,7 @@ impl LoginView {
             }),
         );
         auth::field(
-            "Username",
+            diddy_i18n::t!("Username"),
             auth::input_row(cx, self.username.clone(), Some(hint.into_any_element())),
         )
     }
@@ -471,7 +471,7 @@ impl LoginView {
         );
         let link = auth::text_link(
             "forget-password",
-            "Forgot Password?",
+            diddy_i18n::t!("Forgot Password?"),
             theme.link,
             cx.listener(|this, _, _, cx| {
                 if this.busy || this.waiting_for_browser {
@@ -486,7 +486,7 @@ impl LoginView {
             }),
         );
         auth::field(
-            "Password",
+            diddy_i18n::t!("Password"),
             v_flex()
                 .gap(px(4.))
                 .child(auth::input_row(
@@ -510,14 +510,24 @@ impl LoginView {
             .ok();
         });
         Some(
-            menu.item("Username: user123", None, true, |_, _, _| {})
-                .item(
-                    format!("Matrix ID: @user123:{server}"),
-                    None,
-                    true,
-                    |_, _, _| {},
-                )
-                .item("E-mail: user123@example.org", None, true, |_, _, _| {}),
+            menu.item(
+                diddy_i18n::t!("Username: user123"),
+                None,
+                true,
+                |_, _, _| {},
+            )
+            .item(
+                diddy_i18n::t!("Matrix ID: @user123:{{server}}", server = server),
+                None,
+                true,
+                |_, _, _| {},
+            )
+            .item(
+                diddy_i18n::t!("E-mail: user123@example.org"),
+                None,
+                true,
+                |_, _, _| {},
+            ),
         )
     }
 }
@@ -575,7 +585,7 @@ impl Render for LoginView {
         fields = fields.child(self.username_field(cx));
         fields = fields.child(self.password_field(cx));
         fields = fields.child(
-            Button::new("login", "Log In")
+            Button::new("login", diddy_i18n::t!("Log In"))
                 .primary()
                 .large()
                 .loading(self.busy)
@@ -590,7 +600,7 @@ impl Render for LoginView {
 
         let mut form = v_flex()
             .gap(px(20.))
-            .child(auth::heading("Log In"))
+            .child(auth::heading(diddy_i18n::t!("Log In")))
             .child(fields);
         if let Some(browser) = browser {
             // The divider only between the password form and the browser.
@@ -609,7 +619,7 @@ impl Render for LoginView {
                         .flex()
                         .justify_center()
                         .text_size(px(13.))
-                        .child("New here?"),
+                        .child(diddy_i18n::t!("New here?")),
                 )
                 .child(
                     Button::new("create-account", create_account_label(&label))
@@ -645,9 +655,9 @@ impl Render for LoginView {
 /// full server, so avoid showing a truncated (possibly misleading) domain.
 fn create_account_label(server: &str) -> String {
     if server.is_empty() || server.len() > 14 {
-        "Create an account".to_owned()
+        diddy_i18n::t!("Create an account").to_owned()
     } else {
-        format!("Create an account on {server}")
+        diddy_i18n::t!("Create an account on {{server}}", server = server)
     }
 }
 

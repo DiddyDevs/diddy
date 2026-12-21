@@ -367,7 +367,7 @@ pub fn folder_tooltip<'a>(
     }
     let names: Vec<&str> = folder.content.iter().filter_map(|id| name_of(id)).collect();
     if names.is_empty() {
-        "Unnamed".to_owned()
+        diddy_i18n::t!("Unnamed").to_owned()
     } else {
         names.join(", ")
     }

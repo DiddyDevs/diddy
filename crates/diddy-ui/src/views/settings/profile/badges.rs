@@ -44,10 +44,10 @@ impl BadgeEditor {
             input
         };
         Self {
-            search: input("Search by badge name or emoji"),
-            name: input("New badge name"),
-            emoji: input("Emoji (optional)"),
-            color: input("Colour, e.g. #7aa2f7"),
+            search: input(diddy_i18n::t!("Search by badge name or emoji")),
+            name: input(diddy_i18n::t!("New badge name")),
+            emoji: input(diddy_i18n::t!("Emoji (optional)")),
+            color: input(diddy_i18n::t!("Colour, e.g. #7aa2f7")),
             recipient: input("@user:example.org"),
             library: Vec::new(),
             selected: None,
@@ -72,17 +72,28 @@ fn matches_search(badge: &Badge, query: &str) -> bool {
 }
 
 fn receipt_message(removed: bool, recipient: &str, own: &str, failed: usize) -> String {
-    let mut text = if removed {
-        "Badge removed.".to_owned()
-    } else if recipient == own {
-        "Badge added. Select it under Badges to show it first.".to_owned()
-    } else {
-        format!("Badge given to {recipient}.")
-    };
-    if failed > 0 {
-        text.push_str(&format!(" Some rooms could not be updated ({failed})."));
+    match (removed, recipient == own, failed) {
+        (true, _, 0) => diddy_i18n::t!("Badge removed.").to_owned(),
+        (true, _, failed) => diddy_i18n::t!(
+            "Badge removed. Some rooms could not be updated ({{failed}}).",
+            failed = failed
+        ).to_owned(),
+        (false, true, 0) => {
+            diddy_i18n::t!("Badge added. Select it under Badges to show it first.").to_owned()
+        }
+        (false, true, failed) => diddy_i18n::t!(
+            "Badge added. Select it under Badges to show it first. Some rooms could not be updated ({{failed}}).",
+            failed = failed
+        ).to_owned(),
+        (false, false, 0) => {
+            diddy_i18n::t!("Badge given to {{recipient}}.", recipient = recipient).to_owned()
+        }
+        (false, false, failed) => diddy_i18n::t!(
+            "Badge given to {{recipient}}. Some rooms could not be updated ({{failed}}).",
+            recipient = recipient,
+            failed = failed
+        ).to_owned(),
     }
-    text
 }
 
 impl SettingsView {
@@ -199,9 +210,9 @@ impl SettingsView {
             })
             .collect();
         let mut card = panel(cx,compact)
-            .child(heading(cx,Icon::Star,"Badge library","Choose a badge for yourself or another member. Awards are shared immediately in your common Diddy Options rooms."))
+            .child(heading(cx,Icon::Star,diddy_i18n::t!("Badge library"),diddy_i18n::t!("Choose a badge for yourself or another member. Awards are shared immediately in your common Diddy Options rooms.")))
             .child(kit::field(cx,editor.search.clone()))
-            .when(chips.is_empty() && !editor.working,|el| el.child(kit::hint(cx,"No matching badges.")))
+            .when(chips.is_empty() && !editor.working,|el| el.child(kit::hint(cx,diddy_i18n::t!("No matching badges."))))
             .child(h_flex().flex_wrap().gap(px(6.)).children(chips));
         if let Some(badge) = editor
             .library
@@ -226,20 +237,20 @@ impl SettingsView {
                 cx,
                 "badge-own",
                 if owned {
-                    "Remove from mine"
+                    diddy_i18n::t!("Remove from mine")
                 } else {
-                    "Add to mine"
+                    diddy_i18n::t!("Add to mine")
                 },
                 Tone::Secondary,
                 cx.listener(move |this, _, window, cx| this.edit_badge(mine.clone(), window, cx)),
             );
             let award = if editor.working || editor.recipient.read(cx).value().trim().is_empty() {
-                disabled_button(cx, "badge-award", "Award", Tone::Primary)
+                disabled_button(cx, "badge-award", diddy_i18n::t!("Award"), Tone::Primary)
             } else {
                 button(
                     cx,
                     "badge-award",
-                    "Award",
+                    diddy_i18n::t!("Award"),
                     Tone::Primary,
                     cx.listener(move |this, _, window, cx| {
                         let recipient = this.profile.badges.recipient.read(cx).value().to_owned();
@@ -275,12 +286,17 @@ impl SettingsView {
                 );
         }
         let create = if editor.working || editor.name.read(cx).value().trim().is_empty() {
-            disabled_button(cx, "badge-create", "Create badge", Tone::Primary)
+            disabled_button(
+                cx,
+                "badge-create",
+                diddy_i18n::t!("Create badge"),
+                Tone::Primary,
+            )
         } else {
             button(
                 cx,
                 "badge-create",
-                "Create badge",
+                diddy_i18n::t!("Create badge"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| {
                     let editor = &this.profile.badges;
@@ -296,8 +312,8 @@ impl SettingsView {
         card.child(heading(
             cx,
             Icon::Star,
-            "New badge",
-            "Create a badge for the shared library. You receive it immediately.",
+            diddy_i18n::t!("New badge"),
+            diddy_i18n::t!("Create a badge for the shared library. You receive it immediately."),
         ))
         .child(kit::field(cx, editor.name.clone()))
         .child(
@@ -318,7 +334,7 @@ impl SettingsView {
         )
         .child(h_flex().child(create))
         .when(editor.working, |el| {
-            el.child(kit::hint(cx, "Updating badges…"))
+            el.child(kit::hint(cx, diddy_i18n::t!("Updating badges…")))
         })
         .children(
             editor

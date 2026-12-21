@@ -193,7 +193,7 @@ impl ProfileCard {
         } else {
             lead(self.menu_open(CardMenu::Share), Icon::Link)
         })
-        .child("Share")
+        .child(diddy_i18n::t!("Share"))
         .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Share, event, cx)));
 
         let server = server_of(&user_id)
@@ -264,7 +264,7 @@ impl ProfileCard {
                             el.child(icon(Icon::HorizontalDots, px(14.)))
                         }
                     })
-                    .tooltip(|_, cx| Tooltip::text("More options", cx))
+                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("More options"), cx))
                     .on_click(cx.listener(|this, event, _, cx| {
                         this.toggle_menu(CardMenu::Options, event, cx)
                     }))
@@ -344,20 +344,30 @@ impl ProfileCard {
         let link = user_link(&id);
         v_flex()
             .child(
-                menu_item("share-copy-id", "Copy User ID", false, false, theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.copy(id.clone(), Copied::Share, cx);
-                    }),
-                ),
+                menu_item(
+                    "share-copy-id",
+                    diddy_i18n::t!("Copy User ID"),
+                    false,
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.copy(id.clone(), Copied::Share, cx);
+                })),
             )
             .child(
-                menu_item("share-copy-link", "Copy User Link", false, false, theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.copy(link.clone(), Copied::Share, cx);
-                    }),
-                ),
+                menu_item(
+                    "share-copy-link",
+                    diddy_i18n::t!("Copy User Link"),
+                    false,
+                    false,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.copy(link.clone(), Copied::Share, cx);
+                })),
             )
             .into_any_element()
     }
@@ -375,29 +385,44 @@ impl ProfileCard {
         Some(
             v_flex()
                 .child(
-                    menu_item("server-copy", "Copy Server", false, false, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            this.copy(copy.clone(), Copied::Server, cx);
-                        }),
-                    ),
+                    menu_item(
+                        "server-copy",
+                        diddy_i18n::t!("Copy Server"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.copy(copy.clone(), Copied::Server, cx);
+                    })),
                 )
                 .child(
-                    menu_item("server-explore", "Explore Community", false, false, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.menu = None;
-                            cx.emit(ProfileCardEvent::ExploreServer(explore.clone()));
-                        }),
-                    ),
+                    menu_item(
+                        "server-explore",
+                        diddy_i18n::t!("Explore Community"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        cx.emit(ProfileCardEvent::ExploreServer(explore.clone()));
+                    })),
                 )
                 .child(separator(theme))
                 .child(
-                    menu_item("server-open", "Open in Browser", foreign, false, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.close_menu(cx);
-                            cx.open_url(&open);
-                        }),
-                    ),
+                    menu_item(
+                        "server-open",
+                        diddy_i18n::t!("Open in Browser"),
+                        foreign,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_menu(cx);
+                        cx.open_url(&open);
+                    })),
                 )
                 .into_any_element(),
         )
@@ -490,9 +515,9 @@ impl ProfileCard {
                 menu_item(
                     "options-block",
                     if blocked {
-                        "Unblock User"
+                        diddy_i18n::t!("Unblock User")
                     } else {
-                        "Block User"
+                        diddy_i18n::t!("Block User")
                     },
                     true,
                     self.blocking,
@@ -508,12 +533,17 @@ impl ProfileCard {
             })
             .when(can_invite, |el| {
                 el.child(
-                    menu_item("options-invite", "Invite to Room", false, false, theme).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.menu = None;
-                            this.open_invite(window, cx);
-                        }),
-                    ),
+                    menu_item(
+                        "options-invite",
+                        diddy_i18n::t!("Invite to Room"),
+                        false,
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.menu = None;
+                        this.open_invite(window, cx);
+                    })),
                 )
             })
             .children(moderation.into_iter().map(|action| {

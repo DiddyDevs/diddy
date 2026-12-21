@@ -132,7 +132,10 @@ impl PdfViewer {
                         Err(error) => Err(error.message().to_owned()),
                     }
                 }
-                Err(err) => Err(format!("The file could not be loaded: {err:#}")),
+                Err(err) => Err(diddy_i18n::t!(
+                    "The file could not be loaded: {{error}}",
+                    error = format!("{:#}", err)
+                )),
             };
             this.update(cx, |this, cx| {
                 this.load = match result {
@@ -303,7 +306,8 @@ impl PdfViewer {
                                 }
                             }
                             None => {
-                                this.page_error = Some("This page could not be drawn.".into());
+                                this.page_error =
+                                    Some(diddy_i18n::t!("This page could not be drawn.").into());
                             }
                         }
                     }
@@ -318,9 +322,9 @@ impl PdfViewer {
 }
 
 fn too_big_message() -> String {
-    format!(
-        "This file is too big to open here (more than {} MiB). Download it instead.",
-        MAX_PDF_BYTES / (1024 * 1024)
+    diddy_i18n::t!(
+        "This file is too big to open here (more than {{mib}} MiB). Download it instead.",
+        mib = MAX_PDF_BYTES / (1024 * 1024)
     )
 }
 
@@ -345,13 +349,17 @@ impl Render for PdfViewer {
         let state = media_cache::save_state(&self.media.source, cx);
         let saving = matches!(state, Some(SaveState::Saving));
         let status = match &state {
-            Some(SaveState::Saving) => Some(("Saving…".to_owned(), theme.muted_foreground)),
-            Some(SaveState::Saved(path)) => {
-                Some((format!("Saved to {}", path.display()), theme.success))
+            Some(SaveState::Saving) => {
+                Some((diddy_i18n::t!("Saving…").to_owned(), theme.muted_foreground))
             }
-            Some(SaveState::Failed(error)) => {
-                Some((format!("Could not save: {error}"), theme.danger))
-            }
+            Some(SaveState::Saved(path)) => Some((
+                diddy_i18n::t!("Saved to {{path}}", path = path.display()),
+                theme.success,
+            )),
+            Some(SaveState::Failed(error)) => Some((
+                diddy_i18n::t!("Could not save: {{error}}", error = error),
+                theme.danger,
+            )),
             None => None,
         };
         let media = self.media.clone();
@@ -497,10 +505,16 @@ impl Render for PdfViewer {
                                     .gap(px(4.))
                                     .items_center()
                                     .child(
-                                        round_button("pdf-zoom-out", Icon::Minus, "Zoom out")
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        round_button(
+                                            "pdf-zoom-out",
+                                            Icon::Minus,
+                                            diddy_i18n::t!("Zoom out"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.set_zoom(zoom_out(this.zoom), cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         Button::new("pdf-zoom-reset", zoom_label(self.zoom))
@@ -517,14 +531,20 @@ impl Render for PdfViewer {
                                             })),
                                     )
                                     .child(
-                                        round_button("pdf-zoom-in", Icon::Plus, "Zoom in")
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                        round_button(
+                                            "pdf-zoom-in",
+                                            Icon::Plus,
+                                            diddy_i18n::t!("Zoom in"),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
                                                 this.set_zoom(zoom_in(this.zoom), cx)
-                                            })),
+                                            }),
+                                        ),
                                     )
                             }))
                             .child(
-                                Button::new("pdf-viewer-save", "Download")
+                                Button::new("pdf-viewer-save", diddy_i18n::t!("Download"))
                                     .ghost()
                                     .disabled(saving)
                                     .on_click(move |_, _, cx| media_cache::save(&media, cx)),
@@ -543,7 +563,7 @@ impl Render for PdfViewer {
                             .border_t_1()
                             .border_color(theme.card_line)
                             .child(
-                                Button::new("pdf-previous", "Previous")
+                                Button::new("pdf-previous", diddy_i18n::t!("Previous"))
                                     .ghost()
                                     .disabled(self.page == 0)
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(-1, cx))),
@@ -558,7 +578,7 @@ impl Render for PdfViewer {
                                 ),
                             )
                             .child(
-                                Button::new("pdf-next", "Next")
+                                Button::new("pdf-next", diddy_i18n::t!("Next"))
                                     .ghost()
                                     .disabled(self.page + 1 >= count)
                                     .on_click(cx.listener(|this, _, _, cx| this.go_to(1, cx))),
@@ -594,13 +614,14 @@ impl Render for PdfViewer {
                                             }])
                                             .child(input)
                                             .child(
-                                                Button::new("pdf-jump-submit", "Jump To Page")
-                                                    .primary()
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.submit_jump(window, cx)
-                                                        },
-                                                    )),
+                                                Button::new(
+                                                    "pdf-jump-submit",
+                                                    diddy_i18n::t!("Jump To Page"),
+                                                )
+                                                .primary()
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.submit_jump(window, cx)
+                                                })),
                                             ),
                                     )
                             }))

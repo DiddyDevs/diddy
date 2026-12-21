@@ -529,7 +529,8 @@ impl OnboardingGuide {
             .gap(px(6.))
             .children(NAME_FONTS.iter().enumerate().map(|(index, (id, label))| {
                 let id = *id;
-                let button = Button::new(("onboarding-font", index), *label).disabled(!ready);
+                let button = Button::new(("onboarding-font", index), diddy_i18n::text(label))
+                    .disabled(!ready);
                 let button = if id == font {
                     button.primary()
                 } else {

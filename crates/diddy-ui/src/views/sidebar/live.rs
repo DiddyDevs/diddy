@@ -85,7 +85,7 @@ pub fn call_people(
 
 /// The badge of a room with a call: how many people are in it.
 pub fn live_label(people: usize) -> String {
-    format!("{people} Live")
+    diddy_i18n::t!("{{people}} Live", people = people).to_owned()
 }
 
 /// The red "N Live" badge (folds `Badge` 400, `Critical`, solid).

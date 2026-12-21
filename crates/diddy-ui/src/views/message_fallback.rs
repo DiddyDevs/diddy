@@ -6,28 +6,30 @@ use crate::components::{h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::{Theme, font_size};
 
-pub const UNSUPPORTED: &str = "Unsupported message";
-pub const BROKEN: &str = "Broken message";
-pub const UNABLE_TO_DECRYPT: &str = "Unable to decrypt message";
-pub const NOT_DECRYPTED_YET: &str = "This message is not decrypted yet";
-pub const OPEN_LOCATION: &str = "Open Location";
+pub const UNSUPPORTED: &str = diddy_i18n::t_mark!("Unsupported message");
+pub const BROKEN: &str = diddy_i18n::t_mark!("Broken message");
+pub const UNABLE_TO_DECRYPT: &str = diddy_i18n::t_mark!("Unable to decrypt message");
+pub const NOT_DECRYPTED_YET: &str = diddy_i18n::t_mark!("This message is not decrypted yet");
+pub const OPEN_LOCATION: &str = diddy_i18n::t_mark!("Open Location");
 
 const FALLBACK_OPACITY: f32 = 0.75;
 
 /// "This message has been deleted" with the reason after it, if any.
 pub fn deleted_text(reason: Option<&str>) -> String {
     match reason {
-        Some(reason) => format!("This message has been deleted. {reason}"),
-        None => "This message has been deleted".to_owned(),
+        Some(reason) => {
+            diddy_i18n::t!("This message has been deleted. {{reason}}", reason = reason).to_owned()
+        }
+        None => diddy_i18n::t!("This message has been deleted").to_owned(),
     }
 }
 
 /// What an undecryptable message says: whether its key may still arrive.
 pub fn undecryptable_text(waiting_for_key: bool) -> &'static str {
     if waiting_for_key {
-        NOT_DECRYPTED_YET
+        diddy_i18n::text(NOT_DECRYPTED_YET)
     } else {
-        UNABLE_TO_DECRYPT
+        diddy_i18n::text(UNABLE_TO_DECRYPT)
     }
 }
 
@@ -61,7 +63,11 @@ pub fn fallback_line(content: &EventContent, theme: &Theme) -> Option<AnyElement
             Icon::Lock,
             theme.warning,
         ),
-        EventContent::Unsupported => (UNSUPPORTED.to_owned(), Icon::Warning, theme.danger),
+        EventContent::Unsupported => (
+            diddy_i18n::text(UNSUPPORTED).to_owned(),
+            Icon::Warning,
+            theme.danger,
+        ),
         _ => return None,
     };
     Some(
@@ -88,7 +94,7 @@ pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
             .text_color(theme.danger)
             .opacity(FALLBACK_OPACITY)
             .child(icon(Icon::Warning, px(12.)).color(theme.danger))
-            .child(div().child(BROKEN))
+            .child(div().child(diddy_i18n::text(BROKEN)))
             .into_any_element();
     };
     let url = openstreetmap_url(latitude, longitude);
@@ -116,7 +122,7 @@ pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
                 .cursor_pointer()
                 .hover(|el| el.bg(theme.primary_container.opacity(0.85)))
                 .child(icon(Icon::External, px(12.)).color(theme.primary_on_container))
-                .child(OPEN_LOCATION)
+                .child(diddy_i18n::text(OPEN_LOCATION))
                 .on_click(move |_, _, cx| cx.open_url(&url)),
         )
         .into_any_element()

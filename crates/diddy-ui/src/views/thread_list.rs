@@ -144,7 +144,7 @@ pub fn drawer_header(
                 .rounded(radius::CONTROL)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .tooltip(|_, cx| Tooltip::text("Close", cx))
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
                 .child(icon_20(Icon::Cross))
                 .on_click(on_close),
         )
@@ -175,7 +175,7 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
     let line = |text: String| div().min_w_0().truncate().child(text);
     let latest = match &thread.latest {
         Some(latest) => format!("↳ {}: {}", latest.sender, latest.snippet),
-        None => "No replies".to_owned(),
+        None => diddy_i18n::t!("No replies").to_owned(),
     };
     v_flex()
         .h_full()
@@ -252,7 +252,7 @@ impl Render for ThreadList {
         let body = match threads.filter(|threads| !threads.list.is_empty()) {
             Some(threads) => self.render_list(threads, paging, cx),
             None if list_state == (ThreadListState::Ready { has_more: false }) => {
-                note("No threads in this room yet.".into()).into_any_element()
+                note(diddy_i18n::t!("No threads in this room yet.").into()).into_any_element()
             }
             None => {
                 // Nothing to scroll: the end is on screen.
@@ -275,13 +275,12 @@ impl Render for ThreadList {
                     .p_3()
                     .gap_2()
                     .text_sm()
+                    .child(div().text_color(theme.danger).child(diddy_i18n::t!(
+                        "Could not load the threads: {{error}}",
+                        error = error
+                    )))
                     .child(
-                        div()
-                            .text_color(theme.danger)
-                            .child(format!("Could not load the threads: {error}")),
-                    )
-                    .child(
-                        Button::new("threads-retry", "Retry")
+                        Button::new("threads-retry", diddy_i18n::t!("Retry"))
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                     )
                     .into_any_element(),
@@ -294,7 +293,12 @@ impl Render for ThreadList {
             .flex_none()
             .border_l_1()
             .border_color(theme.border)
-            .child(drawer_header("Threads", close, &theme, self.at_edge))
+            .child(drawer_header(
+                diddy_i18n::t!("Threads"),
+                close,
+                &theme,
+                self.at_edge,
+            ))
             .child(body)
             .children(footer)
     }

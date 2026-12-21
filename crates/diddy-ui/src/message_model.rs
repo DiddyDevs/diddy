@@ -226,7 +226,7 @@ pub fn edit_outgoing(body: String, mentions: Vec<Mention>, markdown: bool) -> Ou
 /// The line under an editor whose edit did not go through; the text stays
 /// in the editor.
 pub fn edit_failed_text(error: &str) -> String {
-    format!("Could not save the edit: {error}")
+    diddy_i18n::t!("Could not save the edit: {{error}}", error = error)
 }
 
 /// What stands for a message where it is quoted: its text, or for a file its
@@ -347,9 +347,9 @@ pub fn reaction_shortcode(key: &str) -> String {
 /// "Reacted with :thumbsup:", the title of the reaction viewer.
 pub fn reaction_viewer_title(key: &str) -> String {
     if is_custom_reaction(key) {
-        return "Reacted with a custom emoji".to_owned();
+        return diddy_i18n::t!("Reacted with a custom emoji").to_owned();
     }
-    format!("Reacted with :{}:", reaction_shortcode(key))
+    diddy_i18n::t!("Reacted with :{{code}}:", code = reaction_shortcode(key))
 }
 
 /// The group the viewer shows first: the one named by `initial` (the chip
@@ -378,9 +378,13 @@ pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
     let who = reactors_label(&group.senders, group.count);
     if is_custom_reaction(&group.key) {
-        return format!("{who} reacted with a custom emoji");
+        return diddy_i18n::t!("{{who}} reacted with a custom emoji", who = who);
     }
-    format!("{who} reacted with :{}:", reaction_shortcode(&group.key))
+    diddy_i18n::t!(
+        "{{who}} reacted with :{{code}}:",
+        who = who,
+        code = reaction_shortcode(&group.key)
+    )
 }
 
 /// Who reacted: up to three names, then "and n others" for the rest.
@@ -391,25 +395,30 @@ pub fn reactors_label(senders: &[String], count: usize) -> String {
     let names = &senders[..shown];
     let others = total.saturating_sub(shown);
     match (names, others) {
-        ([], 0) => "Someone".to_owned(),
-        ([], n) => format!("{n} people"),
+        ([], 0) => diddy_i18n::t!("Someone").to_owned(),
+        ([], n) => diddy_i18n::tn!("{{count}} person", "{{count}} people", n),
         ([one], 0) => one.clone(),
         (names, 0) => {
             let (last, rest) = names.split_last().unwrap_or((&names[0], &[]));
-            format!("{} and {last}", rest.join(", "))
+            diddy_i18n::t!(
+                "{{names}} and {{last}}",
+                names = rest.join(", "),
+                last = last
+            )
         }
-        (names, n) => format!("{} and {n} {}", names.join(", "), plural_others(n)),
+        (names, n) => diddy_i18n::tn!(
+            "{{names}} and {{count}} other",
+            "{{names}} and {{count}} others",
+            n,
+            names = names.join(", ")
+        ),
     }
-}
-
-fn plural_others(n: usize) -> &'static str {
-    if n == 1 { "other" } else { "others" }
 }
 
 /// "1 reply" / "n replies".
 pub fn thread_reply_count_label(replies: u32) -> String {
     match replies {
-        1 => "1 reply".to_owned(),
+        1 => diddy_i18n::t!("1 reply").to_owned(),
         n => format!("{n} replies"),
     }
 }

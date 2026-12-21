@@ -62,15 +62,15 @@ pub enum SpaceEntry {
 impl SpaceEntry {
     pub fn label(self) -> &'static str {
         match self {
-            Self::MarkAsRead => "Mark as Read",
-            Self::JoinAll => "Join All Rooms",
-            Self::AutoJoin => "Auto-Join Rooms",
-            Self::Invite => "Invite",
-            Self::CopyLink => "Copy Link",
-            Self::Settings => "Space Settings",
-            Self::Unpin => "Unpin",
-            Self::EventTimeline => "Event Timeline",
-            Self::Leave => "Leave Space",
+            Self::MarkAsRead => diddy_i18n::t!("Mark as Read"),
+            Self::JoinAll => diddy_i18n::t!("Join All Rooms"),
+            Self::AutoJoin => diddy_i18n::t!("Auto-Join Rooms"),
+            Self::Invite => diddy_i18n::t!("Invite"),
+            Self::CopyLink => diddy_i18n::t!("Copy Link"),
+            Self::Settings => diddy_i18n::t!("Space Settings"),
+            Self::Unpin => diddy_i18n::t!("Unpin"),
+            Self::EventTimeline => diddy_i18n::t!("Event Timeline"),
+            Self::Leave => diddy_i18n::t!("Leave Space"),
         }
     }
 
@@ -131,17 +131,23 @@ pub const JOIN_ALL_RESULT_SHOWN: Duration = Duration::from_secs(4);
 pub fn join_all_label(state: &JoinAllState) -> String {
     match state {
         JoinAllState::Idle => SpaceEntry::JoinAll.label().to_owned(),
-        JoinAllState::Joining => "Joining…".to_owned(),
-        JoinAllState::Done(JoinAll::AlreadyJoined) => "Already in all rooms".to_owned(),
-        JoinAllState::Done(JoinAll::Joined(outcome)) if outcome.failed.is_empty() => {
-            format!("Joined {} rooms", outcome.joined.len())
+        JoinAllState::Joining => diddy_i18n::t!("Joining…").to_owned(),
+        JoinAllState::Done(JoinAll::AlreadyJoined) => {
+            diddy_i18n::t!("Already in all rooms").to_owned()
         }
-        JoinAllState::Done(JoinAll::Joined(outcome)) => format!(
-            "Joined {}, {} failed",
-            outcome.joined.len(),
-            outcome.failed.len()
+        JoinAllState::Done(JoinAll::Joined(outcome)) if outcome.failed.is_empty() => {
+            diddy_i18n::tn!(
+                "Joined {{count}} room",
+                "Joined {{count}} rooms",
+                outcome.joined.len()
+            )
+        }
+        JoinAllState::Done(JoinAll::Joined(outcome)) => diddy_i18n::t!(
+            "Joined {{joined}}, {{failed}} failed",
+            joined = outcome.joined.len(),
+            failed = outcome.failed.len()
         ),
-        JoinAllState::Failed => "Could not load rooms".to_owned(),
+        JoinAllState::Failed => diddy_i18n::t!("Could not load rooms").to_owned(),
     }
 }
 

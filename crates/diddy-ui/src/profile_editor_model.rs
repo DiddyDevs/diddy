@@ -35,13 +35,13 @@ impl EditorTab {
     /// The word on the tab strip.
     pub fn label(self) -> &'static str {
         match self {
-            EditorTab::Identity => "Identity",
-            EditorTab::Card => "Card",
-            EditorTab::Avatar => "Avatar",
-            EditorTab::About => "About",
-            EditorTab::Status => "Status",
-            EditorTab::Layout => "Layout",
-            EditorTab::Privacy => "Privacy",
+            EditorTab::Identity => diddy_i18n::t!("Identity"),
+            EditorTab::Card => diddy_i18n::t!("Card"),
+            EditorTab::Avatar => diddy_i18n::t!("Avatar"),
+            EditorTab::About => diddy_i18n::t!("About"),
+            EditorTab::Status => diddy_i18n::t!("Status"),
+            EditorTab::Layout => diddy_i18n::t!("Layout"),
+            EditorTab::Privacy => diddy_i18n::t!("Privacy"),
         }
     }
 
@@ -118,26 +118,26 @@ pub fn edited_status(
 }
 
 pub fn room_details(members: u64, encrypted: Option<bool>) -> String {
-    let count = if members == 1 {
-        "1 member".to_owned()
-    } else {
-        format!("{members} members")
-    };
+    let count = diddy_i18n::tn!("{{count}} member", "{{count}} members", members);
     let mode = match encrypted {
-        Some(true) => "Encrypted messages",
-        Some(false) => "Unencrypted state or messages",
-        None => "Encryption unknown",
+        Some(true) => diddy_i18n::t!("Encrypted messages"),
+        Some(false) => diddy_i18n::t!("Unencrypted state or messages"),
+        None => diddy_i18n::t!("Encryption unknown"),
     };
-    format!("{count} · {mode}")
+    diddy_i18n::t!("{{count}} · {{mode}}", count = count, mode = mode).to_owned()
 }
 
 /// The save bar's line: which tabs hold unsaved changes.
 pub fn unsaved_line(changed: &[EditorTab]) -> String {
     let names: Vec<&str> = changed.iter().map(|tab| tab.label()).collect();
     match names.as_slice() {
-        [] => "You have unsaved changes".to_owned(),
-        [one] => format!("Unsaved changes in {one}"),
-        [rest @ .., last] => format!("Unsaved changes in {} and {last}", rest.join(", ")),
+        [] => diddy_i18n::t!("You have unsaved changes").to_owned(),
+        [one] => diddy_i18n::t!("Unsaved changes in {{tab}}", tab = one),
+        [rest @ .., last] => diddy_i18n::t!(
+            "Unsaved changes in {{tabs}} and {{last}}",
+            tabs = rest.join(", "),
+            last = last
+        ),
     }
 }
 
@@ -156,8 +156,8 @@ impl PreviewTarget {
 
     pub fn label(self) -> &'static str {
         match self {
-            PreviewTarget::Card => "Card",
-            PreviewTarget::Window => "Big profile",
+            PreviewTarget::Card => diddy_i18n::t!("Card"),
+            PreviewTarget::Window => diddy_i18n::t!("Big profile"),
         }
     }
 }
@@ -225,8 +225,15 @@ pub fn bio_count(bio: &str) -> (String, bool) {
 /// The line on the badges card: how many are shown first of how many may be.
 pub fn badge_summary(shown: usize) -> String {
     match shown {
-        0 => format!("Pick up to {MAX_SHOWN_BADGES} to show next to your name."),
-        n => format!("{n} of {MAX_SHOWN_BADGES} shown next to your name."),
+        0 => diddy_i18n::t!(
+            "Pick up to {{max}} to show next to your name.",
+            max = MAX_SHOWN_BADGES
+        ),
+        n => diddy_i18n::t!(
+            "{{shown}} of {{max}} shown next to your name.",
+            shown = n,
+            max = MAX_SHOWN_BADGES
+        ),
     }
 }
 
@@ -240,12 +247,12 @@ pub fn link_removable(row: &str) -> bool {
 /// switches do in it, if that is not plain.
 pub fn module_hint(layout: CardLayout) -> Option<&'static str> {
     match layout {
-        CardLayout::Compact => {
-            Some("The compact layout only shows the bio. Pick another layout to show more modules.")
-        }
-        CardLayout::Tabs => Some(
-            "In the tab layout the modules are grouped into tabs; the order applies inside a tab.",
-        ),
+        CardLayout::Compact => Some(diddy_i18n::t!(
+            "The compact layout only shows the bio. Pick another layout to show more modules."
+        )),
+        CardLayout::Tabs => Some(diddy_i18n::t!(
+            "In the tab layout the modules are grouped into tabs; the order applies inside a tab."
+        )),
         CardLayout::Standard | CardLayout::Expanded => None,
     }
 }

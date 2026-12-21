@@ -493,7 +493,8 @@ fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
         font_weight: Some(FontWeight::BOLD),
         ..Default::default()
     };
-    Some(StyledText::new(line).with_highlights([(rows::created_by_name_range(creator), bold)]))
+    let range = rows::created_by_name_range(&line, creator);
+    Some(StyledText::new(line).with_highlights([(range, bold)]))
 }
 
 fn run_toggle(

@@ -34,6 +34,7 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
+use diddy_i18n::{t, t_mark};
 
 actions!(
     diddy,
@@ -69,18 +70,18 @@ pub enum Page {
 impl Page {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
-            Self::Chat => "Chat",
-            Self::Notifications => "Notifications",
-            Self::Calls => "Calls & Audio",
-            Self::Privacy => "Privacy",
-            Self::Profile => "Profile",
-            Self::Account => "Account",
-            Self::Devices => "Devices",
-            Self::Emojis => "Emojis & Stickers",
-            Self::Plugins => "Plugins",
-            Self::Developer => "Developer Tools",
-            Self::About => "About",
+            Self::Appearance => t!("Appearance"),
+            Self::Chat => t!("Chat"),
+            Self::Notifications => t!("Notifications"),
+            Self::Calls => t!("Calls & Audio"),
+            Self::Privacy => t!("Privacy"),
+            Self::Profile => t!("Profile"),
+            Self::Account => t!("Account"),
+            Self::Devices => t!("Devices"),
+            Self::Emojis => t!("Emojis & Stickers"),
+            Self::Plugins => t!("Plugins"),
+            Self::Developer => t!("Developer Tools"),
+            Self::About => t!("About"),
         }
     }
 
@@ -125,11 +126,11 @@ const GROUPS: [Group; 4] = [
         ],
     },
     Group {
-        label: Some("Account"),
+        label: Some(t_mark!("Account")),
         pages: &[Page::Profile, Page::Account, Page::Devices],
     },
     Group {
-        label: Some("Extras"),
+        label: Some(t_mark!("Extras")),
         pages: &[Page::Emojis, Page::Plugins],
     },
     Group {
@@ -197,7 +198,7 @@ impl SettingsView {
         .detach();
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Search")
+                .placeholder(t!("Search"))
                 .bare(true)
                 .text_size(14.)
         });
@@ -429,7 +430,7 @@ impl SettingsView {
                             .line_height(fs(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .opacity(0.6)
-                            .child(label)
+                            .child(diddy_i18n::text(label))
                     }))
                     .children(pages.into_iter().map(|page| self.nav_row(page, &query, cx))),
             );
@@ -442,7 +443,7 @@ impl SettingsView {
                     .text_center()
                     .text_size(fs(14.))
                     .text_color(theme.muted_foreground)
-                    .child(format!("No results for “{}”", query.trim())),
+                    .child(t!("No results for “{{query}}”", query = query.trim())),
             );
         }
 
@@ -486,7 +487,7 @@ impl SettingsView {
                             .text_color(theme.danger)
                             .hover(|el| el.bg(theme.list_hover))
                             .child(icon(Icon::Power, px(16.)))
-                            .child(div().text_size(fs(13.)).child("Log Out"))
+                            .child(div().text_size(fs(13.)).child(t!("Log Out")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.security
                                     .update(cx, |security, cx| security.request_logout(cx));
@@ -607,7 +608,7 @@ impl Render for SettingsView {
 
         let header = kit::sheet_header(
             cx,
-            "Settings",
+            t!("Settings"),
             self.page.name(),
             actions,
             cx.listener(|this, _, _, cx| this.close(cx)),
@@ -629,7 +630,7 @@ impl Render for SettingsView {
             .occlude()
             .id("settings-panel")
             .track_focus(&self.focus)
-            .key_context("Settings")
+            .key_context(diddy_i18n::t!("Settings"))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!self.appearance_only, |el| el.child(self.sidebar(cx)))

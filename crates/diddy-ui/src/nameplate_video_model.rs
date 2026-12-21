@@ -55,17 +55,17 @@ pub fn shows_video(playing: bool, has_frame: bool, motion: bool) -> bool {
 
 /// Why a file of `bytes` is not played, if it is not.
 pub fn too_big(bytes: u64) -> Option<&'static str> {
-    (bytes > MAX_BYTES).then_some("the video is bigger than 16 MiB")
+    (bytes > MAX_BYTES).then_some(diddy_i18n::t!("the video is bigger than 16 MiB"))
 }
 
 /// Why a video of this size is not played, if it is not.
 pub fn unaffordable(width: u32, height: u32, duration: Duration) -> Option<&'static str> {
     if duration.is_zero() {
-        Some("the video is empty")
+        Some(diddy_i18n::t!("the video is empty"))
     } else if duration > MAX_DURATION {
-        Some("the video is longer than 20 seconds")
+        Some(diddy_i18n::t!("the video is longer than 20 seconds"))
     } else if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        Some("the video is bigger than 1080p")
+        Some(diddy_i18n::t!("the video is bigger than 1080p"))
     } else {
         None
     }

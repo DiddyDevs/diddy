@@ -180,7 +180,11 @@ fn render_bot_card(
                 bot_card::trim_number(list.total)
             ))];
             if list.items.is_empty() {
-                parts.push(hint(list.empty.as_deref().unwrap_or("Nothing here.")));
+                parts.push(hint(
+                    list.empty
+                        .as_deref()
+                        .unwrap_or(diddy_i18n::t!("Nothing here.")),
+                ));
             } else {
                 parts.push(
                     v_flex()
@@ -474,9 +478,9 @@ fn track_progress(
     let position = bot_card::live_position(card, now);
     let Some(ratio) = bot_card::track_ratio(position, card.duration) else {
         return card.duration.map(|duration| {
-            times_row(vec![format!(
-                "Length {}",
-                bot_card::format_card_time(duration)
+            times_row(vec![diddy_i18n::t!(
+                "Length {{time}}",
+                time = bot_card::format_card_time(duration)
             )])
         });
     };
@@ -705,14 +709,20 @@ fn render_player(
         }
         if let Some(toggle) = &controls.toggle {
             let (path, label) = if playing {
-                (assets::CARD_PAUSE, "Pause")
+                (assets::CARD_PAUSE, diddy_i18n::t!("Pause"))
             } else {
-                (assets::CARD_PLAY, "Play")
+                (assets::CARD_PLAY, diddy_i18n::t!("Play"))
             };
             buttons.push(simple("toggle", path, Some(label), true, toggle));
         }
         if let Some(skip) = &controls.skip {
-            buttons.push(simple("skip", assets::CARD_SKIP, Some("Skip"), false, skip));
+            buttons.push(simple(
+                "skip",
+                assets::CARD_SKIP,
+                Some(diddy_i18n::t!("Skip")),
+                false,
+                skip,
+            ));
         }
         if let Some(volume) = &controls.volume {
             let label = card.volume.map(|v| format!("{}%", v.round()));
@@ -732,7 +742,7 @@ fn render_player(
             buttons.push(simple(
                 "dashboard",
                 assets::CARD_DASHBOARD,
-                Some("Dashboard"),
+                Some(diddy_i18n::t!("Dashboard")),
                 false,
                 dashboard,
             ));
@@ -755,7 +765,7 @@ fn render_player(
     let up_next = (!card.up_next.is_empty()).then(|| {
         v_flex()
             .gap(px(6.))
-            .child(eyebrow("Up next"))
+            .child(eyebrow(diddy_i18n::t!("Up next")))
             .child(
                 v_flex()
                     .gap(px(4.))
@@ -1101,9 +1111,9 @@ fn queue_row(index: usize, item: &QueueItem) -> AnyElement {
 }
 
 fn queue_body(card: &bot_card::QueueCard, theme: &Theme) -> Vec<AnyElement> {
-    let mut parts = vec![section_title(&format!(
-        "Queue · {}",
-        bot_card::trim_number(card.total)
+    let mut parts = vec![section_title(&diddy_i18n::t!(
+        "Queue · {{total}}",
+        total = bot_card::trim_number(card.total)
     ))];
     if let Some(now) = &card.now {
         parts.push(
@@ -1117,7 +1127,7 @@ fn queue_body(card: &bot_card::QueueCard, theme: &Theme) -> Vec<AnyElement> {
         );
     }
     if card.items.is_empty() {
-        parts.push(hint("The queue is empty."));
+        parts.push(hint(diddy_i18n::t!("The queue is empty.")));
     } else {
         parts.push(
             v_flex()
@@ -1228,7 +1238,10 @@ fn render_note(key: &str, note: &bot_card::NoteCard, max_width: f32, theme: &The
         ),
     };
     let link = note.url.clone().map(|url| {
-        let label = note.link_label.clone().unwrap_or_else(|| "Open".to_owned());
+        let label = note
+            .link_label
+            .clone()
+            .unwrap_or_else(|| diddy_i18n::t!("Open").to_owned());
         div()
             .id(ElementId::Name(SharedString::from(format!(
                 "card-note-link-{key}"

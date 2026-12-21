@@ -12,7 +12,7 @@ use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineI
 
 use crate::icons::Icon;
 use crate::timeline_model::clock_label;
-use diddy_i18n::{t, tn};
+use diddy_i18n::t;
 
 /// Fewer updates in a row are shown as they are.
 pub const MIN_UPDATE_RUN: usize = 3;
@@ -156,18 +156,27 @@ pub fn summarize_updates(kinds: &[StateKind]) -> String {
             _ => other += 1,
         }
     }
+    let other = u64::try_from(other).unwrap_or(u64::MAX);
     let mut parts = Vec::new();
     if joined > 0 {
-        parts.push(tn!("{{count}} joined", "{{count}} joined", joined));
+        parts.push(diddy_i18n::t!("{{joined}} joined", joined = joined).to_owned());
     }
     if invited > 0 {
-        parts.push(tn!("{{count}} invited", "{{count}} invited", invited));
+        parts.push(diddy_i18n::t!("{{invited}} invited", invited = invited).to_owned());
     }
     if left > 0 {
-        parts.push(tn!("{{count}} left", "{{count}} left", left));
+        parts.push(diddy_i18n::t!("{{left}} left", left = left).to_owned());
     }
     if other > 0 {
-        parts.push(tn!("{{count}} change", "{{count}} changes", other));
+        parts.push(
+            diddy_i18n::tn!(
+                "{{changes}} change",
+                "{{changes}} changes",
+                other,
+                changes = other
+            )
+            .to_owned(),
+        );
     }
     parts.join(" · ")
 }
@@ -184,16 +193,18 @@ pub fn created_by_line<Tz: TimeZone>(creator: &str, time: &DateTime<Tz>) -> Stri
 where
     Tz::Offset: std::fmt::Display,
 {
-    format!(
-        "Created by @{creator} on {} {}",
-        time.format("%-d %B %Y"),
-        clock_label(time)
+    diddy_i18n::t!(
+        "Created by @{{creator}} on {{date}} {{clock}}",
+        creator = creator,
+        date = time.format("%-d %B %Y"),
+        clock = clock_label(time)
     )
 }
 
-pub fn created_by_name_range(creator: &str) -> std::ops::Range<usize> {
-    let start = "Created by ".len();
-    start..start + 1 + creator.len()
+pub fn created_by_name_range(line: &str, creator: &str) -> std::ops::Range<usize> {
+    let name = format!("@{creator}");
+    let start = line.find(&name).unwrap_or(0);
+    start..start + name.len()
 }
 
 /// [`created_by_line`] for a millisecond timestamp in local time.
@@ -503,7 +514,10 @@ mod tests {
         let time = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 9, 43, 0).unwrap();
         for creator in ["ava", "Zoë Müller"] {
             let line = created_by_line(creator, &time);
-            assert_eq!(&line[created_by_name_range(creator)], format!("@{creator}"));
+            assert_eq!(
+                &line[created_by_name_range(&line, creator)],
+                format!("@{creator}")
+            );
         }
     }
 

@@ -192,13 +192,13 @@ impl Render for SoundboardMenu {
                         div()
                             .text_size(px(font_size::CALLOUT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Soundboard"),
+                            .child(diddy_i18n::t!("Soundboard")),
                     )
                     .child(
                         kit::button(
                             cx,
                             "soundboard-add",
-                            "Add sound",
+                            diddy_i18n::t!("Add sound"),
                             kit::Tone::Secondary,
                             cx.listener(|this, _, _, cx| this.add(cx)),
                         )
@@ -206,19 +206,21 @@ impl Render for SoundboardMenu {
                     ),
             )
             .when(self.clips.is_none(), |el| {
-                el.child(note("Loading sounds…".into()))
+                el.child(note(diddy_i18n::t!("Loading sounds…").into()))
             })
             .when(empty, |el| {
                 el.child(note(
-                    format!(
-                        "No sounds yet. Add short clips ({CLIP_FORMATS}) and click them to \
-                         play for everyone in the call."
+                    diddy_i18n::t!(
+                        "No sounds yet. Add short clips ({{formats}}) and click them to play for everyone in the call.",
+                        formats = CLIP_FORMATS
                     )
                     .into(),
                 ))
             })
             .when(deafened && !empty, |el| {
-                el.child(note("Undeafen to use the soundboard.".into()))
+                el.child(note(
+                    diddy_i18n::t!("Undeafen to use the soundboard.").into(),
+                ))
             })
             .when_some(self.error.clone(), |el, error| {
                 el.child(
@@ -239,7 +241,7 @@ impl Render for SoundboardMenu {
             .child(kit::button(
                 cx,
                 "soundboard-myinstants",
-                "Import from MyInstants",
+                diddy_i18n::t!("Import from MyInstants"),
                 kit::Tone::Secondary,
                 cx.listener(|this, _, window, cx| {
                     window.dispatch_action(Box::new(OpenMyInstantsImport), cx);

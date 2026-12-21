@@ -327,7 +327,7 @@ fn post_card(
                                 div()
                                     .text_size(px(font_size::CAPTION))
                                     .text_color(theme.muted_foreground)
-                                    .child("Quoted post"),
+                                    .child(diddy_i18n::t!("Quoted post")),
                             )
                             .child(post_body(
                                 &format!("{key}-quote"),
@@ -540,7 +540,7 @@ fn post_media(
                             .justify_center()
                             .bg(gpui::hsla(0., 0., 0., 0.72))
                             .text_color(gpui::white())
-                            .child("Can’t play video · Open in browser"),
+                            .child(diddy_i18n::t!("Can’t play video · Open in browser")),
                     )
                 })
                 .on_click(move |_, _, cx| cx.open_url(&target)),

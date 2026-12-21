@@ -16,7 +16,7 @@ impl Embedded {
         _: LogicalRect,
         _: impl Fn(String) -> bool + 'static,
     ) -> Result<(), String> {
-        Err("this platform has no embedded player".to_owned())
+        Err(diddy_i18n::t!("this platform has no embedded player").to_owned())
     }
 
     pub fn hide(&mut self) {}

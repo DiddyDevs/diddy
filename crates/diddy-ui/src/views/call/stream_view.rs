@@ -373,12 +373,16 @@ impl CallView {
             // Presses here are not clicks on the stream.
             .occlude()
             .child(
-                tool_button("stream-zoom-out", "Zoom out", zoom.is_zoomed())
-                    .child(icon(Icon::ZoomOut, px(17.)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_stream_zoom(this.stream.zoom.stepped_out(), cx);
-                    })),
+                tool_button(
+                    "stream-zoom-out",
+                    diddy_i18n::t!("Zoom out"),
+                    zoom.is_zoomed(),
+                )
+                .child(icon(Icon::ZoomOut, px(17.)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_stream_zoom(this.stream.zoom.stepped_out(), cx);
+                })),
             )
             .child(
                 tool_button("stream-zoom-reset", zoom.reset_hint(), zoom.is_zoomed())
@@ -393,20 +397,24 @@ impl CallView {
                     })),
             )
             .child(
-                tool_button("stream-zoom-in", "Zoom in", !zoom.is_at_max())
-                    .child(icon(Icon::ZoomIn, px(17.)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_stream_zoom(this.stream.zoom.stepped_in(), cx);
-                    })),
+                tool_button(
+                    "stream-zoom-in",
+                    diddy_i18n::t!("Zoom in"),
+                    !zoom.is_at_max(),
+                )
+                .child(icon(Icon::ZoomIn, px(17.)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_stream_zoom(this.stream.zoom.stepped_in(), cx);
+                })),
             )
             .child(
                 tool_button(
                     "stream-full-screen",
                     if full_screen {
-                        "Exit full screen (Esc)"
+                        diddy_i18n::t!("Exit full screen (Esc)")
                     } else {
-                        "Full screen"
+                        diddy_i18n::t!("Full screen")
                     },
                     true,
                 )
@@ -425,12 +433,16 @@ impl CallView {
             )
             .when(!full_screen, |el| {
                 el.child(
-                    tool_button("stream-stop-watching", "Stop watching", true)
-                        .child(icon(Icon::EyeBlind, px(17.)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.watch_share(member_id.clone(), false, cx);
-                        })),
+                    tool_button(
+                        "stream-stop-watching",
+                        diddy_i18n::t!("Stop watching"),
+                        true,
+                    )
+                    .child(icon(Icon::EyeBlind, px(17.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.watch_share(member_id.clone(), false, cx);
+                    })),
                 )
             })
             .into_any_element()

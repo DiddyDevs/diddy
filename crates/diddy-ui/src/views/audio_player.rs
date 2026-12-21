@@ -233,7 +233,10 @@ pub(super) fn render_voice(
             div()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(SharedString::from(format!("Could not play: {error}")))
+                .child(SharedString::from(diddy_i18n::t!(
+                    "Could not play: {{error}}",
+                    error = error
+                )))
         }))
         .into_any_element()
 }
@@ -346,7 +349,10 @@ pub(super) fn render_audio(
             div()
                 .text_xs()
                 .text_color(theme.danger)
-                .child(SharedString::from(format!("Could not play: {error}")))
+                .child(SharedString::from(diddy_i18n::t!(
+                    "Could not play: {{error}}",
+                    error = error
+                )))
         }))
         .into_any_element()
 }
@@ -381,7 +387,11 @@ fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyEl
                 .filled(true)
                 .into_any_element()
         })
-        .child(if playing { "Pause" } else { "Play" })
+        .child(if playing {
+            diddy_i18n::t!("Pause")
+        } else {
+            diddy_i18n::t!("Play")
+        })
         .on_click(move |_, _, cx| track_player::toggle(&media, cx))
         .into_any_element()
 }
