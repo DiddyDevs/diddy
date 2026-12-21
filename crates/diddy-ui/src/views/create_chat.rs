@@ -156,56 +156,60 @@ impl Render for CreateChatView {
             .child(
                 v_flex()
                     .gap(px(4.))
-                    .child(label("User ID"))
+                    .child(label(diddy_i18n::t!("User ID")))
                     .child(self.user_id.clone())
                     .when(self.invalid_user_id, |el| {
                         el.child(warning(
-                            "Please enter a valid User ID.".into(),
+                            diddy_i18n::t!("Please enter a valid User ID.").into(),
                             theme.danger,
                         ))
                     }),
             )
             .child(
-                v_flex().gap(px(4.)).child(label("Options")).child(
-                    h_flex()
-                        .p(px(12.))
-                        .gap(px(16.))
-                        .rounded(radius::CONTROL)
-                        .bg(theme.surface_variant)
-                        .border_1()
-                        .border_color(theme.surface_variant_line)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(font_size::BODY))
-                                        .child(diddy_i18n::t!("End-to-End Encryption")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(font_size::CAPTION))
-                                        .text_color(theme.muted_foreground)
-                                        .child(
-                                            "Once this feature is enabled, it can't be \
-                                             disabled after the room is created.",
-                                        ),
-                                ),
-                        )
-                        .child(
-                            Toggle::new("create-chat-encryption", self.encrypted)
-                                .disabled(self.busy)
-                                .on_change(move |checked, _, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.encrypted = checked;
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }),
-                        ),
-                ),
+                v_flex()
+                    .gap(px(4.))
+                    .child(label(diddy_i18n::t!("Options")))
+                    .child(
+                        h_flex()
+                            .p(px(12.))
+                            .gap(px(16.))
+                            .rounded(radius::CONTROL)
+                            .bg(theme.surface_variant)
+                            .border_1()
+                            .border_color(theme.surface_variant_line)
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(font_size::BODY))
+                                            .child(diddy_i18n::t!("End-to-End Encryption")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(font_size::CAPTION))
+                                            .text_color(theme.muted_foreground)
+                                            .child(
+                                                diddy_i18n::t!(
+                                                    "Once this feature is enabled, it can't be disabled after the room is created."
+                                                ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Toggle::new("create-chat-encryption", self.encrypted)
+                                    .disabled(self.busy)
+                                    .on_change(move |checked, _, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.encrypted = checked;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }),
+                            ),
+                    ),
             )
             .children(self.error.clone().map(|error| warning(error, theme.danger)))
             .child(

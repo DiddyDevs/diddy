@@ -248,13 +248,13 @@ impl Render for QuickSearch {
         let body = if rows.is_empty() {
             let (title, text): (SharedString, SharedString) = if searching {
                 (
-                    "No Match Found".into(),
-                    format!("No match found for \"{}\".", query.text).into(),
+                    diddy_i18n::t!("No Match Found").into(),
+                    diddy_i18n::t!("No match found for \"{{query}}\".", query = query.text).into(),
                 )
             } else {
                 (
-                    "No Rooms".into(),
-                    "You do not have any Rooms to display yet.".into(),
+                    diddy_i18n::t!("No Rooms").into(),
+                    diddy_i18n::t!("You do not have any Rooms to display yet.").into(),
                 )
             };
             v_flex()
@@ -292,7 +292,11 @@ impl Render for QuickSearch {
                         .pb(px(4.))
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child(if searching { "Results" } else { "Recent" }),
+                        .child(if searching {
+                            diddy_i18n::t!("Results")
+                        } else {
+                            diddy_i18n::t!("Recent")
+                        }),
                 )
                 .children(rows)
                 .into_any_element()

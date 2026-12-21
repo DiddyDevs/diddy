@@ -100,7 +100,7 @@ impl ResetPasswordView {
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         if homeserver.is_empty() {
-            return self.show_error("Enter a homeserver.", cx);
+            return self.show_error(diddy_i18n::t!("Enter a homeserver."), cx);
         }
         let email = match normalize_reset_email(self.email.read(cx).value()) {
             Ok(email) => email,
@@ -209,20 +209,21 @@ impl ResetPasswordView {
                 div()
                     .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Homeserver {server} will send you an email to let you reset your password."
+                    .child(diddy_i18n::t!(
+                        "Homeserver {{server}} will send you an email to let you reset your password.",
+                        server = server
                     )),
             )
             .child(auth::field(
-                "Email",
+                diddy_i18n::t!("Email"),
                 auth::input_row(cx, self.email.clone(), None),
             ))
             .child(auth::field(
-                "New Password",
+                diddy_i18n::t!("New Password"),
                 auth::input_row(cx, self.password.clone(), None),
             ))
             .child(auth::field(
-                "Confirm Password",
+                diddy_i18n::t!("Confirm Password"),
                 auth::input_row(cx, self.confirmation.clone(), None),
             ))
             .children(self.render_error(cx))
@@ -244,8 +245,9 @@ impl ResetPasswordView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Verification Request Sent")),
             )
-            .child(format!(
-                "Please check your email \"{email}\" and validate before continuing further."
+            .child(diddy_i18n::t!(
+                "Please check your email \"{{email}}\" and validate before continuing further.",
+                email = email
             ))
             .children(self.render_error(cx))
             .child(
@@ -266,16 +268,24 @@ impl ResetPasswordView {
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
             .child(
-                account_link("reset-password-edit", "Change email or password", self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.leave(false, cx))),
+                account_link(
+                    "reset-password-edit",
+                    diddy_i18n::t!("Change email or password"),
+                    self.busy,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.leave(false, cx))),
             )
     }
 
     fn render_account_page(&self, url: Option<&str>, cx: &Context<Self>) -> Div {
         let message = if url.is_some() {
-            "This server manages accounts on its own website. Reset your password there."
+            diddy_i18n::t!(
+                "This server manages accounts on its own website. Reset your password there."
+            )
         } else {
-            "This server manages accounts on its own website. Ask its administrator how to reset your password."
+            diddy_i18n::t!(
+                "This server manages accounts on its own website. Ask its administrator how to reset your password."
+            )
         };
         let mut content = v_flex().gap(px(16.)).child(message);
         if let Some(url) = url {
@@ -293,7 +303,7 @@ impl ResetPasswordView {
         content.child(
             account_link(
                 "reset-password-other-server",
-                "Use another homeserver",
+                diddy_i18n::t!("Use another homeserver"),
                 false,
             )
             .on_click(cx.listener(|this, _, _, cx| this.leave(false, cx))),
@@ -328,7 +338,7 @@ impl Render for ResetPasswordView {
         let editing = matches!(self.stage, Stage::Form);
         let mut content = v_flex().gap(px(44.));
         content = content.child(auth::field(
-            "Homeserver",
+            diddy_i18n::t!("Homeserver"),
             auth::input_row(cx, self.homeserver.clone(), None),
         ));
         let step = match &self.stage {
@@ -339,7 +349,7 @@ impl Render for ResetPasswordView {
         };
         let mut form = v_flex()
             .gap(px(20.))
-            .child(auth::heading("Reset Password"))
+            .child(auth::heading(diddy_i18n::t!("Reset Password")))
             .child(step);
         if editing || matches!(self.stage, Stage::AccountPage { .. }) {
             form = form.child(
@@ -351,7 +361,7 @@ impl Render for ResetPasswordView {
                     .text_size(px(13.))
                     .child(diddy_i18n::t!("Remember your password?"))
                     .child(
-                        account_link("reset-password-back", "Log In", self.busy)
+                        account_link("reset-password-back", diddy_i18n::t!("Log In"), self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.leave(true, cx))),
                     ),
             );

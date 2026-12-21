@@ -24,20 +24,22 @@ pub enum Phase {
 impl Phase {
     pub fn heading(self) -> &'static str {
         match self {
-            Self::Unreachable => "Homeserver unreachable",
-            Self::Slow => "The sync is taking longer",
+            Self::Unreachable => diddy_i18n::t!("Homeserver unreachable"),
+            Self::Slow => diddy_i18n::t!("The sync is taking longer"),
         }
     }
 
     pub fn explanation(self) -> &'static str {
         match self {
             Self::Unreachable => {
-                "Diddy gets no answer. The homeserver or your network connection may be \
-                 unavailable right now."
+                diddy_i18n::t!(
+                    "Diddy gets no answer. The homeserver or your network connection may be unavailable right now."
+                )
             }
             Self::Slow => {
-                "You can wait, try the connection again or open a separate login on another \
-                 server."
+                diddy_i18n::t!(
+                    "You can wait, try the connection again or open a separate login on another server."
+                )
             }
         }
     }
@@ -210,18 +212,24 @@ pub fn render(
             h_flex()
                 .flex_wrap()
                 .gap(px(10.))
-                .child(pill(cx, "recovery-retry", "Retry", Look::Primary, on_retry))
+                .child(pill(
+                    cx,
+                    "recovery-retry",
+                    diddy_i18n::t!("Retry"),
+                    Look::Primary,
+                    on_retry,
+                ))
                 .child(pill(
                     cx,
                     "recovery-connections",
-                    "Connect another server",
+                    diddy_i18n::t!("Connect another server"),
                     Look::Soft,
                     |_, window, cx| window.dispatch_action(Box::new(OpenConnections), cx),
                 ))
                 .child(pill(
                     cx,
                     "recovery-continue",
-                    "Continue with the data you have",
+                    diddy_i18n::t!("Continue with the data you have"),
                     Look::Quiet,
                     on_continue,
                 )),

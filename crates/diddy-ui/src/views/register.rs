@@ -342,7 +342,7 @@ impl RegisterView {
         }
         let token = self.token.read(cx).value().trim().to_owned();
         if token.is_empty() {
-            return self.show_error("Enter the registration token.", cx);
+            return self.show_error(diddy_i18n::t!("Enter the registration token."), cx);
         }
         self.send(
             RegistrationCommand::Submit(RegistrationAction::Token(token)),
@@ -464,7 +464,7 @@ impl RegisterView {
                 content = content
                     .child(diddy_i18n::t!("This server requires a registration token."))
                     .child(auth::field(
-                        "Registration Token",
+                        diddy_i18n::t!("Registration Token"),
                         auth::input_row(cx, self.token.clone(), None),
                     ));
             }
@@ -485,15 +485,17 @@ impl RegisterView {
             Some(RegistrationStep::Fallback { url, verification }) => {
                 let message = match verification {
                     RegistrationVerification::Captcha => {
-                        "Complete the CAPTCHA in your browser, then return here."
+                        diddy_i18n::t!("Complete the CAPTCHA in your browser, then return here.")
                     }
                     RegistrationVerification::Email => {
-                        "Verify your email address in your browser, then return here."
+                        diddy_i18n::t!(
+                            "Verify your email address in your browser, then return here."
+                        )
                     }
                 };
                 content = content.child(message).child(browser_link(
                     "registration-fallback",
-                    "Open verification in browser",
+                    diddy_i18n::t!("Open verification in browser"),
                     url,
                     self.busy,
                 ));
@@ -505,7 +507,7 @@ impl RegisterView {
                     ));
                 }
                 content = content.child(auth::field(
-                    "Email",
+                    diddy_i18n::t!("Email"),
                     auth::input_row(cx, self.email.clone(), None),
                 ));
             }
@@ -588,7 +590,7 @@ impl RegisterView {
         let mut content = v_flex()
             .gap_3()
             .child(auth::field(
-                "Username",
+                diddy_i18n::t!("Username"),
                 auth::input_row(cx, self.username.clone(), None),
             ))
             .children(self.availability.map(|status| {
@@ -600,16 +602,16 @@ impl RegisterView {
                 div().text_sm().text_color(color).child(status.message())
             }))
             .child(auth::field(
-                "Password",
+                diddy_i18n::t!("Password"),
                 auth::input_row(cx, self.password.clone(), None),
             ))
             .child(auth::field(
-                "Confirm Password",
+                diddy_i18n::t!("Confirm Password"),
                 auth::input_row(cx, self.confirmation.clone(), None),
             ));
         if form.token {
             content = content.child(auth::field(
-                "Registration Token",
+                diddy_i18n::t!("Registration Token"),
                 auth::input_row(cx, self.token.clone(), None),
             ));
         }
@@ -687,9 +689,11 @@ impl RegisterView {
         cx: &Context<Self>,
     ) -> Div {
         let message = if can_create || account_url.is_some() {
-            "This server requires signing up in the browser."
+            diddy_i18n::t!("This server requires signing up in the browser.")
         } else {
-            "This server does not allow signing up from Diddy. Ask its administrator for an account."
+            diddy_i18n::t!(
+                "This server does not allow signing up from Diddy. Ask its administrator for an account."
+            )
         };
         let mut content = v_flex().gap_3().child(message);
         if self.waiting_for_browser {
@@ -711,7 +715,7 @@ impl RegisterView {
         content.children(account_url.map(|url| {
             browser_link(
                 "browser-signup",
-                "Open account website",
+                diddy_i18n::t!("Open account website"),
                 url,
                 self.busy || self.waiting_for_browser,
             )
@@ -784,7 +788,7 @@ impl Render for RegisterView {
         content = content.child(
             v_flex()
                 .gap(px(4.))
-                .child(auth::heading("Create an Account"))
+                .child(auth::heading(diddy_i18n::t!("Create an Account")))
                 .child(
                     div()
                         .text_size(px(13.))
@@ -850,13 +854,16 @@ fn browser_link(
 
 fn server_hint(server: &str, editable: bool) -> String {
     if server.is_empty() {
-        return "Pick a server above.".to_owned();
+        return diddy_i18n::t!("Pick a server above.").to_owned();
     }
-    let mut hint = format!("Your account lives on {server}.");
     if editable {
-        hint.push_str(" Pick another server above if you prefer.");
+        diddy_i18n::t!(
+            "Your account lives on {{server}}. Pick another server above if you prefer.",
+            server = server
+        )
+    } else {
+        diddy_i18n::t!("Your account lives on {{server}}.", server = server)
     }
-    hint
 }
 
 #[cfg(test)]
