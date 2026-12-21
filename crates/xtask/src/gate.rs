@@ -124,8 +124,8 @@ pub enum CiState {
 }
 
 /// State of the CI runs of one commit: pushes to main and dispatches (a run started by hand).
-/// Any successful run counts (a re-run after a flake fixes a
-/// red commit); cancelled and skipped runs count as no run.
+/// Any successful run counts (a re-run after a flake fixes a red commit); cancelled and skipped
+/// runs count as no run.
 pub fn ci_state(runs: &[CiRun]) -> CiState {
     let runs = runs.iter().filter(|run| run.checks_its_commit());
     if runs
