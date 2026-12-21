@@ -64,10 +64,11 @@ pub fn page_matches(page: Page, query: &str) -> bool {
         return text_matches(page.name(), query);
     };
     text_matches(&format!("{} {}", page.name(), entry.keywords), query)
-        || entry
-            .titles
-            .iter()
-            .any(|title| title_shown(title, SHOW_PLANNED_FEATURES) && text_matches(title, query))
+        || entry.titles.iter().any(|title| {
+            title_shown(title, SHOW_PLANNED_FEATURES)
+                && (text_matches(title, query)
+                    || text_matches(diddy_i18n::text(title), query))
+        })
 }
 
 /// The settings of the page that match, shown under its name (at most three).
@@ -84,11 +85,13 @@ pub fn matching_titles(page: Page, query: &str) -> Vec<&'static str> {
                 .iter()
                 .copied()
                 .filter(|title| {
-                    *title != page.name()
+                    let shown = diddy_i18n::text(title);
+                    shown != page.name()
                         && title_shown(title, SHOW_PLANNED_FEATURES)
-                        && text_matches(title, query)
+                        && (text_matches(title, query) || text_matches(shown, query))
                 })
                 .take(3)
+                .map(|title| diddy_i18n::text(title))
                 .collect()
         })
         .unwrap_or_default()
