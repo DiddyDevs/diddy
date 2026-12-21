@@ -329,7 +329,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                     anyhow::bail!(
                         "{}",
                         feed.error()
-                            .unwrap_or_else(|| "the audio has no samples".into())
+                            .unwrap_or_else(|| diddy_i18n::t!("the audio has no samples").into())
                     );
                 }
                 if let Some(start) = start_position(fraction, length, decoded, finished) {
@@ -369,8 +369,10 @@ fn play(
 ) {
     let Some(audio) = cx.try_global::<Audio>() else {
         let ui = cx.default_global::<TrackUi>();
-        ui.failed
-            .insert(source, "Audio output is not available.".to_owned());
+        ui.failed.insert(
+            source,
+            diddy_i18n::t!("Audio output is not available.").to_owned(),
+        );
         cx.refresh_windows();
         return;
     };

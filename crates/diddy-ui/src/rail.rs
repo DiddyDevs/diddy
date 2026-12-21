@@ -430,7 +430,7 @@ fn push_category<'a>(
 
 pub fn category_title<'a>(space: &'a SpaceSummary, root: &str) -> &'a str {
     if space.id == root {
-        "Rooms"
+        diddy_i18n::t!("Rooms")
     } else {
         &space.name
     }
@@ -594,9 +594,9 @@ pub fn is_inbox_page(page: &Page) -> bool {
 /// Label of an Inbox row, also the title of its page.
 pub fn inbox_page_title(page: &Page) -> Option<&'static str> {
     match page {
-        Page::Notifications => Some("Notifications"),
-        Page::Invites => Some("Invites"),
-        Page::Saved => Some("Saved"),
+        Page::Notifications => Some(diddy_i18n::t!("Notifications")),
+        Page::Invites => Some(diddy_i18n::t!("Invites")),
+        Page::Saved => Some(diddy_i18n::t!("Saved")),
         _ => None,
     }
 }
@@ -674,12 +674,12 @@ pub fn view_to_restore(
 /// Name of the selected entry for the sidebar title.
 pub fn title<'a>(selection: &RailSelection, spaces: &'a [SpaceSummary]) -> &'a str {
     match selection {
-        RailSelection::Home => "Home",
-        RailSelection::Inbox => "Inbox",
+        RailSelection::Home => diddy_i18n::t!("Home"),
+        RailSelection::Inbox => diddy_i18n::t!("Inbox"),
         RailSelection::Space(id) => spaces
             .iter()
             .find(|space| &space.id == id)
-            .map_or("Space", |space| space.name.as_str()),
+            .map_or(diddy_i18n::t!("Space"), |space| space.name.as_str()),
     }
 }
 
@@ -743,8 +743,8 @@ pub enum UnverifiedShield {
 impl UnverifiedShield {
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::ThisDevice => "Unverified Device",
-            Self::OtherDevices(_) => "Unverified Devices",
+            Self::ThisDevice => diddy_i18n::t!("Unverified Device"),
+            Self::OtherDevices(_) => diddy_i18n::t!("Unverified Devices"),
         }
     }
 }

@@ -21,23 +21,25 @@ pub fn form_problem(form: &RegistrationForm, input: &FormInput) -> Option<&'stat
         || input.password.is_empty()
         || input.confirmation.is_empty()
     {
-        return Some("Please fill in all fields.");
+        return Some(diddy_i18n::t!("Please fill in all fields."));
     }
     if input.password != input.confirmation {
-        return Some("The passwords do not match.");
+        return Some(diddy_i18n::t!("The passwords do not match."));
     }
     if form.token && input.token.trim().is_empty() {
-        return Some("Enter the registration token.");
+        return Some(diddy_i18n::t!("Enter the registration token."));
     }
     if let Some(address) = email_to_send(form, input.email) {
         if let Some(problem) = email_problem(&address) {
             return Some(problem);
         }
     } else if form.email == EmailField::Required {
-        return Some("Enter your email address.");
+        return Some(diddy_i18n::t!("Enter your email address."));
     }
     if !form.terms.is_empty() && !input.accepted_terms {
-        return Some("Accept the server Terms and Conditions to continue.");
+        return Some(diddy_i18n::t!(
+            "Accept the server Terms and Conditions to continue."
+        ));
     }
     None
 }
@@ -53,14 +55,18 @@ pub fn email_to_send(form: &RegistrationForm, email: &str) -> Option<String> {
 /// not come as a surprise. A CAPTCHA cannot be solved here; the email address
 /// is verified in the app (#598).
 pub fn browser_notice(form: &RegistrationForm) -> Option<&'static str> {
-    form.captcha
-        .then_some("You will solve a CAPTCHA in the browser after this.")
+    form.captcha.then_some(diddy_i18n::t!(
+        "You will solve a CAPTCHA in the browser after this."
+    ))
 }
 
 /// The text of the step that waits for the mail link, as in the previous
 /// client.
 pub fn email_sent_message(address: &str) -> String {
-    format!("Please check your email \"{address}\" and validate before continuing further.")
+    diddy_i18n::t!(
+        "Please check your email \"{{address}}\" and validate before continuing further.",
+        address = address
+    )
 }
 
 #[cfg(test)]

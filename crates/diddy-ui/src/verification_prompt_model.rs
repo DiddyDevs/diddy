@@ -28,41 +28,45 @@ fn other_device_option(status: &EncryptionStatus) -> VerifyOption {
         return VerifyOption {
             enabled: false,
             hint: if status.can_set_up_recovery() {
-                "Set up recovery before verifying another device."
+                diddy_i18n::t!("Set up recovery before verifying another device.")
             } else {
-                "Your account has no signing identity to verify against yet."
+                diddy_i18n::t!("Your account has no signing identity to verify against yet.")
             },
         };
     }
     if status.other_sessions {
         return VerifyOption {
             enabled: true,
-            hint: "Compare emojis with a session that is already verified, such as Element on \
-                   your phone.",
+            hint: diddy_i18n::t!(
+                "Compare emojis with a session that is already verified, such as Element on your phone."
+            ),
         };
     }
     if status.requestable_sessions > 0 {
         return VerifyOption {
             enabled: true,
-            hint: "Ask your other sessions and compare emojis. None of them is verified yet, \
-                   so this only works if one of them can sign this session. Otherwise use \
-                   your recovery key.",
+            hint: diddy_i18n::t!(
+                "Ask your other sessions and compare emojis. None of them is verified yet, so this only works if one of them can sign this session. Otherwise use your recovery key."
+            ),
         };
     }
     VerifyOption {
         enabled: false,
         hint: match status.recovery {
             _ if status.can_set_up_recovery() => {
-                "No other session of your account was found. Set up recovery to get a \
-                 recovery key."
+                diddy_i18n::t!(
+                    "No other session of your account was found. Set up recovery to get a recovery key."
+                )
             }
             RecoveryStatus::Disabled => {
-                "No other session of your account was found and recovery is not set up. Sign \
-                 in on a verified session and refresh."
+                diddy_i18n::t!(
+                    "No other session of your account was found and recovery is not set up. Sign in on a verified session and refresh."
+                )
             }
             _ => {
-                "No other session of your account was found. Sign in on another device and \
-                 refresh, or use your recovery key."
+                diddy_i18n::t!(
+                    "No other session of your account was found. Sign in on another device and refresh, or use your recovery key."
+                )
             }
         },
     }
@@ -84,17 +88,19 @@ pub fn verify_options(status: &EncryptionStatus) -> VerifyOptions {
     let recovery_key = if setup {
         VerifyOption {
             enabled: true,
-            hint: "Create a recovery key and save it somewhere safe.",
+            hint: diddy_i18n::t!("Create a recovery key and save it somewhere safe."),
         }
     } else if status.recovery == RecoveryStatus::Disabled {
         VerifyOption {
             enabled: false,
-            hint: "Recovery is not set up for this account.",
+            hint: diddy_i18n::t!("Recovery is not set up for this account."),
         }
     } else {
         VerifyOption {
             enabled: true,
-            hint: "Enter the recovery key or passphrase you saved when you set up recovery.",
+            hint: diddy_i18n::t!(
+                "Enter the recovery key or passphrase you saved when you set up recovery."
+            ),
         }
     };
     VerifyOptions {
@@ -108,7 +114,11 @@ pub fn verify_options(status: &EncryptionStatus) -> VerifyOptions {
 /// The way out of the choice: putting it off when it came up by itself,
 /// plain Close when the user opened it.
 pub fn dismiss_label(prompted: bool) -> &'static str {
-    if prompted { "Skip for now" } else { "Close" }
+    if prompted {
+        diddy_i18n::t!("Skip for now")
+    } else {
+        diddy_i18n::t!("Close")
+    }
 }
 
 #[cfg(test)]

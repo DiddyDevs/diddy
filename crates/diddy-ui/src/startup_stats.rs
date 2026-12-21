@@ -42,9 +42,16 @@ impl Global for GlobalStartupStats {}
 /// The indicator's text, or `None` while there is nothing to show yet: the
 /// line appears with the first frame.
 pub fn indicator_text(stats: StartupStats) -> Option<String> {
-    let started = format!("Started in {}", duration_text(stats.started_in?));
+    let started = diddy_i18n::t!(
+        "Started in {{duration}}",
+        duration = duration_text(stats.started_in?)
+    );
     Some(match stats.resident_bytes {
-        Some(bytes) => format!("{started} · {} MB RAM", megabytes(bytes)),
+        Some(bytes) => diddy_i18n::t!(
+            "{{started}} · {{mb}} MB RAM",
+            started = started,
+            mb = megabytes(bytes)
+        ),
         None => started,
     })
 }

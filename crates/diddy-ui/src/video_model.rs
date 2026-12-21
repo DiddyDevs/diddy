@@ -82,8 +82,8 @@ pub fn waits(waiting: bool, position: Duration, ready: Option<Duration>, length:
 /// "Play" or "Pause" for the play button's tooltip.
 pub fn play_label(active: bool, paused: bool) -> &'static str {
     match (active, paused) {
-        (true, false) => "Pause",
-        _ => "Play",
+        (true, false) => diddy_i18n::t!("Pause"),
+        _ => diddy_i18n::t!("Play"),
     }
 }
 

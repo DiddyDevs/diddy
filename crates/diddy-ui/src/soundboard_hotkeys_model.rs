@@ -140,18 +140,24 @@ pub fn conflicts(bindings: &[Binding], rivals: &Rivals) -> HashMap<ClipId, Vec<C
 pub fn conflict_text(conflict: Conflict, other: Option<&str>) -> String {
     match conflict {
         Conflict::Duplicate(_) => match other {
-            Some(name) => format!("“{name}” has the same key; only the first of them plays."),
-            None => "Another sound has the same key; only the first of them plays.".to_owned(),
+            Some(name) => diddy_i18n::t!(
+                "“{{name}}” has the same key; only the first of them plays.",
+                name = name
+            ),
+            None => diddy_i18n::t!("Another sound has the same key; only the first of them plays.")
+                .to_owned(),
         },
-        Conflict::AgentVoice => "This is also the dictation key.".to_owned(),
-        Conflict::PushToTalk => "This is also the push-to-talk key.".to_owned(),
+        Conflict::AgentVoice => diddy_i18n::t!("This is also the dictation key.").to_owned(),
+        Conflict::PushToTalk => diddy_i18n::t!("This is also the push-to-talk key.").to_owned(),
         Conflict::Typing => {
-            "This key types text, so it plays only while no text field has focus.".to_owned()
+            diddy_i18n::t!("This key types text, so it plays only while no text field has focus.")
+                .to_owned()
         }
         Conflict::NotGlobal => {
-            "This key works only in the window. For the background, add Ctrl, Alt or Super, or \
-             use a key such as F13 to F24."
-                .to_owned()
+            diddy_i18n::t!(
+                "This key works only in the window. For the background, add Ctrl, Alt or Super, or use a key such as F13 to F24."
+            )
+            .to_owned()
         }
     }
 }

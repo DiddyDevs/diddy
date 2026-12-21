@@ -26,16 +26,17 @@ pub const DIDDY_ROOM_KEY: &str = "diddy-room";
 pub fn diddy_room_joined(space_name: &str) -> (String, String) {
     let space_name = space_name.trim();
     let body = if space_name.is_empty() {
-        "Diddy joined the Diddy room of a space you are in, to show profiles and name styles. \
-         Leave it any time and Diddy will not join it again."
-            .to_owned()
-    } else {
-        format!(
-            "Diddy joined the Diddy room of {space_name}, to show profiles and name styles. \
-             Leave it any time and Diddy will not join it again."
+        diddy_i18n::t!(
+            "Diddy joined the Diddy room of a space you are in, to show profiles and name styles. Leave it any time and Diddy will not join it again."
         )
+        .to_owned()
+    } else {
+        diddy_i18n::t!(
+            "Diddy joined the Diddy room of {{space_name}}, to show profiles and name styles. Leave it any time and Diddy will not join it again.",
+            space_name = space_name
+        ).to_owned()
     };
-    ("Joined the Diddy room".to_owned(), body)
+    (diddy_i18n::t!("Joined the Diddy room").to_owned(), body)
 }
 
 /// How long a toast with this text stays: two seconds plus the time to read

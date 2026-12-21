@@ -130,7 +130,7 @@ pub(crate) fn show_notification(
         body: body.into(),
         actions: vec![SystemNotificationAction {
             id: "open-room".into(),
-            label: "Open room".into(),
+            label: diddy_i18n::t!("Open room").into(),
         }],
     };
     post(notification, cx);

@@ -252,8 +252,9 @@ impl CallUiState {
             .blocked
             .get(room_id)
             .filter(|_| !self.in_call(room_id))?;
-        Some(format!(
-            "{reason} An admin can allow everybody to call in the room settings."
+        Some(diddy_i18n::t!(
+            "{{reason}} An admin can allow everybody to call in the room settings.",
+            reason = reason
         ))
     }
 
@@ -444,8 +445,8 @@ fn other_users(session: &CallSessionView) -> HashSet<&str> {
 /// so it reads "Cancel".
 pub fn leave_label(status: &CallStatus) -> &'static str {
     match status {
-        CallStatus::Ringing => "Cancel",
-        _ => "Leave",
+        CallStatus::Ringing => diddy_i18n::t!("Cancel"),
+        _ => diddy_i18n::t!("Leave"),
     }
 }
 
@@ -459,17 +460,25 @@ pub fn own_hand_raised(session: &CallSessionView) -> bool {
 
 /// The row of the reactions menu that raises or lowers our hand.
 pub fn hand_label(raised: bool) -> &'static str {
-    if raised { "Lower hand" } else { "Raise hand" }
+    if raised {
+        diddy_i18n::t!("Lower hand")
+    } else {
+        diddy_i18n::t!("Raise hand")
+    }
 }
 
 /// The hint above the call bar about a microphone that does not work.
 pub fn mic_problem_text(problem: MicProblem) -> &'static str {
     match problem {
-        MicProblem::Blocked => "Windows blocks the microphone for desktop apps",
-        MicProblem::Denied => "Diddy may not use the microphone",
-        MicProblem::Busy => "The microphone does not open. Another app may be using it",
-        MicProblem::Missing => "No microphone found",
-        MicProblem::Processing => "Audio processing stopped: plain microphone, no noise filter",
+        MicProblem::Blocked => diddy_i18n::t!("Windows blocks the microphone for desktop apps"),
+        MicProblem::Denied => diddy_i18n::t!("Diddy may not use the microphone"),
+        MicProblem::Busy => {
+            diddy_i18n::t!("The microphone does not open. Another app may be using it")
+        }
+        MicProblem::Missing => diddy_i18n::t!("No microphone found"),
+        MicProblem::Processing => {
+            diddy_i18n::t!("Audio processing stopped: plain microphone, no noise filter")
+        }
     }
 }
 
@@ -494,10 +503,13 @@ pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
     match sound {
         SystemSoundState::Off => None,
         SystemSoundState::Sharing => Some((
-            "Sharing your system sound (without Diddy itself)".to_owned(),
+            diddy_i18n::t!("Sharing your system sound (without Diddy itself)").to_owned(),
             false,
         )),
-        SystemSoundState::Failed(why) => Some((format!("Sharing without sound: {why}"), true)),
+        SystemSoundState::Failed(why) => Some((
+            diddy_i18n::t!("Sharing without sound: {{why}}", why = why),
+            true,
+        )),
     }
 }
 
@@ -539,12 +551,12 @@ pub fn stage_shares(session: &CallSessionView) -> Vec<StageShare> {
 
 /// The name tag of `name`'s screen share.
 pub fn share_label(name: &str) -> String {
-    format!("{name}\u{2019}s Stream")
+    diddy_i18n::t!("{{name}}’s Stream", name = name)
 }
 
 /// What the tile of a share we do not watch yet says.
 pub fn share_offer(name: &str) -> String {
-    format!("{name} is sharing their screen")
+    diddy_i18n::t!("{{name}} is sharing their screen", name = name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -625,9 +637,9 @@ impl StreamZoom {
     /// The tooltip of the percentage, which resets the zoom.
     pub fn reset_hint(self) -> &'static str {
         if self.is_zoomed() {
-            "Reset zoom"
+            diddy_i18n::t!("Reset zoom")
         } else {
-            "Scroll or pinch to zoom"
+            diddy_i18n::t!("Scroll or pinch to zoom")
         }
     }
 }
@@ -729,38 +741,37 @@ impl CallLock {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::NotEncrypted => "Not encrypted",
-            Self::Encrypted => "End-to-end encrypted",
-            Self::KeysMissing(_) => "Encrypted, keys missing",
-            Self::KeysRefused { .. } => "Encrypted, keys refused",
+            Self::NotEncrypted => diddy_i18n::t!("Not encrypted"),
+            Self::Encrypted => diddy_i18n::t!("End-to-end encrypted"),
+            Self::KeysMissing(_) => diddy_i18n::t!("Encrypted, keys missing"),
+            Self::KeysRefused { .. } => diddy_i18n::t!("Encrypted, keys refused"),
         }
     }
 
     pub fn explanation(self) -> String {
-        const ONLY: &str = "Only the devices in this call can hear and see it.";
         match self {
             Self::NotEncrypted => {
-                "This room is not encrypted, so the call is not either.".to_owned()
+                diddy_i18n::t!("This room is not encrypted, so the call is not either.").to_owned()
             }
-            Self::Encrypted => format!("{ONLY} Everyone\u{2019}s key has arrived."),
-            Self::KeysMissing(1) => format!(
-                "{ONLY} Waiting for the key of 1 device; until it arrives you cannot hear or see \
-                 it."
-            ),
-            Self::KeysMissing(count) => format!(
-                "{ONLY} Waiting for the keys of {count} devices; until they arrive you cannot \
-                 hear or see them."
-            ),
-            Self::KeysRefused { count: 1, why } => {
-                format!(
-                    "{ONLY} The key of 1 device was refused. {}",
-                    key_problem_explanation(why)
-                )
-            }
-            Self::KeysRefused { count, why } => format!(
-                "{ONLY} The keys of {count} devices were refused. {}",
-                key_problem_explanation(why)
-            ),
+            Self::Encrypted => diddy_i18n::t!(
+                "Only the devices in this call can hear and see it. Everyone’s key has arrived."
+            ).to_owned(),
+            Self::KeysMissing(1) => diddy_i18n::t!(
+                "Only the devices in this call can hear and see it. Waiting for the key of 1 device; until it arrives you cannot hear or see it."
+            ).to_owned(),
+            Self::KeysMissing(count) => diddy_i18n::t!(
+                "Only the devices in this call can hear and see it. Waiting for the keys of {{count}} devices; until they arrive you cannot hear or see them.",
+                count = count
+            ).to_owned(),
+            Self::KeysRefused { count: 1, why } => diddy_i18n::t!(
+                "Only the devices in this call can hear and see it. The key of 1 device was refused. {{why}}",
+                why = key_problem_explanation(why)
+            ).to_owned(),
+            Self::KeysRefused { count, why } => diddy_i18n::t!(
+                "Only the devices in this call can hear and see it. The keys of {{count}} devices were refused. {{why}}",
+                count = count,
+                why = key_problem_explanation(why)
+            ).to_owned(),
         }
     }
 }
@@ -768,50 +779,41 @@ impl CallLock {
 /// The hint that this device is not verified, while the call works anyway
 /// and the user has not said "OK" to it.
 pub fn unverified_device_hint(session: &CallSessionView, dismissed: bool) -> Option<&'static str> {
-    (session.unverified_device && !dismissed).then_some(
-        "This device is not verified. Most people in the call can hear and see you, but not \
-         those who accept only verified devices or who verified you before. Verify it in \
-         Settings \u{2192} Devices.",
-    )
+    (session.unverified_device && !dismissed).then_some(diddy_i18n::t!(
+        "This device is not verified. Most people in the call can hear and see you, but not those who accept only verified devices or who verified you before. Verify it in Settings → Devices."
+    ))
 }
 
 /// What a person's tile says after their name when we cannot hear or see
 /// them.
 pub fn key_problem_label(problem: KeyProblem) -> &'static str {
     match problem {
-        KeyProblem::Undecryptable => "No key",
-        KeyProblem::NotEncrypted => "Not encrypted",
-        KeyProblem::NotVerified => "Not verified",
-        KeyProblem::NotTrusted => "Not trusted",
-        KeyProblem::Refused => "Key refused",
+        KeyProblem::Undecryptable => diddy_i18n::t!("No key"),
+        KeyProblem::NotEncrypted => diddy_i18n::t!("Not encrypted"),
+        KeyProblem::NotVerified => diddy_i18n::t!("Not verified"),
+        KeyProblem::NotTrusted => diddy_i18n::t!("Not trusted"),
+        KeyProblem::Refused => diddy_i18n::t!("Key refused"),
     }
 }
 
 /// Why we cannot hear or see someone, and what helps.
 pub fn key_problem_explanation(problem: KeyProblem) -> &'static str {
     match problem {
-        KeyProblem::Undecryptable => {
-            "Their key has not reached this device, or it does not decrypt what they send. It \
-             usually arrives within seconds; if not, they can leave and join again."
-        }
-        KeyProblem::NotEncrypted => {
+        KeyProblem::Undecryptable => diddy_i18n::t!(
+            "Their key has not reached this device, or it does not decrypt what they send. It usually arrives within seconds; if not, they can leave and join again."
+        ),
+        KeyProblem::NotEncrypted => diddy_i18n::t!(
             "They send unencrypted audio or video into this encrypted call, so it is not played."
-        }
-        KeyProblem::NotVerified => {
-            "Their device is not verified, and \"Only verified devices\" is on in Settings \
-             \u{2192} Calls: you cannot hear or see each other. Ask them to verify their device, \
-             or turn the setting off and join again."
-        }
-        KeyProblem::NotTrusted => {
-            "Their key was refused: you verified this person, but their identity changed since \
-             or they joined from a device they did not verify, or this device could not tell \
-             which of their devices sent it. Check who they are and verify them again; if they \
-             just signed in, they can leave and join again."
-        }
-        KeyProblem::Refused => {
-            "Their key failed the checks (it was not encrypted, or came from another device than \
-             the one in the call) and was refused."
-        }
+        ),
+        KeyProblem::NotVerified => diddy_i18n::t!(
+            "Their device is not verified, and “Only verified devices” is on in Settings → Calls: you cannot hear or see each other. Ask them to verify their device, or turn the setting off and join again."
+        ),
+        KeyProblem::NotTrusted => diddy_i18n::t!(
+            "Their key was refused: you verified this person, but their identity changed since or they joined from a device they did not verify, or this device could not tell which of their devices sent it. Check who they are and verify them again; if they just signed in, they can leave and join again."
+        ),
+        KeyProblem::Refused => diddy_i18n::t!(
+            "Their key failed the checks (it was not encrypted, or came from another device than the one in the call) and was refused."
+        ),
     }
 }
 
@@ -840,7 +842,10 @@ pub fn call_signal(status: &CallStatus, ping_ms: Option<u32>) -> Signal {
 
 /// The tooltip of the signal bars.
 pub fn ping_label(ping_ms: Option<u32>) -> String {
-    ping_ms.map_or_else(|| "Measuring ping".to_owned(), |ms| format!("Ping {ms} ms"))
+    ping_ms.map_or_else(
+        || diddy_i18n::t!("Measuring ping").to_owned(),
+        |ms| diddy_i18n::t!("Ping {{ms}} ms", ms = ms),
+    )
 }
 
 /// Title and subtitle of the incoming call banner. In a one-to-one chat the
@@ -848,10 +853,14 @@ pub fn ping_label(ping_ms: Option<u32>) -> String {
 /// room is the title and the subtitle names who is calling.
 pub fn incoming_text(call: &IncomingCall) -> (String, String) {
     match (call.kind, call.room_name.as_deref().map(str::trim)) {
-        (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => {
-            (room.to_owned(), format!("{} is calling", call.caller_name))
-        }
-        _ => (call.caller_name.clone(), "Incoming call".to_owned()),
+        (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => (
+            room.to_owned(),
+            diddy_i18n::t!("{{caller}} is calling", caller = call.caller_name),
+        ),
+        _ => (
+            call.caller_name.clone(),
+            diddy_i18n::t!("Incoming call").to_owned(),
+        ),
     }
 }
 
@@ -864,20 +873,25 @@ pub fn answer_joins(active_room: Option<&str>, room_id: &str) -> bool {
 }
 
 /// The banner's subtitle while answering would end the call we are in.
-pub const ANSWER_ENDS_CALL: &str = "Answering ends your current call";
+pub const ANSWER_ENDS_CALL: &str = diddy_i18n::t_mark!("Answering ends your current call");
 
 /// The line of the header's Start Call menu while we are in another call.
-pub const START_ENDS_CALL: &str = "Starting a call here ends your current one.";
+pub const START_ENDS_CALL: &str =
+    diddy_i18n::t_mark!("Starting a call here ends your current one.");
 
 /// Title and body of the system notification, worded like message ones.
 pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
     let title = match &call.room_name {
-        Some(room) => format!("{} — {room}", call.caller_name),
+        Some(room) => diddy_i18n::t!(
+            "{{caller}} — {{room}}",
+            caller = call.caller_name,
+            room = room
+        ),
         None => call.caller_name.clone(),
     };
     let body = match call.kind {
-        IncomingCallKind::Ring => "Incoming call",
-        IncomingCallKind::Notify => "Started a call",
+        IncomingCallKind::Ring => diddy_i18n::t!("Incoming call"),
+        IncomingCallKind::Notify => diddy_i18n::t!("Started a call"),
     };
     (title, body.to_owned())
 }

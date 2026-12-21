@@ -239,8 +239,12 @@ impl BackgroundSession {
 
 fn invite_notification(count: usize) -> (String, String) {
     (
-        "Invitation".to_owned(),
-        format!("You have {count} new invitation request."),
+        diddy_i18n::t!("Invitation").to_owned(),
+        diddy_i18n::tn!(
+            "You have {{count}} new invitation request.",
+            "You have {{count}} new invitation requests.",
+            count
+        ),
     )
 }
 
@@ -1902,7 +1906,7 @@ mod tests {
         );
         assert_eq!(
             invite_notification(3).1,
-            "You have 3 new invitation request."
+            "You have 3 new invitation requests."
         );
     }
 

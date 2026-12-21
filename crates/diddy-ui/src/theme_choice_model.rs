@@ -27,16 +27,16 @@ impl Slot {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Light => "Light Appearance",
-            Self::Dark => "Dark Appearance",
+            Self::Light => diddy_i18n::t!("Light Appearance"),
+            Self::Dark => diddy_i18n::t!("Dark Appearance"),
         }
     }
 
     /// "light" or "dark", for sentences.
     fn word(self) -> &'static str {
         match self {
-            Self::Light => "light",
-            Self::Dark => "dark",
+            Self::Light => diddy_i18n::t!("light"),
+            Self::Dark => diddy_i18n::t!("dark"),
         }
     }
 
@@ -85,14 +85,16 @@ pub fn in_use(slot: Slot, system_dark: bool) -> bool {
 /// that is not on screen (which changes nothing visible) is still confirmed.
 pub fn slot_description(slot: Slot, system_dark: bool, chosen_name: &str) -> String {
     if in_use(slot, system_dark) {
-        format!(
-            "{chosen_name} is in use, because your system is in {} mode.",
-            slot.word()
+        diddy_i18n::t!(
+            "{{name}} is in use, because your system is in {{mode}} mode.",
+            name = chosen_name,
+            mode = slot.word()
         )
     } else {
-        format!(
-            "{chosen_name} is saved for when your system switches to {} mode.",
-            slot.word()
+        diddy_i18n::t!(
+            "{{name}} is saved for when your system switches to {{mode}} mode.",
+            name = chosen_name,
+            mode = slot.word()
         )
     }
 }

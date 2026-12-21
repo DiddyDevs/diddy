@@ -395,15 +395,20 @@ pub fn typing_parts(names: &[String]) -> Option<Vec<TypingPart>> {
     let glue = |text: &str| Glue(text.to_owned());
     Some(match names.len() {
         0 => return None,
-        1 => vec![name(0), glue(" is typing...")],
-        2 => vec![name(0), glue(" and "), name(1), glue(" are typing...")],
+        1 => vec![name(0), glue(diddy_i18n::t!(" is typing..."))],
+        2 => vec![
+            name(0),
+            glue(diddy_i18n::t!(" and ")),
+            name(1),
+            glue(diddy_i18n::t!(" are typing...")),
+        ],
         3 => vec![
             name(0),
             glue(", "),
             name(1),
-            glue(" and "),
+            glue(diddy_i18n::t!(" and ")),
             name(2),
-            glue(" are typing..."),
+            glue(diddy_i18n::t!(" are typing...")),
         ],
         count => vec![
             name(0),
@@ -411,9 +416,9 @@ pub fn typing_parts(names: &[String]) -> Option<Vec<TypingPart>> {
             name(1),
             glue(", "),
             name(2),
-            glue(" and "),
+            glue(diddy_i18n::t!(" and ")),
             Name(format!("{} others", count - TYPING_NAMES)),
-            glue(" are typing..."),
+            glue(diddy_i18n::t!(" are typing...")),
         ],
     })
 }
@@ -566,8 +571,8 @@ where
 
 pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
+        0 => diddy_i18n::t!("Today").to_owned(),
+        1 => diddy_i18n::t!("Yesterday").to_owned(),
         _ => date.format("%-d %B %Y").to_string(),
     }
 }
@@ -598,7 +603,7 @@ where
     let date = time.date_naive();
     match today.signed_duration_since(date).num_days() {
         0 => clock,
-        1 => format!("Yesterday {clock}"),
+        1 => diddy_i18n::t!("Yesterday {{clock}}", clock = clock).to_owned(),
         _ => format!("{} {clock}", short_date_label(date, date_format)),
     }
 }
@@ -735,10 +740,10 @@ pub enum LoadFailure {
 /// spinner that never ends or a scroll that just stops.
 pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
     match (failure, thread) {
-        (LoadFailure::Open, false) => "Could not load this room.",
-        (LoadFailure::Open, true) => "Could not load this thread.",
-        (LoadFailure::History, false) => "Could not load older messages.",
-        (LoadFailure::History, true) => "Could not load older replies.",
+        (LoadFailure::Open, false) => diddy_i18n::t!("Could not load this room."),
+        (LoadFailure::Open, true) => diddy_i18n::t!("Could not load this thread."),
+        (LoadFailure::History, false) => diddy_i18n::t!("Could not load older messages."),
+        (LoadFailure::History, true) => diddy_i18n::t!("Could not load older replies."),
     }
 }
 

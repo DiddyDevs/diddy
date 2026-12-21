@@ -9,19 +9,71 @@ use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence};
 
 use crate::state::Page;
 
+fn filter_label(filter: Membership) -> &'static str {
+    match filter {
+        Membership::Joined => diddy_i18n::t!("Joined"),
+        Membership::Invited => diddy_i18n::t!("Invited"),
+        Membership::Left => diddy_i18n::t!("Left"),
+        Membership::Kicked => diddy_i18n::t!("Kicked"),
+        Membership::Banned => diddy_i18n::t!("Banned"),
+    }
+}
+
+fn sort_label(sort: MemberSort) -> &'static str {
+    match sort {
+        MemberSort::AToZ => diddy_i18n::t!("A to Z"),
+        MemberSort::ZToA => diddy_i18n::t!("Z to A"),
+        MemberSort::Newest => diddy_i18n::t!("Newest"),
+        MemberSort::Oldest => diddy_i18n::t!("Oldest"),
+    }
+}
+
+fn tag_label(name: &str) -> String {
+    let known = match name {
+        "Manager" => diddy_i18n::t!("Manager"),
+        "Founder" => diddy_i18n::t!("Founder"),
+        "Admin" => diddy_i18n::t!("Admin"),
+        "Moderator" => diddy_i18n::t!("Moderator"),
+        "Member" => diddy_i18n::t!("Member"),
+        _ => {
+            if let Some((base, power)) = name.rsplit_once(' ')
+                && let Ok(power) = power.parse::<u64>()
+            {
+                let base = match base {
+                    "Manager" => diddy_i18n::t!("Manager"),
+                    "Founder" => diddy_i18n::t!("Founder"),
+                    "Admin" => diddy_i18n::t!("Admin"),
+                    "Moderator" => diddy_i18n::t!("Moderator"),
+                    "Member" => diddy_i18n::t!("Member"),
+                    other => {
+                        if other == "Team" {
+                            diddy_i18n::t!("Team")
+                        } else {
+                            return name.to_owned();
+                        }
+                    }
+                };
+                return diddy_i18n::t!("{{base}} {{power}}", base = base, power = power);
+            }
+            return name.to_owned();
+        }
+    };
+    diddy_i18n::t!("{{label}}", label = known).to_owned()
+}
+
 /// Tooltip of the filter button.
 pub fn filter_title(filter: Membership) -> String {
-    format!("Show: {}", filter.label())
+    diddy_i18n::t!("Show: {{filter}}", filter = filter_label(filter))
 }
 
 /// Tooltip of the sort button.
 pub fn sort_title(sort: MemberSort) -> String {
-    format!("Sort: {}", sort.label())
+    diddy_i18n::t!("Sort: {{sort}}", sort = sort_label(sort))
 }
 
 /// Shown when nobody has the chosen membership.
 pub fn no_members_label(filter: Membership) -> String {
-    format!("No \"{}\" Members", filter.label())
+    diddy_i18n::t!("No \"{{filter}}\" Members", filter = filter_label(filter))
 }
 
 /// What the member list shows.
@@ -49,7 +101,7 @@ pub enum MemberRow {
 
 impl MemberRow {
     pub fn header_text(label: &str, count: usize) -> String {
-        format!("{label} — {count}")
+        diddy_i18n::t!("{{label}} — {{count}}", label = label, count = count)
     }
 }
 
@@ -159,10 +211,10 @@ pub fn member_rows(
     };
     for group in online.chunk_by(|&a, &b| members[a].power_level == members[b].power_level) {
         let tag = member_tag(members[group[0]].power_level, tags);
-        push_group(tag.name, group, false);
+        push_group(tag_label(&tag.name), group, false);
     }
-    push_group("Bots".to_owned(), &bots, false);
-    push_group("Offline".to_owned(), &offline, true);
+    push_group(diddy_i18n::t!("Bots").to_owned(), &bots, false);
+    push_group(diddy_i18n::t!("Offline").to_owned(), &offline, true);
     MemberList {
         rows,
         matched: shown.len(),
@@ -184,9 +236,9 @@ pub fn member_search_visible(joined: u64, query: &str) -> bool {
 /// The chip in the member search: "No Results", "1 Result", "n Results".
 pub fn member_result_label(results: usize) -> String {
     match results {
-        0 => "No Results".to_owned(),
-        1 => "1 Result".to_owned(),
-        n => format!("{n} Results"),
+        0 => diddy_i18n::t!("No Results").to_owned(),
+        1 => diddy_i18n::t!("1 Result").to_owned(),
+        n => diddy_i18n::t!("{{count}} Results", count = n),
     }
 }
 

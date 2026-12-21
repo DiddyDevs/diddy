@@ -5,7 +5,11 @@
 use diddy_core::{CancelKind, RecoveryStatus, VerificationFlow, VerificationStage};
 
 /// The three steps the dialog shows above every screen of a flow.
-pub const STEPS: [&str; 3] = ["Connect", "Compare", "Done"];
+pub const STEPS: [&str; 3] = [
+    diddy_i18n::t_mark!("Connect"),
+    diddy_i18n::t_mark!("Compare"),
+    diddy_i18n::t_mark!("Done"),
+];
 
 /// Which of [`STEPS`] a stage belongs to (0-based); `None` once it failed,
 /// where the progress no longer means anything.
@@ -49,9 +53,9 @@ pub fn flow_subject(flow: &VerificationFlow, this_session_unverified: bool) -> F
 /// The dialog's title.
 pub fn flow_title(subject: FlowSubject) -> &'static str {
     match subject {
-        FlowSubject::ThisSession => "Verify this session",
-        FlowSubject::OtherSession => "Verify your other session",
-        FlowSubject::OtherUser => "Verify user",
+        FlowSubject::ThisSession => diddy_i18n::t!("Verify this session"),
+        FlowSubject::OtherSession => diddy_i18n::t!("Verify your other session"),
+        FlowSubject::OtherUser => diddy_i18n::t!("Verify user"),
     }
 }
 
@@ -61,7 +65,7 @@ pub fn other_party(flow: &VerificationFlow) -> String {
     if flow.is_self_verification {
         flow.other_device
             .clone()
-            .unwrap_or_else(|| "your other session".to_owned())
+            .unwrap_or_else(|| diddy_i18n::t!("your other session").to_owned())
     } else {
         flow.other_user_id.clone()
     }
@@ -90,66 +94,79 @@ pub fn flow_text(flow: &VerificationFlow, subject: FlowSubject) -> FlowText {
     match &flow.stage {
         VerificationStage::Incoming => FlowText {
             lead: match subject {
-                FlowSubject::OtherUser => format!(
-                    "{other} wants to verify with you. Accept if you are in touch with them right \
-                     now, so you can compare emojis together."
+                FlowSubject::OtherUser => diddy_i18n::t!(
+                    "{{other}} wants to verify with you. Accept if you are in touch with them right now, so you can compare emojis together.",
+                    other = other
                 ),
-                _ => format!(
-                    "{other} asked to verify. Only accept if you just started this on that \
-                     session yourself."
+                _ => diddy_i18n::t!(
+                    "{{other}} asked to verify. Only accept if you just started this on that session yourself.",
+                    other = other
                 ),
             },
             waiting: None,
-            note: Some("If you did not ask for this, decline."),
+            note: Some(diddy_i18n::t!("If you did not ask for this, decline.")),
         },
         VerificationStage::Requested => FlowText {
             lead: if subject == FlowSubject::OtherSession {
-                "Open Diddy or Element on the device you selected and accept the request there."
+                diddy_i18n::t!("Open Diddy or Element on the device you selected and accept the request there.")
                     .to_owned()
             } else {
-                "Open Diddy or Element on another session that is already verified, such as \
-                   your phone, and accept the request there."
-                    .to_owned()
+                diddy_i18n::t!(
+                    "Open Diddy or Element on another session that is already verified, such as your phone, and accept the request there."
+                )
+                .to_owned()
             },
-            waiting: Some("Waiting for your other session\u{2026}".to_owned()),
-            note: Some("The request expires after 10 minutes."),
+            waiting: Some(diddy_i18n::t!("Waiting for your other session…").to_owned()),
+            note: Some(diddy_i18n::t!("The request expires after 10 minutes.")),
         },
-        VerificationStage::Ready { qr: Some(_), .. } => text(format!(
-            "Scan this code with {other}. This computer cannot scan codes, so if {other} cannot \
-             either, compare emojis instead."
+        VerificationStage::Ready { qr: Some(_), .. } => text(diddy_i18n::t!(
+            "Scan this code with {{other}}. This computer cannot scan codes, so if {{other}} cannot either, compare emojis instead.",
+            other = other
         )),
-        VerificationStage::Ready { qr: None, .. } => text(format!(
-            "Connected to {other}. Compare a short row of emojis on both screens to finish."
+        VerificationStage::Ready { qr: None, .. } => text(diddy_i18n::t!(
+            "Connected to {{other}}. Compare a short row of emojis on both screens to finish.",
+            other = other
         )),
-        VerificationStage::QrScanned => text(format!(
-            "{other} scanned the code. Confirm only if it shows that the verification worked."
+        VerificationStage::QrScanned => text(diddy_i18n::t!(
+            "{{other}} scanned the code. Confirm only if it shows that the verification worked.",
+            other = other
         )),
         VerificationStage::EmojiWaiting => FlowText {
-            lead: format!("Getting the emojis from {other}."),
-            waiting: Some("Exchanging keys\u{2026}".to_owned()),
+            lead: diddy_i18n::t!("Getting the emojis from {{other}}.", other = other),
+            waiting: Some(diddy_i18n::t!("Exchanging keys…").to_owned()),
             note: None,
         },
         VerificationStage::Emoji { emojis, .. } => FlowText {
             lead: if emojis.is_empty() {
-                format!("Check that {other} shows the same three numbers, in the same order.")
+                diddy_i18n::t!(
+                    "Check that {{other}} shows the same three numbers, in the same order.",
+                    other = other
+                )
             } else {
-                format!("Check that {other} shows the same emojis, in the same order.")
+                diddy_i18n::t!(
+                    "Check that {{other}} shows the same emojis, in the same order.",
+                    other = other
+                )
             },
             waiting: None,
-            note: Some(
-                "Only confirm if they are exactly the same. If anything differs, someone may be \
-                 listening in.",
-            ),
+            note: Some(diddy_i18n::t!(
+                "Only confirm if they are exactly the same. If anything differs, someone may be listening in."
+            )),
         },
         VerificationStage::Confirming => FlowText {
-            lead: format!("You confirmed the match. {other} has to confirm it too."),
-            waiting: Some(format!("Waiting for {other}\u{2026}")),
+            lead: diddy_i18n::t!(
+                "You confirmed the match. {{other}} has to confirm it too.",
+                other = other
+            ),
+            waiting: Some(diddy_i18n::t!("Waiting for {{other}}…", other = other)),
             note: None,
         },
         VerificationStage::Done => text(match subject {
-            FlowSubject::ThisSession => "The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.".to_owned(),
-            FlowSubject::OtherSession => format!("{other} is verified now."),
-            FlowSubject::OtherUser => format!("You verified {other}."),
+            FlowSubject::ThisSession => diddy_i18n::t!("The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.").to_owned(),
+            FlowSubject::OtherSession => {
+                diddy_i18n::t!("{{other}} is verified now.", other = other)
+            }
+            FlowSubject::OtherUser => diddy_i18n::t!("You verified {{other}}.", other = other),
         }),
         VerificationStage::Cancelled { reason, .. } => text(reason.clone()),
     }
@@ -168,9 +185,9 @@ pub enum FailureAction {
 impl FailureAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::TryAgain => "Try again",
-            Self::UseRecoveryKey => "Use recovery key",
-            Self::Close => "Close",
+            Self::TryAgain => diddy_i18n::t!("Try again"),
+            Self::UseRecoveryKey => diddy_i18n::t!("Use recovery key"),
+            Self::Close => diddy_i18n::t!("Close"),
         }
     }
 }
@@ -179,13 +196,13 @@ impl FailureAction {
 /// words; the reason below it says what that means.
 pub fn cancel_title(kind: CancelKind, by_us: bool) -> &'static str {
     match kind {
-        CancelKind::Mismatch => "The emojis did not match",
-        CancelKind::Timeout => "The request timed out",
-        CancelKind::KeyMismatch => "The keys did not match",
-        CancelKind::User if by_us => "Verification cancelled",
-        CancelKind::User => "Cancelled on the other device",
-        CancelKind::AcceptedElsewhere => "Answered on another session",
-        CancelKind::Other => "Verification stopped",
+        CancelKind::Mismatch => diddy_i18n::t!("The emojis did not match"),
+        CancelKind::Timeout => diddy_i18n::t!("The request timed out"),
+        CancelKind::KeyMismatch => diddy_i18n::t!("The keys did not match"),
+        CancelKind::User if by_us => diddy_i18n::t!("Verification cancelled"),
+        CancelKind::User => diddy_i18n::t!("Cancelled on the other device"),
+        CancelKind::AcceptedElsewhere => diddy_i18n::t!("Answered on another session"),
+        CancelKind::Other => diddy_i18n::t!("Verification stopped"),
     }
 }
 
