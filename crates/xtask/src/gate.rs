@@ -123,9 +123,9 @@ pub enum CiState {
     None,
 }
 
-/// State of the CI runs of one commit: pushes to main and dispatches (release.yml dispatches CI
-/// for the version bump it pushes). Any successful run counts (a re-run after a flake fixes a
-/// red commit); cancelled and skipped runs count as no run.
+/// State of the CI runs of one commit: pushes to main and dispatches (a run started by hand).
+/// Any successful run counts (a re-run after a flake fixes a red commit); cancelled and skipped
+/// runs count as no run.
 pub fn ci_state(runs: &[CiRun]) -> CiState {
     let runs = runs.iter().filter(|run| run.checks_its_commit());
     if runs
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn only_runs_that_checked_the_commit_itself_count() {
-        // The dispatched run release.yml starts for its version bump verifies the commit.
+        // A dispatched run verifies the commit.
         let dispatched = run_from("workflow_dispatch", "completed", Some("success"));
         assert_eq!(ci_state(&[dispatched]), CiState::Passed);
         // A pull request run checked a merge commit, not this one.

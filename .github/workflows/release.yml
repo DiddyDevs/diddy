@@ -18,8 +18,9 @@ name: Release
 #            should install. Draft release.
 #   stable   manual (`channel=stable` on main): promotes the commit of the latest nightly, the
 #            version defaults to the one it previewed. Or push a `vX.Y.Z` tag to release that
-#            commit. Latest release; then the version in Cargo.toml on main moves to the next
-#            one, so the nightlies that follow preview it and number themselves from 1 again.
+#            commit. Latest release; then a branch moves the version in Cargo.toml to the next
+#            one: merge its pull request, so the nightlies that follow preview that version and
+#            number themselves from 1 again.
 #
 # Nothing is published unless every check and every installer build passed. The checks run
 # here only when CI has no passed run for the commit (`verified`, see checks_decision in
@@ -346,18 +347,18 @@ jobs:
           fi
           echo "release → $REF"
 
-  # Stable only: Cargo.toml on main now names the next version to release, so the nightlies
-  # that follow preview it and number themselves from 1 again.
+  # Stable only: a branch moves Cargo.toml to the next version to release, so the nightlies that
+  # follow preview it and number themselves from 1 again. The "Protect main" ruleset lets no
+  # push onto main without passed checks, and this repository lets GitHub Actions open no pull
+  # requests: the job summary links the pull request for whoever released to open and merge.
   finalize:
-    name: Bump version on main
+    name: Branch with the next version
     needs: [plan, release]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.channel == 'stable' && needs.plan.outputs.latest == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
-    outputs:
-      pushed: ${{ steps.bump.outputs.pushed }}
     env:
       NEXT_VERSION: ${{ needs.plan.outputs.next_version }}
       BRANCH: ${{ github.event.repository.default_branch }}
@@ -372,37 +373,19 @@ jobs:
           shared-key: xtask
           save-if: false
 
-      - name: Commit and push
-        id: bump
+      - name: Commit and push the branch
         run: |
           # Only forwards: a re-run of an older release leaves a newer version alone.
           changed="$(cargo run --quiet --profile ci --package xtask -- set-version "$NEXT_VERSION" --if-newer | sed -n 's/^changed=//p')"
           if [ "$changed" != true ]; then
-            echo "main is already at $NEXT_VERSION or newer."
+            echo "main is already at $NEXT_VERSION or newer." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -am "chore(release): bump to v$NEXT_VERSION"
-          for attempt in 1 2 3 4 5; do
-            git push origin "HEAD:$BRANCH" && echo "pushed=true" >> "$GITHUB_OUTPUT" && exit 0
-            echo "Push rejected (attempt $attempt), rebasing onto $BRANCH."
-            git pull --rebase origin "$BRANCH"
-          done
-          exit 1
-
-  # The bump is a new, unchecked commit on main, and pushes with GITHUB_TOKEN start no
-  # workflows: dispatch CI for it. Its completion is no `push` run, so it starts no nightly.
-  ci-main:
-    name: Run CI on main
-    needs: [finalize]
-    if: ${{ !cancelled() && needs.finalize.outputs.pushed == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event.repository.default_branch }}
-        run: gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          bump="release/bump-v$NEXT_VERSION"
+          git push --force origin "HEAD:refs/heads/$bump"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BRANCH...$bump?expand=1"
+          echo "::notice title=Open the version bump::$url"
+          echo "Open and merge the pull request that moves main to $NEXT_VERSION: $url" >> "$GITHUB_STEP_SUMMARY"
