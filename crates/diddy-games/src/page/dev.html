@@ -371,6 +371,76 @@ const show = {
   ...Object.fromEntries(Object.keys(POKER).map((name) => [name, () => dev.post(pokerSnapshot(name))])),
 };
 dev.snapshot = snapshot;
+// --- Blackjack -----------------------------------------------------------------------------------
+const blackjackCases = ["bet", "turn", "split", "seven", "bank", "results", "watch", "broke", "waiting", "solo"];
+function blackjack(mode) {
+  const options = { stack: 1000, min_bet: 10, max_bet: 500, bet_seconds: 20, move_seconds: 20 };
+  const hand = (cards, value, state = "open", outcome = null, soft = false) => ({
+    cards: cards.split(" "), value, soft, bet: 50, state,
+    result: outcome ? { outcome, payout: { blackjack: 125, win: 100, draw: 50, loss: 0 }[outcome] } : null,
+  });
+  const betting = ["bet", "broke"].includes(mode);
+  const over = ["bank", "results"].includes(mode);
+  const watch = mode === "watch";
+  const waiting = mode === "waiting";
+  const count = mode === "solo" ? 1 : ["seven", "split", "results", "watch"].includes(mode) ? 7 : 4;
+  const seats = Array.from({ length: count }, (_, i) => ({
+    player: i + 1, stack: 950 - 50 * i, bet: 50, last_bet: 50, state: "playing", can_rebuy: false,
+    hands: [[hand("8s 8h", 16)], [hand("As 6d", 17, "open", null, true)], [hand("Jc Ad", 21, "blackjack")],
+      [hand("Qs 9c", 19)], [hand("6h 5s", 11)], [hand("9h 7d", 16)], [hand("4d Kc", 14)]][i],
+  }));
+  function empty(i, state) {
+    Object.assign(seats[i], { hands: [], bet: state === "bet" ? 50 : 0, state });
+  }
+  if (betting) {
+    ["betting", "bet", "out", "betting"].forEach((state, i) => empty(i, state));
+    if (mode === "broke") Object.assign(seats[0], { stack: 4, can_rebuy: true });
+  }
+  if (mode === "split") {
+    seats[0].hands = [hand("8s 3d 9c", 20, "stand"), hand("8h 2s", 10), hand("8c 7d", 15), hand("8d Ad", 19, "open", null, true)];
+    seats[0].stack = 800;
+  }
+  if (mode === "seven") {
+    empty(3, "out");
+    empty(4, "waiting");
+    seats[6].state = "left";
+  }
+  if (waiting) empty(0, "waiting");
+  if (over) {
+    const outcomes = mode === "bank" ? ["loss", "loss", "draw", "loss"]
+      : ["win", "draw", "blackjack", "loss", "win", "loss", "loss"];
+    const cards = ["Th 9s", "Ts 8c", "Jc Ad", "Qs 6d 8h", "6h 5s Tc", "9h 7d", "4d Kc"];
+    if (mode === "bank") cards[3] = "Qs 6d";
+    seats.forEach((s, i) => {
+      const value = [19, 18, 21, mode === "bank" ? 16 : 24, 21, 16, 14][i];
+      s.hands = [hand(cards[i], value, i === 2 ? "blackjack" : value > 21 ? "bust" : "stand", outcomes[i], i === 2)];
+      s.stack += s.hands[0].result.payout;
+    });
+  }
+  const bank = betting ? { cards: [], value: 0, soft: false }
+    : mode === "bank" ? { cards: ["As", "Ks"], value: 21, soft: true }
+    : over ? { cards: ["6s", "4c", "8h"], value: 18, soft: false }
+    : { cards: ["6s", null], value: 6, soft: false };
+  const actor = waiting || watch ? 2 : 1;
+  if (watch) seats[0].hands[0].state = "stand";
+  const moves = ["hit", "stand", "double"];
+  if (actor === 1 && mode !== "split") moves.push("split");
+  const shown = { phase: betting ? "betting" : over ? "over" : "playing", round: 4, turn: 17,
+    deadline: Date.now() + (over ? 6500 : 18500), options, bank, seats,
+    to_act: over || betting ? null : { player: actor, hand: mode === "split" ? 1 : 0, moves } };
+  const view = snapshot({ kind: "blackjack", phase: "running", public: shown, seated: count,
+    me: watch ? null : 0, host: !watch, joinRefusal: watch ? "table_full" : null });
+  view.table.options = options;
+  if (mode === "seven") view.table.players.pop();
+  view.names = { ...names, [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  return view;
+}
+dev.blackjack = blackjack;
+for (const mode of blackjackCases) {
+  SCENARIOS.push("blackjack-" + mode);
+  show["blackjack-" + mode] = () => dev.post(blackjack(mode));
+}
+
 const lastCardCases = ["turn", "other", "wild", "drawn", "two", "forgot", "catch", "many", "full",
   "round", "match", "watch", "waiting", "few"];
 function lastCard(mode) {
