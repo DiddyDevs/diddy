@@ -856,10 +856,17 @@ fn unsupported_preview_servers() -> &'static Mutex<UnsupportedPreviewServers> {
 }
 
 /// Whether a `/preview_url` error indicates the homeserver has disabled or does
-/// not implement URL previews (rather than a transient network error).
+/// not implement URL previews.
+///
+/// A 403 says nothing about the server: Synapse answers it for a single link
+/// whose address is blocked, other servers for a site that is not on their
+/// list. Taking it for the whole server would make the app read every linked
+/// page itself and show the user's address to those sites. A 404 with another
+/// error code than `M_UNRECOGNIZED` is about the link, too.
 fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -> bool {
-    matches!(kind, Some(ErrorKind::Unrecognized | ErrorKind::Forbidden))
-        || matches!(status, Some(403 | 404 | 405 | 501))
+    matches!(kind, Some(ErrorKind::Unrecognized))
+        || matches!(status, Some(405 | 501))
+        || (kind.is_none() && status == Some(404))
 }
 
 async fn fetch_web_image_cached(url: String) -> Result<Arc<Vec<u8>>> {
@@ -1248,9 +1255,19 @@ mod tests {
             Some(&ErrorKind::Unrecognized),
             Some(404)
         ));
-        assert!(is_unsupported_preview_error(
+        // One blocked link must not turn off the previews of all others.
+        assert!(!is_unsupported_preview_error(
             Some(&ErrorKind::Forbidden),
             Some(403)
+        ));
+        assert!(!is_unsupported_preview_error(
+            Some(&ErrorKind::Unknown),
+            Some(403)
+        ));
+        assert!(!is_unsupported_preview_error(None, Some(403)));
+        assert!(!is_unsupported_preview_error(
+            Some(&ErrorKind::NotFound),
+            Some(404)
         ));
         assert!(is_unsupported_preview_error(None, Some(404)));
         assert!(is_unsupported_preview_error(None, Some(405)));

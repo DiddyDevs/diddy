@@ -737,13 +737,15 @@ pub fn local_full_time_label(timestamp_ms: u64) -> String {
     })
 }
 
-/// Clock and date settings snapshotted once per render pass so row rendering
+/// Clock, date and language settings snapshotted once per render pass so row rendering
 /// does not call `Local::now()` or lock `DATE_FORMAT` for every message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeContext {
     today: NaiveDate,
     hour24: bool,
     date_format: String,
+    /// "Today" and the month names are in this language.
+    language: String,
 }
 
 impl TimeContext {
@@ -752,6 +754,7 @@ impl TimeContext {
             today: Local::now().date_naive(),
             hour24: HOUR24.load(std::sync::atomic::Ordering::Relaxed),
             date_format: date_format(),
+            language: diddy_i18n::active_language(),
         }
     }
 
@@ -768,7 +771,7 @@ impl TimeContext {
 }
 
 /// Formatted timestamp labels for a view, cleared automatically when the date,
-/// clock mode, or date-format setting changes.
+/// clock mode, date format or language changes.
 #[derive(Debug, Default)]
 pub struct TimeLabelCache<S> {
     context: Option<TimeContext>,
@@ -782,7 +785,7 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
         self.days.clear();
     }
 
-    /// Snapshots today's date and clock/date settings once for a frame,
+    /// Snapshots today's date and the clock, date and language settings once for a frame,
     /// discarding cached labels if any of them changed.
     pub fn sync(&mut self, context: TimeContext) {
         if self.context.as_ref() != Some(&context) {
@@ -990,6 +993,7 @@ mod tests {
             today: day1,
             hour24: false,
             date_format: "D MMM YYYY".into(),
+            language: "en".into(),
         });
         let label_12h = cache.header_label(ts);
         assert_eq!(cache.header_label(ts), label_12h);
@@ -998,6 +1002,7 @@ mod tests {
             today: day1,
             hour24: true,
             date_format: "D MMM YYYY".into(),
+            language: "en".into(),
         });
         let label_24h = cache.header_label(ts);
         assert_ne!(label_12h, label_24h);
@@ -1006,8 +1011,27 @@ mod tests {
             today: day2,
             hour24: true,
             date_format: "YYYY-MM-DD".into(),
+            language: "en".into(),
         });
         assert_ne!(cache.header_label(ts), label_24h);
+    }
+
+    #[test]
+    fn time_label_cache_invalidates_when_the_language_changes() {
+        let context = |language: &str| TimeContext {
+            today: NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+            hour24: true,
+            date_format: "D MMM YYYY".into(),
+            language: language.into(),
+        };
+        let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
+        cache.sync(context("en"));
+        cache.days.insert(1, "Today".into());
+        cache.headers.insert(1, "Today at 12:00".into());
+        cache.sync(context("en"));
+        assert_eq!(cache.day_label(1), "Today");
+        cache.sync(context("de"));
+        assert!(cache.days.is_empty() && cache.headers.is_empty());
     }
 
     #[test]

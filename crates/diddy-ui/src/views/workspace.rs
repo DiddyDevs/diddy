@@ -577,8 +577,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Populates the open board's sticker tab from cache or SQLite, lazily so
-    /// opening the Emoji tab never fetches sticker packs.
+    /// Populates the open board's sticker tab, lazily so opening the Emoji tab
+    /// never fetches sticker packs. The packs of the last time show at once;
+    /// they are read again all the same, as others may have changed them.
     fn ensure_board_stickers(&mut self, cx: &mut Context<Self>) {
         if self.board_stickers_requested {
             return;
@@ -590,12 +591,13 @@ impl Workspace {
             return;
         };
         self.board_stickers_requested = true;
-        if let Some((cached_room, packs)) = &self.sticker_packs_cache
-            && *cached_room == room_id
-        {
-            let packs = packs.clone();
+        let shown = self
+            .sticker_packs_cache
+            .as_ref()
+            .filter(|(cached_room, _)| *cached_room == room_id)
+            .map(|(_, packs)| packs.clone());
+        if let Some(packs) = shown.clone() {
             board.update(cx, |board, cx| board.set_packs(packs, cx));
-            return;
         }
         let request = self
             .state
@@ -604,6 +606,7 @@ impl Workspace {
             .sticker_packs(Some(room_id.clone()));
         let weak = board.downgrade();
         cx.spawn(async move |this, cx| match request.await {
+            Ok(packs) if shown.as_ref() == Some(&packs) => {}
             Ok(packs) => {
                 let cached = packs.clone();
                 let _ = this.update(cx, |this, _| {
@@ -612,8 +615,10 @@ impl Workspace {
                 weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
             }
             Err(err) => {
-                weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
-                    .ok();
+                if shown.is_none() {
+                    weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
+                        .ok();
+                }
                 this.update(cx, |this, cx| {
                     this.notice = Some(format!("{err:#}").into());
                     cx.notify();

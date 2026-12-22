@@ -1818,16 +1818,18 @@ impl TextInput {
                 memo.check(word, |w| checker.speller.is_correct(w, &checker.own));
             }
             let ranges = checkable
-                .into_iter()
-                .filter(|range| memo.get(&self.content[range.clone()]) == Some(false))
+                .iter()
+                .filter(|range| memo.get(&self.content[(*range).clone()]) == Some(false))
+                .cloned()
                 .collect();
             (Rc::new(ranges), None, false)
         } else {
             // Show already-known misspellings immediately and check the rest
             // off the UI thread so pasting large text never stalls.
             let ranges = checkable
-                .into_iter()
-                .filter(|range| memo.get(&self.content[range.clone()]) == Some(false))
+                .iter()
+                .filter(|range| memo.get(&self.content[(*range).clone()]) == Some(false))
+                .cloned()
                 .collect();
             let pending = (!was_pending).then_some(PendingSpellCheck {
                 checker: checker.clone(),
@@ -1835,6 +1837,7 @@ impl TextInput {
             });
             (Rc::new(ranges), pending, true)
         };
+        memo.trim(&self.content, &checkable);
         let filtered = filter_cursor_word(&all_misspelled, cursor);
         *slot = Some(SpellingCache {
             content_version: Some(self.content_version),
