@@ -338,20 +338,13 @@ impl SoundList {
     }
 }
 
-/// Which of the `missing` sounds (those of the account this device does not
-/// have, see [`SyncPlan::download`]) this run downloads. With `automatic` all
-/// of them: this device contacts MyInstants on its own. Without, only the
-/// ones the user asked for (`requested`, MyInstants paths).
-pub fn downloads_wanted(
-    missing: &[SyncedSound],
-    automatic: bool,
-    requested: &[String],
-) -> Vec<SyncedSound> {
-    missing
-        .iter()
-        .filter(|sound| automatic || requested.contains(&sound.path))
-        .cloned()
-        .collect()
+/// Whether this run downloads the `missing` sound (one of the account this
+/// device does not have, see [`SyncPlan::download`]). With `automatic` always:
+/// this device contacts MyInstants on its own. Without, only if the user asked
+/// for it (`requested`, MyInstants paths). Ask before each download, with the
+/// switch as it is then: a long list takes a while.
+pub fn download_wanted(missing: &SyncedSound, automatic: bool, requested: &[String]) -> bool {
+    automatic || requested.contains(&missing.path)
 }
 
 /// What the device remembers about the sync, stored next to the library.
@@ -495,17 +488,28 @@ mod tests {
 
     #[test]
     fn without_the_opt_in_only_requested_sounds_are_downloaded() {
-        let missing = [sound("a", 3), sound("b", 2), sound("c", 1)];
-        // Off (the default): nothing without a request, only the asked-for ones with.
-        assert!(downloads_wanted(&missing, false, &[]).is_empty());
-        assert_eq!(
-            downloads_wanted(&missing, false, &[path("b"), path("gone")]),
-            [sound("b", 2)]
-        );
+        let (a, b) = (sound("a", 2), sound("b", 1));
+        let requested = [path("b"), path("gone")];
+        // Off (the default): only what was asked for.
+        assert!(!download_wanted(&a, false, &[]));
+        assert!(!download_wanted(&a, false, &requested));
+        assert!(download_wanted(&b, false, &requested));
         // On: everything missing, whatever was asked.
-        assert_eq!(downloads_wanted(&missing, true, &[]), missing);
-        assert_eq!(downloads_wanted(&missing, true, &[path("b")]), missing);
-        assert!(downloads_wanted(&[], true, &[]).is_empty());
+        assert!(download_wanted(&a, true, &[]));
+        assert!(download_wanted(&a, true, &requested));
+    }
+
+    #[test]
+    fn turning_the_opt_in_off_stops_the_downloads_still_to_come() {
+        let missing = [sound("a", 3), sound("b", 2), sound("c", 1)];
+        let requested = [path("c")];
+        // Turned off after the first download.
+        let mut switch = [true, false, false].into_iter();
+        let downloaded: Vec<_> = missing
+            .iter()
+            .filter(|sound| download_wanted(sound, switch.next().unwrap(), &requested))
+            .collect();
+        assert_eq!(downloaded, [&missing[0], &missing[2]]);
     }
 
     #[test]

@@ -70,6 +70,18 @@ fn stamps_of(file: &StampFile, user_id: &str, settings: &Settings) -> Stamps {
     })
 }
 
+/// Whether an answer fetched for `user_id` may still be applied. Asked again
+/// once it is there: the user can turn the switch off, sign out or switch
+/// accounts while it is on its way. Coming back starts a new run.
+fn answer_still_wanted(
+    user_id: &str,
+    own_user_id: Option<&str>,
+    sync: &SyncState,
+    sync_settings: bool,
+) -> bool {
+    sync_settings && own_user_id == Some(user_id) && *sync == SyncState::Running
+}
+
 impl SettingsSync {
     fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
@@ -184,8 +196,14 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or(Value::Null);
     let write = this.update(cx, |this, cx| {
-        // Switched accounts while asking: the next run is for the new one.
-        if this.state.read(cx).own_user_id() != Some(user_id.as_str()) {
+        // Not wanted any more: nothing is applied, stamped or uploaded.
+        let state = this.state.read(cx);
+        if !answer_still_wanted(
+            &user_id,
+            state.own_user_id(),
+            &state.sync,
+            prefs::current(cx).sync_settings,
+        ) {
             return None;
         }
         let path = prefs::sync_file(cx);
@@ -207,4 +225,73 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
         core.push_synced_settings(write.to_string()).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const ALICE: &str = "@alice:example.org";
+
+    #[test]
+    fn an_answer_is_applied_while_sync_is_on_and_running() {
+        let running = SyncState::Running;
+        assert!(answer_still_wanted(ALICE, Some(ALICE), &running, true));
+    }
+
+    #[test]
+    fn an_answer_is_discarded_once_sync_was_turned_off() {
+        let running = SyncState::Running;
+        assert!(!answer_still_wanted(ALICE, Some(ALICE), &running, false));
+    }
+
+    #[test]
+    fn an_answer_is_discarded_after_signing_out_or_switching_accounts() {
+        let running = SyncState::Running;
+        assert!(!answer_still_wanted(ALICE, None, &running, true));
+        let bob = Some("@bob:example.org");
+        assert!(!answer_still_wanted(ALICE, bob, &running, true));
+    }
+
+    #[test]
+    fn an_answer_is_discarded_while_sync_is_not_running() {
+        for sync in [
+            SyncState::Idle,
+            SyncState::Offline,
+            SyncState::Error("gone".into()),
+        ] {
+            assert!(!answer_still_wanted(ALICE, Some(ALICE), &sync, true));
+        }
+    }
+
+    /// The run after turning sync back on: the change made while it was off
+    /// is shared, and the account's newer value for another setting is taken.
+    #[test]
+    fn turning_sync_back_on_reconciles_both_sides() {
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.hour24_clock = !before.hour24_clock;
+        let at = stamp_changes(
+            &synced_values(&before),
+            &synced_values(&after),
+            &stamps_of(&StampFile::default(), ALICE, &before),
+            3000,
+        );
+        let account = json!({
+            "values": { "date_format": "YYYY-MM-DD", "hour24_clock": before.hour24_clock },
+            "at": { "date_format": 2500, "hour24_clock": 2000 },
+        });
+
+        let merged = merge(&synced_values(&after), &at, &account);
+
+        let next = apply_values(&after, &merged.apply);
+        assert_eq!(next.date_format, "YYYY-MM-DD");
+        assert_eq!(next.hour24_clock, after.hour24_clock);
+        let write = merged.write.expect("the change made here is newer");
+        assert_eq!(write["values"]["hour24_clock"], json!(after.hour24_clock));
+        assert_eq!(write["at"]["hour24_clock"], json!(3000));
+        assert_eq!(write["values"]["date_format"], json!("YYYY-MM-DD"));
+    }
 }
