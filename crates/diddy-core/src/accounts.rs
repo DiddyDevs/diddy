@@ -19,7 +19,6 @@
 //!
 //! [`AppPaths::for_account`]: crate::paths::AppPaths::for_account
 
-use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::Mutex;
@@ -463,6 +462,8 @@ pub fn startup_paths(root: &AppPaths) -> AppPaths {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     const A: &str = "0123456789abcdef0123456789abcdef";

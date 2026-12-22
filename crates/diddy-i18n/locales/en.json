@@ -456,6 +456,8 @@
     "Could not download “{{name}}”: {{error}}": "Could not download “{{name}}”: {{error}}",
     "{{count}} Member": "{{count}} Member",
     "Unnamed": "Unnamed",
+    "Personal dictionary": "Personal dictionary",
+    "“{{word}}” was not saved and is only accepted until you close Diddy.": "“{{word}}” was not saved and is only accepted until you close Diddy.",
     "Started in {{duration}}": "Started in {{duration}}",
     "{{started}} · {{mb}} MB RAM": "{{started}} · {{mb}} MB RAM",
     "Invitation": "Invitation",
