@@ -20,9 +20,9 @@ pub enum QuickPickId {
 impl QuickPickId {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Hour => "In 1 hour",
-            Self::Evening => "This evening",
-            Self::Tomorrow => "Tomorrow morning",
+            Self::Hour => diddy_i18n::t!("In 1 hour"),
+            Self::Evening => diddy_i18n::t!("This evening"),
+            Self::Tomorrow => diddy_i18n::t!("Tomorrow morning"),
         }
     }
 }
@@ -126,9 +126,9 @@ where
     };
     let clock = clock_label_with(&when, hour24);
     let label = match day - now_day {
-        0 => "Today".to_owned(),
-        1 => "Tomorrow".to_owned(),
-        -1 => "Yesterday".to_owned(),
+        0 => diddy_i18n::t!("Today").to_owned(),
+        1 => diddy_i18n::t!("Tomorrow").to_owned(),
+        -1 => diddy_i18n::t!("Yesterday").to_owned(),
         _ if when.year() != today.year() => when.format("%a %-d %b %Y").to_string(),
         _ => when.format("%a %-d %b").to_string(),
     };
@@ -270,11 +270,58 @@ pub fn datetime_of<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
     tz.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
 }
 
+/// The line under the message of a scheduled send: when it goes out and how.
+pub fn queue_detail(time: &str, route: &str, encrypted: bool, own: bool) -> String {
+    match (encrypted, own) {
+        (false, false) => {
+            diddy_i18n::t!("{{time}} · {{route}}", time = time, route = route).to_owned()
+        }
+        (true, false) => diddy_i18n::t!(
+            "{{time}} · {{route}} · encrypted now",
+            time = time,
+            route = route
+        )
+        .to_owned(),
+        (false, true) => diddy_i18n::t!(
+            "{{time}} · {{route}} · scheduled on another device",
+            time = time,
+            route = route
+        )
+        .to_owned(),
+        (true, true) => diddy_i18n::t!(
+            "{{time}} · {{route}} · encrypted now · scheduled on another device",
+            time = time,
+            route = route
+        )
+        .to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{FixedOffset, Utc};
 
     use super::*;
+
+    #[test]
+    fn a_scheduled_line_says_when_it_goes_out_and_through_what() {
+        assert_eq!(
+            queue_detail("Today, 18:00", "Now", false, false),
+            "Today, 18:00 · Now"
+        );
+        assert_eq!(
+            queue_detail("Today, 18:00", "Now", true, false),
+            "Today, 18:00 · Now · encrypted now"
+        );
+        assert_eq!(
+            queue_detail("Today, 18:00", "When online", false, true),
+            "Today, 18:00 · When online · scheduled on another device"
+        );
+        assert_eq!(
+            queue_detail("Today, 18:00", "When online", true, true),
+            "Today, 18:00 · When online · encrypted now · scheduled on another device"
+        );
+    }
 
     /// 2026-12-10 at the given time in UTC, as milliseconds.
     fn at(day: u32, hour: u32, minute: u32) -> u64 {

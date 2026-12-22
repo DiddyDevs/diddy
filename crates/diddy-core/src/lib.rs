@@ -31,6 +31,7 @@ mod invite_details;
 pub mod jump_to_time;
 pub mod key_export;
 mod keychain;
+pub mod languages;
 pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;

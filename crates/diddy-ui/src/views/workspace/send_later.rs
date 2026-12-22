@@ -30,7 +30,7 @@ impl SendLaterUi {
 }
 
 /// The tooltip of the send button.
-pub(super) const SEND_TOOLTIP: &str = "Send (right-click: Send Later…)";
+pub(super) const SEND_TOOLTIP: &str = diddy_i18n::t_mark!("Send (right-click: Send Later…)");
 
 /// What the user is told when a message ended up on this device although the
 /// dialog promised the server.
@@ -45,9 +45,9 @@ pub(super) fn fallback_notice(reason: RouteReason, max_delay_ms: Option<u64>) ->
             reason,
             encrypted_ahead: false,
         };
-        format!(
-            "Scheduled on this device. {}",
-            route_explanation(choice, max_delay_ms).text
+        diddy_i18n::t!(
+            "Scheduled on this device. {{explanation}}",
+            explanation = route_explanation(choice, max_delay_ms).text
         )
     })
 }
@@ -111,13 +111,22 @@ impl Workspace {
         });
         let staged = self.attachments.read(cx).has_staged();
         let menu = menu
-            .item_with_icon("Send Later…", Icon::RecentClock, move |_, window, cx| {
-                open.update(cx, |this, cx| this.open_send_later(window, cx))
-                    .ok();
-            })
+            .item_with_icon(
+                diddy_i18n::t!("Send Later…"),
+                Icon::RecentClock,
+                move |_, window, cx| {
+                    open.update(cx, |this, cx| this.open_send_later(window, cx))
+                        .ok();
+                },
+            )
             .disabled(!self.can_send_later(cx));
         Some(if staged {
-            menu.item("Attachments cannot be scheduled.", None, true, |_, _, _| {})
+            menu.item(
+                diddy_i18n::t!("Attachments cannot be scheduled."),
+                None,
+                true,
+                |_, _, _| {},
+            )
         } else {
             menu
         })
@@ -170,7 +179,10 @@ impl Workspace {
         let body = emoji::replace_shortcodes(&typed);
         if body.is_empty() || self.attachments.read(cx).has_staged() || self.is_editing() {
             dialog.update(cx, |dialog, cx| {
-                dialog.finish(Some("There is no text to schedule.".to_owned()), cx)
+                dialog.finish(
+                    Some(diddy_i18n::t!("There is no text to schedule.").to_owned()),
+                    cx,
+                )
             });
             return;
         }

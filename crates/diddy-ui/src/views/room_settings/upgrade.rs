@@ -63,8 +63,13 @@ impl RoomSettingsDialog {
             let control = replacement.map(|replacement| {
                 let current = settings.room_id.clone();
                 if self.upgrade.joining {
-                    kit::disabled_button(cx, "room-upgrade-open", "Joining…", Tone::Secondary)
-                        .into_any_element()
+                    kit::disabled_button(
+                        cx,
+                        "room-upgrade-open",
+                        diddy_i18n::t!("Joining…"),
+                        Tone::Secondary,
+                    )
+                    .into_any_element()
                 } else {
                     kit::button(
                         cx,
@@ -95,12 +100,18 @@ impl RoomSettingsDialog {
             None => current_version_text(settings.room_version.as_deref()),
         };
         let control = if denial.is_some() || self.busy.is_some() {
-            kit::disabled_button(cx, "room-upgrade", "Upgrade", Tone::Secondary).into_any_element()
+            kit::disabled_button(
+                cx,
+                "room-upgrade",
+                diddy_i18n::t!("Upgrade"),
+                Tone::Secondary,
+            )
+            .into_any_element()
         } else {
             kit::button(
                 cx,
                 "room-upgrade",
-                "Upgrade",
+                diddy_i18n::t!("Upgrade"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.open_upgrade(cx)),
             )
@@ -286,7 +297,7 @@ impl RoomSettingsDialog {
                             .text_size(fs(13.))
                             .text_color(theme.danger)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(IRREVERSIBLE),
+                            .child(diddy_i18n::text(IRREVERSIBLE)),
                     )
                     .child(
                         v_flex()
@@ -295,7 +306,7 @@ impl RoomSettingsDialog {
                                 div()
                                     .text_size(fs(12.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Room version"),
+                                    .child(diddy_i18n::t!("Room version")),
                             )
                             .child(h_flex().flex_wrap().gap(px(8.)).children(chips)),
                     )
@@ -323,7 +334,7 @@ impl RoomSettingsDialog {
         let cancel = kit::button(
             cx,
             "room-upgrade-cancel",
-            "Cancel",
+            diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
                 this.upgrade.close_dialog();
@@ -332,7 +343,7 @@ impl RoomSettingsDialog {
         );
         let can_upgrade = dialog.version.is_some() && !dialog.busy;
         let label = if dialog.busy {
-            "Upgrading…"
+            diddy_i18n::t!("Upgrading…")
         } else {
             row_title(is_space)
         };

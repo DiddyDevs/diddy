@@ -23,6 +23,7 @@ use crate::onboarding_profile_model::{
 use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, verification_unknown};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, radius};
+use diddy_i18n::{t, t_mark};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Step {
@@ -40,63 +41,74 @@ pub(crate) struct Step {
 
 pub(crate) const STEPS: [Step; 4] = [
     Step {
-        title: "Welcome to Diddy",
+        title: t_mark!("Welcome to Diddy"),
         large_title: true,
-        intro: Some("Diddy is a Matrix client with a few extras on top. Here is what you get:"),
+        intro: Some(t_mark!(
+            "Diddy is a Matrix client with a few extras on top. Here is what you get:"
+        )),
         bullets: &[
             (
-                "Profiles with style",
-                "Name fonts, colors, effects and badges that other Diddy users can see.",
+                t_mark!("Profiles with style"),
+                t_mark!("Name fonts, colors, effects and badges that other Diddy users can see."),
             ),
             (
-                "Soundboard and better calls",
-                "Play sounds in calls, share your screen and pick your devices more easily.",
+                t_mark!("Soundboard and better calls"),
+                t_mark!(
+                    "Play sounds in calls, share your screen and pick your devices more easily."
+                ),
             ),
-            ("Themes", "Make the app look the way you like."),
+            (
+                t_mark!("Themes"),
+                t_mark!("Make the app look the way you like."),
+            ),
         ],
         notice: None,
         profile_button: None,
     },
     Step {
-        title: "Join a Diddy server",
+        title: t_mark!("Join a Diddy server"),
         large_title: false,
-        intro: Some(
+        intro: Some(t_mark!(
             "On Diddy-ready servers an admin creates a hidden room called Diddy Options. \
-             Ask your admin, or create it yourself in Settings > Profile.",
-        ),
+             Ask your admin, or create it yourself in Settings > Profile."
+        )),
         bullets: &[],
         notice: None,
-        profile_button: Some("Open Profile settings"),
+        profile_button: Some(t_mark!("Open Profile settings")),
     },
     Step {
-        title: "Make it yours",
+        title: t_mark!("Make it yours"),
         large_title: false,
         intro: None,
         bullets: &[],
-        notice: Some(
+        notice: Some(t_mark!(
             "Your name style and status are shared through a Diddy room. Join a Diddy server \
-             first (previous step), then come back here or open Settings > Profile any time.",
-        ),
+             first (previous step), then come back here or open Settings > Profile any time."
+        )),
         profile_button: None,
     },
     Step {
-        title: "Calls & sound",
+        title: t_mark!("Calls & sound"),
         large_title: false,
         intro: None,
         bullets: &[
             (
-                "Music sounds glitchy?",
-                "Voice processing is made for speech. Settings > Calls & Audio explains how \
-                 to turn it off for music.",
+                t_mark!("Music sounds glitchy?"),
+                t_mark!(
+                    "Voice processing is made for speech. Settings > Calls & Audio explains how \
+                 to turn it off for music."
+                ),
             ),
             (
-                "Pick your devices",
-                "Next to the microphone and headphones buttons in a call you can choose the \
-                 device.",
+                t_mark!("Pick your devices"),
+                t_mark!(
+                    "Next to the microphone and headphones buttons in a call you can choose the \
+                 device."
+                ),
             ),
             (
-                "Soundboard",
-                "Open the soundboard in a call to play short sounds for everyone.",
+                t_mark!("Soundboard"),
+                t_mark!("Open the soundboard in a call to play short sounds for everyone."),
             ),
         ],
         notice: None,
@@ -127,7 +139,11 @@ pub(crate) fn next(step: usize) -> Option<usize> {
 
 /// The main button's label.
 pub(crate) fn primary_label(step: usize) -> &'static str {
-    if step < LAST_STEP { "Next" } else { "Finish" }
+    if step < LAST_STEP {
+        t!("Next")
+    } else {
+        t!("Finish")
+    }
 }
 
 /// The guide shows once the account's state is read, until it is done.
@@ -142,19 +158,21 @@ pub(crate) fn guide_visible(state: Option<&Onboarding>, closed_for_session: bool
 }
 
 /// The title of the room list on the guide's second step.
-pub(crate) const JOIN_TITLE: &str = "Join a Diddy server";
+pub(crate) const JOIN_TITLE: &str = t_mark!("Join a Diddy server");
 
-pub(crate) const JOIN_TEXT: &str = "This server uses Diddy features. Diddy joins its Diddy room \
+pub(crate) const JOIN_TEXT: &str = t_mark!(
+    "This server uses Diddy features. Diddy joins its Diddy room \
      by itself, to show profiles, name styles and badges of other Diddy users. A room you \
-     left stays left.";
+     left stays left."
+);
 
 /// The word at the end of a room's row. Diddy uses a Diddy room as soon as
 /// it is joined, so joined is connected.
 pub(crate) fn room_status(room: &DiddyRoom) -> &'static str {
     if room.joined {
-        "Connected"
+        t!("Connected")
     } else {
-        "Not joined"
+        t!("Not joined")
     }
 }
 
@@ -511,7 +529,8 @@ impl OnboardingGuide {
             .gap(px(6.))
             .children(NAME_FONTS.iter().enumerate().map(|(index, (id, label))| {
                 let id = *id;
-                let button = Button::new(("onboarding-font", index), *label).disabled(!ready);
+                let button = Button::new(("onboarding-font", index), diddy_i18n::text(label))
+                    .disabled(!ready);
                 let button = if id == font {
                     button.primary()
                 } else {
@@ -551,7 +570,7 @@ impl OnboardingGuide {
             .gap(px(16.))
             .child(swatches)
             .child(div().text_size(px(14.)).child(styled_name(
-                "Your name",
+                t!("Your name"),
                 &style,
                 Some(theme.foreground),
             )))
@@ -578,16 +597,18 @@ impl OnboardingGuide {
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(STEPS[MAKE_IT_YOURS].title),
+                    .child(diddy_i18n::text(STEPS[MAKE_IT_YOURS].title)),
             )
             .child(small_text(
-                "Pick a font and color for your name. Everything here can be changed later in \
-                 Settings > Profile.",
+                t!(
+                    "Pick a font and color for your name. Everything here can be changed later in \
+                 Settings > Profile."
+                ),
                 soft,
             ))
-            .child(field("Name font", fonts))
-            .child(field("Name color", colors))
-            .child(field("Status", statuses))
+            .child(field(t!("Name font"), fonts))
+            .child(field(t!("Name color"), colors))
+            .child(field(t!("Status"), statuses))
             .when(self.mine.is_none() && self.loading_mine, |el| {
                 el.child(h_flex().child(Spinner::new()))
             })
@@ -636,31 +657,34 @@ impl Render for OnboardingGuide {
                 })
         }));
 
-        let footer =
-            footer_row(&theme)
-                .child(
-                    Button::new("onboarding-skip", "Skip")
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
-                )
-                .child(dots)
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .when(step > 0, |el| {
-                            el.child(Button::new("onboarding-back", "Back").secondary().on_click(
-                                cx.listener(|this, _, _, cx| this.go(back(this.step), cx)),
-                            ))
-                        })
-                        .child(
-                            Button::new("onboarding-next", primary_label(step))
-                                .primary()
-                                .on_click(cx.listener(|this, _, _, cx| match next(this.step) {
-                                    Some(step) => this.go(step, cx),
-                                    None => this.finish(cx),
-                                })),
-                        ),
-                );
+        let footer = footer_row(&theme)
+            .child(
+                Button::new("onboarding-skip", t!("Skip"))
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
+            )
+            .child(dots)
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .when(step > 0, |el| {
+                        el.child(
+                            Button::new("onboarding-back", t!("Back"))
+                                .secondary()
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.go(back(this.step), cx)),
+                                ),
+                        )
+                    })
+                    .child(
+                        Button::new("onboarding-next", primary_label(step))
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| match next(this.step) {
+                                Some(step) => this.go(step, cx),
+                                None => this.finish(cx),
+                            })),
+                    ),
+            );
 
         let width = px(sheet_width(
             f32::from(window.viewport_size().width),
@@ -782,7 +806,10 @@ impl OnboardingGuide {
                             .when(!room.space_name.is_empty(), |el| {
                                 el.child(
                                     div().truncate().text_size(px(12.)).text_color(soft).child(
-                                        SharedString::from(format!("in {}", room.space_name)),
+                                        SharedString::from(t!(
+                                            "in {{name}}",
+                                            name = room.space_name
+                                        )),
                                     ),
                                 )
                             }),
@@ -802,9 +829,9 @@ impl OnboardingGuide {
                     .text_size(px(16.))
                     .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(JOIN_TITLE),
+                    .child(diddy_i18n::text(JOIN_TITLE)),
             )
-            .child(small_text(JOIN_TEXT, soft))
+            .child(small_text(diddy_i18n::text(JOIN_TEXT), soft))
             .child(list)
             .when(all_joined, |el| {
                 el.child(
@@ -816,7 +843,7 @@ impl OnboardingGuide {
                         .border_color(theme.border)
                         .bg(theme.surface_variant.opacity(0.7))
                         .text_size(px(13.))
-                        .child("Connected: profiles of other Diddy users will show up"),
+                        .child(t!("Connected: profiles of other Diddy users will show up")),
                 )
             })
             .into_any_element()
@@ -857,9 +884,12 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                 .text_size(px(title_size))
                 .line_height(px(title_line))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(step.title),
+                .child(diddy_i18n::text(step.title)),
         )
-        .children(step.intro.map(|intro| small_text(intro, soft)))
+        .children(
+            step.intro
+                .map(|intro| small_text(diddy_i18n::text(intro), soft)),
+        )
         .when(!step.bullets.is_empty(), |el| {
             el.child(
                 panel(v_flex()).children(step.bullets.iter().enumerate().map(
@@ -895,22 +925,25 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                                             .text_size(px(12.))
                                             .line_height(px(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(*title),
+                                            .child(diddy_i18n::text(title)),
                                     )
-                                    .child(small_text(line, soft)),
+                                    .child(small_text(diddy_i18n::text(line), soft)),
                             )
                     },
                 )),
             )
         })
-        .children(
-            step.notice
-                .map(|notice| panel(div().py(px(12.)).px(px(16.))).child(small_text(notice, soft))),
-        )
+        .children(step.notice.map(|notice| {
+            panel(div().py(px(12.)).px(px(16.))).child(small_text(diddy_i18n::text(notice), soft))
+        }))
         .children(step.profile_button.map(|label| {
-            h_flex().child(Button::new("onboarding-profile", label).soft().on_click(
-                |_, window, cx| window.dispatch_action(Box::new(OpenProfileSettings), cx),
-            ))
+            h_flex().child(
+                Button::new("onboarding-profile", diddy_i18n::text(label))
+                    .soft()
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(OpenProfileSettings), cx)
+                    }),
+            )
         }))
         .into_any_element()
 }

@@ -37,10 +37,10 @@ impl Developer {
             input
         };
         Self {
-            event_type: field("Event type, e.g. org.example.test", false),
-            key: field("State key (may be empty)", false),
-            content: field("JSON content, e.g. {}", true),
-            filter: field("Filter by type or state key", false),
+            event_type: field(diddy_i18n::t!("Event type, e.g. org.example.test"), false),
+            key: field(diddy_i18n::t!("State key (may be empty)"), false),
+            content: field(diddy_i18n::t!("JSON content, e.g. {}"), true),
+            filter: field(diddy_i18n::t!("Filter by type or state key"), false),
             events: Vec::new(),
             loaded: false,
             busy: false,
@@ -110,7 +110,7 @@ impl RoomSettingsDialog {
                 }
                 dev.result = Some(
                     result
-                        .map(|id| format!("Sent {id}"))
+                        .map(|id| diddy_i18n::t!("Sent {{id}}", id = id))
                         .map_err(|err| format!("{err:#}").into()),
                 );
                 cx.notify();
@@ -126,7 +126,9 @@ impl RoomSettingsDialog {
         let mut editor = vec![
             kit::hint(
                 cx,
-                "A state event replaces the content at this type and key. Room state is visible without encryption. Timeline events ignore the key.",
+                diddy_i18n::t!(
+                    "A state event replaces the content at this type and key. Room state is visible without encryption. Timeline events ignore the key."
+                ),
             ),
             kit::field(cx, dev.event_type.clone()),
             kit::field(cx, dev.key.clone()),
@@ -143,13 +145,13 @@ impl RoomSettingsDialog {
                 .flex_wrap()
                 .gap_2()
                 .child(
-                    Button::new("send-state", "Send State Event")
+                    Button::new("send-state", diddy_i18n::t!("Send State Event"))
                         .primary()
                         .disabled(dev.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.send_event(true, cx))),
                 )
                 .child(
-                    Button::new("send-timeline", "Send Room Event")
+                    Button::new("send-timeline", diddy_i18n::t!("Send Room Event"))
                         .secondary()
                         .disabled(dev.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.send_event(false, cx))),
@@ -166,9 +168,9 @@ impl RoomSettingsDialog {
             Button::new(
                 "load-state",
                 if dev.loaded {
-                    "Refresh"
+                    diddy_i18n::t!("Refresh")
                 } else {
-                    "List state events"
+                    diddy_i18n::t!("List state events")
                 },
             )
             .secondary()
@@ -190,12 +192,14 @@ impl RoomSettingsDialog {
                 if index == 50 {
                     list.push(kit::hint(
                         cx,
-                        "Showing the first 50 results. Refine the filter to see more.",
+                        diddy_i18n::t!(
+                            "Showing the first 50 results. Refine the filter to see more."
+                        ),
                     ));
                     break;
                 }
                 let (idx, event) = event;
-                let open = Button::new(("edit-event", idx), "Edit")
+                let open = Button::new(("edit-event", idx), diddy_i18n::t!("Edit"))
                     .secondary()
                     .disabled(dev.busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -225,8 +229,8 @@ impl RoomSettingsDialog {
             }
         }
         vec![
-            kit::section("Event Editor", editor),
-            kit::section("Room State", list),
+            kit::section(diddy_i18n::t!("Event Editor"), editor),
+            kit::section(diddy_i18n::t!("Room State"), list),
         ]
     }
 }

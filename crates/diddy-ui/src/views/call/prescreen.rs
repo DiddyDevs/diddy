@@ -51,7 +51,7 @@ impl CallView {
             CallStatus::Ended(reason) => Some(
                 reason
                     .clone()
-                    .unwrap_or_else(|| "The call ended.".to_owned()),
+                    .unwrap_or_else(|| diddy_i18n::t!("The call ended.").to_owned()),
             ),
             _ => None,
         });
@@ -95,11 +95,9 @@ impl CallView {
             let more = (total > SHOWN).then(|| {
                 let remaining = total - shown;
                 let label = if self.all_members {
-                    "Collapse".to_owned()
-                } else if remaining == 1 {
-                    "+1 Other".to_owned()
+                    diddy_i18n::t!("Collapse").to_owned()
                 } else {
-                    format!("+{remaining} Others")
+                    diddy_i18n::tn!("+{{count}} Other", "+{{count}} Others", remaining)
                 };
                 h_flex()
                     .id("call-members-more")
@@ -140,7 +138,7 @@ impl CallView {
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground.opacity(0.6))
-                                .child("Participants"),
+                                .child(diddy_i18n::t!("Participants")),
                         )
                         .child(
                             h_flex()
@@ -153,7 +151,7 @@ impl CallView {
                                 .text_size(px(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(div().size(px(6.)).rounded_full().bg(theme.primary))
-                                .child(format!("{total} Live")),
+                                .child(diddy_i18n::t!("{{total}} Live", total = total)),
                         ),
                 )
                 .child(
@@ -189,9 +187,9 @@ impl CallView {
                                 Tone::Critical
                             },
                             if prefs.microphone {
-                                "Turn off microphone"
+                                diddy_i18n::t!("Turn off microphone")
                             } else {
-                                "Turn on microphone"
+                                diddy_i18n::t!("Turn on microphone")
                             },
                             cx,
                         )
@@ -217,9 +215,9 @@ impl CallView {
                                 Tone::Critical
                             },
                             if prefs.sound {
-                                "Turn Off Sound"
+                                diddy_i18n::t!("Turn Off Sound")
                             } else {
-                                "Turn On Sound"
+                                diddy_i18n::t!("Turn On Sound")
                             },
                             cx,
                         )
@@ -250,9 +248,9 @@ impl CallView {
                                 Tone::Neutral
                             },
                             if prefs.video {
-                                "Stop Camera"
+                                diddy_i18n::t!("Stop Camera")
                             } else {
-                                "Start Camera"
+                                diddy_i18n::t!("Start Camera")
                             },
                             cx,
                         )
@@ -299,16 +297,16 @@ impl CallView {
                         } else {
                             icon(Icon::Phone, px(20.)).filled(true).into_any_element()
                         })
-                        .child("Join"),
+                        .child(diddy_i18n::t!("Join")),
                 ),
             );
 
         // A failed join or an ended call keeps the room on this screen until
         // it is closed.
         let dismiss_label = if ended.is_some() {
-            Some("Close")
+            Some(diddy_i18n::t!("Close"))
         } else {
-            error.is_some().then_some("Dismiss")
+            error.is_some().then_some(diddy_i18n::t!("Dismiss"))
         };
         let dismiss = dismiss_label.filter(|_| !connecting).map(|label| {
             let state = state.clone();
@@ -331,14 +329,14 @@ impl CallView {
             Some((reason, theme.warning))
         } else if elsewhere {
             Some((
-                "You're in another call \u{2014} Joining will end it for you.".to_owned(),
+                diddy_i18n::t!("You're in another call — Joining will end it for you.").to_owned(),
                 theme.warning,
             ))
         } else if let Some(reason) = ended {
             Some((reason, theme.muted_foreground))
         } else if users.is_empty() {
             Some((
-                "Voice chat\u{2019}s empty \u{2014} Be the first to hop in!".to_owned(),
+                diddy_i18n::t!("Voice chat’s empty — Be the first to hop in!").to_owned(),
                 theme.muted_foreground,
             ))
         } else {

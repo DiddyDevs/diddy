@@ -69,8 +69,8 @@ impl DiddyTray {
         let (regular, unread) = tray_icons(png)?;
         let regular_icon = Icon::from_rgba(regular, ICON_SIZE, ICON_SIZE)?;
         let unread_icon = Icon::from_rgba(unread, ICON_SIZE, ICON_SIZE)?;
-        let show = MenuItem::new("Show Diddy", true, None);
-        let quit = MenuItem::new("Quit", true, None);
+        let show = MenuItem::new(diddy_i18n::t!("Show Diddy"), true, None);
+        let quit = MenuItem::new(diddy_i18n::t!("Quit"), true, None);
         let menu = Menu::new();
         menu.append_items(&[&show, &quit])?;
         let show_id = show.id().clone();
@@ -78,7 +78,7 @@ impl DiddyTray {
 
         // tray-icon requires the same thread that owns the GPUI event loop.
         let icon = TrayIconBuilder::new()
-            .with_tooltip("Diddy")
+            .with_tooltip(diddy_i18n::t!("Diddy"))
             .with_menu(Box::new(menu))
             .with_icon(regular_icon.clone())
             .build()?;

@@ -95,10 +95,10 @@ pub fn shown_presence(
 
 pub fn presence_label(presence: Presence) -> &'static str {
     match presence {
-        Presence::Online => "Online",
-        Presence::Idle => "Idle",
-        Presence::DoNotDisturb => "Do not disturb",
-        Presence::Invisible => "Offline",
+        Presence::Online => diddy_i18n::t!("Online"),
+        Presence::Idle => diddy_i18n::t!("Idle"),
+        Presence::DoNotDisturb => diddy_i18n::t!("Do not disturb"),
+        Presence::Invisible => diddy_i18n::t!("Offline"),
     }
 }
 
@@ -135,7 +135,11 @@ impl HeaderForm {
     fn apply(&self, profile: &mut DiddyProfile) -> Result<(), String> {
         let colour = |text: &str| {
             (!text.trim().is_empty())
-                .then(|| safe_color(text).ok_or("Enter a header or accent colour like #7aa2f7."))
+                .then(|| {
+                    safe_color(text).ok_or(diddy_i18n::t!(
+                        "Enter a header or accent colour like #7aa2f7."
+                    ))
+                })
                 .transpose()
         };
         let angle = self.angle.trim();
@@ -147,7 +151,7 @@ impl HeaderForm {
                     .parse::<f64>()
                     .ok()
                     .filter(|n| (0. ..=360.).contains(n))
-                    .ok_or("Enter a header angle between 0 and 360.")?,
+                    .ok_or(diddy_i18n::t!("Enter a header angle between 0 and 360."))?,
             )
         };
         let mut card = profile.card.clone().unwrap_or_default();
@@ -184,10 +188,10 @@ pub struct ProfileForm {
 }
 
 pub const NAME_EFFECTS: [(&str, &str); 4] = [
-    ("none", "None"),
-    ("glow", "Glow"),
-    ("shadow", "Shadow"),
-    ("outline", "Outline"),
+    ("none", diddy_i18n::t_mark!("None")),
+    ("glow", diddy_i18n::t_mark!("Glow")),
+    ("shadow", diddy_i18n::t_mark!("Shadow")),
+    ("outline", diddy_i18n::t_mark!("Outline")),
 ];
 /// Where a gradient starts when it is switched on.
 pub const GRADIENT_FROM: &str = "#7aa2f7";
@@ -261,11 +265,11 @@ impl StyleForm {
         let font_known = NAME_FONTS.iter().any(|(id, _)| *id == self.font);
         let effect_known = NAME_EFFECTS.iter().any(|(id, _)| *id == self.effect);
         if !font_known || !effect_known {
-            return Err("Choose one of the listed fonts and effects.".into());
+            return Err(diddy_i18n::t!("Choose one of the listed fonts and effects.").into());
         }
         let gradient = if self.gradient {
             let (Some(from), Some(to)) = (safe_color(&self.from), safe_color(&self.to)) else {
-                return Err("Enter gradient colours like #7aa2f7.".into());
+                return Err(diddy_i18n::t!("Enter gradient colours like #7aa2f7.").into());
             };
             let angle = self
                 .angle
@@ -273,7 +277,7 @@ impl StyleForm {
                 .parse::<f64>()
                 .ok()
                 .filter(|angle| angle.is_finite() && (0. ..=360.).contains(angle))
-                .ok_or("Enter an angle between 0 and 360.")?;
+                .ok_or(diddy_i18n::t!("Enter an angle between 0 and 360."))?;
             Some(Gradient {
                 from,
                 to,
@@ -343,7 +347,10 @@ fn links_of(rows: &[String], stored: &[Link]) -> Result<Vec<Link>, String> {
         let link = match stored.iter().find(|link| link.url == url) {
             Some(link) => link.clone(),
             None => Link::from_url(url).ok_or_else(|| {
-                format!("“{url}” is not an https address like https://github.com/name.")
+                diddy_i18n::t!(
+                    "“{{url}}” is not an https address like https://github.com/name.",
+                    url = url
+                )
             })?,
         };
         if !links.iter().any(|other| other.url == link.url) {
@@ -390,7 +397,7 @@ pub fn profile_update(
     // With a gradient the solid colour field is out of play.
     if !form.style.gradient && !color.eq_ignore_ascii_case(&initial.color) {
         if !color.is_empty() && safe_color(color).is_none() {
-            return Err("Enter a colour like #e5517c, or leave it empty.".into());
+            return Err(diddy_i18n::t!("Enter a colour like #e5517c, or leave it empty.").into());
         }
         diddy.set_name_color((!color.is_empty()).then_some(color));
     }
@@ -538,10 +545,11 @@ pub fn export_profile(stored: &UserProfile, form: &ProfileForm) -> String {
 /// goes through the same sanitiser as profiles from other accounts.
 pub fn import_profile(text: &str) -> Result<DiddyProfile, String> {
     if text.len() > MAX_PROFILE_FILE_BYTES {
-        return Err("This file is too big to be a Diddy profile.".into());
+        return Err(diddy_i18n::t!("This file is too big to be a Diddy profile.").into());
     }
-    let raw: serde_json::Value = serde_json::from_str(text)
-        .map_err(|_| "This is not a Diddy profile file (not valid JSON).".to_owned())?;
+    let raw: serde_json::Value = serde_json::from_str(text).map_err(|_| {
+        diddy_i18n::t!("This is not a Diddy profile file (not valid JSON).").to_owned()
+    })?;
     // The wrapper written by `export_profile`, or a bare profile object.
     let candidate = if raw.get("kind").and_then(|kind| kind.as_str()) == Some(PROFILE_FILE_KIND) {
         raw.get("profile").unwrap_or(&serde_json::Value::Null)
@@ -550,9 +558,9 @@ pub fn import_profile(text: &str) -> Result<DiddyProfile, String> {
     };
     let profile = DiddyProfile::from_json(candidate)
         .map(portable)
-        .ok_or_else(|| "This is not a Diddy profile file.".to_owned())?;
+        .ok_or_else(|| diddy_i18n::t!("This is not a Diddy profile file.").to_owned())?;
     if profile == DiddyProfile::default() {
-        return Err("The file contains no profile settings.".into());
+        return Err(diddy_i18n::t!("The file contains no profile settings.").into());
     }
     Ok(profile)
 }

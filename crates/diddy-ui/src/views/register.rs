@@ -73,34 +73,34 @@ impl RegisterView {
         // The sign-in inputs sit in the grey rows of [`auth`].
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Homeserver, e.g. matrix.org")
+                .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value(homeserver.to_owned())
                 .bare(true)
                 .text_size(15.)
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Username")
+                .placeholder(diddy_i18n::t!("Username"))
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Password")
+                .placeholder(diddy_i18n::t!("Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Confirm Password")
+                .placeholder(diddy_i18n::t!("Confirm Password"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
         });
         let token = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Registration Token")
+                .placeholder(diddy_i18n::t!("Registration Token"))
                 .masked(true)
                 .bare(true)
                 .text_size(15.)
@@ -108,7 +108,7 @@ impl RegisterView {
 
         let email = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Email")
+                .placeholder(diddy_i18n::t!("Email"))
                 .bare(true)
                 .text_size(15.)
         });
@@ -342,7 +342,7 @@ impl RegisterView {
         }
         let token = self.token.read(cx).value().trim().to_owned();
         if token.is_empty() {
-            return self.show_error("Enter the registration token.", cx);
+            return self.show_error(diddy_i18n::t!("Enter the registration token."), cx);
         }
         self.send(
             RegistrationCommand::Submit(RegistrationAction::Token(token)),
@@ -450,7 +450,7 @@ impl RegisterView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Checking the server…"),
+                            .child(diddy_i18n::t!("Checking the server…")),
                     ),
                     Some(options) => content.child(self.render_browser_signup(
                         options.account_url.as_deref(),
@@ -462,15 +462,17 @@ impl RegisterView {
             }
             Some(RegistrationStep::Token) => {
                 content = content
-                    .child("This server requires a registration token.")
+                    .child(diddy_i18n::t!("This server requires a registration token."))
                     .child(auth::field(
-                        "Registration Token",
+                        diddy_i18n::t!("Registration Token"),
                         auth::input_row(cx, self.token.clone(), None),
                     ));
             }
             Some(RegistrationStep::Terms { policies }) => {
                 content = content
-                    .child("Review and accept the server’s policies to continue.")
+                    .child(diddy_i18n::t!(
+                        "Review and accept the server’s policies to continue."
+                    ))
                     .children(policies.iter().enumerate().map(|(index, policy)| {
                         browser_link(
                             ("registration-policy", index),
@@ -483,25 +485,29 @@ impl RegisterView {
             Some(RegistrationStep::Fallback { url, verification }) => {
                 let message = match verification {
                     RegistrationVerification::Captcha => {
-                        "Complete the CAPTCHA in your browser, then return here."
+                        diddy_i18n::t!("Complete the CAPTCHA in your browser, then return here.")
                     }
                     RegistrationVerification::Email => {
-                        "Verify your email address in your browser, then return here."
+                        diddy_i18n::t!(
+                            "Verify your email address in your browser, then return here."
+                        )
                     }
                 };
                 content = content.child(message).child(browser_link(
                     "registration-fallback",
-                    "Open verification in browser",
+                    diddy_i18n::t!("Open verification in browser"),
                     url,
                     self.busy,
                 ));
             }
             Some(RegistrationStep::EmailAddress { .. }) => {
                 if self.error.is_none() {
-                    content = content.child("Please provide email to send verification request.");
+                    content = content.child(diddy_i18n::t!(
+                        "Please provide email to send verification request."
+                    ));
                 }
                 content = content.child(auth::field(
-                    "Email",
+                    diddy_i18n::t!("Email"),
                     auth::input_row(cx, self.email.clone(), None),
                 ));
             }
@@ -510,7 +516,7 @@ impl RegisterView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Verification Request Sent"),
+                            .child(diddy_i18n::t!("Verification Request Sent")),
                     )
                     .child(email_sent_message(address));
             }
@@ -539,17 +545,20 @@ impl RegisterView {
         };
         let address = address.clone();
         Some(
-            Button::new("register-email-resend", "Resend Verification Email")
-                .ghost()
-                .large()
-                .disabled(self.busy)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.send(
-                        RegistrationCommand::Submit(RegistrationAction::Email(address.clone())),
-                        window,
-                        cx,
-                    );
-                })),
+            Button::new(
+                "register-email-resend",
+                diddy_i18n::t!("Resend Verification Email"),
+            )
+            .ghost()
+            .large()
+            .disabled(self.busy)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.send(
+                    RegistrationCommand::Submit(RegistrationAction::Email(address.clone())),
+                    window,
+                    cx,
+                );
+            })),
         )
     }
 
@@ -567,7 +576,7 @@ impl RegisterView {
             )
         )
         .then(|| {
-            Button::new("register-back", "Back")
+            Button::new("register-back", diddy_i18n::t!("Back"))
                 .ghost()
                 .large()
                 .disabled(self.busy || self.waiting_for_browser)
@@ -581,7 +590,7 @@ impl RegisterView {
         let mut content = v_flex()
             .gap_3()
             .child(auth::field(
-                "Username",
+                diddy_i18n::t!("Username"),
                 auth::input_row(cx, self.username.clone(), None),
             ))
             .children(self.availability.map(|status| {
@@ -593,16 +602,16 @@ impl RegisterView {
                 div().text_sm().text_color(color).child(status.message())
             }))
             .child(auth::field(
-                "Password",
+                diddy_i18n::t!("Password"),
                 auth::input_row(cx, self.password.clone(), None),
             ))
             .child(auth::field(
-                "Confirm Password",
+                diddy_i18n::t!("Confirm Password"),
                 auth::input_row(cx, self.confirmation.clone(), None),
             ));
         if form.token {
             content = content.child(auth::field(
-                "Registration Token",
+                diddy_i18n::t!("Registration Token"),
                 auth::input_row(cx, self.token.clone(), None),
             ));
         }
@@ -655,7 +664,7 @@ impl RegisterView {
                 h_flex().gap_2().items_center().child(boxed).child(
                     div()
                         .text_sm()
-                        .child("I accept server Terms and Conditions"),
+                        .child(diddy_i18n::t!("I accept server Terms and Conditions")),
                 ),
             )
             .child(h_flex().flex_wrap().gap_x_3().pl(px(28.)).children(
@@ -680,9 +689,11 @@ impl RegisterView {
         cx: &Context<Self>,
     ) -> Div {
         let message = if can_create || account_url.is_some() {
-            "This server requires signing up in the browser."
+            diddy_i18n::t!("This server requires signing up in the browser.")
         } else {
-            "This server does not allow signing up from Diddy. Ask its administrator for an account."
+            diddy_i18n::t!(
+                "This server does not allow signing up from Diddy. Ask its administrator for an account."
+            )
         };
         let mut content = v_flex().gap_3().child(message);
         if self.waiting_for_browser {
@@ -692,16 +703,19 @@ impl RegisterView {
             ));
         } else if can_create {
             content = content.child(
-                Button::new("browser-signup-create", "Create account in browser")
-                    .primary()
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.create_in_browser(cx))),
+                Button::new(
+                    "browser-signup-create",
+                    diddy_i18n::t!("Create account in browser"),
+                )
+                .primary()
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, _, cx| this.create_in_browser(cx))),
             );
         }
         content.children(account_url.map(|url| {
             browser_link(
                 "browser-signup",
-                "Open account website",
+                diddy_i18n::t!("Open account website"),
                 url,
                 self.busy || self.waiting_for_browser,
             )
@@ -711,36 +725,26 @@ impl RegisterView {
     fn render_continue(&self, cx: &Context<Self>) -> Option<Button> {
         let button = match &self.step {
             None if self.checking || self.browser_only().is_some() => return None,
-            None => Button::new("register", "Create Account")
+            None => Button::new("register", diddy_i18n::t!("Create Account"))
                 .large()
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
-            Some(RegistrationStep::Token) => Button::new("register-token", "Continue")
-                .on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx))),
-            Some(RegistrationStep::Terms { .. }) => {
-                Button::new("register-terms", "I accept server Terms and Conditions").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.send(
-                            RegistrationCommand::Submit(RegistrationAction::AcceptTerms),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
+            Some(RegistrationStep::Token) => {
+                Button::new("register-token", diddy_i18n::t!("Continue"))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_token(window, cx)))
             }
-            Some(RegistrationStep::Fallback { .. }) => Button::new("register-fallback", "Continue")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.send(
-                        RegistrationCommand::Submit(RegistrationAction::Continue),
-                        window,
-                        cx,
-                    );
-                })),
-            Some(RegistrationStep::EmailAddress { .. }) => {
-                Button::new("register-email-send", "Send Verification Email")
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx)))
-            }
-            Some(RegistrationStep::EmailSent { .. }) => {
-                Button::new("register-email-continue", "Continue").on_click(cx.listener(
+            Some(RegistrationStep::Terms { .. }) => Button::new(
+                "register-terms",
+                diddy_i18n::t!("I accept server Terms and Conditions"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.send(
+                    RegistrationCommand::Submit(RegistrationAction::AcceptTerms),
+                    window,
+                    cx,
+                );
+            })),
+            Some(RegistrationStep::Fallback { .. }) => {
+                Button::new("register-fallback", diddy_i18n::t!("Continue")).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.send(
                             RegistrationCommand::Submit(RegistrationAction::Continue),
@@ -749,6 +753,22 @@ impl RegisterView {
                         );
                     },
                 ))
+            }
+            Some(RegistrationStep::EmailAddress { .. }) => Button::new(
+                "register-email-send",
+                diddy_i18n::t!("Send Verification Email"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx))),
+            Some(RegistrationStep::EmailSent { .. }) => {
+                Button::new("register-email-continue", diddy_i18n::t!("Continue")).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.send(
+                            RegistrationCommand::Submit(RegistrationAction::Continue),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
             }
             Some(RegistrationStep::BrowserSignup { .. } | RegistrationStep::Done) => return None,
         };
@@ -768,7 +788,7 @@ impl Render for RegisterView {
         content = content.child(
             v_flex()
                 .gap(px(4.))
-                .child(auth::heading("Create an Account"))
+                .child(auth::heading(diddy_i18n::t!("Create an Account")))
                 .child(
                     div()
                         .text_size(px(13.))
@@ -782,7 +802,7 @@ impl Render for RegisterView {
                 .justify_center()
                 .gap_1()
                 .text_size(px(14.))
-                .child("Already have an account?")
+                .child(diddy_i18n::t!("Already have an account?"))
                 .child({
                     let disabled = self.busy || self.waiting_for_browser;
                     div()
@@ -791,7 +811,7 @@ impl Render for RegisterView {
                         .text_color(theme.primary)
                         .when(disabled, |el| el.opacity(0.5))
                         .when(!disabled, |el| el.cursor_pointer())
-                        .child("Log In")
+                        .child(diddy_i18n::t!("Log In"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.leave_step(true, window, cx)),
                         )
@@ -834,13 +854,16 @@ fn browser_link(
 
 fn server_hint(server: &str, editable: bool) -> String {
     if server.is_empty() {
-        return "Pick a server above.".to_owned();
+        return diddy_i18n::t!("Pick a server above.").to_owned();
     }
-    let mut hint = format!("Your account lives on {server}.");
     if editable {
-        hint.push_str(" Pick another server above if you prefer.");
+        diddy_i18n::t!(
+            "Your account lives on {{server}}. Pick another server above if you prefer.",
+            server = server
+        )
+    } else {
+        diddy_i18n::t!("Your account lives on {{server}}.", server = server)
     }
-    hint
 }
 
 #[cfg(test)]

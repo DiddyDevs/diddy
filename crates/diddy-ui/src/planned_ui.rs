@@ -4,9 +4,8 @@
 //! wired, so a feature comes back by flipping [`SHOW_PLANNED_FEATURES`] (to
 //! work on it) or by dropping its check once its backend lands.
 //!
-//! Covers: the call bar's "Use Phone as Camera & Mic" (#90), the call
-//! reaction "Thumbs up" (#87) and Settings → Appearance's translation
-//! template and language file (#82).
+//! Covers: the call bar's "Use Phone as Camera & Mic" (#90) and the call
+//! reaction "Thumbs up" (#87).
 
 /// Shows the controls of the planned features listed above.
 pub const SHOW_PLANNED_FEATURES: bool = false;

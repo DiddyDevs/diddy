@@ -30,7 +30,7 @@ use super::parse::{
 use super::selectable::SelectionHandle;
 
 /// The note after an edited message's text.
-pub const EDITED_NOTE: &str = " (edited)";
+pub const EDITED_NOTE: &str = diddy_i18n::t_mark!(" (edited)");
 
 /// A parsed Matrix message body. Parsing is pure and can be done away from the UI thread.
 #[derive(Clone, Debug, Default)]
@@ -380,7 +380,11 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .when(copied, |el| el.child(icon(Icon::Check, px(14.))))
-            .child(if copied { "Copied" } else { "Copy" })
+            .child(if copied {
+                diddy_i18n::t!("Copied")
+            } else {
+                diddy_i18n::t!("Copy")
+            })
             .on_click(move |_, window, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.clone()));
                 state

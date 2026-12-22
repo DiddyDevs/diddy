@@ -167,7 +167,7 @@ pub fn custom_def(settings: &Settings) -> ThemeDef {
     );
     ThemeDef {
         id: THEME_CUSTOM,
-        name: "Custom",
+        name: diddy_i18n::t!("Custom"),
         dark,
         tokens,
     }

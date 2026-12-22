@@ -11,16 +11,29 @@
 //!                                  curl and unzip)
 //! cargo xtask retry                re-run the failed jobs of a CI or release run that failed
 //!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
+//! cargo xtask ci-scope             decide which checks a pull request needs (reads GH_REPO,
+//!                                  PR_NUMBER, writes $GITHUB_OUTPUT)
 //! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
 //!                                  superseded (reads GH_REPO, GIT_REF)
 //! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
 //!                                  assets/plugins, or check that the committed ones are
 //!                                  what the sources build (needs the wasm32-wasip2 target)
+//! cargo xtask claim                answer a /take or /drop comment on an issue (reads GH_REPO,
+//!                                  ISSUE_NUMBER, COMMENT_ID, COMMENT_NODE_ID,
+//!                                  COMMENT_AUTHOR, COMMENT_BODY)
+//! cargo xtask claim-sweep          unassign lapsed assignments (reads GH_REPO; changes
+//!                                  nothing unless APPLY=true)
+//! cargo xtask i18n [--check]       collect the interface texts into
+//!                                  crates/diddy-i18n/locales/en.json, or check that it is
+//!                                  up to date
 //! ```
 
 mod caches;
+mod ci_scope;
+mod claims;
 mod files;
 mod gate;
+mod i18n;
 mod notices;
 mod plan;
 mod plugins;
@@ -43,6 +56,9 @@ fn main() -> Result<()> {
         (Some("plan"), None, None, None) => plan::run(),
         (Some("retry"), None, None, None) => retry::run(),
         (Some("prune-caches"), None, None, None) => caches::run(),
+        (Some("ci-scope"), None, None, None) => ci_scope::run(),
+        (Some("claim"), None, None, None) => claims::run_command(),
+        (Some("claim-sweep"), None, None, None) => claims::run_sweep(),
         (Some("set-version"), Some(raw), flag @ (None | Some("--if-newer")), None) => {
             let version = version::parse(&raw)?.to_string();
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
@@ -53,14 +69,20 @@ fn main() -> Result<()> {
         {
             plugins::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
         }
+        (Some("i18n"), flag @ (None | Some(_)), None, None)
+            if flag.as_deref().is_none_or(|flag| flag == "--check") =>
+        {
+            i18n::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
+        }
         (Some("notices"), output, None, None) => notices::run(
             Path::new("."),
             Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | \
-             cargo xtask plugins [--check]"
+             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | cargo xtask ci-scope | \
+             cargo xtask claim | cargo xtask claim-sweep | \
+             cargo xtask plugins [--check] | cargo xtask i18n [--check]"
         ),
     }
 }

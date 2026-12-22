@@ -68,10 +68,11 @@ pub fn should_apply(icon: &AppIcon, at_startup: bool) -> bool {
 /// The footer of the picker, with what is true on this system.
 pub fn footer(linux: bool) -> &'static str {
     if linux {
-        "Icon shown in the Dock or taskbar. Some Linux desktops (Wayland) keep the installed \
-         icon in the taskbar; the window and the tray icon follow."
+        diddy_i18n::t!(
+            "Icon shown in the Dock or taskbar. Some Linux desktops (Wayland) keep the installed icon in the taskbar; the window and the tray icon follow."
+        )
     } else {
-        "Icon shown in the Dock or taskbar."
+        diddy_i18n::t!("Icon shown in the Dock or taskbar.")
     }
 }
 

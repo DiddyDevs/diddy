@@ -28,131 +28,141 @@ struct SoundRow {
 const MESSAGES: [SoundRow; 3] = [
     SoundRow {
         sound: AppSound::Message,
-        title: "New message",
-        description: "A message that notifies you.",
+        title: diddy_i18n::t_mark!("New message"),
+        description: diddy_i18n::t_mark!("A message that notifies you."),
     },
     SoundRow {
         sound: AppSound::Mention,
-        title: "Mention",
-        description: "A message that mentions you.",
+        title: diddy_i18n::t_mark!("Mention"),
+        description: diddy_i18n::t_mark!("A message that mentions you."),
     },
     SoundRow {
         sound: AppSound::Invitation,
-        title: "Invitation",
-        description: "You are invited to a room.",
+        title: diddy_i18n::t_mark!("Invitation"),
+        description: diddy_i18n::t_mark!("You are invited to a room."),
     },
 ];
 
 const CALLS: [SoundRow; 8] = [
     SoundRow {
         sound: AppSound::CallRinging,
-        title: "Incoming call",
-        description: "Rings while someone calls you.",
+        title: diddy_i18n::t_mark!("Incoming call"),
+        description: diddy_i18n::t_mark!("Rings while someone calls you."),
     },
     SoundRow {
         sound: AppSound::CallRingback,
-        title: "Outgoing call",
-        description: "Rings while you call someone, until they answer or decline.",
+        title: diddy_i18n::t_mark!("Outgoing call"),
+        description: diddy_i18n::t_mark!(
+            "Rings while you call someone, until they answer or decline."
+        ),
     },
     SoundRow {
         sound: AppSound::CallJoin,
-        title: "You join",
-        description: "You enter a call.",
+        title: diddy_i18n::t_mark!("You join"),
+        description: diddy_i18n::t_mark!("You enter a call."),
     },
     SoundRow {
         sound: AppSound::ParticipantJoin,
-        title: "Someone joins",
-        description: "Another person joins your call.",
+        title: diddy_i18n::t_mark!("Someone joins"),
+        description: diddy_i18n::t_mark!("Another person joins your call."),
     },
     SoundRow {
         sound: AppSound::ParticipantLeave,
-        title: "Someone leaves",
-        description: "Another person leaves your call.",
+        title: diddy_i18n::t_mark!("Someone leaves"),
+        description: diddy_i18n::t_mark!("Another person leaves your call."),
     },
     SoundRow {
         sound: AppSound::CallLeave,
-        title: "You leave",
-        description: "You leave the call.",
+        title: diddy_i18n::t_mark!("You leave"),
+        description: diddy_i18n::t_mark!("You leave the call."),
     },
     SoundRow {
         sound: AppSound::CallDeclined,
-        title: "Call declined",
-        description: "The person you call declines.",
+        title: diddy_i18n::t_mark!("Call declined"),
+        description: diddy_i18n::t_mark!("The person you call declines."),
     },
     SoundRow {
         sound: AppSound::ConnectionLost,
-        title: "Connection lost",
-        description: "Your call loses its connection.",
+        title: diddy_i18n::t_mark!("Connection lost"),
+        description: diddy_i18n::t_mark!("Your call loses its connection."),
     },
 ];
 
 const CONTROLS: [SoundRow; 11] = [
     SoundRow {
         sound: AppSound::Mute,
-        title: "Microphone off",
-        description: "You mute yourself.",
+        title: diddy_i18n::t_mark!("Microphone off"),
+        description: diddy_i18n::t_mark!("You mute yourself."),
     },
     SoundRow {
         sound: AppSound::Unmute,
-        title: "Microphone on",
-        description: "You unmute yourself.",
+        title: diddy_i18n::t_mark!("Microphone on"),
+        description: diddy_i18n::t_mark!("You unmute yourself."),
     },
     SoundRow {
         sound: AppSound::Deafen,
-        title: "Headphones off",
-        description: "You deafen yourself.",
+        title: diddy_i18n::t_mark!("Headphones off"),
+        description: diddy_i18n::t_mark!("You deafen yourself."),
     },
     SoundRow {
         sound: AppSound::Undeafen,
-        title: "Headphones on",
-        description: "You undeafen yourself.",
+        title: diddy_i18n::t_mark!("Headphones on"),
+        description: diddy_i18n::t_mark!("You undeafen yourself."),
     },
     SoundRow {
         sound: AppSound::CameraOn,
-        title: "Camera on",
-        description: "You turn the camera on.",
+        title: diddy_i18n::t_mark!("Camera on"),
+        description: diddy_i18n::t_mark!("You turn the camera on."),
     },
     SoundRow {
         sound: AppSound::CameraOff,
-        title: "Camera off",
-        description: "You turn the camera off.",
+        title: diddy_i18n::t_mark!("Camera off"),
+        description: diddy_i18n::t_mark!("You turn the camera off."),
     },
     SoundRow {
         sound: AppSound::ScreenShareOn,
-        title: "Stream starts",
-        description: "You start sharing your screen.",
+        title: diddy_i18n::t_mark!("Stream starts"),
+        description: diddy_i18n::t_mark!("You start sharing your screen."),
     },
     SoundRow {
         sound: AppSound::ScreenShareOff,
-        title: "Stream ends",
-        description: "You stop sharing your screen.",
+        title: diddy_i18n::t_mark!("Stream ends"),
+        description: diddy_i18n::t_mark!("You stop sharing your screen."),
     },
     SoundRow {
         sound: AppSound::PushToTalkOn,
-        title: "Push to talk opens",
-        description: "A soft click when holding the push-to-talk key opens your microphone.",
+        title: diddy_i18n::t_mark!("Push to talk opens"),
+        description: diddy_i18n::t_mark!(
+            "A soft click when holding the push-to-talk key opens your microphone."
+        ),
     },
     SoundRow {
         sound: AppSound::PushToTalkOff,
-        title: "Push to talk closes",
-        description: "A soft click when letting go closes your microphone again.",
+        title: diddy_i18n::t_mark!("Push to talk closes"),
+        description: diddy_i18n::t_mark!(
+            "A soft click when letting go closes your microphone again."
+        ),
     },
     SoundRow {
         sound: AppSound::MicrophoneChanged,
-        title: "Microphone changed",
-        description: "You pick another microphone.",
+        title: diddy_i18n::t_mark!("Microphone changed"),
+        description: diddy_i18n::t_mark!("You pick another microphone."),
     },
 ];
 
 /// The switch for MSC4153's strict key exchange in calls.
-pub const VERIFIED_ONLY_TITLE: &str = "Only verified devices";
+pub const VERIFIED_ONLY_TITLE: &str = diddy_i18n::t_mark!("Only verified devices");
 
 /// What "Only verified devices" does, depending on whether it is `on`.
 pub fn verified_only_description(on: bool) -> &'static str {
     if on {
-        "Call keys are exchanged only with devices their owner verified, and only while this device is verified. People on other devices, and everybody while this device is not verified, cannot hear or see you, nor you them; the call says whose key was refused. Applies to the next call you join."
+        diddy_i18n::t!(
+            "Call keys are exchanged only with devices their owner verified, and only while this device is verified. People on other devices, and everybody while this device is not verified, cannot hear or see you, nor you them; the call says whose key was refused. Applies to the next call you join."
+        )
     } else {
-        "Off: like Element, call keys are exchanged with every device of the people in the call, verified or not, so calls with an old or freshly signed-in device work. Still refused: people you verified whose identity changed since. Applies to the next call you join."
+        diddy_i18n::t!(
+            "Off: like Element, call keys are exchanged with every device of the people in the call, verified or not, so calls with an old or freshly signed-in device work. Still refused: people you verified whose identity changed since. Applies to the next call you join."
+        )
     }
 }
 
@@ -178,25 +188,30 @@ impl SettingsView {
 
         // Volumes last until we leave the call, so there is nothing kept to
         // put back yet.
-        let reset_volumes = disabled_button(cx, "reset-volumes", "Reset volumes", Tone::Secondary);
+        let reset_volumes = disabled_button(
+            cx,
+            "reset-volumes",
+            diddy_i18n::t!("Reset volumes"),
+            Tone::Secondary,
+        );
         let mut rows = vec![
             switch_row(
                 cx,
                 "noise-suppression",
-                "Noise suppression",
-                Some(
-                    "Removes background noise such as keyboard, fan and room noise from your microphone.",
-                ),
+                diddy_i18n::t!("Noise suppression"),
+                Some(diddy_i18n::t!(
+                    "Removes background noise such as keyboard, fan and room noise from your microphone."
+                )),
                 s.noise_suppression,
                 |v, _, cx| prefs::edit(cx, |s| s.noise_suppression = v),
             ),
             switch_row(
                 cx,
                 "voice-processing",
-                "Voice processing",
-                Some(
-                    "Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones.",
-                ),
+                diddy_i18n::t!("Voice processing"),
+                Some(diddy_i18n::t!(
+                    "Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones."
+                )),
                 s.voice_processing,
                 |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
             ),
@@ -207,7 +222,7 @@ impl SettingsView {
             let level = segmented(
                 cx,
                 "noise-suppression-level",
-                &["Standard", "Strong"],
+                &[diddy_i18n::t!("Standard"), diddy_i18n::t!("Strong")],
                 usize::from(strong),
                 |index, _, cx| {
                     prefs::edit(cx, |s| {
@@ -221,9 +236,9 @@ impl SettingsView {
             );
             rows.push(row(
                 cx,
-                "Noise suppression strength",
+                diddy_i18n::t!("Noise suppression strength"),
                 Some(
-                    "Strong also removes keyboard clicks, music and loud room noise, but can make your voice sound less natural."
+                    diddy_i18n::t!("Strong also removes keyboard clicks, music and loud room noise, but can make your voice sound less natural.")
                         .into(),
                 ),
                 Some(level),
@@ -235,9 +250,9 @@ impl SettingsView {
             rows.push(switch_row(
                 cx,
                 "echo-cancellation",
-                "Echo cancellation",
+                diddy_i18n::t!("Echo cancellation"),
                 Some(
-                    "Stops others from hearing their own voice back when you use speakers instead of headphones.",
+                    diddy_i18n::t!("Stops others from hearing their own voice back when you use speakers instead of headphones."),
                 ),
                 s.echo_cancellation,
                 |v, _, cx| prefs::edit(cx, |s| s.echo_cancellation = v),
@@ -245,8 +260,10 @@ impl SettingsView {
             rows.push(switch_row(
                 cx,
                 "auto-mic-volume",
-                "Automatic mic volume",
-                Some("Raises a quiet microphone to a normal speaking level."),
+                diddy_i18n::t!("Automatic mic volume"),
+                Some(diddy_i18n::t!(
+                    "Raises a quiet microphone to a normal speaking level."
+                )),
                 s.automatic_mic_volume,
                 |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
             ));
@@ -254,7 +271,7 @@ impl SettingsView {
         rows.push(switch_row(
             cx,
             "call-verified-devices-only",
-            VERIFIED_ONLY_TITLE,
+            diddy_i18n::text(VERIFIED_ONLY_TITLE),
             Some(verified_only_description(s.call_verified_devices_only)),
             s.call_verified_devices_only,
             |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
@@ -262,21 +279,24 @@ impl SettingsView {
         rows.push(self.devices.clone().into_any_element());
         rows.push(row(
             cx,
-            "Volumes of people",
+            diddy_i18n::t!("Volumes of people"),
             Some(
-                "Right-click a person in a call to set how loud they are for you. It lasts until you leave the call."
+                diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
                     .into(),
             ),
             Some(reset_volumes.into_any_element()),
         ));
-        let calls = section("Calls", vec![card(cx, rows)]);
+        let calls = section(diddy_i18n::t!("Calls"), vec![card(cx, rows)]);
 
         // Push to talk.
         let ptt = s.input_mode == InputMode::PushToTalk;
         let mode = segmented(
             cx,
             "input-mode",
-            &["Voice activity", "Push to talk"],
+            &[
+                diddy_i18n::t!("Voice activity"),
+                diddy_i18n::t!("Push to talk"),
+            ],
             usize::from(ptt),
             |index, _, cx| {
                 prefs::edit(cx, |s| {
@@ -290,14 +310,18 @@ impl SettingsView {
         );
         let mut ptt_rows = vec![row(
             cx,
-            "Input mode",
+            diddy_i18n::t!("Input mode"),
             Some(if ptt && s.push_to_talk_key.is_empty() {
                 // The microphone must not look closed while it is open.
-                "Choose a key below: until then your microphone stays open in calls.".into()
+                diddy_i18n::t!(
+                    "Choose a key below: until then your microphone stays open in calls."
+                )
+                .into()
             } else if ptt {
-                "Your microphone is open only while you hold the push-to-talk key.".into()
+                diddy_i18n::t!("Your microphone is open only while you hold the push-to-talk key.")
+                    .into()
             } else {
-                "Your microphone is open while it is on (voice activity).".into()
+                diddy_i18n::t!("Your microphone is open while it is on (voice activity).").into()
             }),
             Some(mode),
         )];
@@ -313,14 +337,16 @@ impl SettingsView {
             );
             ptt_rows.push(row(
                 cx,
-                "Push-to-talk key",
+                diddy_i18n::t!("Push-to-talk key"),
                 Some(
                     if recording {
-                        "Press the key or combination now (Escape cancels)."
+                        diddy_i18n::t!("Press the key or combination now (Escape cancels).")
                     } else if cfg!(target_os = "linux") {
-                        "Also works while Diddy is in the background, except under Wayland."
+                        diddy_i18n::t!(
+                            "Also works while Diddy is in the background, except under Wayland."
+                        )
                     } else {
-                        "Also works while Diddy is in the background."
+                        diddy_i18n::t!("Also works while Diddy is in the background.")
                     }
                     .into(),
                 ),
@@ -330,7 +356,7 @@ impl SettingsView {
                 .iter()
                 .map(|d| {
                     if *d == 0 {
-                        "None".to_owned()
+                        diddy_i18n::t!("None").to_owned()
                     } else {
                         format!("{d} ms")
                     }
@@ -344,14 +370,14 @@ impl SettingsView {
                 .map_or(0, |(index, _)| index);
             ptt_rows.push(row(
                 cx,
-                "Release delay",
-                Some("How long the microphone stays open after you let go, so the end of a word is not cut off.".into()),
+                diddy_i18n::t!("Release delay"),
+                Some(diddy_i18n::t!("How long the microphone stays open after you let go, so the end of a word is not cut off.").into()),
                 Some(segmented(cx, "release-delay", &labels, nearest, |index, _, cx| {
                     prefs::edit(cx, |s| s.push_to_talk_release_ms = DELAYS[index])
                 })),
             ));
         }
-        let push_to_talk = section("Push to talk", vec![card(cx, ptt_rows)]);
+        let push_to_talk = section(diddy_i18n::t!("Push to talk"), vec![card(cx, ptt_rows)]);
 
         // The app's sounds.
         let sounds = |this: &Self,
@@ -392,17 +418,29 @@ impl SettingsView {
         };
         let soundboard = self.soundboard_section(cx);
         let volume = section(
-            "Sounds",
+            diddy_i18n::t!("Sounds"),
             vec![card(
                 cx,
                 vec![volume_row(cx, prefs::current(cx).sound_volume)],
             )],
         );
-        let sounds_messages = sounds(self, "Sounds: Messages", "sound-messages", &MESSAGES, cx);
-        let sounds_calls = sounds(self, "Sounds: Calls", "sound-calls", &CALLS, cx);
+        let sounds_messages = sounds(
+            self,
+            diddy_i18n::t!("Sounds: Messages"),
+            "sound-messages",
+            &MESSAGES,
+            cx,
+        );
+        let sounds_calls = sounds(
+            self,
+            diddy_i18n::t!("Sounds: Calls"),
+            "sound-calls",
+            &CALLS,
+            cx,
+        );
         let sounds_controls = sounds(
             self,
-            "Sounds: Your controls",
+            diddy_i18n::t!("Sounds: Your controls"),
             "sound-controls",
             &CONTROLS,
             cx,
@@ -417,10 +455,10 @@ impl SettingsView {
         let mut agent_rows = vec![switch_row(
             cx,
             "agent-enabled",
-            "Enable Talking to an agent",
-            Some(
-                "Show when you’re dictating during a call. Choose whether to mute your microphone and share your status.",
-            ),
+            diddy_i18n::t!("Enable Talking to an agent"),
+            Some(diddy_i18n::t!(
+                "Show when you’re dictating during a call. Choose whether to mute your microphone and share your status."
+            )),
             s.agent_voice_enabled,
             |v, _, cx| prefs::edit(cx, |s| s.agent_voice_enabled = v),
         )];
@@ -428,8 +466,10 @@ impl SettingsView {
             agent_rows.push(switch_row(
                 cx,
                 "agent-detect",
-                "Detect dictation hotkey",
-                Some("You can also use diddy --agent-voice start, stop or toggle during a call."),
+                diddy_i18n::t!("Detect dictation hotkey"),
+                Some(diddy_i18n::t!(
+                    "You can also use diddy --agent-voice start, stop or toggle during a call."
+                )),
                 s.agent_voice_detect,
                 |v, _, cx| prefs::edit(cx, |s| s.agent_voice_detect = v),
             ));
@@ -438,12 +478,12 @@ impl SettingsView {
             let recording = self.recording == Some(HotkeyTarget::AgentVoice);
             agent_rows.push(row(
                 cx,
-                "Hotkey",
+                diddy_i18n::t!("Hotkey"),
                 Some(
                     if recording {
-                        "Press the key now (Escape cancels)."
+                        diddy_i18n::t!("Press the key now (Escape cancels).")
                     } else {
-                        "Works with any dictation tool (OpenWhispr, Wispr Flow, ...): set the same key here."
+                        diddy_i18n::t!("Works with any dictation tool (OpenWhispr, Wispr Flow, ...): set the same key here.")
                     }
                     .into(),
                 ),
@@ -459,45 +499,58 @@ impl SettingsView {
             agent_rows.push(switch_row(
                 cx,
                 "agent-background",
-                "Also in the background",
-                Some("Reserves the key for Diddy system-wide. Other apps, such as a dictation tool using the same key, then no longer get it; use a key of its own, or leave this off."),
+                diddy_i18n::t!("Also in the background"),
+                Some(diddy_i18n::t!("Reserves the key for Diddy system-wide. Other apps, such as a dictation tool using the same key, then no longer get it; use a key of its own, or leave this off.")),
                 s.agent_voice_background,
                 |v, _, cx| prefs::edit(cx, |s| s.agent_voice_background = v),
             ));
             agent_rows.push(row(
                 cx,
-                "Hotkey works like",
+                diddy_i18n::t!("Hotkey works like"),
                 None,
                 Some(segmented(
                     cx,
                     "agent-mode",
-                    &["Hold", "Press to start / stop"],
+                    &[
+                        diddy_i18n::t!("Hold"),
+                        diddy_i18n::t!("Press to start / stop"),
+                    ],
                     usize::from(s.agent_voice_toggle),
                     |index, _, cx| prefs::edit(cx, |s| s.agent_voice_toggle = index == 1),
                 )),
             ));
             if crate::agent_voice::clashes(&s) {
-                agent_rows.push(hint(cx, "This key is used by push to talk. Choose another key to enable dictation detection."));
+                agent_rows.push(hint(cx, diddy_i18n::t!("This key is used by push to talk. Choose another key to enable dictation detection.")));
             }
         }
         if s.agent_voice_enabled {
             let mute_hint = match s.agent_voice_mute {
-                AgentMute::Off => "The call stays as it is while you talk to the agent.",
+                AgentMute::Off => {
+                    diddy_i18n::t!("The call stays as it is while you talk to the agent.")
+                }
                 AgentMute::Mute => {
-                    "Mutes your microphone while you talk to the agent and unmutes you afterwards."
+                    diddy_i18n::t!(
+                        "Mutes your microphone while you talk to the agent and unmutes you afterwards."
+                    )
                 }
                 AgentMute::FullMute => {
-                    "Mutes your microphone and the sound of the call while you talk to the agent, and restores both afterwards."
+                    diddy_i18n::t!(
+                        "Mutes your microphone and the sound of the call while you talk to the agent, and restores both afterwards."
+                    )
                 }
             };
             agent_rows.push(row(
                 cx,
-                "Mute in the call meanwhile",
+                diddy_i18n::t!("Mute in the call meanwhile"),
                 Some(mute_hint.into()),
                 Some(segmented(
                     cx,
                     "agent-mute",
-                    &["Off", "Mute", "Full mute"],
+                    &[
+                        diddy_i18n::t!("Off"),
+                        diddy_i18n::t!("Mute"),
+                        diddy_i18n::t!("Full mute"),
+                    ],
                     match s.agent_voice_mute {
                         AgentMute::Off => 0,
                         AgentMute::Mute => 1,
@@ -514,13 +567,18 @@ impl SettingsView {
             agent_rows.push(switch_row(
                 cx,
                 "agent-show",
-                "Share my status with others in the call",
-                Some("Send your dictation status to other participants’ devices."),
+                diddy_i18n::t!("Share my status with others in the call"),
+                Some(diddy_i18n::t!(
+                    "Send your dictation status to other participants’ devices."
+                )),
                 s.agent_voice_show_others,
                 |v, _, cx| prefs::edit(cx, |s| s.agent_voice_show_others = v),
             ));
         }
-        let agent = section("Talking to an agent", vec![card(cx, agent_rows)]);
+        let agent = section(
+            diddy_i18n::t!("Talking to an agent"),
+            vec![card(cx, agent_rows)],
+        );
 
         vec![
             calls,
@@ -619,9 +677,9 @@ fn hotkey_button(
     view: gpui::WeakEntity<SettingsView>,
 ) -> AnyElement {
     let label = if recording {
-        "Press a key...".to_owned()
+        diddy_i18n::t!("Press a key...").to_owned()
     } else if key.is_empty() {
-        "Not set".to_owned()
+        diddy_i18n::t!("Not set").to_owned()
     } else {
         format_hotkey(key)
     };
@@ -692,8 +750,8 @@ fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
         ));
     row(
         cx,
-        "Sound volume",
-        Some("App sounds and the soundboard, as you hear them.".into()),
+        diddy_i18n::t!("Sound volume"),
+        Some(diddy_i18n::t!("App sounds and the soundboard, as you hear them.").into()),
         Some(controls.into_any_element()),
     )
 }
@@ -703,8 +761,12 @@ fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
 fn sound_description(description: &str, custom: Option<String>, error: Option<&str>) -> String {
     match (error, custom) {
         (Some(error), _) => error.to_owned(),
-        (None, Some(name)) => format!("{description} Own sound: {name}"),
-        (None, None) => description.to_owned(),
+        (None, Some(name)) => diddy_i18n::t!(
+            "{{description}} Own sound: {{name}}",
+            description = description,
+            name = name
+        ),
+        (None, None) => diddy_i18n::text(description).to_owned(),
     }
 }
 
@@ -721,7 +783,7 @@ impl SettingsView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Replace".into()),
+            prompt: Some(diddy_i18n::t!("Replace").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -811,14 +873,22 @@ fn sound_row(
     let replace = pill(
         cx,
         (id.0, id.1 + 2000),
-        "Replace",
+        diddy_i18n::t!("Replace"),
         Tone::Secondary,
         on_replace,
     );
-    let reset = has_custom.then(|| pill(cx, (id.0, id.1 + 3000), "Reset", Tone::Quiet, on_reset));
+    let reset = has_custom.then(|| {
+        pill(
+            cx,
+            (id.0, id.1 + 3000),
+            diddy_i18n::t!("Reset"),
+            Tone::Quiet,
+            on_reset,
+        )
+    });
     row(
         cx,
-        sound.title,
+        diddy_i18n::text(sound.title),
         Some(description.into()),
         Some(
             h_flex()

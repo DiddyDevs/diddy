@@ -52,7 +52,8 @@ impl ProfileCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reason = cx.new(|cx| TextInput::new(window, cx).placeholder("Reason (optional)"));
+        let reason = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Reason (optional)")));
         cx.subscribe_in(
             &reason,
             window,
@@ -284,11 +285,13 @@ impl ProfileCard {
         if self.ignored == Some(true) {
             notices.push(
                 notice_box(false, &theme)
-                    .child(notice_title("Blocked User", None))
+                    .child(notice_title(diddy_i18n::t!("Blocked User"), None))
                     .child(
                         div()
                             .text_size(px(font_size::CAPTION))
-                            .child("You do not receive any messages or invites from this user."),
+                            .child(diddy_i18n::t!(
+                                "You do not receive any messages or invites from this user."
+                            )),
                     )
                     .into_any_element(),
             );
@@ -323,11 +326,11 @@ impl ProfileCard {
                     .child(notice_title(notice.title, when))
                     .children(notice.by.map(|(label, by)| line(label, by)))
                     .child(match notice.reason {
-                        Some(reason) => line("Reason:", reason).into_any_element(),
+                        Some(reason) => line(diddy_i18n::t!("Reason:"), reason).into_any_element(),
                         None => div()
                             .text_size(px(font_size::CAPTION))
                             .italic()
-                            .child("No Reason Provided.")
+                            .child(diddy_i18n::t!("No Reason Provided."))
                             .into_any_element(),
                     })
                     .children(action)
@@ -356,7 +359,7 @@ impl ProfileCard {
         let name = self.display_name(cx);
         let space = self.moderation.as_ref().is_some_and(|m| m.is_space);
         let cancel = |cx: &mut Context<Self>| {
-            Button::new("profile-dialog-cancel", "Cancel")
+            Button::new("profile-dialog-cancel", diddy_i18n::t!("Cancel"))
                 .secondary()
                 .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
         };
@@ -434,7 +437,7 @@ impl ProfileCard {
                                     div()
                                         .text_size(px(font_size::CAPTION))
                                         .text_color(theme.success)
-                                        .child("Invited"),
+                                        .child(diddy_i18n::t!("Invited")),
                                 )
                             } else {
                                 el.cursor_pointer()
@@ -443,7 +446,7 @@ impl ProfileCard {
                                         div()
                                             .text_size(px(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
-                                            .child("Invite"),
+                                            .child(diddy_i18n::t!("Invite")),
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.invite_to(room_id.clone(), cx)
@@ -451,28 +454,29 @@ impl ProfileCard {
                             }
                         })
                 });
-                Modal::new("profile-invite", format!("Invite {name}"))
-                    .width(px(400.))
-                    .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
-                    .child(
-                        v_flex()
-                            .id("profile-invite-rooms")
-                            .max_h(px(360.))
-                            .overflow_y_scroll()
-                            .children(rows),
-                    )
-                    .children(
-                        error
-                            .clone()
-                            .map(|error| div().text_color(theme.danger).child(error)),
-                    )
-                    .footer(
-                        Button::new("profile-dialog-done", "Done")
-                            .secondary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_dialog(window, cx)),
-                            ),
-                    )
+                Modal::new(
+                    "profile-invite",
+                    diddy_i18n::t!("Invite {{name}}", name = name),
+                )
+                .width(px(400.))
+                .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
+                .child(
+                    v_flex()
+                        .id("profile-invite-rooms")
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .children(
+                    error
+                        .clone()
+                        .map(|error| div().text_color(theme.danger).child(error)),
+                )
+                .footer(
+                    Button::new("profile-dialog-done", diddy_i18n::t!("Done"))
+                        .secondary()
+                        .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
+                )
             }
         };
         let modal =

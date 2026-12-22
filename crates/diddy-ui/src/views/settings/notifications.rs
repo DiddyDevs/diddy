@@ -18,7 +18,11 @@ use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
 /// The labels of [`NotifyMode::ALL`].
-const MODES: [&str; 3] = ["Sound", "Silent", "Off"];
+const MODES: [&str; 3] = [
+    diddy_i18n::t_mark!("Sound"),
+    diddy_i18n::t_mark!("Silent"),
+    diddy_i18n::t_mark!("Off"),
+];
 
 fn mode_index(mode: NotifyMode) -> usize {
     NotifyMode::ALL
@@ -30,9 +34,9 @@ fn mode_index(mode: NotifyMode) -> usize {
 /// How much of a message the notifications show, on this device.
 fn content_row(cx: &App, current: NotificationContent) -> AnyElement {
     let labels = NotificationContent::ALL.map(|content| match content {
-        NotificationContent::Full => "Full preview",
-        NotificationContent::SenderAndRoom => "Sender and room",
-        NotificationContent::Minimal => "New message",
+        NotificationContent::Full => diddy_i18n::t!("Full preview"),
+        NotificationContent::SenderAndRoom => diddy_i18n::t!("Sender and room"),
+        NotificationContent::Minimal => diddy_i18n::t!("New message"),
     });
     let selected = NotificationContent::ALL
         .iter()
@@ -40,11 +44,11 @@ fn content_row(cx: &App, current: NotificationContent) -> AnyElement {
         .unwrap_or(0);
     row(
         cx,
-        "Notification Content",
+        diddy_i18n::t!("Notification Content"),
         Some(
-            format!(
-                "{} On this device only, for system and in-app notifications.",
-                current.description()
+            diddy_i18n::t!(
+                "{{description}} On this device only, for system and in-app notifications.",
+                description = current.description()
             )
             .into(),
         ),
@@ -259,8 +263,8 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "email-notifications",
-                    "Email Notification",
-                    Some("Send notification to your email."),
+                    diddy_i18n::t!("Email Notification"),
+                    Some(diddy_i18n::t!("Send notification to your email.")),
                     *on,
                     move |value, _, cx| {
                         view.update(cx, |this, cx| this.set_email_notifications(value, cx))
@@ -270,8 +274,10 @@ impl SettingsView {
             }
             other => {
                 let text: SharedString = match other {
-                    Email::Loading => "Checking…".into(),
-                    Email::None => "Your account does not have any email attached.".into(),
+                    Email::Loading => diddy_i18n::t!("Checking…").into(),
+                    Email::None => {
+                        diddy_i18n::t!("Your account does not have any email attached.").into()
+                    }
                     Email::Unavailable(error) => error.clone(),
                     Email::On(_) => unreachable!(),
                 };
@@ -287,7 +293,7 @@ impl SettingsView {
                                     .text_size(fs(13.))
                                     .line_height(fs(18.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child("Email Notification"),
+                                    .child(diddy_i18n::t!("Email Notification")),
                             )
                             .child(
                                 div()
@@ -305,17 +311,17 @@ impl SettingsView {
             }
         };
         let system = kit::section(
-            "System",
+            diddy_i18n::t!("System"),
             vec![card(
                 cx,
                 vec![
                     switch_row(
                         cx,
                         "desktop-notifications",
-                        "Desktop Notifications",
-                        Some(
-                            "Desktop notifications, their sounds and call ringing on this device.",
-                        ),
+                        diddy_i18n::t!("Desktop Notifications"),
+                        Some(diddy_i18n::t!(
+                            "Desktop notifications, their sounds and call ringing on this device."
+                        )),
                         s.show_notifications,
                         |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
                     ),
@@ -323,8 +329,8 @@ impl SettingsView {
                     switch_row(
                         cx,
                         "notification-sound",
-                        "Notification Sound",
-                        Some("Play a sound when new messages arrive."),
+                        diddy_i18n::t!("Notification Sound"),
+                        Some(diddy_i18n::t!("Play a sound when new messages arrive.")),
                         s.notification_sounds,
                         |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
                     ),
@@ -336,22 +342,27 @@ impl SettingsView {
         let Some(defaults) = defaults else {
             return vec![
                 system,
-                kit::hint(cx, "Sign in to choose what notifies you."),
+                kit::hint(cx, diddy_i18n::t!("Sign in to choose what notifies you.")),
             ];
         };
 
         let modes = &defaults.modes;
         let overrides = row(
             cx,
-            "Per-room overrides",
-            Some("Room notification modes can be changed in each room's General settings.".into()),
+            diddy_i18n::t!("Per-room overrides"),
+            Some(
+                diddy_i18n::t!(
+                    "Room notification modes can be changed in each room's General settings."
+                )
+                .into(),
+            ),
             Some(count_badge(cx, defaults.room_overrides)),
         );
         let default_rows = vec![
             self.mode_row(
                 cx,
                 "default-direct",
-                "1-to-1 Chats",
+                diddy_i18n::t!("1-to-1 Chats"),
                 None,
                 NotifyTarget::DirectChats,
                 modes,
@@ -359,7 +370,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "default-direct-encrypted",
-                "1-to-1 Chats (Encrypted)",
+                diddy_i18n::t!("1-to-1 Chats (Encrypted)"),
                 None,
                 NotifyTarget::DirectChatsEncrypted,
                 modes,
@@ -367,7 +378,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "default-group",
-                "Rooms",
+                diddy_i18n::t!("Rooms"),
                 None,
                 NotifyTarget::Rooms,
                 modes,
@@ -375,7 +386,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "default-group-encrypted",
-                "Rooms (Encrypted)",
+                diddy_i18n::t!("Rooms (Encrypted)"),
                 None,
                 NotifyTarget::RoomsEncrypted,
                 modes,
@@ -383,7 +394,7 @@ impl SettingsView {
             overrides,
         ];
         let all_messages = section_with(
-            "All Messages",
+            diddy_i18n::t!("All Messages"),
             badge_legend(cx, false),
             vec![card(cx, default_rows)],
         );
@@ -407,7 +418,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "mention-user-id",
-                "Mention User ID",
+                diddy_i18n::t!("Mention User ID"),
                 Some(user_id.clone().into()),
                 NotifyTarget::MentionUserId,
                 modes,
@@ -415,7 +426,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "mention-display-name",
-                "Contains Display Name",
+                diddy_i18n::t!("Contains Display Name"),
                 display_name.map(|name| format!("\"{name}\"").into()),
                 NotifyTarget::ContainsDisplayName,
                 modes,
@@ -423,7 +434,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "mention-username",
-                "Contains Username",
+                diddy_i18n::t!("Contains Username"),
                 Some(format!("\"{local_part}\"").into()),
                 NotifyTarget::ContainsUsername,
                 modes,
@@ -431,7 +442,7 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "mention-room",
-                "Mention @room",
+                diddy_i18n::t!("Mention @room"),
                 None,
                 NotifyTarget::MentionRoom,
                 modes,
@@ -439,14 +450,14 @@ impl SettingsView {
             self.mode_row(
                 cx,
                 "contains-room",
-                "Contains @room",
+                diddy_i18n::t!("Contains @room"),
                 None,
                 NotifyTarget::ContainsRoom,
                 modes,
             ),
         ];
         let mentions = section_with(
-            "Mentions",
+            diddy_i18n::t!("Mentions"),
             badge_legend(cx, true),
             vec![card(cx, mention_rows)],
         );
@@ -455,14 +466,19 @@ impl SettingsView {
         let add = button(
             cx,
             "add-keyword",
-            "Save",
+            diddy_i18n::t!("Save"),
             Tone::Secondary,
             cx.listener(|this, _, window, cx| this.add_keyword(window, cx)),
         );
         let mut keyword_rows = vec![row_with(
             cx,
-            "Add Keyword",
-            Some("Set a notification preference for messages containing the given keyword.".into()),
+            diddy_i18n::t!("Add Keyword"),
+            Some(
+                diddy_i18n::t!(
+                    "Set a notification preference for messages containing the given keyword."
+                )
+                .into(),
+            ),
             None,
             h_flex()
                 .gap(px(8.))
@@ -510,13 +526,13 @@ impl SettingsView {
             ));
         }
         let keywords = section_with(
-            "Keywords",
+            diddy_i18n::t!("Keywords"),
             badge_legend(cx, true),
             vec![card(cx, keyword_rows)],
         );
 
         let block = kit::section(
-            "Block Messages",
+            diddy_i18n::t!("Block Messages"),
             vec![card(
                 cx,
                 vec![
@@ -526,7 +542,9 @@ impl SettingsView {
                         .py(px(18.))
                         .text_size(fs(12.))
                         .text_color(theme.muted_foreground)
-                        .child("This option has been moved to \"Account > Blocked Users\" section.")
+                        .child(diddy_i18n::t!(
+                            "This option has been moved to \"Account > Blocked Users\" section."
+                        ))
                         .into_any_element(),
                 ],
             )],
@@ -566,7 +584,7 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
         .gap(px(4.))
         .text_size(fs(12.))
         .text_color(theme.muted_foreground)
-        .child("Badge")
+        .child(diddy_i18n::t!("Badge"))
         .child(
             div()
                 .min_w(px(16.))

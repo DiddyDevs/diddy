@@ -27,6 +27,7 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+mod language_model;
 mod licenses;
 mod link_cache;
 mod link_card_model;
@@ -130,6 +131,9 @@ pub fn init(
     assets::register_fonts(cx);
     let spelling_file = settings_file.with_file_name(diddy_spell::personal::FILE_NAME);
     settings::init(settings_file, cx);
+    // Before the first window, so it opens in the chosen language.
+    core.load_language_files();
+    diddy_i18n::select(&settings::current(cx).language);
     startup_stats::init(cx);
     spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
@@ -157,7 +161,12 @@ pub fn init(
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
     timeline_model::set_date_format(&settings::current(cx).date_format);
+    let mut language = settings::current(cx).language;
     cx.observe(&settings::store(cx), move |store, cx| {
+        if store.read(cx).settings().language != language {
+            language = store.read(cx).settings().language.clone();
+            settings::apply_language(cx);
+        }
         timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
         timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);

@@ -4,7 +4,13 @@ pub const CARD_WIDTH: f32 = 400.;
 pub const CARD_RADIUS: f32 = 12.;
 
 pub fn bytes_to_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["Bytes", "KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = [
+        diddy_i18n::t_mark!("Bytes"),
+        diddy_i18n::t_mark!("KB"),
+        diddy_i18n::t_mark!("MB"),
+        diddy_i18n::t_mark!("GB"),
+        diddy_i18n::t_mark!("TB"),
+    ];
     if bytes == 0 {
         return "0KB".to_owned();
     }
@@ -13,14 +19,18 @@ pub fn bytes_to_size(bytes: u64) -> String {
     format!(
         "{:.1} {}",
         bytes as f64 / 1000f64.powi(index as i32),
-        UNITS[index]
+        diddy_i18n::text(UNITS[index])
     )
 }
 
 /// The label of the download button: "Download (1.2 MB)", or the retry
 /// label after a failed save. A file of unknown size shows no size.
 pub fn download_label(size: Option<u64>, failed: bool) -> String {
-    let verb = if failed { "Retry Download" } else { "Download" };
+    let verb = if failed {
+        diddy_i18n::t!("Retry Download")
+    } else {
+        diddy_i18n::t!("Download")
+    };
     match size {
         Some(size) => format!("{verb} ({})", bytes_to_size(size)),
         None => verb.to_owned(),

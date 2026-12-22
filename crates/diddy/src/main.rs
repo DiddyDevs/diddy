@@ -112,11 +112,11 @@ fn install_actions(cx: &mut App) {
     ]);
     // Only macOS shows an application menu.
     cx.set_menus(vec![Menu {
-        name: "Diddy".into(),
+        name: diddy_i18n::t!("Diddy").into(),
         items: vec![
-            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action(diddy_i18n::t!("Settings…"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action("Quit Diddy", Quit),
+            MenuItem::action(diddy_i18n::t!("Quit Diddy"), Quit),
         ],
         disabled: false,
     }]);

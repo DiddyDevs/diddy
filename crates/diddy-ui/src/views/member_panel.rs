@@ -128,7 +128,7 @@ impl MemberPanel {
 
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Type name...")
+                .placeholder(diddy_i18n::t!("Type name..."))
                 .bare(true)
                 .text_size(font_size::BODY)
         });
@@ -540,7 +540,7 @@ fn render_member(
                             .text_size(px(font_size::CAPTION2))
                             .line_height(px(13.))
                             .text_color(theme.muted_foreground)
-                            .child("Bot"),
+                            .child(diddy_i18n::t!("Bot")),
                     )
                 }),
         )
@@ -622,7 +622,8 @@ impl Render for MemberPanel {
                 .into_any_element(),
             None => div().into_any_element(),
         };
-        let title_tooltip = SharedString::from(format!("{joined} Members"));
+        let title_tooltip =
+            SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
         let search = show_search.then(|| self.render_search(&theme, cx));
         let filter_open = matches!(self.menu, Some(Menu::Filter(_)));
         let sort_open = matches!(self.menu, Some(Menu::Sort(_)));
@@ -654,7 +655,7 @@ impl Render for MemberPanel {
                             .line_height(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
-                            .child("Members")
+                            .child(diddy_i18n::t!("Members"))
                             .child(
                                 div()
                                     .font_weight(FontWeight::NORMAL)
@@ -699,7 +700,7 @@ impl Render for MemberPanel {
                                     header_button(
                                         "member-invite",
                                         Icon::UserPlus,
-                                        "Invite",
+                                        diddy_i18n::t!("Invite"),
                                         false,
                                         &theme,
                                     )
@@ -711,10 +712,16 @@ impl Render for MemberPanel {
                                 )
                             })
                             .child(
-                                header_button("member-close", Icon::Cross, "Close", false, &theme)
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
-                                    ),
+                                header_button(
+                                    "member-close",
+                                    Icon::Cross,
+                                    diddy_i18n::t!("Close"),
+                                    false,
+                                    &theme,
+                                )
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
+                                ),
                             ),
                     ),
             )
@@ -727,13 +734,16 @@ impl Render for MemberPanel {
                     .items_start()
                     .child(div().text_sm().text_color(theme.danger).child(error))
                     .child(
-                        Button::new("member-retry", "Retry")
+                        Button::new("member-retry", diddy_i18n::t!("Retry"))
                             .secondary()
                             .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                     )
             }))
             .children(incomplete.then(|| {
-                note("The server could not be reached; this list may be incomplete.".into())
+                note(
+                    diddy_i18n::t!("The server could not be reached; this list may be incomplete.")
+                        .into(),
+                )
             }))
             .child(div().h(px(8.)).flex_none())
             .child(body)

@@ -10,6 +10,7 @@ use crate::components::{Button, Modal, h_flex, v_flex};
 use crate::settings;
 use crate::startup_dialogs_model::sheet_width;
 use crate::theme::ActiveTheme as _;
+use diddy_i18n::{t, t_mark};
 
 actions!(diddy, [OpenIntro]);
 
@@ -23,7 +24,7 @@ impl gpui::Global for IntroOpen {}
 /// The widest the introduction's sheet gets.
 const WIDTH: f32 = 540.;
 
-pub(super) const TITLE: &str = "Matrix for people coming from Discord";
+pub(super) const TITLE: &str = t_mark!("Matrix for people coming from Discord");
 
 struct Step {
     title: &'static str,
@@ -33,100 +34,118 @@ struct Step {
 
 const STEPS: [Step; 5] = [
     Step {
-        title: "Welcome to Matrix",
-        lead: "Diddy is a chat app for Matrix, an open network that works a lot like email.",
+        title: t_mark!("Welcome to Matrix"),
+        lead: t_mark!(
+            "Diddy is a chat app for Matrix, an open network that works a lot like email."
+        ),
         points: &[
             (
-                "Homeserver",
-                "Your account lives on a server you choose. Diddy is the app you use to connect to it.",
+                t_mark!("Homeserver"),
+                t_mark!(
+                    "Your account lives on a server you choose. Diddy is the app you use to connect to it."
+                ),
             ),
             (
-                "Your Matrix ID",
-                "In @alex:example.org, alex is your username and example.org is your server name.",
+                t_mark!("Your Matrix ID"),
+                t_mark!(
+                    "In @alex:example.org, alex is your username and example.org is your server name."
+                ),
             ),
             (
-                "Federation",
-                "You can chat with people who have accounts on other Matrix servers.",
+                t_mark!("Federation"),
+                t_mark!("You can chat with people who have accounts on other Matrix servers."),
             ),
         ],
     },
     Step {
-        title: "Discord terms in Matrix",
-        lead: "Here’s where to find the things you already use on Discord.",
+        title: t_mark!("Discord terms in Matrix"),
+        lead: t_mark!("Here’s where to find the things you already use on Discord."),
         points: &[
             (
-                "Discord server → Space",
-                "A space groups related rooms together.",
+                t_mark!("Discord server → Space"),
+                t_mark!("A space groups related rooms together."),
             ),
             (
-                "Channel → Room",
-                "Rooms host text chats and calls with voice, video and screen sharing.",
+                t_mark!("Channel → Room"),
+                t_mark!("Rooms host text chats and calls with voice, video and screen sharing."),
             ),
             (
-                "DM → Direct message",
-                "Start a private conversation with another person.",
+                t_mark!("DM → Direct message"),
+                t_mark!("Start a private conversation with another person."),
             ),
             (
-                "Roles → Permissions",
-                "Each room has its own power levels for members, moderators and admins.",
+                t_mark!("Roles → Permissions"),
+                t_mark!("Each room has its own power levels for members, moderators and admins."),
             ),
         ],
     },
     Step {
-        title: "Encryption and keys",
-        lead: "In an encrypted room, your devices need keys to read messages.",
+        title: t_mark!("Encryption and keys"),
+        lead: t_mark!("In an encrypted room, your devices need keys to read messages."),
         points: &[
             (
-                "End-to-end encryption",
-                "Only participants’ devices can read the conversation. Even the server admin can’t decrypt it.",
+                t_mark!("End-to-end encryption"),
+                t_mark!(
+                    "Only participants’ devices can read the conversation. Even the server admin can’t decrypt it."
+                ),
             ),
             (
-                "Verify new devices",
-                "Open Settings → Devices to verify a new session and recover your message history.",
+                t_mark!("Verify new devices"),
+                t_mark!(
+                    "Open Settings → Devices to verify a new session and recover your message history."
+                ),
             ),
             (
-                "Save your recovery key",
-                "Keep it somewhere safe. If you lose it and all your verified devices, you may lose access to older messages.",
+                t_mark!("Save your recovery key"),
+                t_mark!(
+                    "Keep it somewhere safe. If you lose it and all your verified devices, you may lose access to older messages."
+                ),
             ),
         ],
     },
     Step {
-        title: "What Diddy can do",
-        lead: "Diddy brings familiar Discord features to Matrix.",
+        title: t_mark!("What Diddy can do"),
+        lead: t_mark!("Diddy brings familiar Discord features to Matrix."),
         points: &[
             (
-                "Calls",
-                "Join a call room to talk, turn on your camera or share your screen.",
+                t_mark!("Calls"),
+                t_mark!("Join a call room to talk, turn on your camera or share your screen."),
             ),
             (
-                "Profile",
-                "Personalise your profile card with a banner, badges, a font and a status.",
+                t_mark!("Profile"),
+                t_mark!(
+                    "Personalise your profile card with a banner, badges, a font and a status."
+                ),
             ),
             (
-                "Voice messages",
-                "Use the microphone beside the message box to record and send a voice message.",
+                t_mark!("Voice messages"),
+                t_mark!(
+                    "Use the microphone beside the message box to record and send a voice message."
+                ),
             ),
         ],
     },
     Step {
-        title: "What’s different",
-        lead: "What you see depends on your app and homeserver.",
+        title: t_mark!("What’s different"),
+        lead: t_mark!("What you see depends on your app and homeserver."),
         points: &[
             (
-                "No Nitro or server boosts",
-                "Matrix has no network-wide paid upgrades.",
+                t_mark!("No Nitro or server boosts"),
+                t_mark!("Matrix has no network-wide paid upgrades."),
             ),
             (
-                "Diddy profiles",
-                "People using Diddy in the same profile data room can see your full card. Other apps may show just your name and avatar.",
+                t_mark!("Diddy profiles"),
+                t_mark!(
+                    "People using Diddy in the same profile data room can see your full card. Other apps may show just your name and avatar."
+                ),
             ),
             (
-                "Server rules",
-                "Your homeserver can limit room creation, uploads and calls.",
+                t_mark!("Server rules"),
+                t_mark!("Your homeserver can limit room creation, uploads and calls."),
             ),
             (
-                "Presence",
-                "Servers can limit who sees your online status and activity.",
+                t_mark!("Presence"),
+                t_mark!("Servers can limit who sees your online status and activity."),
             ),
         ],
     },
@@ -196,14 +215,26 @@ impl Render for Intro {
                 div()
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(step.title),
+                    .child(diddy_i18n::text(step.title)),
             )
-            .child(div().text_color(theme.muted_foreground).child(step.lead))
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::text(step.lead)),
+            )
             .children(step.points.iter().map(|&(label, text)| {
                 v_flex()
                     .gap(px(2.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                    .child(div().text_color(theme.muted_foreground).child(text))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(diddy_i18n::text(label)),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(diddy_i18n::text(text)),
+                    )
             }));
         let dots = h_flex()
             .gap(px(6.))
@@ -217,7 +248,12 @@ impl Render for Intro {
             }));
         let modal = Modal::new(
             "matrix-intro",
-            format!("{TITLE} · {}/{}", self.step + 1, STEPS.len()),
+            format!(
+                "{} · {}/{}",
+                diddy_i18n::text(TITLE),
+                self.step + 1,
+                STEPS.len()
+            ),
         )
         .width(px(sheet_width(
             f32::from(window.viewport_size().width),
@@ -227,12 +263,19 @@ impl Render for Intro {
         .child(body)
         .child(dots)
         .footer(
-            Button::new("intro-back", if self.step == 0 { "Skip" } else { "Back" })
-                .secondary()
-                .on_click(cx.listener(|this, _, _, cx| this.go(false, cx))),
+            Button::new(
+                "intro-back",
+                if self.step == 0 {
+                    t!("Skip")
+                } else {
+                    t!("Back")
+                },
+            )
+            .secondary()
+            .on_click(cx.listener(|this, _, _, cx| this.go(false, cx))),
         )
         .footer(
-            Button::new("intro-next", if last { "Done" } else { "Next" })
+            Button::new("intro-next", if last { t!("Done") } else { t!("Next") })
                 .primary()
                 .on_click(cx.listener(|this, _, _, cx| this.go(true, cx))),
         );

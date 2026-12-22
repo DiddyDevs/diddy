@@ -118,7 +118,8 @@ impl ExploreView {
             cx.notify();
         })
         .detach();
-        let term = cx.new(|cx| TextInput::new(window, cx).placeholder("Search for keyword"));
+        let term = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search for keyword")));
         cx.subscribe_in(
             &term,
             window,
@@ -281,7 +282,7 @@ impl ExploreView {
         let error = self.join_errors.get(&data.key).cloned();
         let joining = self.joining.contains(&data.key);
         let button = match joined {
-            Some(room_id) => Button::new(id("explore-view"), "View")
+            Some(room_id) => Button::new(id("explore-view"), diddy_i18n::t!("View"))
                 .secondary()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let room_id = room_id.clone();
@@ -291,11 +292,11 @@ impl ExploreView {
             None => {
                 let (key, address) = (data.key.clone(), data.address.clone());
                 let label = if joining {
-                    "Joining"
+                    diddy_i18n::t!("Joining")
                 } else if error.is_some() {
-                    "Retry"
+                    diddy_i18n::t!("Retry")
                 } else {
-                    "Join"
+                    diddy_i18n::t!("Join")
                 };
                 let button = Button::new(id("explore-join"), label)
                     .loading(joining)
@@ -319,7 +320,7 @@ impl ExploreView {
                 .bg(theme.secondary)
                 .text_size(px(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
-                .child("Space")
+                .child(diddy_i18n::t!("Space"))
         });
         let members = data.member_count.map(|count| {
             h_flex()
@@ -445,15 +446,29 @@ impl ExploreView {
             .gap(px(8.))
             .child(hero(
                 Icon::Bulb,
-                "Featured by Client",
-                "Find and explore public rooms and spaces featured by client provider.",
+                diddy_i18n::t!("Featured by Client"),
+                diddy_i18n::t!(
+                    "Find and explore public rooms and spaces featured by client provider."
+                ),
                 theme,
             ))
             .child(
                 v_flex()
                     .gap(px(28.))
-                    .child(section(self, "Featured Spaces", &FEATURED_SPACES, true, cx))
-                    .child(section(self, "Featured Rooms", &FEATURED_ROOMS, false, cx)),
+                    .child(section(
+                        self,
+                        diddy_i18n::t!("Featured Spaces"),
+                        &FEATURED_SPACES,
+                        true,
+                        cx,
+                    ))
+                    .child(section(
+                        self,
+                        diddy_i18n::t!("Featured Rooms"),
+                        &FEATURED_ROOMS,
+                        false,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -463,7 +478,7 @@ impl ExploreView {
         let loading = active && self.page.status() == &PageStatus::Loading;
         v_flex()
             .gap(px(4.))
-            .child(field_label("Search", theme))
+            .child(field_label(diddy_i18n::t!("Search"), theme))
             .child(
                 h_flex()
                     .h(px(44.))
@@ -482,14 +497,14 @@ impl ExploreView {
                     .child(div().flex_1().min_w_0().child(self.term.clone()))
                     .child(if active {
                         pill("explore-search-clear", theme)
-                            .child("Clear")
+                            .child(diddy_i18n::t!("Clear"))
                             .child(icon(Icon::Cross, px(12.)))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.clear_search(window, cx)),
                             )
                     } else {
                         pill("explore-search-enter", theme)
-                            .child("Enter")
+                            .child(diddy_i18n::t!("Enter"))
                             .on_click(cx.listener(|this, _, _, cx| this.search(cx)))
                     }),
             )
@@ -538,17 +553,19 @@ impl ExploreView {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Could not load the public rooms"),
+                        .child(diddy_i18n::t!("Could not load the public rooms")),
                 )
                 .child(error.clone())
                 .child(
-                    h_flex().child(Button::new("explore-retry", "Retry").secondary().on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(request) = this.page.retry() {
-                                this.send(request, cx);
-                            }
-                        }),
-                    )),
+                    h_flex().child(
+                        Button::new("explore-retry", diddy_i18n::t!("Retry"))
+                            .secondary()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(request) = this.page.retry() {
+                                    this.send(request, cx);
+                                }
+                            })),
+                    ),
                 )
                 .into_any_element(),
             PageStatus::Loaded if self.page.rooms().is_empty() => card(theme)
@@ -559,7 +576,7 @@ impl ExploreView {
                 .child(
                     div()
                         .text_size(px(font_size::BODY))
-                        .child("No communities found!"),
+                        .child(diddy_i18n::t!("No communities found!")),
                 )
                 .into_any_element(),
             PageStatus::Loaded => {
@@ -573,7 +590,7 @@ impl ExploreView {
                     h_flex()
                         .gap(px(8.))
                         .child(
-                            Button::new("explore-prev", "Previous Page")
+                            Button::new("explore-prev", diddy_i18n::t!("Previous Page"))
                                 .secondary()
                                 .disabled(!self.page.has_prev())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -584,7 +601,7 @@ impl ExploreView {
                         )
                         .child(div().flex_1())
                         .child(
-                            Button::new("explore-next", "Next Page")
+                            Button::new("explore-next", diddy_i18n::t!("Next Page"))
                                 .primary()
                                 .disabled(!self.page.has_next())
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -646,7 +663,7 @@ impl Render for ExploreView {
             ExploreTarget::Server(server) => {
                 let searching = !self.page.query().term.is_empty();
                 let header = if searching {
-                    page_header(Icon::Search, "Search", cx)
+                    page_header(Icon::Search, diddy_i18n::t!("Search"), cx)
                 } else {
                     page_header(Icon::Server, SharedString::from(server), cx)
                 };

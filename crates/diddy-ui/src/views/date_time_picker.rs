@@ -175,9 +175,9 @@ pub fn date_columns(
         .scroll_to_item(usize::try_from(value.year() - *range.year_range().start()).unwrap_or(0));
     h_flex()
         .gap(px(8.))
-        .child(column("Day", day_scroll, days, cx))
-        .child(column("Month", month_scroll, months, cx))
-        .child(column("Year", year_scroll, years, cx))
+        .child(column(diddy_i18n::t!("Day"), day_scroll, days, cx))
+        .child(column(diddy_i18n::t!("Month"), month_scroll, months, cx))
+        .child(column(diddy_i18n::t!("Year"), year_scroll, years, cx))
         .into_any_element()
 }
 
@@ -250,8 +250,13 @@ pub fn time_columns(
     minute_scroll.scroll_to_item(value.minute() as usize);
     let mut row = h_flex()
         .gap(px(8.))
-        .child(column("Hour", hour_scroll, hour_chips, cx))
-        .child(column("Minutes", minute_scroll, minute_chips, cx));
+        .child(column(diddy_i18n::t!("Hour"), hour_scroll, hour_chips, cx))
+        .child(column(
+            diddy_i18n::t!("Minutes"),
+            minute_scroll,
+            minute_chips,
+            cx,
+        ));
     if !hour24_clock {
         let period = |is_pm: bool, label: &'static str| {
             pick_chip(
@@ -264,12 +269,15 @@ pub fn time_columns(
                 cx,
             )
         };
-        let chips = vec![period(false, "AM"), period(true, "PM")];
+        let chips = vec![
+            period(false, diddy_i18n::t!("AM")),
+            period(true, diddy_i18n::t!("PM")),
+        ];
         let theme = cx.theme().clone();
         row = row.child(
             v_flex()
                 .gap(px(4.))
-                .child(column_title("Period", cx))
+                .child(column_title(diddy_i18n::t!("Period"), cx))
                 .child(
                     div()
                         .rounded(px(8.))
@@ -283,10 +291,22 @@ pub fn time_columns(
 
 fn month_name(month: u32) -> &'static str {
     const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        diddy_i18n::t_mark!("Jan"),
+        diddy_i18n::t_mark!("Feb"),
+        diddy_i18n::t_mark!("Mar"),
+        diddy_i18n::t_mark!("Apr"),
+        diddy_i18n::t_mark!("May"),
+        diddy_i18n::t_mark!("Jun"),
+        diddy_i18n::t_mark!("Jul"),
+        diddy_i18n::t_mark!("Aug"),
+        diddy_i18n::t_mark!("Sep"),
+        diddy_i18n::t_mark!("Oct"),
+        diddy_i18n::t_mark!("Nov"),
+        diddy_i18n::t_mark!("Dec"),
     ];
     MONTHS
         .get(month.saturating_sub(1) as usize)
         .copied()
+        .map(diddy_i18n::text)
         .unwrap_or("")
 }

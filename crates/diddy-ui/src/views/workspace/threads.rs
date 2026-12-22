@@ -35,7 +35,7 @@ impl Workspace {
             .cursor_pointer()
             .when(open, |el| el.bg(active))
             .hover(move |el| el.bg(hover))
-            .tooltip(|_, cx| Tooltip::text("Threads", cx))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Threads"), cx))
             .child(icon_20(Icon::Message))
             .children((total.threads > 0).then(|| {
                 let unread = ThreadUnread {

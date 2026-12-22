@@ -1,32 +1,28 @@
 use diddy_core::RoomVersions;
 
-fn noun(is_space: bool) -> &'static str {
-    if is_space { "space" } else { "room" }
-}
-
 /// The row's title.
 pub fn row_title(is_space: bool) -> &'static str {
     if is_space {
-        "Upgrade Space"
+        diddy_i18n::t!("Upgrade Space")
     } else {
-        "Upgrade Room"
+        diddy_i18n::t!("Upgrade Room")
     }
 }
 
 /// The title of the dialog.
 pub fn dialog_title(is_space: bool) -> &'static str {
     if is_space {
-        "Space Upgrade"
+        diddy_i18n::t!("Space Upgrade")
     } else {
-        "Room Upgrade"
+        diddy_i18n::t!("Room Upgrade")
     }
 }
 
 /// Under the row's title while nothing replaced the room.
 pub fn current_version_text(version: Option<&str>) -> String {
     match version.map(str::trim).filter(|version| !version.is_empty()) {
-        Some(version) => format!("Current version: {version}."),
-        None => "The room version is not known.".to_owned(),
+        Some(version) => diddy_i18n::t!("Current version: {{version}}.", version = version),
+        None => diddy_i18n::t!("The room version is not known.").to_owned(),
     }
 }
 
@@ -35,44 +31,64 @@ pub fn current_version_text(version: Option<&str>) -> String {
 pub fn replaced_text(body: Option<&str>, is_space: bool) -> String {
     match body.map(str::trim).filter(|body| !body.is_empty()) {
         Some(body) => body.to_owned(),
-        None => format!("This {} has been replaced!", noun(is_space)),
+        None => {
+            if is_space {
+                diddy_i18n::t!("This space has been replaced!").to_owned()
+            } else {
+                diddy_i18n::t!("This room has been replaced!").to_owned()
+            }
+        }
     }
 }
 
 /// The button that goes to the replacement.
 pub fn open_label(is_space: bool) -> &'static str {
     if is_space {
-        "Open New Space"
+        diddy_i18n::t!("Open New Space")
     } else {
-        "Open New Room"
+        diddy_i18n::t!("Open New Room")
     }
 }
 
 /// The button that joins the replacement first.
 pub fn join_label(is_space: bool) -> &'static str {
     if is_space {
-        "Join New Space"
+        diddy_i18n::t!("Join New Space")
     } else {
-        "Join New Room"
+        diddy_i18n::t!("Join New Room")
     }
 }
 
 /// "Upgrade this room to version 11?"
 pub fn confirm_title(version: &str, is_space: bool) -> String {
-    format!("Upgrade this {} to version {version}?", noun(is_space))
+    if is_space {
+        diddy_i18n::t!(
+            "Upgrade this space to version {{version}}?",
+            version = version
+        )
+    } else {
+        diddy_i18n::t!(
+            "Upgrade this room to version {{version}}?",
+            version = version
+        )
+    }
 }
 
 /// What the upgrade does to the people in the room.
 pub fn confirm_text(is_space: bool) -> String {
-    let noun = noun(is_space);
-    format!(
-        "A new {noun} replaces this one. Members have to join the new {noun}; this one stays \
-         readable."
-    )
+    if is_space {
+        diddy_i18n::t!(
+            "A new space replaces this one. Members have to join the new space; this one stays readable."
+        ).to_owned()
+    } else {
+        diddy_i18n::t!(
+            "A new room replaces this one. Members have to join the new room; this one stays readable."
+        ).to_owned()
+    }
 }
 
 /// The warning above the version picker.
-pub const IRREVERSIBLE: &str = "This action is irreversible!";
+pub const IRREVERSIBLE: &str = diddy_i18n::t_mark!("This action is irreversible!");
 
 /// The versions the picker offers, oldest first. Without an answer from the
 /// server there is nothing to choose from.

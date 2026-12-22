@@ -137,7 +137,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         view.update(cx, |_, cx| cx.emit(intent)).ok();
     };
     let text = if *edited {
-        rich.clone().with_note(EDITED_NOTE)
+        rich.clone().with_note(diddy_i18n::text(EDITED_NOTE))
     } else {
         rich.clone()
     };

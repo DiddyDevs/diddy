@@ -71,7 +71,7 @@ impl Sidebar {
         let home = self.rail_tile(
             Tile {
                 id: "rail-home".into(),
-                tooltip: rail_tiles::HOME_TOOLTIP.into(),
+                tooltip: diddy_i18n::text(rail_tiles::HOME_TOOLTIP).into(),
                 selected: at_home,
                 badge: rail_badge(home_unread, &theme),
                 body: icon(Icon::Home, px(24.)).filled(at_home).into_any_element(),
@@ -90,7 +90,7 @@ impl Sidebar {
         let explore = self.rail_tile(
             Tile {
                 id: "rail-explore".into(),
-                tooltip: rail_tiles::EXPLORE_TOOLTIP.into(),
+                tooltip: diddy_i18n::text(rail_tiles::EXPLORE_TOOLTIP).into(),
                 selected: exploring,
                 badge: None,
                 body: icon(Icon::Explore, px(24.))
@@ -262,7 +262,7 @@ impl Sidebar {
         rail_tile_frame(
             tile,
             Rc::default(),
-            rail_tiles::ADD_TOOLTIP.into(),
+            diddy_i18n::text(rail_tiles::ADD_TOOLTIP).into(),
             false,
             TILE,
             theme,

@@ -10,8 +10,8 @@ pub enum Sound {
 impl Sound {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Voice => "Volume",
-            Self::Stream => "Stream Volume",
+            Self::Voice => diddy_i18n::t!("Volume"),
+            Self::Stream => diddy_i18n::t!("Stream Volume"),
         }
     }
 
@@ -86,7 +86,7 @@ impl MemberVolume {
     /// What the menu shows beside "Volume": "Muted" or the percentage.
     pub fn label(self) -> String {
         if self.is_silent() {
-            "Muted".to_owned()
+            diddy_i18n::t!("Muted").to_owned()
         } else {
             format!("{}%", (self.effective() * 100.).round() as u32)
         }
@@ -95,10 +95,10 @@ impl MemberVolume {
     /// The tooltip and name of the mute button.
     pub fn mute_button_label(self, sound: Sound) -> &'static str {
         match (sound, self.is_silent()) {
-            (Sound::Voice, true) => "Unmute for me",
-            (Sound::Voice, false) => "Mute for me",
-            (Sound::Stream, true) => "Unmute stream for me",
-            (Sound::Stream, false) => "Mute stream for me",
+            (Sound::Voice, true) => diddy_i18n::t!("Unmute for me"),
+            (Sound::Voice, false) => diddy_i18n::t!("Mute for me"),
+            (Sound::Stream, true) => diddy_i18n::t!("Unmute stream for me"),
+            (Sound::Stream, false) => diddy_i18n::t!("Mute stream for me"),
         }
     }
 }

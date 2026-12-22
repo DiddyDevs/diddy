@@ -1,0 +1,197 @@
+//! `cargo xtask ci-scope`: which checks a pull request needs (`ci.yml`'s `changes` job).
+//!
+//! Each changed file asks for a [`Scope`], and the pull request runs the widest one. Pushes to
+//! main and dispatched runs always check everything, so the nightlies stay fully checked.
+
+use std::env;
+
+use anyhow::{Context, Result};
+
+use crate::{
+    gate::is_documentation,
+    plan::{gh, output},
+};
+
+/// GitHub lists at most this many files of a pull request; a list this long may be cut short.
+pub const PULL_REQUEST_FILE_LIMIT: usize = 3000;
+
+/// The checks a change needs, from none to all. The order matters: the widest one wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    /// Documentation: nothing to check.
+    Nothing,
+    /// Workflows, scripts and the Nix flake: actionlint.
+    Workflows,
+    /// Code and files only Linux runners use (xtask, the notices, cargo-deny's policy, the
+    /// packaging of Linux, macOS and Flatpak, which only the release workflows read): every
+    /// check on Linux, none on macOS and Windows.
+    Linux,
+    /// Everything else: every check on Linux, macOS and Windows.
+    All,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Scope::Nothing => "nothing",
+            Scope::Workflows => "workflows",
+            Scope::Linux => "linux",
+            Scope::All => "all",
+        }
+    }
+
+    /// The runners of `checks.yml`'s matrix, as a JSON list.
+    pub fn runners(self) -> &'static str {
+        match self {
+            Scope::Nothing | Scope::Workflows => "[]",
+            Scope::Linux => r#"["ubuntu-latest"]"#,
+            Scope::All => r#"["ubuntu-latest", "macos-latest", "windows-latest"]"#,
+        }
+    }
+}
+
+/// The checks one changed file needs.
+pub fn file_scope(path: &str) -> Scope {
+    if is_documentation(path) {
+        return Scope::Nothing;
+    }
+    // The checks themselves and the composite actions every job uses.
+    if path.starts_with(".github/actions/")
+        || path == ".github/workflows/checks.yml"
+        || path == ".github/workflows/ci.yml"
+    {
+        return Scope::All;
+    }
+    if path.starts_with(".github/")
+        || path.starts_with("scripts/")
+        || path == "flake.nix"
+        || path == "flake.lock"
+    {
+        return Scope::Workflows;
+    }
+    // packaging/windows holds the icon that build.rs links into diddy.exe.
+    let packaging = path.starts_with("packaging/") && !path.starts_with("packaging/windows/");
+    if path.starts_with("crates/xtask/")
+        || packaging
+        || matches!(path, "about.toml" | "about.hbs" | "deny.toml")
+    {
+        return Scope::Linux;
+    }
+    Scope::All
+}
+
+/// The checks a pull request needs. An empty list (no files read) or one GitHub may have cut
+/// short checks everything.
+pub fn pull_request_scope(files: &[String]) -> Scope {
+    if files.is_empty() || files.len() >= PULL_REQUEST_FILE_LIMIT {
+        return Scope::All;
+    }
+    files
+        .iter()
+        .map(|file| file_scope(file))
+        .max()
+        .unwrap_or(Scope::All)
+}
+
+/// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches, which check everything)
+/// and writes `scope`, `rust` (fmt, plugins, release inputs, cargo-deny), `runners` (the
+/// matrix of the OS checks) and `workflows` (actionlint) to `$GITHUB_OUTPUT`.
+pub fn run() -> Result<()> {
+    let number = env::var("PR_NUMBER").unwrap_or_default();
+    let scope = if number.trim().is_empty() {
+        Scope::All
+    } else {
+        let repo = env::var("GH_REPO").context("Missing environment variable GH_REPO")?;
+        let listing = gh(&[
+            "api",
+            "--paginate",
+            &format!("repos/{repo}/pulls/{}/files", number.trim()),
+            "--jq",
+            // A rename counts for where the file came from as well.
+            ".[] | .filename, (.previous_filename // empty)",
+        ])?;
+        let files: Vec<String> = listing
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+        pull_request_scope(&files)
+    };
+    println!("Checks needed: {}.", scope.name());
+    output(&[
+        ("scope", scope.name().to_owned()),
+        ("rust", (scope >= Scope::Linux).to_string()),
+        ("runners", scope.runners().to_owned()),
+        ("workflows", (scope >= Scope::Workflows).to_string()),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope(files: &[&str]) -> Scope {
+        pull_request_scope(&files.iter().map(|&f| f.to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn documentation_needs_no_checks() {
+        assert_eq!(scope(&["AGENTS.md", "docs/translating.md"]), Scope::Nothing);
+    }
+
+    #[test]
+    fn workflows_and_scripts_need_actionlint() {
+        assert_eq!(scope(&[".github/workflows/claims.yml"]), Scope::Workflows);
+        assert_eq!(
+            scope(&[
+                ".github/pull_request_template.md",
+                "scripts/test-control.py"
+            ]),
+            Scope::Workflows
+        );
+        assert_eq!(scope(&["flake.lock"]), Scope::Workflows);
+    }
+
+    #[test]
+    fn linux_only_tooling_skips_macos_and_windows() {
+        assert_eq!(
+            scope(&["crates/xtask/src/claims.rs", ".github/workflows/claims.yml"]),
+            Scope::Linux
+        );
+        assert_eq!(
+            scope(&["deny.toml", "packaging/linux/build-appimage.sh"]),
+            Scope::Linux
+        );
+        assert_eq!(Scope::Linux.runners(), r#"["ubuntu-latest"]"#);
+    }
+
+    #[test]
+    fn the_app_and_the_checks_themselves_need_everything() {
+        assert_eq!(
+            scope(&[
+                "crates/xtask/src/gate.rs",
+                "crates/diddy-core/src/settings.rs"
+            ]),
+            Scope::All
+        );
+        assert_eq!(scope(&["Cargo.lock"]), Scope::All);
+        assert_eq!(scope(&["packaging/windows/diddy.ico"]), Scope::All);
+        assert_eq!(scope(&[".github/workflows/checks.yml"]), Scope::All);
+        assert_eq!(
+            scope(&[".github/actions/linux-deps/action.yml"]),
+            Scope::All
+        );
+        // A crate whose name merely starts like xtask is no tooling.
+        assert_eq!(scope(&["crates/xtaskish/src/lib.rs"]), Scope::All);
+    }
+
+    #[test]
+    fn an_unknown_or_cut_short_file_list_checks_everything() {
+        assert_eq!(scope(&[]), Scope::All);
+        let many: Vec<String> = (0..PULL_REQUEST_FILE_LIMIT)
+            .map(|i| format!("docs/{i}.md"))
+            .collect();
+        assert_eq!(pull_request_scope(&many), Scope::All);
+    }
+}

@@ -401,15 +401,15 @@ impl SearchFilter {
 /// The name of the base in the filter row: "Home" or the space's name.
 pub fn base_label<'a>(base: &SearchBase, spaces: &'a [SpaceSummary]) -> &'a str {
     match base {
-        SearchBase::Home => "Home",
+        SearchBase::Home => diddy_i18n::t!("Home"),
         SearchBase::Space(id) => rail::title(&RailSelection::Space(id.clone()), spaces),
     }
 }
 
 pub fn order_label(order: SearchOrder) -> &'static str {
     match order {
-        SearchOrder::Recent => "Recent",
-        SearchOrder::Relevance => "Relevance",
+        SearchOrder::Recent => diddy_i18n::t!("Recent"),
+        SearchOrder::Relevance => diddy_i18n::t!("Relevance"),
     }
 }
 
@@ -671,20 +671,22 @@ impl SearchList {
 
 /// Above the results: what was searched for.
 pub fn results_title(term: &str) -> String {
-    format!("Results for \"{term}\"")
+    diddy_i18n::t!("Results for \"{{term}}\"", term = term)
 }
 
 /// Shown when a search found nothing.
 pub fn no_results_text(term: &str) -> String {
-    format!("No results found for \"{term}\"")
+    diddy_i18n::t!("No results found for \"{{term}}\"", term = term)
 }
 
 /// Why nothing is searched although a term was given.
-pub const NO_ROOMS_TEXT: &str = "There are no rooms to search here. Pick rooms or search globally.";
+pub const NO_ROOMS_TEXT: &str =
+    diddy_i18n::t_mark!("There are no rooms to search here. Pick rooms or search globally.");
 
 /// The server cannot read end-to-end encrypted messages.
-pub const ENCRYPTED_NOTE: &str =
-    "Messages in encrypted rooms are not found: your homeserver cannot read them.";
+pub const ENCRYPTED_NOTE: &str = diddy_i18n::t_mark!(
+    "Messages in encrypted rooms are not found: your homeserver cannot read them."
+);
 
 #[cfg(test)]
 mod tests {

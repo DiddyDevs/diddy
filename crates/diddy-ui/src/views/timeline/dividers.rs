@@ -3,6 +3,7 @@ use gpui::{AnyElement, FontWeight, SharedString, div, px};
 
 use crate::components::h_flex;
 use crate::theme::Theme;
+use diddy_i18n::t;
 
 /// The small capsule text of both dividers: 11 px, 14 px line, semibold.
 fn pill_text(label: impl Into<SharedString>) -> gpui::Div {
@@ -55,7 +56,7 @@ pub fn new_messages_divider(theme: &Theme) -> AnyElement {
                 .rounded_full()
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
-                .child(pill_text("New Messages")),
+                .child(pill_text(t!("New Messages"))),
         )
         .child(line())
         .into_any_element()

@@ -64,7 +64,8 @@ impl MessageSearchView {
             let state = state.read(cx);
             SearchFilter::for_scope(&scope, &state.rail, &state.rooms, &state.spaces)
         };
-        let term = cx.new(|cx| TextInput::new(window, cx).placeholder("Search for keyword"));
+        let term = cx
+            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search for keyword")));
         cx.subscribe_in(
             &term,
             window,
@@ -216,7 +217,7 @@ impl MessageSearchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let filter = cx.new(|cx| TextInput::new(window, cx).placeholder("Search"));
+        let filter = cx.new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search")));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
             if event == &InputEvent::PressEscape {
@@ -266,7 +267,7 @@ impl MessageSearchView {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .child("Clear")
+                .child(diddy_i18n::t!("Clear"))
                 .child(icon(Icon::Cross, px(12.)))
                 .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
         } else {
@@ -285,12 +286,12 @@ impl MessageSearchView {
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
-                .child("Enter")
+                .child(diddy_i18n::t!("Enter"))
                 .on_click(cx.listener(|this, _, _, cx| this.search(cx)))
         };
         v_flex()
             .gap(px(4.))
-            .child(field_label("Search", theme))
+            .child(field_label(diddy_i18n::t!("Search"), theme))
             .child(
                 h_flex()
                     .h(px(48.))
@@ -353,7 +354,7 @@ impl MessageSearchView {
         });
         v_flex()
             .gap(px(4.))
-            .child(field_label("Filter", theme))
+            .child(field_label(diddy_i18n::t!("Filter"), theme))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -363,8 +364,14 @@ impl MessageSearchView {
                             .on_click(cx.listener(|this, _, _, cx| this.set_global(false, cx))),
                     )
                     .child(
-                        chip("search-global", "Global", global, Tone::Success, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_global(true, cx))),
+                        chip(
+                            "search-global",
+                            diddy_i18n::t!("Global"),
+                            global,
+                            Tone::Success,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.set_global(true, cx))),
                     )
                     .child(divider)
                     .children(room_chips)
@@ -372,7 +379,7 @@ impl MessageSearchView {
                         pill("search-select-rooms", theme)
                             .pl(px(8.))
                             .child(icon(Icon::PlusCircle, px(16.)))
-                            .child("Select Rooms")
+                            .child(diddy_i18n::t!("Select Rooms"))
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 this.open_picker(event.position(), window, cx)
                             })),
@@ -487,7 +494,7 @@ impl MessageSearchView {
                                     .text_size(px(font_size::CAPTION))
                                     .cursor_pointer()
                                     .hover(move |el| el.bg(open_hover))
-                                    .child("Open")
+                                    .child(diddy_i18n::t!("Open"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_hit(&target, cx)
                                     })),
@@ -515,15 +522,17 @@ impl MessageSearchView {
             SearchStatus::Idle => {
                 return hero(
                     Icon::Message,
-                    "Search Messages",
-                    "Find helpful messages in your community by searching with related keywords.",
+                    diddy_i18n::t!("Search Messages"),
+                    diddy_i18n::t!(
+                        "Find helpful messages in your community by searching with related keywords."
+                    ),
                     theme,
                 );
             }
             SearchStatus::End if self.list.hits().is_empty() => {
                 let state = self.state.read(cx);
                 let text = if rooms_to_search(&self.filter, &state.rooms, &state.spaces).is_none() {
-                    NO_ROOMS_TEXT.to_owned()
+                    diddy_i18n::text(NO_ROOMS_TEXT).to_owned()
                 } else {
                     no_results_text(&term)
                 };
@@ -569,12 +578,12 @@ impl MessageSearchView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Search failed"),
+                            .child(diddy_i18n::t!("Search failed")),
                     )
                     .child(error.clone())
                     .child(
                         h_flex().child(
-                            Button::new("search-retry", "Retry")
+                            Button::new("search-retry", diddy_i18n::t!("Retry"))
                                 .secondary()
                                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                         ),
@@ -668,9 +677,9 @@ impl MessageSearchView {
             .collect();
         let count = picker.selected.len();
         let title = if wanted.is_empty() {
-            "Rooms".to_owned()
+            diddy_i18n::t!("Rooms").to_owned()
         } else {
-            format!("Rooms for \"{wanted}\"")
+            diddy_i18n::t!("Rooms for \"{{wanted}}\"", wanted = wanted)
         };
         let body = v_flex()
             .id("search-picker")
@@ -690,7 +699,7 @@ impl MessageSearchView {
                 this.picker = None;
                 cx.notify();
             }))
-            .child(field_label("Search", theme))
+            .child(field_label(diddy_i18n::t!("Search"), theme))
             .child(
                 div()
                     .h(px(36.))
@@ -719,7 +728,7 @@ impl MessageSearchView {
                                 .p(px(16.))
                                 .text_center()
                                 .text_color(theme.muted_foreground)
-                                .child("No match found!"),
+                                .child(diddy_i18n::t!("No match found!")),
                         )
                     }),
             )
@@ -730,16 +739,16 @@ impl MessageSearchView {
                         Button::new(
                             "search-picker-save",
                             if count > 0 {
-                                format!("Save ({count})")
+                                diddy_i18n::t!("Save ({{count}})", count = count).to_owned()
                             } else {
-                                "Save".to_owned()
+                                diddy_i18n::t!("Save").to_owned()
                             },
                         )
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.save_picker(cx))),
                     )
                     .child(
-                        Button::new("search-picker-clear", "Deselect All")
+                        Button::new("search-picker-clear", diddy_i18n::t!("Deselect All"))
                             .ghost()
                             .disabled(count == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -780,7 +789,7 @@ impl Render for MessageSearchView {
         if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
-        let header = page_header(Icon::Search, "Message Search", cx);
+        let header = page_header(Icon::Search, diddy_i18n::t!("Message Search"), cx);
         let column = page_column()
             .gap(px(24.))
             .child(
@@ -794,7 +803,7 @@ impl Render for MessageSearchView {
                             .text_size(px(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(icon(Icon::Lock, px(14.)))
-                            .child(ENCRYPTED_NOTE),
+                            .child(diddy_i18n::text(ENCRYPTED_NOTE)),
                     ),
             )
             .child(self.render_results(&theme, cx));

@@ -9,7 +9,7 @@ pub struct ThemeDef {
 pub const THEMES: [ThemeDef; 15] = [
     ThemeDef {
         id: "diddy",
-        name: "Diddy",
+        name: diddy_i18n::t_mark!("Diddy"),
         dark: true,
         tokens: [
             0x201723, 0x2a1d2d, 0x432a43, 0x32263a, 0xefeaf2, 0x1a1820, 0x232029, 0x2c2831,
@@ -25,7 +25,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "light",
-        name: "Light",
+        name: diddy_i18n::t_mark!("Light"),
         dark: false,
         tokens: [
             0xf2f2f2, 0xe5e5e5, 0xd9d9d9, 0xcccccc, 0x000000, 0xffffff, 0xf2f2f2, 0xe5e5e5,
@@ -41,7 +41,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "silver",
-        name: "Silver",
+        name: diddy_i18n::t_mark!("Silver"),
         dark: false,
         tokens: [
             0xdedede, 0xd3d3d3, 0xc7c7c7, 0xbbbbbb, 0x000000, 0xeaeaea, 0xdedede, 0xd3d3d3,
@@ -57,7 +57,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "dark",
-        name: "Dark",
+        name: diddy_i18n::t_mark!("Dark"),
         dark: true,
         tokens: [
             0x1a1a1a, 0x262626, 0x333333, 0x404040, 0xf2f2f2, 0x262626, 0x333333, 0x404040,
@@ -73,7 +73,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "butter",
-        name: "Butter",
+        name: diddy_i18n::t_mark!("Butter"),
         dark: true,
         tokens: [
             0x1a1916, 0x262621, 0x33322c, 0x403f38, 0xfffbde, 0x262621, 0x33322c, 0x403f38,
@@ -89,7 +89,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "red",
-        name: "Red & Black",
+        name: diddy_i18n::t_mark!("Red & Black"),
         dark: true,
         tokens: [
             0x140909, 0x221818, 0x2e2424, 0x352b2b, 0xf7e9e9, 0x241a1a, 0x312828, 0x3c3333,
@@ -105,7 +105,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "green",
-        name: "Green & Black",
+        name: diddy_i18n::t_mark!("Green & Black"),
         dark: true,
         tokens: [
             0x07120c, 0x16201b, 0x222c27, 0x2a332e, 0xe8f6ee, 0x18231d, 0x26302b, 0x313b36,
@@ -121,7 +121,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "purple",
-        name: "Purple & Black",
+        name: diddy_i18n::t_mark!("Purple & Black"),
         dark: true,
         tokens: [
             0x0f0818, 0x1d1726, 0x292331, 0x312b38, 0xefe8f9, 0x201928, 0x2d2735, 0x393240,
@@ -137,7 +137,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "amber",
-        name: "Amber & Black",
+        name: diddy_i18n::t_mark!("Amber & Black"),
         dark: true,
         tokens: [
             0x130c03, 0x211b12, 0x2d271f, 0x342e26, 0xfbefd9, 0x241d15, 0x312b23, 0x3c362f,
@@ -153,7 +153,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "daaark",
-        name: "DAAARK",
+        name: diddy_i18n::t_mark!("DAAARK"),
         dark: true,
         tokens: [
             0x111111, 0x1a1a1a, 0x222222, 0x262626, 0xf5f5f5, 0x000000, 0x0b0b0b, 0x141414,
@@ -169,7 +169,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "valentine",
-        name: "Valentine",
+        name: diddy_i18n::t_mark!("Valentine"),
         dark: false,
         tokens: [
             0xf6e3ea, 0xf0d6e0, 0xe9c8d5, 0xe2baca, 0x2a0f1a, 0xfff7fa, 0xf9ecf1, 0xf3e0e8,
@@ -185,7 +185,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "easter",
-        name: "Easter",
+        name: diddy_i18n::t_mark!("Easter"),
         dark: false,
         tokens: [
             0xe9f4df, 0xdfeed2, 0xd4e7c4, 0xc9e0b6, 0x14240f, 0xfbfdf6, 0xf2f8ea, 0xe8f2dd,
@@ -201,7 +201,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "halloween",
-        name: "Halloween",
+        name: diddy_i18n::t_mark!("Halloween"),
         dark: true,
         tokens: [
             0x211628, 0x2b1d33, 0x3d2848, 0x33243c, 0xf4ecf7, 0x16111a, 0x1f1824, 0x28202e,
@@ -217,7 +217,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "christmas",
-        name: "Christmas",
+        name: diddy_i18n::t_mark!("Christmas"),
         dark: true,
         tokens: [
             0x261117, 0x311820, 0x4a1e2b, 0x3a2028, 0xf6ecee, 0x1b1214, 0x24191c, 0x2d2023,
@@ -233,7 +233,7 @@ pub const THEMES: [ThemeDef; 15] = [
     },
     ThemeDef {
         id: "newyear",
-        name: "New Year",
+        name: diddy_i18n::t_mark!("New Year"),
         dark: true,
         tokens: [
             0x151b36, 0x1c2342, 0x28305a, 0x222a4a, 0xeef0fa, 0x0e1226, 0x151a30, 0x1c223a,

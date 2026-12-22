@@ -35,24 +35,26 @@ impl System {
 pub fn row(in_use: Option<&str>, system: System) -> (String, String) {
     match in_use {
         Some(font) => (
-            format!("Emoji: {font}"),
-            "Installed on this system and used to draw emoji.".to_owned(),
+            diddy_i18n::t!("Emoji: {{font}}", font = font).to_owned(),
+            diddy_i18n::t!("Installed on this system and used to draw emoji.").to_owned(),
         ),
         None => (
-            "Emoji: no colour emoji font".to_owned(),
+            diddy_i18n::t!("Emoji: no colour emoji font").to_owned(),
             match system {
                 System::Linux => {
-                    "Not installed on this system, so emoji show without colour. Install Noto \
-                     Color Emoji (the package is often called fonts-noto-color-emoji) and \
-                     restart Diddy."
+                    diddy_i18n::t!(
+                        "Not installed on this system, so emoji show without colour. Install Noto Color Emoji (the package is often called fonts-noto-color-emoji) and restart Diddy."
+                    )
                 }
                 System::MacOs => {
-                    "Apple Color Emoji was not found. It is part of macOS; reinstall or repair \
-                     the system fonts."
+                    diddy_i18n::t!(
+                        "Apple Color Emoji was not found. It is part of macOS; reinstall or repair the system fonts."
+                    )
                 }
                 System::Windows => {
-                    "Segoe UI Emoji was not found. It is part of Windows 8.1 and later; \
-                     install the Windows updates for it."
+                    diddy_i18n::t!(
+                        "Segoe UI Emoji was not found. It is part of Windows 8.1 and later; install the Windows updates for it."
+                    )
                 }
             }
             .to_owned(),

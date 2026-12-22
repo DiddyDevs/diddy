@@ -3,6 +3,7 @@
 //! keeps a single window and deleting an account requires confirmation.
 
 use diddy_core::ConnectionProfile;
+use diddy_i18n::t;
 use gpui::prelude::*;
 use gpui::{
     Entity, EventEmitter, Focusable as _, FontWeight, Pixels, Point, SharedString, Window, actions,
@@ -45,7 +46,9 @@ impl EventEmitter<ConnectionsEvent> for ConnectionsView {}
 impl ConnectionsView {
     pub fn new(menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let server = cx.new(|cx| {
-            TextInput::new(window, cx).placeholder("matrix.example.org or http://127.0.0.1:8008")
+            TextInput::new(window, cx).placeholder(diddy_i18n::t!(
+                "matrix.example.org or http://127.0.0.1:8008"
+            ))
         });
         cx.subscribe_in(
             &server,
@@ -79,7 +82,7 @@ impl ConnectionsView {
                     Err(_) => {
                         this.profiles.get_or_insert_default();
                         this.error = Some(
-                            "The connection list could not be loaded. Your account is unchanged."
+                            diddy_i18n::t!("The connection list could not be loaded. Your account is unchanged.")
                                 .into(),
                         );
                     }
@@ -192,10 +195,10 @@ impl ConnectionsView {
                     .p_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Connections"),
+                    .child(diddy_i18n::t!("Connections")),
             )
             .when(self.profiles.is_none(), |el| {
-                el.child(div().p_2().child("Loading accounts …"))
+                el.child(div().p_2().child(diddy_i18n::t!("Loading accounts …")))
             })
             .children(self.profiles.iter().flatten().map(|profile| {
                 let id = profile.id.clone();
@@ -251,7 +254,7 @@ impl ConnectionsView {
         .max_width(px(400.))
         .header(accounts)
         .item_with_icon(
-            "Add an account or server …",
+            diddy_i18n::t!("Add an account or server …"),
             Icon::Plus,
             cx.listener(|this, _, window, cx| {
                 this.menu = None;
@@ -261,12 +264,19 @@ impl ConnectionsView {
         )
         .keep_open()
         .disabled(self.busy)
-        .item_with_icon("Settings", Icon::Setting, |_, window, cx| {
-            window.dispatch_action(Box::new(OpenSettings), cx);
-        })
+        .item_with_icon(
+            diddy_i18n::t!("Settings"),
+            Icon::Setting,
+            |_, window, cx| {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            },
+        )
         .disabled(self.busy)
         .item_with_icon(
-            format!("Introduction: {}", super::intro::TITLE),
+            t!(
+                "Introduction: {{title}}",
+                title = diddy_i18n::text(super::intro::TITLE)
+            ),
             Icon::Info,
             |_, window, cx| {
                 window.dispatch_action(Box::new(OpenIntro), cx);
@@ -287,9 +297,9 @@ impl ConnectionsView {
         let open = Button::new(
             SharedString::from(format!("connection-open-{}", profile.id)),
             if profile.current {
-                "This account"
+                diddy_i18n::t!("This account")
             } else {
-                "Open"
+                diddy_i18n::t!("Open")
             },
         )
         .secondary()
@@ -301,7 +311,11 @@ impl ConnectionsView {
         let delete = deletable.then(|| {
             Button::new(
                 SharedString::from(format!("connection-delete-{}", profile.id)),
-                if armed { "Really delete?" } else { "Delete" },
+                if armed {
+                    diddy_i18n::t!("Really delete?")
+                } else {
+                    diddy_i18n::t!("Delete")
+                },
             )
             .when(armed, |button| button.primary())
             .disabled(self.busy)
@@ -350,7 +364,7 @@ impl ConnectionsView {
 
 fn menu_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
-        "This window".to_owned()
+        diddy_i18n::t!("This window").to_owned()
     } else {
         row_hint(profile)
     }
@@ -364,18 +378,14 @@ pub fn shows_local_test_server(debug_build: bool, developer_tools: bool) -> bool
 
 pub fn row_hint(profile: &ConnectionProfile) -> String {
     if profile.current {
-        return "This account".to_owned();
+        return diddy_i18n::t!("This account").to_owned();
     }
-    let mut hint = if profile.original {
-        "Your existing login"
-    } else {
-        "Separate login"
+    match (profile.original, profile.signed_in) {
+        (true, true) => diddy_i18n::t!("Your existing login").to_owned(),
+        (false, true) => diddy_i18n::t!("Separate login").to_owned(),
+        (true, false) => diddy_i18n::t!("Your existing login · not signed in").to_owned(),
+        (false, false) => diddy_i18n::t!("Separate login · not signed in").to_owned(),
     }
-    .to_owned();
-    if !profile.signed_in {
-        hint.push_str(" · not signed in");
-    }
-    hint
 }
 
 impl Render for ConnectionsView {
@@ -400,7 +410,7 @@ impl Render for ConnectionsView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Connect to another server"),
+                    .child(diddy_i18n::t!("Connect to another server")),
             )
             .child(self.server.clone())
             .child(
@@ -410,9 +420,9 @@ impl Render for ConnectionsView {
                         Button::new(
                             "connection-add",
                             if self.busy {
-                                "Opening …"
+                                diddy_i18n::t!("Opening …")
                             } else {
-                                "Open a separate login"
+                                diddy_i18n::t!("Open a separate login")
                             },
                         )
                         .primary()
@@ -421,7 +431,7 @@ impl Render for ConnectionsView {
                     )
                     .when(local_test_server, |row| {
                         row.child(
-                            Button::new("connection-local", "Local test server")
+                            Button::new("connection-local", diddy_i18n::t!("Local test server"))
                                 .secondary()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -432,7 +442,7 @@ impl Render for ConnectionsView {
                         )
                     }),
             );
-        Modal::new("connections", "Your connections")
+        Modal::new("connections", diddy_i18n::t!("Your connections"))
             .width(px(520.))
             .on_close(cx.listener(|this, _, _, cx| {
                 if !this.busy {
@@ -440,10 +450,9 @@ impl Render for ConnectionsView {
                 }
             }))
             .child(div().text_color(theme.muted_foreground).child(
-                "Every account keeps its own login, messages and encryption keys; \
-                     switching signs nothing out. Another homeserver needs an account of its \
-                     own; your account is not moved. Deleting an entry removes its stored login \
-                     together with its keys from this device.",
+                diddy_i18n::t!(
+                    "Every account keeps its own login, messages and encryption keys; switching signs nothing out. Another homeserver needs an account of its own; your account is not moved. Deleting an entry removes its stored login together with its keys from this device."
+                ),
             ))
             .child(
                 v_flex()
@@ -460,7 +469,7 @@ impl Render for ConnectionsView {
                     .map(|error| div().text_color(theme.danger).child(error)),
             )
             .footer(
-                Button::new("connections-close", "Close")
+                Button::new("connections-close", diddy_i18n::t!("Close"))
                     .ghost()
                     .disabled(self.busy)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ConnectionsEvent::Close))),

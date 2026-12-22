@@ -83,7 +83,9 @@ pub fn server_input(input: &str) -> Result<String, &'static str> {
     if valid {
         Ok(name.to_owned())
     } else {
-        Err("That is not a server name, e.g. matrix.org.")
+        Err(diddy_i18n::t!(
+            "That is not a server name, e.g. matrix.org."
+        ))
     }
 }
 
@@ -115,7 +117,7 @@ pub const PAGE_LIMITS: [u32; 3] = [24, 48, 96];
 pub const DEFAULT_LIMIT: u32 = 24;
 
 pub fn page_limit_label(limit: u32) -> String {
-    format!("Page Limit: {limit}")
+    diddy_i18n::t!("Page Limit: {{limit}}", limit = limit)
 }
 
 /// The type filter chips, in order.
@@ -127,18 +129,18 @@ pub const ROOM_TYPES: [DirectoryRoomType; 3] = [
 
 pub fn room_type_label(room_type: DirectoryRoomType) -> &'static str {
     match room_type {
-        DirectoryRoomType::All => "All",
-        DirectoryRoomType::Spaces => "Spaces",
-        DirectoryRoomType::Rooms => "Rooms",
+        DirectoryRoomType::All => diddy_i18n::t!("All"),
+        DirectoryRoomType::Spaces => diddy_i18n::t!("Spaces"),
+        DirectoryRoomType::Rooms => diddy_i18n::t!("Rooms"),
     }
 }
 
 /// The title above the cards.
 pub fn results_title(term: &str) -> String {
     if term.is_empty() {
-        "Popular Communities".to_owned()
+        diddy_i18n::t!("Popular Communities").to_owned()
     } else {
-        format!("Results for \"{term}\"")
+        diddy_i18n::t!("Results for \"{{term}}\"", term = term)
     }
 }
 
@@ -324,10 +326,7 @@ impl ServerPage {
 
 /// "1 member", "12 members".
 pub fn member_count_label(count: u64) -> String {
-    match count {
-        1 => "1 member".to_owned(),
-        count => format!("{count} members"),
-    }
+    diddy_i18n::tn!("{{count}} member", "{{count}} members", count)
 }
 
 #[cfg(test)]

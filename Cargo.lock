@@ -2131,6 +2131,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "diddy-core",
+ "diddy-i18n",
  "diddy-ui",
  "gpui",
  "gpui_platform",
@@ -2210,6 +2211,7 @@ dependencies = [
  "bytes",
  "ctr",
  "diddy-call",
+ "diddy-i18n",
  "directories",
  "futures-util",
  "hex",
@@ -2237,6 +2239,15 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "zip",
+]
+
+[[package]]
+name = "diddy-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sys-locale",
 ]
 
 [[package]]
@@ -2288,6 +2299,7 @@ dependencies = [
  "chrono",
  "diddy-audio",
  "diddy-core",
+ "diddy-i18n",
  "diddy-idle",
  "diddy-plugins",
  "diddy-spell",
@@ -12719,6 +12731,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "diddy-i18n",
  "semver",
  "serde",
  "serde_json",

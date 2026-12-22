@@ -255,7 +255,7 @@ impl RoomSettingsDialog {
             div()
                 .text_size(fs(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Spoiler")
+                .child(diddy_i18n::t!("Spoiler"))
                 .into_any_element()
         } else if let Some(picture) = picture {
             img(ImageSource::from(picture))
@@ -319,9 +319,11 @@ impl RoomSettingsDialog {
         let state = media_cache::save_state(&item.media.source, cx);
         let saving = matches!(state, Some(SaveState::Saving));
         let detail = match &state {
-            Some(SaveState::Saving) => "Saving…".to_owned(),
-            Some(SaveState::Saved(path)) => format!("Saved to {}", path.display()),
-            Some(SaveState::Failed(_)) => "Download failed".to_owned(),
+            Some(SaveState::Saving) => diddy_i18n::t!("Saving…").to_owned(),
+            Some(SaveState::Saved(path)) => {
+                diddy_i18n::t!("Saved to {{path}}", path = path.display())
+            }
+            Some(SaveState::Failed(_)) => diddy_i18n::t!("Download failed").to_owned(),
             None => file_detail(item.media.size, &local_date_label(item.timestamp_ms)),
         };
         let action = |id: &'static str, glyph: Icon| kit::icon_square(cx, (id, index), glyph);
@@ -378,7 +380,7 @@ impl RoomSettingsDialog {
             button(
                 cx,
                 "room-media-retry",
-                "Retry",
+                diddy_i18n::t!("Retry"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| this.load_media(cx)),
             )
@@ -391,11 +393,15 @@ impl RoomSettingsDialog {
             .children(
                 footer
                     .error
-                    .then(|| kit::error_line(cx, "Could not load older messages.")),
+                    .then(|| kit::error_line(cx, diddy_i18n::t!("Could not load older messages."))),
             )
             .when(footer.spinner, |el| el.child(Spinner::new()))
             .children(retry)
-            .children(footer.end.then(|| note("That is everything in this room.")))
+            .children(
+                footer
+                    .end
+                    .then(|| note(diddy_i18n::t!("That is everything in this room."))),
+            )
             .into_any_element()
     }
 }
@@ -440,18 +446,18 @@ fn footer(
 
 fn empty_text(kind: RoomMediaKind) -> &'static str {
     match kind {
-        RoomMediaKind::Pictures => "No pictures found yet.",
-        RoomMediaKind::Videos => "No videos found yet.",
-        RoomMediaKind::Files => "No files found yet.",
+        RoomMediaKind::Pictures => diddy_i18n::t!("No pictures found yet."),
+        RoomMediaKind::Videos => diddy_i18n::t!("No videos found yet."),
+        RoomMediaKind::Files => diddy_i18n::t!("No files found yet."),
     }
 }
 
 /// "Pictures (12)".
 fn chip_label(kind: RoomMediaKind, count: usize) -> String {
     let name = match kind {
-        RoomMediaKind::Pictures => "Pictures",
-        RoomMediaKind::Videos => "Videos",
-        RoomMediaKind::Files => "Files",
+        RoomMediaKind::Pictures => diddy_i18n::t!("Pictures"),
+        RoomMediaKind::Videos => diddy_i18n::t!("Videos"),
+        RoomMediaKind::Files => diddy_i18n::t!("Files"),
     };
     format!("{name} ({count})")
 }

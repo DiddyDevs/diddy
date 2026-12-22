@@ -24,11 +24,15 @@ pub const DATE_PRESETS: [&str; 6] = [
 
 /// What "Url Preview" says is contacted: in rooms without encryption the
 /// homeserver, for posts on X FxTwitter.
-pub(crate) const URL_PREVIEW_TEXT: &str = "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service.";
+pub(crate) const URL_PREVIEW_TEXT: &str = diddy_i18n::t_mark!(
+    "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service."
+);
 
 /// What "Url Preview in Encrypted Room" says is contacted. It is on unless
 /// turned off here (or on another device that shares this setting).
-pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service.";
+pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = diddy_i18n::t_mark!(
+    "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service."
+);
 
 /// Today formatted with `pattern`.
 pub fn today_as(pattern: &str) -> String {
@@ -87,32 +91,35 @@ pub fn custom_date_change(typed: &str, stored: &str) -> Option<String> {
 /// The help of the custom date format: tokens and what they print, by group.
 pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 4] = [
     (
-        "Year",
-        &[("YY", "Two-digit year"), ("YYYY", "Four-digit year")],
-    ),
-    (
-        "Month",
+        diddy_i18n::t_mark!("Year"),
         &[
-            ("M", "The month"),
-            ("MM", "Two-digit month"),
-            ("MMM", "Short month name"),
-            ("MMMM", "Full month name"),
+            ("YY", diddy_i18n::t_mark!("Two-digit year")),
+            ("YYYY", diddy_i18n::t_mark!("Four-digit year")),
         ],
     ),
     (
-        "Day of the Month",
+        diddy_i18n::t_mark!("Month"),
         &[
-            ("D", "Day of the month"),
-            ("DD", "Two-digit day of the month"),
+            ("M", diddy_i18n::t_mark!("The month")),
+            ("MM", diddy_i18n::t_mark!("Two-digit month")),
+            ("MMM", diddy_i18n::t_mark!("Short month name")),
+            ("MMMM", diddy_i18n::t_mark!("Full month name")),
         ],
     ),
     (
-        "Day of the Week",
+        diddy_i18n::t_mark!("Day of the Month"),
         &[
-            ("d", "Day of the week (Sunday = 0)"),
-            ("dd", "Two-letter day name"),
-            ("ddd", "Short day name"),
-            ("dddd", "Full day name"),
+            ("D", diddy_i18n::t_mark!("Day of the month")),
+            ("DD", diddy_i18n::t_mark!("Two-digit day of the month")),
+        ],
+    ),
+    (
+        diddy_i18n::t_mark!("Day of the Week"),
+        &[
+            ("d", diddy_i18n::t_mark!("Day of the week (Sunday = 0)")),
+            ("dd", diddy_i18n::t_mark!("Two-letter day name")),
+            ("ddd", diddy_i18n::t_mark!("Short day name")),
+            ("dddd", diddy_i18n::t_mark!("Full day name")),
         ],
     ),
 ];
@@ -163,12 +170,17 @@ impl SettingsView {
             kit::button(
                 cx,
                 "date-format-save",
-                "Save",
+                diddy_i18n::t!("Save"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.save_custom_date(cx)),
             )
         } else {
-            kit::disabled_button(cx, "date-format-save", "Save", Tone::Secondary)
+            kit::disabled_button(
+                cx,
+                "date-format-save",
+                diddy_i18n::t!("Save"),
+                Tone::Secondary,
+            )
         };
         h_flex()
             .w_full()
@@ -218,26 +230,26 @@ impl SettingsView {
         let messages = card(
             cx,
             vec![
-                row(cx, "Message Layout", None, Some(layout)),
-                row(cx, "Message Spacing", None, Some(spacing)),
+                row(cx, diddy_i18n::t!("Message Layout"), None, Some(layout)),
+                row(cx, diddy_i18n::t!("Message Spacing"), None, Some(spacing)),
                 switch_row(
                     cx,
                     "legacy-color",
-                    "Legacy Username Color",
+                    diddy_i18n::t!("Legacy Username Color"),
                     None,
                     s.legacy_username_color,
                     |v, _, cx| prefs::edit(cx, |s| s.legacy_username_color = v),
                 ),
             ],
         );
-        let messages = section("Messages", vec![messages]);
+        let messages = section(diddy_i18n::t!("Messages"), vec![messages]);
         let timeline = card(
             cx,
             vec![
                 switch_row(
                     cx,
                     "hide-membership",
-                    "Hide Membership Change",
+                    diddy_i18n::t!("Hide Membership Change"),
                     None,
                     s.hide_membership_events,
                     |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
@@ -245,7 +257,7 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "hide-profile",
-                    "Hide Profile Change",
+                    diddy_i18n::t!("Hide Profile Change"),
                     None,
                     s.hide_profile_events,
                     |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
@@ -253,21 +265,21 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "show-hidden",
-                    "Show Hidden Events",
+                    diddy_i18n::t!("Show Hidden Events"),
                     None,
                     s.show_hidden_events,
                     |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
                 ),
             ],
         );
-        let timeline = section("Timeline", vec![timeline]);
+        let timeline = section(diddy_i18n::t!("Timeline"), vec![timeline]);
         let media = card(
             cx,
             vec![
                 switch_row(
                     cx,
                     "no-autoload",
-                    "Disable Media Auto Load",
+                    diddy_i18n::t!("Disable Media Auto Load"),
                     None,
                     !s.media_auto_load,
                     |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
@@ -275,22 +287,22 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "url-preview",
-                    "Url Preview",
-                    Some(URL_PREVIEW_TEXT),
+                    diddy_i18n::t!("Url Preview"),
+                    Some(diddy_i18n::text(URL_PREVIEW_TEXT)),
                     s.url_preview,
                     |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
                 ),
                 switch_row(
                     cx,
                     "url-preview-enc",
-                    "Url Preview in Encrypted Room",
-                    Some(URL_PREVIEW_ENCRYPTED_TEXT),
+                    diddy_i18n::t!("Url Preview in Encrypted Room"),
+                    Some(diddy_i18n::text(URL_PREVIEW_ENCRYPTED_TEXT)),
                     s.url_preview_encrypted,
                     |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
                 ),
             ],
         );
-        let media = section("Media & Previews", vec![media]);
+        let media = section(diddy_i18n::t!("Media & Previews"), vec![media]);
 
         let newline_key = if cfg!(target_os = "macos") {
             "⌘"
@@ -303,9 +315,10 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "enter-newline",
-                    "ENTER for Newline",
-                    Some(&format!(
-                        "Use {newline_key} + ENTER to send message and ENTER for newline."
+                    diddy_i18n::t!("ENTER for Newline"),
+                    Some(&diddy_i18n::t!(
+                        "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
+                        newline_key = newline_key
                     )),
                     s.enter_for_newline,
                     |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
@@ -313,7 +326,7 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "markdown",
-                    "Markdown Formatting",
+                    diddy_i18n::t!("Markdown Formatting"),
                     None,
                     s.markdown_formatting,
                     |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
@@ -321,18 +334,18 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "spell-check",
-                    "Spell Checking",
-                    Some("Underline misspelled words while you type."),
+                    diddy_i18n::t!("Spell Checking"),
+                    Some(diddy_i18n::t!("Underline misspelled words while you type.")),
                     s.spell_check,
                     |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
                 ),
                 switch_row(
                     cx,
                     "hide-activity",
-                    "Hide Typing & Read Receipts",
-                    Some(
-                        "Turn off both typing status and read receipts to keep your activity private.",
-                    ),
+                    diddy_i18n::t!("Hide Typing & Read Receipts"),
+                    Some(diddy_i18n::t!(
+                        "Turn off both typing status and read receipts to keep your activity private."
+                    )),
                     hides_activity(s.send_typing_notifications, s.send_read_receipts),
                     |hide, _, cx| {
                         prefs::edit(cx, |s| {
@@ -343,7 +356,7 @@ impl SettingsView {
                 ),
             ],
         );
-        let editor = section("Editor", vec![editor]);
+        let editor = section(diddy_i18n::t!("Editor"), vec![editor]);
 
         // Date and time.
         let custom = self.chat.custom;
@@ -351,7 +364,7 @@ impl SettingsView {
             .iter()
             .map(|pattern| {
                 if pattern.is_empty() {
-                    "Custom".into()
+                    diddy_i18n::t!("Custom").into()
                 } else {
                     today_as(pattern).into()
                 }
@@ -389,13 +402,13 @@ impl SettingsView {
             let field = self.custom_date_field(&s.date_format, window, cx);
             row_with(
                 cx,
-                "Date Format",
+                diddy_i18n::t!("Date Format"),
                 Some(today_as(&s.date_format).into()),
                 Some(date_select),
                 field,
             )
         } else {
-            row(cx, "Date Format", None, Some(date_select))
+            row(cx, diddy_i18n::t!("Date Format"), None, Some(date_select))
         };
         let date_time = card(
             cx,
@@ -403,7 +416,7 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "hour24",
-                    "24-Hour Time Format",
+                    diddy_i18n::t!("24-Hour Time Format"),
                     None,
                     s.hour24_clock,
                     |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
@@ -411,7 +424,7 @@ impl SettingsView {
                 date_row,
             ],
         );
-        let date_time = section("Date & Time", vec![date_time]);
+        let date_time = section(diddy_i18n::t!("Date & Time"), vec![date_time]);
         vec![messages, timeline, media, editor, date_time]
     }
 }
@@ -465,7 +478,7 @@ fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
                             .px(px(4.))
                             .text_size(fs(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Formatting"),
+                            .child(diddy_i18n::t!("Formatting")),
                     )
                     .children(DATE_TOKENS.iter().map(|(group, tokens)| {
                         v_flex()
@@ -475,13 +488,13 @@ fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
                                 div()
                                     .text_size(fs(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(*group),
+                                    .child(diddy_i18n::text(group)),
                             )
                             .children(tokens.iter().map(|(token, meaning)| {
                                 h_flex().text_size(fs(13.)).child(*token).child(
                                     div()
                                         .text_color(theme.muted_foreground)
-                                        .child(format!(": {meaning}")),
+                                        .child(format!(": {}", diddy_i18n::text(meaning))),
                                 )
                             }))
                     })),

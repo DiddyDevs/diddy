@@ -307,7 +307,7 @@ pub(crate) fn press(id: String, value: Option<String>, cx: &mut App) -> Task<Res
     let answers = plugin_calls::run(cx, move |manager| manager.dispatch_event(&event));
     cx.spawn(async move |_| match answers.await.into_iter().next() {
         Some((_, answer)) => answer,
-        None => Err("The plugin is not available right now.".into()),
+        None => Err(diddy_i18n::t!("The plugin is not available right now.").into()),
     })
 }
 

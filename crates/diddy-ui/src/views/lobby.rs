@@ -303,7 +303,7 @@ impl Render for LobbyView {
                             .cursor_pointer()
                             .text_color(theme.muted_foreground)
                             .hover(|el| el.text_color(theme.foreground))
-                            .tooltip(|_, cx| Tooltip::text("Dismiss", cx))
+                            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Dismiss"), cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.error = None;
                                 cx.notify();

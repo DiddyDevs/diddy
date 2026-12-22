@@ -25,7 +25,7 @@ impl ksni::Tray for DiddyTray {
     }
 
     fn title(&self) -> String {
-        "Diddy".into()
+        diddy_i18n::t!("Diddy").into()
     }
 
     fn activate(&mut self, _: i32, _: i32) {
@@ -43,7 +43,7 @@ impl ksni::Tray for DiddyTray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "Show Diddy".into(),
+                label: diddy_i18n::t!("Show Diddy").into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.try_send(TrayAction::Show);
                 }),
@@ -51,7 +51,7 @@ impl ksni::Tray for DiddyTray {
             }
             .into(),
             StandardItem {
-                label: "Quit".into(),
+                label: diddy_i18n::t!("Quit").into(),
                 activate: Box::new(|tray: &mut Self| {
                     let _ = tray.actions.try_send(TrayAction::Quit);
                 }),

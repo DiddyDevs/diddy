@@ -2,30 +2,40 @@ use diddy_core::message_actions::{EventSource, MessageSource};
 use serde_json::{Map, Value};
 
 /// Title of the delete dialog.
-pub const DELETE_TITLE: &str = "Delete Message";
+pub const DELETE_TITLE: &str = diddy_i18n::t_mark!("Delete Message");
 /// The warning above the reason field.
-pub const DELETE_WARNING: &str =
-    "This action is irreversible! Are you sure that you want to delete this message?";
-pub const DELETE_FAILED: &str = "Failed to delete message! Please try again.";
+pub const DELETE_WARNING: &str = diddy_i18n::t_mark!(
+    "This action is irreversible! Are you sure that you want to delete this message?"
+);
+pub const DELETE_FAILED: &str = diddy_i18n::t_mark!("Failed to delete message! Please try again.");
 
 /// The label of the red confirm button of the delete dialog.
 pub fn delete_button_label(deleting: bool) -> &'static str {
-    if deleting { "Deleting..." } else { "Delete" }
+    if deleting {
+        diddy_i18n::t!("Deleting...")
+    } else {
+        diddy_i18n::t!("Delete")
+    }
 }
 
-pub const REPORT_TITLE: &str = "Report Message";
-pub const REPORT_WARNING: &str =
-    "Report this message to server, which may then notify the appropriate people to take action.";
-pub const REPORT_FAILED: &str = "Failed to report message! Please try again.";
-pub const REPORTED: &str = "Message has been reported to server.";
+pub const REPORT_TITLE: &str = diddy_i18n::t_mark!("Report Message");
+pub const REPORT_WARNING: &str = diddy_i18n::t_mark!(
+    "Report this message to server, which may then notify the appropriate people to take action."
+);
+pub const REPORT_FAILED: &str = diddy_i18n::t_mark!("Failed to report message! Please try again.");
+pub const REPORTED: &str = diddy_i18n::t_mark!("Message has been reported to server.");
 
 /// The label of the red confirm button of the report dialog.
 pub fn report_button_label(reporting: bool) -> &'static str {
-    if reporting { "Reporting..." } else { "Report" }
+    if reporting {
+        diddy_i18n::t!("Reporting...")
+    } else {
+        diddy_i18n::t!("Report")
+    }
 }
 
-pub const SOURCE_TITLE: &str = "Source Code";
-pub const COPY_LABEL: &str = "Copy All";
+pub const SOURCE_TITLE: &str = diddy_i18n::t_mark!("Source Code");
+pub const COPY_LABEL: &str = diddy_i18n::t_mark!("Copy All");
 
 pub fn source_text(source: &MessageSource) -> String {
     let value = if source.edits.is_empty() {

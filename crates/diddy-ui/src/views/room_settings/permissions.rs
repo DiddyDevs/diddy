@@ -29,7 +29,7 @@ enum PickerRow {
 impl PickerRow {
     fn title(self) -> &'static str {
         match self {
-            Self::DefaultPower => "Default Power",
+            Self::DefaultPower => diddy_i18n::t!("Default Power"),
             Self::Action(name, _) => name,
         }
     }
@@ -59,7 +59,7 @@ impl PermissionsState {
         Self {
             pending: PendingPermissions::default(),
             creating: false,
-            name: input("Bot", window, cx),
+            name: input(diddy_i18n::t!("Bot"), window, cx),
             power: input("75", window, cx),
             color: None,
             form_error: None,
@@ -119,9 +119,12 @@ impl RoomSettingsDialog {
             .denial(RoomSetting::Permissions)
             .map(|denial| kit::hint(cx, denial.to_owned()));
         let mut sections: Vec<AnyElement> = denial.into_iter().chain(founders).collect();
-        sections.push(kit::section("Power Levels", vec![kit::card(cx, roles)]));
         sections.push(kit::section(
-            "Users",
+            diddy_i18n::t!("Power Levels"),
+            vec![kit::card(cx, roles)],
+        ));
+        sections.push(kit::section(
+            diddy_i18n::t!("Users"),
             vec![kit::card(cx, vec![default_power])],
         ));
         for (group_index, group) in permission_groups(is_space).iter().enumerate() {
@@ -163,12 +166,17 @@ impl RoomSettingsDialog {
         }
         let theme = cx.theme().clone();
         let reset = if self.busy.is_some() {
-            disabled_button(cx, "room-permissions-reset", "Reset", Tone::Secondary)
+            disabled_button(
+                cx,
+                "room-permissions-reset",
+                diddy_i18n::t!("Reset"),
+                Tone::Secondary,
+            )
         } else {
             button(
                 cx,
                 "room-permissions-reset",
-                "Reset",
+                diddy_i18n::t!("Reset"),
                 Tone::Secondary,
                 cx.listener(|this, _, _, cx| {
                     this.permissions.pending.clear();
@@ -179,16 +187,16 @@ impl RoomSettingsDialog {
         };
         let apply = if self.busy.is_some() {
             let label = if self.busy == Some(RoomSetting::Permissions) {
-                "Applying…"
+                diddy_i18n::t!("Applying…")
             } else {
-                "Apply Changes"
+                diddy_i18n::t!("Apply Changes")
             };
             disabled_button(cx, "room-permissions-apply", label, Tone::Primary)
         } else {
             button(
                 cx,
                 "room-permissions-apply",
-                "Apply Changes",
+                diddy_i18n::t!("Apply Changes"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.apply_permissions(cx)),
             )
@@ -209,7 +217,9 @@ impl RoomSettingsDialog {
                     .min_w_0()
                     .text_size(fs(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Unsaved permission changes. Apply when ready."),
+                    .child(diddy_i18n::t!(
+                        "Unsaved permission changes. Apply when ready."
+                    )),
             )
             .child(reset)
             .child(apply);
@@ -279,7 +289,7 @@ impl RoomSettingsDialog {
             .into_any_element();
         let description = match row {
             PickerRow::DefaultPower => {
-                let base = "Default power level for all users.".to_owned();
+                let base = diddy_i18n::t!("Default power level for all users.").to_owned();
                 Some(match locked {
                     Some(locked) => format!("{base} {locked}"),
                     None => base,
@@ -334,11 +344,16 @@ impl RoomSettingsDialog {
     }
 
     fn new_role_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
-        let title = "New Power Level";
-        let description = "Create a new power level.";
+        let title = diddy_i18n::t!("New Power Level");
+        let description = diddy_i18n::t!("Create a new power level.");
         let denial = settings.access.denial(RoomSetting::Roles);
         if let Some(denial) = denial {
-            let create = disabled_button(cx, "room-role-create", "Create", Tone::Secondary);
+            let create = disabled_button(
+                cx,
+                "room-role-create",
+                diddy_i18n::t!("Create"),
+                Tone::Secondary,
+            );
             return kit::row(
                 cx,
                 title,
@@ -350,7 +365,7 @@ impl RoomSettingsDialog {
             let create = button(
                 cx,
                 "room-role-create",
-                "Create",
+                diddy_i18n::t!("Create"),
                 Tone::Secondary,
                 cx.listener(|this, _, window, cx| this.open_role_form(window, cx)),
             );
@@ -404,12 +419,17 @@ impl RoomSettingsDialog {
         });
         let swatches: Vec<_> = swatches.collect();
         let save = if self.busy.is_some() {
-            disabled_button(cx, "room-role-save", "Saving…", Tone::Primary)
+            disabled_button(
+                cx,
+                "room-role-save",
+                diddy_i18n::t!("Saving…"),
+                Tone::Primary,
+            )
         } else {
             button(
                 cx,
                 "room-role-save",
-                "Save",
+                diddy_i18n::t!("Save"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.save_role(cx)),
             )
@@ -417,7 +437,7 @@ impl RoomSettingsDialog {
         let cancel = button(
             cx,
             "room-role-cancel",
-            "Cancel",
+            diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
                 this.permissions.creating = false;
@@ -431,18 +451,18 @@ impl RoomSettingsDialog {
                     .gap(px(12.))
                     .items_start()
                     .child(
-                        labelled("Name", kit::field(cx, state.name.clone()))
+                        labelled(diddy_i18n::t!("Name"), kit::field(cx, state.name.clone()))
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        labelled("Power", kit::field(cx, state.power.clone()))
+                        labelled(diddy_i18n::t!("Power"), kit::field(cx, state.power.clone()))
                             .w(px(110.))
                             .flex_none(),
                     ),
             )
             .child(labelled(
-                "Color",
+                diddy_i18n::t!("Color"),
                 h_flex().gap(px(6.)).children(swatches).into_any_element(),
             ))
             .child(h_flex().gap(px(8.)).child(save).child(cancel))
@@ -462,8 +482,8 @@ fn founders_row(founders: &[String], cx: &gpui::App) -> AnyElement {
         .map(|founder| chip(cx, None, founder.clone()));
     kit::row_with(
         cx,
-        "Founders",
-        Some("Founding members have full room permissions.".into()),
+        diddy_i18n::t!("Founders"),
+        Some(diddy_i18n::t!("Founding members have full room permissions.").into()),
         None,
         h_flex()
             .flex_wrap()
@@ -483,8 +503,8 @@ fn roles_row(roles: &[Role], cx: &gpui::App) -> AnyElement {
     });
     kit::row_with(
         cx,
-        "Roles",
-        Some("Configured power levels for this room.".into()),
+        diddy_i18n::t!("Roles"),
+        Some(diddy_i18n::t!("Configured power levels for this room.").into()),
         None,
         h_flex()
             .flex_wrap()

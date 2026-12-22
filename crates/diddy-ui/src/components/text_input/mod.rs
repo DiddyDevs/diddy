@@ -25,6 +25,7 @@ use super::context_menu::ContextMenu;
 use super::undo::{EditKind, UndoStack};
 use crate::spelling;
 use crate::theme::ActiveTheme;
+use diddy_i18n::t;
 use layout::TextLayout;
 
 const CONTEXT: &str = "TextInput";
@@ -1071,7 +1072,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        // Keep a selection the click landed in, so "Copy" copies it.
+        // Keep a selection the click landed in, so t!("Copy") copies it.
         let offset = self.index_for_position(event.position);
         let in_selection = !self.selected_range.is_empty()
             && self.selected_range.start <= offset
@@ -1135,49 +1136,49 @@ impl TextInput {
                 );
             }
             if spelling.suggestions.is_empty() {
-                menu = menu.item("No suggestions", None, true, |_, _, _| {});
+                menu = menu.item(t!("No suggestions"), None, true, |_, _, _| {});
             }
             let word = spelling.word.clone();
             menu = menu
-                .item("Add to dictionary", None, false, move |_, _, cx| {
+                .item(t!("Add to dictionary"), None, false, move |_, _, cx| {
                     spelling::add_word(&word, cx)
                 })
                 .separator();
         }
         menu.item(
-            "Undo",
+            t!("Undo"),
             keys(&Undo),
             self.read_only || !self.undo.can_undo(),
             cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx)),
         )
         .item(
-            "Redo",
+            t!("Redo"),
             keys(&Redo),
             self.read_only || !self.undo.can_redo(),
             cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx)),
         )
         .separator()
         .item(
-            "Cut",
+            t!("Cut"),
             keys(&Cut),
             self.read_only || !self.can_copy(),
             cx.listener(|this, _, window, cx| this.cut(&Cut, window, cx)),
         )
         .item(
-            "Copy",
+            t!("Copy"),
             keys(&Copy),
             !self.can_copy(),
             cx.listener(|this, _, window, cx| this.copy(&Copy, window, cx)),
         )
         .item(
-            "Paste",
+            t!("Paste"),
             keys(&Paste),
             self.read_only || !can_paste,
             cx.listener(|this, _, window, cx| this.paste(&Paste, window, cx)),
         )
         .separator()
         .item(
-            "Select all",
+            t!("Select all"),
             keys(&SelectAll),
             self.content.is_empty(),
             cx.listener(|this, _, window, cx| this.select_all(&SelectAll, window, cx)),

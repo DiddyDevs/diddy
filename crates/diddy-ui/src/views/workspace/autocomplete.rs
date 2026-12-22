@@ -29,12 +29,12 @@ pub(super) enum Trigger {
 impl Trigger {
     fn title(self) -> &'static str {
         match self {
-            Self::Mention => "Mentions",
-            Self::Room => "Rooms",
-            Self::Emoji => "Emojis",
-            Self::Command => "Commands",
-            Self::BotCommand => "Bot commands",
-            Self::BotArgument => "Arguments",
+            Self::Mention => diddy_i18n::t!("Mentions"),
+            Self::Room => diddy_i18n::t!("Rooms"),
+            Self::Emoji => diddy_i18n::t!("Emojis"),
+            Self::Command => diddy_i18n::t!("Commands"),
+            Self::BotCommand => diddy_i18n::t!("Bot commands"),
+            Self::BotArgument => diddy_i18n::t!("Arguments"),
         }
     }
 }
@@ -322,7 +322,7 @@ impl Workspace {
                         0,
                         Candidate {
                             label: ROOM_MENTION.to_owned(),
-                            detail: Some("Notify the whole room".to_owned()),
+                            detail: Some(diddy_i18n::t!("Notify the whole room").to_owned()),
                             insert: format!("{ROOM_MENTION} "),
                             mention: Some(Mention {
                                 label: ROOM_MENTION.to_owned(),

@@ -3,21 +3,24 @@ name: CI
 # release.yml starts a nightly when this workflow passed on main (`workflow_run`) and reuses
 # its result instead of running the checks again: keep the name and the `push` trigger.
 #
-# Documentation-only changes skip CI. Keep the list in step with `is_documentation` in
-# crates/xtask/src/gate.rs, which keeps them from starting a nightly as well. No branch rule
-# requires these checks; one that does would wait forever on such a pull request.
+# Documentation-only pushes to main skip CI. Keep the list in step with `is_documentation` in
+# crates/xtask/src/gate.rs, which keeps them from starting a nightly as well.
+#
+# Pull requests always start it, but run only the checks their files need (`changes`, the rule
+# is crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
+# everything but macOS and Windows. Pushes to main check everything. The "Protect main" ruleset
+# requires one check, `CI passed`, which fails when a needed job failed or was cancelled and
+# passes over skipped ones: keep its name.
 
 on:
   push:
     branches: [main]
-    paths-ignore: &docs
+    paths-ignore:
       - '**.md'
       - 'docs/**'
       - 'LICENSE'
   pull_request:
-    paths-ignore: *docs
-  # release.yml starts it for the version bump it pushes to main: pushes made with
-  # GITHUB_TOKEN trigger no workflows, dispatches do.
+  # By hand, e.g. for a commit whose run was cancelled.
   workflow_dispatch:
 
 # A new push to the same branch or PR supersedes the running build.
@@ -29,9 +32,42 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # the files of the pull request
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      runners: ${{ steps.scope.outputs.runners }}
+      workflows: ${{ steps.scope.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      # The xtask build that release.yml's plan job saves on main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: xtask
+          save-if: false
+      - id: scope
+        shell: bash # with pipefail, so a failed decision is not hidden behind tee
+        run: cargo run --quiet --profile ci --package xtask -- ci-scope | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+
   checks:
     name: Checks
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/checks.yml
+    with:
+      runners: ${{ needs.changes.outputs.runners }}
 
   # Only main saves Rust caches, and every Cargo.lock or toolchain change saves a new set (2 to
   # 2.5 GB per OS) next to the old one: the repository's 10 GB filled up and GitHub evicted by
@@ -66,6 +102,8 @@ jobs:
 
   workflows:
     name: Workflows (actionlint)
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -96,6 +134,8 @@ jobs:
   # The notices and the Windows icon as a release makes them (release-inputs.yml).
   release-inputs:
     name: Release inputs
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     uses: ./.github/workflows/release-inputs.yml
 
   # Dependency policy: licenses (must stay shippable under AGPL-3.0-only),
@@ -104,6 +144,8 @@ jobs:
   # compiler toolchain beyond cargo itself.
   deny:
     name: Dependency policy (cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -117,3 +159,23 @@ jobs:
           command: check licenses advisories bans sources
           arguments: --locked
           log-level: warn
+
+  # The one required check. `always()`: it also runs, and fails, when a needed job failed or was
+  # cancelled (GitHub cancels a job that finds no runner); a skipped job was not needed.
+  # retry.rs (SUMMARY_JOB) knows this name: its failure alone never stops a re-run.
+  summary:
+    name: CI passed
+    needs: [changes, checks, workflows, release-inputs, deny]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$RESULTS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' > /dev/null; then
+            echo "::error::A needed job failed or was cancelled."
+            exit 1
+          fi

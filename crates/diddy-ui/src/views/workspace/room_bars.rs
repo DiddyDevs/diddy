@@ -180,7 +180,7 @@ impl Workspace {
                     .text_size(px(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .child("Open New Room")
+                    .child(diddy_i18n::t!("Open New Room"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state
                             .update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
@@ -190,7 +190,7 @@ impl Workspace {
             (None, Some(replacement)) => {
                 let joining = matches!(self.room_bars.join, JoinState::Joining);
                 Some(
-                    Button::new("tombstone-join", "Join New Room")
+                    Button::new("tombstone-join", diddy_i18n::t!("Join New Room"))
                         .primary()
                         .loading(joining)
                         .on_click(cx.listener(move |this, _, _, cx| {

@@ -142,10 +142,10 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let source = match request.await {
                 Ok(Some(source)) => source_text(&source),
-                Ok(None) => "This event is not in the timeline (yet).".to_owned(),
+                Ok(None) => diddy_i18n::t!("This event is not in the timeline (yet).").to_owned(),
                 Err(err) => {
                     tracing::warn!("reading the event source failed: {err:#}");
-                    "The event source could not be read.".to_owned()
+                    diddy_i18n::t!("The event source could not be read.").to_owned()
                 }
             };
             this.update_in(cx, |this, window, cx| {
@@ -185,7 +185,7 @@ impl Workspace {
         let pending = self.message_ui.report.as_ref()?;
         let theme = cx.theme().clone();
         let status = pending.status;
-        let cancel = Button::new("report-cancel", "Cancel")
+        let cancel = Button::new("report-cancel", diddy_i18n::t!("Cancel"))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| this.close_report(cx)));
         let confirm = Button::new(
@@ -200,7 +200,7 @@ impl Workspace {
         ))
         .on_click(cx.listener(|this, _, _, cx| this.confirm_report(cx)));
         Some(
-            Modal::new("report-message", REPORT_TITLE)
+            Modal::new("report-message", diddy_i18n::text(REPORT_TITLE))
                 .on_close(cx.listener(|this, _, _, cx| this.close_report(cx)))
                 .child(
                     v_flex()
@@ -208,15 +208,27 @@ impl Workspace {
                         .child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child(REPORT_WARNING),
+                                .child(diddy_i18n::text(REPORT_WARNING)),
                         )
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Reason"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(diddy_i18n::t!("Reason")),
+                        )
                         .child(pending.reason.clone())
                         .when(status == ReportStatus::Failed, |el| {
-                            el.child(div().text_color(theme.danger).child(REPORT_FAILED))
+                            el.child(
+                                div()
+                                    .text_color(theme.danger)
+                                    .child(diddy_i18n::text(REPORT_FAILED)),
+                            )
                         })
                         .when(status == ReportStatus::Reported, |el| {
-                            el.child(div().text_color(theme.success).child(REPORTED))
+                            el.child(
+                                div()
+                                    .text_color(theme.success)
+                                    .child(diddy_i18n::text(REPORTED)),
+                            )
                         }),
                 )
                 .footer(cancel)
@@ -257,7 +269,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|el| el.bg(theme.primary_hover))
             .active(|el| el.bg(theme.primary_active))
-            .child(COPY_LABEL)
+            .child(diddy_i18n::text(COPY_LABEL))
             .on_click(cx.listener(move |_, _, _, cx| copy_text(text.clone(), cx)));
         let header = h_flex()
             .flex_none()
@@ -267,12 +279,12 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .child(back)
-                    .child(div().truncate().text_size(px(14.)).child(SOURCE_TITLE)),
+                h_flex().flex_1().min_w_0().gap(px(8.)).child(back).child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .child(diddy_i18n::text(SOURCE_TITLE)),
+                ),
             )
             .child(copy);
         let body = div()

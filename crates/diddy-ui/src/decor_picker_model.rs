@@ -18,22 +18,30 @@ pub struct PickerCopy {
 pub fn picker_copy(slot: Slot) -> PickerCopy {
     match slot {
         Slot::Nameplate => PickerCopy {
-            title: "Nameplate",
-            description: "The background other people see behind your name in member lists and direct messages.",
-            import_hint: "Import a PNG, JPG, WebP or GIF picture, or a ZIP pack with a configuration file. Pictures up to 8 MB.",
-            own: "your own nameplate",
+            title: diddy_i18n::t!("Nameplate"),
+            description: diddy_i18n::t!(
+                "The background other people see behind your name in member lists and direct messages."
+            ),
+            import_hint: diddy_i18n::t!(
+                "Import a PNG, JPG, WebP or GIF picture, or a ZIP pack with a configuration file. Pictures up to 8 MB."
+            ),
+            own: diddy_i18n::t!("your own nameplate"),
         },
         Slot::Effect => PickerCopy {
-            title: "Profile effect",
-            description: "An animated overlay on your profile card.",
-            import_hint: "Import a ZIP with konfiguration.json and its layers (up to 4), or one PNG, WebP or GIF laid over the whole card.",
-            own: "your own effect",
+            title: diddy_i18n::t!("Profile effect"),
+            description: diddy_i18n::t!("An animated overlay on your profile card."),
+            import_hint: diddy_i18n::t!(
+                "Import a ZIP with konfiguration.json and its layers (up to 4), or one PNG, WebP or GIF laid over the whole card."
+            ),
+            own: diddy_i18n::t!("your own effect"),
         },
         Slot::Frame => PickerCopy {
-            title: "Profile frame",
-            description: "A decorative frame around your profile card.",
-            import_hint: "Import a ZIP with konfiguration.json and its layers (Ebenen/), a ZIP with a top and a bottom picture, or one PNG or WebP laid over the whole card. Up to 4 layers.",
-            own: "your own frame",
+            title: diddy_i18n::t!("Profile frame"),
+            description: diddy_i18n::t!("A decorative frame around your profile card."),
+            import_hint: diddy_i18n::t!(
+                "Import a ZIP with konfiguration.json and its layers (Ebenen/), a ZIP with a top and a bottom picture, or one PNG or WebP laid over the whole card. Up to 4 layers."
+            ),
+            own: diddy_i18n::t!("your own frame"),
         },
     }
 }
@@ -43,11 +51,11 @@ pub fn picker_copy(slot: Slot) -> PickerCopy {
 pub fn choice_line(decor: &Decorations, slot: Slot) -> String {
     let copy = picker_copy(slot);
     match decor.selected(slot) {
-        None => format!("No {} chosen.", copy.title.to_lowercase()),
-        Some("custom") => format!("Using {}.", copy.own),
+        None => diddy_i18n::t!("No {{title}} chosen.", title = copy.title.to_lowercase()),
+        Some("custom") => diddy_i18n::t!("Using {{own}}.", own = copy.own),
         Some(id) => match slot.presets().into_iter().find(|(key, _)| *key == id) {
-            Some((_, label)) => format!("Using {label}."),
-            None => format!("Using {}.", copy.own),
+            Some((_, label)) => diddy_i18n::t!("Using {{label}}.", label = label),
+            None => diddy_i18n::t!("Using {{own}}.", own = copy.own),
         },
     }
 }
@@ -72,10 +80,10 @@ pub const PLATE_COLOR_FALLBACK: &str = "#7aa2f7";
 
 /// The error line for an import that failed.
 pub fn import_failure(slot: Slot, reason: &str) -> String {
-    format!(
-        "Could not import {}: {}",
-        picker_copy(slot).own,
-        reason.trim_end_matches('.')
+    diddy_i18n::t!(
+        "Could not import {{own}}: {{reason}}",
+        own = picker_copy(slot).own,
+        reason = reason.trim_end_matches('.')
     )
 }
 

@@ -365,10 +365,10 @@ pub enum CardTab {
 impl CardTab {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Info => "Info",
-            Self::Activity => "Activity",
-            Self::Links => "Links",
-            Self::Shared => "Shared",
+            Self::Info => diddy_i18n::t!("Info"),
+            Self::Activity => diddy_i18n::t!("Activity"),
+            Self::Links => diddy_i18n::t!("Links"),
+            Self::Shared => diddy_i18n::t!("Shared"),
         }
     }
 
@@ -449,11 +449,11 @@ pub fn meta_chips(layout: CardLayout, visible: &[CardModule]) -> MetaChips {
 /// The heading of the activity module.
 pub fn activity_label(kind: &str) -> &'static str {
     match kind {
-        "music" => "Listening to",
-        "game" => "Playing",
-        "working" => "Working on",
-        "learning" => "Learning",
-        _ => "Activity",
+        "music" => diddy_i18n::t!("Listening to"),
+        "game" => diddy_i18n::t!("Playing"),
+        "working" => diddy_i18n::t!("Working on"),
+        "learning" => diddy_i18n::t!("Learning"),
+        _ => diddy_i18n::t!("Activity"),
     }
 }
 
@@ -478,7 +478,7 @@ pub fn link_display_name(kind: &str, url: &str) -> String {
                 .to_lowercase();
             let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
             if host.is_empty() {
-                "Website".into()
+                diddy_i18n::t!("Website").to_owned()
             } else {
                 host
             }

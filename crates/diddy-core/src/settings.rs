@@ -410,7 +410,8 @@ pub struct Settings {
     pub voice_processing: bool,
     pub automatic_mic_volume: bool,
     /// A screen share sends what the computer plays too, without Diddy's own
-    /// sound.
+    /// sound. Off on a new installation; the last choice made with the switch in
+    /// the call's Share menu stays on this device and is not synced.
     pub share_system_sound: bool,
     /// Exchange call media keys only with devices their owner verified, and
     /// only while this one is verified (MSC4153). Off by default: keys go to
@@ -540,7 +541,7 @@ impl Default for Settings {
             noise_suppression_level: NoiseSuppressionLevel::default(),
             voice_processing: false,
             automatic_mic_volume: true,
-            share_system_sound: true,
+            share_system_sound: false,
             call_verified_devices_only: false,
             input_mode: InputMode::default(),
             push_to_talk_key: String::new(),
@@ -817,6 +818,19 @@ mod tests {
         assert!(!saved.call_verified_devices_only);
         let on: Settings = serde_json::from_str(r#"{"call_verified_devices_only":true}"#).unwrap();
         assert!(on.call_verified_devices_only);
+    }
+
+    #[test]
+    fn the_system_sound_is_not_shared_until_the_switch_is_turned_on() {
+        // A new installation does not send the computer's sound.
+        assert!(!Settings::default().share_system_sound);
+        // The last choice is kept: the file stores every field.
+        let on: Settings = serde_json::from_str(r#"{"share_system_sound":true}"#).unwrap();
+        assert!(on.share_system_sound);
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["share_system_sound"], serde_json::json!(true));
+        let off = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(off["share_system_sound"], serde_json::json!(false));
     }
 
     #[test]

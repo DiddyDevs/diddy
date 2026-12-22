@@ -27,9 +27,17 @@ pub struct Banner {
 pub fn banner(sync: &SyncState) -> Option<Banner> {
     let (text, tone, connections) = match sync {
         SyncState::Running => return None,
-        SyncState::Idle => ("Connecting...", Tone::Success, false),
-        SyncState::Offline => ("Connection lost – trying again …", Tone::Warning, true),
-        SyncState::Error(_) => ("Homeserver unreachable", Tone::Critical, true),
+        SyncState::Idle => (diddy_i18n::t!("Connecting..."), Tone::Success, false),
+        SyncState::Offline => (
+            diddy_i18n::t!("Connection lost – trying again …"),
+            Tone::Warning,
+            true,
+        ),
+        SyncState::Error(_) => (
+            diddy_i18n::t!("Homeserver unreachable"),
+            Tone::Critical,
+            true,
+        ),
     };
     Some(Banner {
         text,
@@ -94,7 +102,7 @@ pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
                                     window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx)
                                 })
                                 .child(icon(Icon::Link, px(16.)))
-                                .child("Connections"),
+                                .child(diddy_i18n::t!("Connections")),
                         )
                     }),
             )

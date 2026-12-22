@@ -134,7 +134,12 @@ impl SavedView {
         let room_name = room.map_or_else(|| item.room_id.clone(), |room| room.title().to_owned());
         let is_direct = room.is_some_and(|room| room.is_direct);
         let (heading, time, text, missing) = match preview {
-            None => (room_name, None, SAVED_LOADING.to_owned(), false),
+            None => (
+                room_name,
+                None,
+                diddy_i18n::text(SAVED_LOADING).to_owned(),
+                false,
+            ),
             Some(MessagePreview::Found {
                 sender_name,
                 timestamp_ms,
@@ -146,10 +151,18 @@ impl SavedView {
                 saved_preview(body),
                 false,
             ),
-            Some(MessagePreview::Gone) => (room_name, None, SAVED_GONE.to_owned(), true),
-            Some(MessagePreview::NotJoined) => {
-                (String::new(), None, SAVED_NOT_JOINED.to_owned(), true)
-            }
+            Some(MessagePreview::Gone) => (
+                room_name,
+                None,
+                diddy_i18n::text(SAVED_GONE).to_owned(),
+                true,
+            ),
+            Some(MessagePreview::NotJoined) => (
+                String::new(),
+                None,
+                diddy_i18n::text(SAVED_NOT_JOINED).to_owned(),
+                true,
+            ),
         };
         let id = |what: &str| ElementId::NamedInteger(what.to_owned().into(), index as u64);
         let open_item = item.clone();
@@ -189,13 +202,15 @@ impl SavedView {
                     .gap(px(8.))
                     .when(!missing && preview.is_some(), |el| {
                         el.child(
-                            Button::new(id("saved-open"), "Open").primary().on_click(
-                                cx.listener(move |this, _, _, cx| this.open(&open_item, cx)),
-                            ),
+                            Button::new(id("saved-open"), diddy_i18n::t!("Open"))
+                                .primary()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.open(&open_item, cx)),
+                                ),
                         )
                     })
                     .child(
-                        Button::new(id("saved-remove"), "Remove from saved")
+                        Button::new(id("saved-remove"), diddy_i18n::t!("Remove from saved"))
                             .secondary()
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove(&remove_item, cx)),
@@ -213,15 +228,17 @@ impl SavedView {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Could not load the saved messages"),
+                            .child(diddy_i18n::t!("Could not load the saved messages")),
                     )
                     .child(error.to_owned())
                     .child(
-                        h_flex().child(Button::new("saved-retry", "Retry").secondary().on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |store, cx| store.reload(cx))
-                            }),
-                        )),
+                        h_flex().child(
+                            Button::new("saved-retry", diddy_i18n::t!("Retry"))
+                                .secondary()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |store, cx| store.reload(cx))
+                                })),
+                        ),
                     )
                     .into_any_element(),
                 _ => h_flex()
@@ -232,7 +249,12 @@ impl SavedView {
             };
         };
         if list.is_empty() {
-            return hero(Icon::Bookmark, SAVED_EMPTY_TITLE, SAVED_EMPTY_TEXT, theme);
+            return hero(
+                Icon::Bookmark,
+                diddy_i18n::text(SAVED_EMPTY_TITLE),
+                diddy_i18n::text(SAVED_EMPTY_TEXT),
+                theme,
+            );
         }
         v_flex()
             .gap(px(4.))
@@ -260,7 +282,7 @@ impl Render for SavedView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Bookmark, "Saved", cx))
+            .child(page_header(Icon::Bookmark, diddy_i18n::t!("Saved"), cx))
             .child(page_body("saved-body").child(column))
     }
 }

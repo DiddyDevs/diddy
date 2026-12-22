@@ -17,34 +17,55 @@ pub fn visible_count(total: usize, pages: usize) -> usize {
 /// The label of the button that draws more rows, if rows are left.
 pub fn show_more_label(total: usize, visible: usize) -> Option<String> {
     let left = total.checked_sub(visible).filter(|left| *left > 0)?;
-    Some(format!("Show more ({left} left)"))
+    Some(diddy_i18n::t!("Show more ({{left}} left)", left = left))
 }
 
 /// The second line of a member's row: their ID, and when they got into the
 /// state the filter shows (`since` as a date, when known).
 pub fn member_detail(member: &MemberSummary, since: Option<&str>) -> String {
     let verb = match member.membership {
-        Membership::Joined => "Joined",
-        Membership::Invited => "Invited",
-        Membership::Left => "Left",
-        Membership::Kicked => "Kicked",
-        Membership::Banned => "Banned",
+        Membership::Joined => diddy_i18n::t!("Joined"),
+        Membership::Invited => diddy_i18n::t!("Invited"),
+        Membership::Left => diddy_i18n::t!("Left"),
+        Membership::Kicked => diddy_i18n::t!("Kicked"),
+        Membership::Banned => diddy_i18n::t!("Banned"),
     };
     match since.filter(|date| !date.is_empty()) {
-        Some(date) => format!("{} · {verb} {date}", member.user_id),
+        Some(date) => diddy_i18n::t!(
+            "{{id}} · {{verb}} {{date}}",
+            id = member.user_id,
+            verb = verb,
+            date = date
+        ),
         None => member.user_id.clone(),
     }
 }
 
 /// The count under the filter: "12 members", "1 member".
-pub fn count_label(filter: Membership, count: usize) -> String {
-    let noun = match (filter, count) {
-        (Membership::Joined, 1) => "member",
-        (Membership::Joined, _) => "members",
-        (_, 1) => "person",
-        (_, _) => "people",
-    };
-    format!("{count} {} {noun}", filter.label().to_lowercase())
+pub fn count_label(membership: Membership, count: usize) -> String {
+    let filter = match membership {
+        Membership::Joined => diddy_i18n::t!("Joined"),
+        Membership::Invited => diddy_i18n::t!("Invited"),
+        Membership::Left => diddy_i18n::t!("Left"),
+        Membership::Kicked => diddy_i18n::t!("Kicked"),
+        Membership::Banned => diddy_i18n::t!("Banned"),
+    }
+    .to_lowercase();
+    if membership == Membership::Joined {
+        diddy_i18n::tn!(
+            "{{count}} {{filter}} member",
+            "{{count}} {{filter}} members",
+            count,
+            filter = filter
+        )
+    } else {
+        diddy_i18n::tn!(
+            "{{count}} {{filter}} person",
+            "{{count}} {{filter}} people",
+            count,
+            filter = filter
+        )
+    }
 }
 
 /// What the room requires and what the user has, for unbanning.

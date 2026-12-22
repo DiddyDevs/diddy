@@ -6,7 +6,6 @@ use crate::service::{Core, CoreFuture};
 pub mod issue {
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
-    pub const TRANSLATIONS: u32 = 82;
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
     pub const CALL_REACTIONS: u32 = 87;
@@ -38,18 +37,6 @@ pub struct DeviceInfo {
     /// `None` while the server's key query has not answered.
     pub verified: Option<bool>,
     pub is_current: bool,
-}
-
-impl Core {
-    /// Writes a template with every interface text for translators (#82).
-    pub fn export_translation_template(&self, _path: std::path::PathBuf) -> CoreFuture<()> {
-        planned("Translating the interface", issue::TRANSLATIONS)
-    }
-
-    /// Loads a translated language file; returns the language's name (#82).
-    pub fn load_language_file(&self, _path: std::path::PathBuf) -> CoreFuture<String> {
-        planned("Translating the interface", issue::TRANSLATIONS)
-    }
 }
 
 impl Core {

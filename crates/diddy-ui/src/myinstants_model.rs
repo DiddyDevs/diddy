@@ -2,54 +2,70 @@ use std::collections::HashSet;
 
 use diddy_core::myinstants::Sound;
 
-pub const TITLE: &str = "Import from MyInstants";
-pub const PLACEHOLDER: &str = "Search term or MyInstants link";
-pub const NOTE: &str = "Sounds are uploaded by MyInstants users. Only import what you may use. \
-                        Clips are limited to 20 seconds.";
-pub const NO_INPUT: &str = "Enter a search term or a MyInstants link.";
-pub const NOTHING_FOUND: &str = "Nothing found.";
+pub const TITLE: &str = diddy_i18n::t_mark!("Import from MyInstants");
+pub const PLACEHOLDER: &str = diddy_i18n::t_mark!("Search term or MyInstants link");
+pub const NOTE: &str = diddy_i18n::t_mark!(
+    "Sounds are uploaded by MyInstants users. Only import what you may use. Clips are limited to 20 seconds."
+);
+pub const NO_INPUT: &str = diddy_i18n::t_mark!("Enter a search term or a MyInstants link.");
+pub const NOTHING_FOUND: &str = diddy_i18n::t_mark!("Nothing found.");
 
 /// How many further result pages "Import all" loads at most.
 pub const MAX_PAGES_FOR_ALL: usize = 15;
 
 /// "2 selected · 36 shown · more available"
 pub fn selection_line(selected: usize, shown: usize, more: bool) -> String {
-    let more = if more { " · more available" } else { "" };
-    format!("{selected} selected · {shown} shown{more}")
+    if more {
+        diddy_i18n::t!(
+            "{{selected}} selected · {{shown}} shown · more available",
+            selected = selected,
+            shown = shown
+        )
+    } else {
+        diddy_i18n::t!(
+            "{{selected}} selected · {{shown}} shown",
+            selected = selected,
+            shown = shown
+        )
+    }
 }
 
 pub fn import_selected_label(selected: usize) -> String {
-    format!("Import selected ({selected})")
+    diddy_i18n::t!("Import selected ({{count}})", count = selected)
 }
 
 /// With further pages the number of results is not known.
 pub fn import_all_label(shown: usize, more: bool) -> String {
     if more {
-        "Import all results".to_owned()
+        diddy_i18n::t!("Import all results").to_owned()
     } else {
-        format!("Import all ({shown})")
+        diddy_i18n::t!("Import all ({{count}})", count = shown)
     }
 }
 
 pub fn loading_line(found: usize) -> String {
-    format!("Loading results … ({found})")
+    diddy_i18n::t!("Loading results … ({{count}})", count = found)
 }
 
 /// `number` counts from 1.
 pub fn importing_line(number: usize, count: usize) -> String {
-    format!("Importing {number} of {count} …")
+    diddy_i18n::t!(
+        "Importing {{number}} of {{count}} …",
+        number = number,
+        count = count
+    )
 }
 
 pub fn preview_label(name: &str, playing: bool) -> String {
     if playing {
-        format!("Stop preview of {name}")
+        diddy_i18n::t!("Stop preview of {{name}}", name = name)
     } else {
-        format!("Preview {name}")
+        diddy_i18n::t!("Preview {{name}}", name = name)
     }
 }
 
 pub fn preview_failed(reason: &str) -> String {
-    format!("Preview failed: {reason}")
+    diddy_i18n::t!("Preview failed: {{reason}}", reason = reason)
 }
 
 /// What an import did.
@@ -63,15 +79,37 @@ pub struct Tally {
 impl Tally {
     /// "Done: 2 added, 1 already there."
     pub fn summary(self, stopped: bool) -> String {
-        let mut parts = vec![format!("{} added", self.added)];
-        if self.existing > 0 {
-            parts.push(format!("{} already there", self.existing));
+        let start = if stopped {
+            diddy_i18n::t!("Stopped")
+        } else {
+            diddy_i18n::t!("Done")
+        };
+        match (self.existing > 0, self.failed > 0) {
+            (true, true) => diddy_i18n::t!(
+                "{{start}}: {{added}} added, {{existing}} already there, {{failed}} failed (not loadable).",
+                start = start,
+                added = self.added,
+                existing = self.existing,
+                failed = self.failed
+            ),
+            (true, false) => diddy_i18n::t!(
+                "{{start}}: {{added}} added, {{existing}} already there.",
+                start = start,
+                added = self.added,
+                existing = self.existing
+            ),
+            (false, true) => diddy_i18n::t!(
+                "{{start}}: {{added}} added, {{failed}} failed (not loadable).",
+                start = start,
+                added = self.added,
+                failed = self.failed
+            ),
+            (false, false) => diddy_i18n::t!(
+                "{{start}}: {{added}} added.",
+                start = start,
+                added = self.added
+            ),
         }
-        if self.failed > 0 {
-            parts.push(format!("{} failed (not loadable)", self.failed));
-        }
-        let start = if stopped { "Stopped" } else { "Done" };
-        format!("{start}: {}.", parts.join(", "))
     }
 }
 

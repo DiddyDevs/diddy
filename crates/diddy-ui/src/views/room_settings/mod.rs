@@ -244,15 +244,17 @@ impl RoomSettingsDialog {
             return None;
         }
         Some(
-            Alert::new("room-settings-discard", "Discard Changes?")
-                .text("Your permission changes are not applied yet.")
+            Alert::new("room-settings-discard", diddy_i18n::t!("Discard Changes?"))
+                .text(diddy_i18n::t!(
+                    "Your permission changes are not applied yet."
+                ))
                 .button(
-                    Button::new("room-settings-discard-confirm", "Discard")
+                    Button::new("room-settings-discard-confirm", diddy_i18n::t!("Discard"))
                         .danger()
                         .on_click(cx.listener(|this, _, _, cx| this.discard_and_close(cx))),
                 )
                 .button(
-                    Button::new("room-settings-keep", "Keep Editing")
+                    Button::new("room-settings-keep", diddy_i18n::t!("Keep Editing"))
                         .secondary()
                         .on_click(cx.listener(|this, _, _, cx| this.keep_editing(cx))),
                 )

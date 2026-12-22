@@ -159,11 +159,15 @@ impl SavedStore {
 /// client's.
 fn save_error_text(was_saved: bool, error: &str) -> String {
     if was_saved {
-        crate::inbox_model::SAVED_REMOVE_FAILED.to_owned()
+        diddy_i18n::text(crate::inbox_model::SAVED_REMOVE_FAILED).to_owned()
     } else if error.starts_with("You can save up to") {
-        error.to_owned()
+        diddy_i18n::t!(
+            "You can save up to {{limit}} messages. Remove some from Inbox > Saved first.",
+            limit = diddy_core::saved_messages::SAVED_MESSAGES_LIMIT
+        )
+        .to_owned()
     } else {
-        "Could not save this message. Please try again.".to_owned()
+        diddy_i18n::t!("Could not save this message. Please try again.").to_owned()
     }
 }
 

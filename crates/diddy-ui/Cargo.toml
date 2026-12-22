@@ -19,6 +19,8 @@ test-control = ["diddy-core/test-control"]
 [dependencies]
 diddy-audio.workspace = true
 diddy-core.workspace = true
+# The interface languages (#82): `t!` and the language on screen.
+diddy-i18n.workspace = true
 diddy-plugins.workspace = true
 diddy-idle.workspace = true
 diddy-spell.workspace = true
