@@ -149,15 +149,24 @@ fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
         .or_else(|| syntaxes.find_syntax_by_name(language.trim()))
 }
 
+/// Whether [`highlight`] is worth calling: a language is named and the text is
+/// not too long.
+pub fn highlights(text: &str, language: Option<&str>) -> bool {
+    language.is_some_and(|language| !language.trim().is_empty())
+        && text.len() <= HIGHLIGHT_MAX_BYTES
+}
+
 /// The highlighted pieces of `text` as byte ranges, in order and without gaps
 /// between tokens of the same kind. Unknown or missing languages give none.
+///
+/// Slow the first time a language is seen: call it off the UI thread.
 pub fn highlight(text: &str, language: Option<&str>) -> Tokens {
+    if !highlights(text, language) {
+        return Vec::new();
+    }
     let Some(syntax) = language.and_then(syntax_for) else {
         return Vec::new();
     };
-    if text.len() > HIGHLIGHT_MAX_BYTES {
-        return Vec::new();
-    }
     let highlighter = Highlighter::new(&TOKENS);
     let mut parse = ParseState::new(syntax);
     let mut state = HighlightState::new(&highlighter, ScopeStack::new());
@@ -203,6 +212,17 @@ mod tests {
         assert_eq!(label(Some("rust")), "rust");
         assert_eq!(label(Some("  ")), "Code");
         assert_eq!(label(None), "Code");
+    }
+
+    #[test]
+    fn only_code_in_a_named_language_is_highlighted() {
+        assert!(highlights("let x = 1;", Some("rust")));
+        assert!(!highlights("let x = 1;", None));
+        assert!(!highlights("let x = 1;", Some(" ")));
+        assert!(!highlights(
+            &"x".repeat(HIGHLIGHT_MAX_BYTES + 1),
+            Some("rust")
+        ));
     }
 
     #[test]

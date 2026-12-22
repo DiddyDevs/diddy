@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, EventEmitter, div, px};
 
 use super::message_actions::MessageIntent;
-use crate::message_model::{body_source, sender_name_in};
+use crate::message_model::{BodySource, sender_name_in};
 use crate::rich_text::{
     ClearSelection, CopySelection, EDITED_NOTE, Mention, MentionContext, RichText,
     SELECTION_CONTEXT, clear_active, copy_active, rich_text_element_in,
@@ -24,18 +24,27 @@ const JUMBO_LINE_HEIGHT: f32 = 30.;
 /// Parsed message texts by timeline item id. Keeps revealed spoilers and the
 /// state of code blocks across frames; a changed text is parsed again.
 #[derive(Default)]
-pub struct Bodies(HashMap<String, (String, Rc<RichText>)>);
+pub struct Bodies(HashMap<String, (BodySource, Rc<RichText>)>);
 
 impl Bodies {
     pub fn clear(&mut self) {
         self.0.clear();
     }
 
+    /// Whether one of the texts mentions `user_id`.
+    pub fn mention(&self, user_id: &str) -> bool {
+        self.0.values().any(|(_, rich)| {
+            rich.mentions()
+                .iter()
+                .any(|mention| matches!(mention, Mention::User(id) if id.as_str() == user_id))
+        })
+    }
+
     /// The parsed text of `event`, or `None` if it is no text message.
     pub fn get(&mut self, id: &str, event: &EventItem) -> Option<Rc<RichText>> {
-        let source = body_source(event)?;
-        if let Some((cached, rich)) = self.0.get(id)
-            && *cached == source
+        let note = diddy_i18n::text(EDITED_NOTE);
+        if let Some((source, rich)) = self.0.get(id)
+            && source.is_of(event, note)
         {
             return Some(rich.clone());
         }
@@ -43,7 +52,7 @@ impl Bodies {
             style,
             body,
             formatted_html,
-            ..
+            edited,
         } = &event.content
         else {
             return None;
@@ -55,8 +64,13 @@ impl Bodies {
         if *style == MessageStyle::Emote {
             rich = rich.emote(&event.sender.name);
         }
+        if *edited {
+            rich = rich.with_note(note);
+        }
         let rich = Rc::new(rich);
-        self.0.insert(id.to_owned(), (source, rich.clone()));
+        if let Some(source) = BodySource::of(event, note) {
+            self.0.insert(id.to_owned(), (source, rich.clone()));
+        }
         Some(rich)
     }
 }
@@ -74,23 +88,23 @@ pub fn mention_context<V>(
     for mention in rich.mentions() {
         match mention {
             Mention::User(id) => {
-                let name = match sender_name_in(items, &id) {
+                let name = match sender_name_in(items, id) {
                     Some(name) => Some(name.to_owned()),
                     None => {
-                        state.update(cx, |state, cx| state.ensure_profile(&id, cx));
+                        state.update(cx, |state, cx| state.ensure_profile(id, cx));
                         state
                             .read(cx)
-                            .profile(&id)
+                            .profile(id)
                             .and_then(|profile| profile.display_name.clone())
                     }
                 };
                 if let Some(name) = name {
-                    labels.insert(id, name);
+                    labels.insert(id.clone(), name);
                 }
             }
             Mention::Room(id) => {
-                if let Some(room) = state.read(cx).rooms.iter().find(|room| room.id == id) {
-                    labels.insert(id, room.title().to_owned());
+                if let Some(room) = state.read(cx).rooms.iter().find(|room| room.id == *id) {
+                    labels.insert(id.clone(), room.title().to_owned());
                 }
             }
         }
@@ -117,7 +131,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
     theme: &Theme,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let EventContent::Message { style, edited, .. } = &event.content else {
+    let EventContent::Message { style, .. } = &event.content else {
         return div().into_any_element();
     };
     let view = cx.weak_entity();
@@ -136,11 +150,6 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         };
         view.update(cx, |_, cx| cx.emit(intent)).ok();
     };
-    let text = if *edited {
-        rich.clone().with_note(diddy_i18n::text(EDITED_NOTE))
-    } else {
-        rich.clone()
-    };
     div()
         // The text takes the focus when it is selected, so that the copy and
         // escape keys reach it.
@@ -151,10 +160,8 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
                 cx.propagate();
             }
         })
-        .on_action(|_: &ClearSelection, window, cx| {
-            if clear_active(cx) {
-                window.refresh();
-            } else {
+        .on_action(|_: &ClearSelection, _, cx| {
+            if !clear_active(cx) {
                 cx.propagate();
             }
         })
@@ -169,6 +176,6 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         .when(*style == MessageStyle::Emote, |el| {
             el.text_color(theme.success).italic()
         })
-        .child(rich_text_element_in(&text, theme, mentions, on_mention))
+        .child(rich_text_element_in(rich, theme, mentions, on_mention))
         .into_any_element()
 }

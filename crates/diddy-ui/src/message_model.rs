@@ -438,23 +438,60 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// What a message's text is parsed from: its HTML or plain body, and for an
-/// emote the sender's name in front. When it changes, the text is parsed again.
-pub fn body_source(event: &EventItem) -> Option<String> {
+/// What the parsed text of a message was made from, to tell when it has to be
+/// parsed again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BodySource {
+    text: String,
+    /// The sender's name if the text starts with it (an emote).
+    emote_by: Option<String>,
+    /// The note after an edited text, in the language it was made in.
+    note: Option<String>,
+}
+
+impl BodySource {
+    /// `None` if `event` is no text message.
+    pub fn of(event: &EventItem, edited_note: &str) -> Option<Self> {
+        let (text, emote_by, note) = source_parts(event, edited_note)?;
+        Some(Self {
+            text: text.to_owned(),
+            emote_by: emote_by.map(str::to_owned),
+            note: note.map(str::to_owned),
+        })
+    }
+
+    /// Whether `event` still has this source. Asked for every row in every
+    /// frame, so it compares without copying the text.
+    pub fn is_of(&self, event: &EventItem, edited_note: &str) -> bool {
+        source_parts(event, edited_note)
+            == Some((
+                self.text.as_str(),
+                self.emote_by.as_deref(),
+                self.note.as_deref(),
+            ))
+    }
+}
+
+/// The text a message is parsed from, whose name goes before it and the note
+/// after it.
+fn source_parts<'a>(
+    event: &'a EventItem,
+    edited_note: &'a str,
+) -> Option<(&'a str, Option<&'a str>, Option<&'a str>)> {
     let EventContent::Message {
         style,
         body,
         formatted_html,
-        ..
+        edited,
     } = &event.content
     else {
         return None;
     };
-    let source = formatted_html.as_ref().unwrap_or(body);
-    Some(match style {
-        MessageStyle::Emote => format!("emote:{}\n{source}", event.sender.name),
-        _ => source.clone(),
-    })
+    Some((
+        formatted_html.as_ref().unwrap_or(body),
+        (*style == MessageStyle::Emote).then_some(event.sender.name.as_str()),
+        edited.then_some(edited_note),
+    ))
 }
 
 /// The name `user_id` goes by in the loaded timeline: that of their newest message.
@@ -462,6 +499,24 @@ pub fn sender_name_in<'a>(items: &'a [TimelineItem], user_id: &str) -> Option<&'
     items.iter().rev().find_map(|item| match &item.kind {
         ItemKind::Event(event) if event.sender.id == user_id => Some(event.sender.name.as_str()),
         _ => None,
+    })
+}
+
+/// Whether a row of `items` shows `user_id` as the sender of its message or
+/// of the one it replies to.
+pub fn shows_sender(items: &[TimelineItem], user_id: &str) -> bool {
+    items.iter().any(|item| match &item.kind {
+        ItemKind::Event(event) => {
+            event.sender.id == user_id
+                || matches!(
+                    &event.relations.in_reply_to,
+                    Some(reply) if matches!(
+                        &reply.state,
+                        ReplyState::Ready { sender_id, .. } if sender_id == user_id
+                    )
+                )
+        }
+        _ => false,
     })
 }
 
@@ -565,18 +620,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn emotes_are_parsed_again_when_the_name_changes() {
+    fn text_event(text: &str, html: Option<&str>, kind: MessageStyle) -> EventItem {
         let mut event = event_of(event("a", false, false));
-        assert_eq!(body_source(&event).as_deref(), Some("a"));
-        if let EventContent::Message { style, .. } = &mut event.content {
-            *style = MessageStyle::Emote;
+        event.content = EventContent::Message {
+            style: kind,
+            body: text.into(),
+            formatted_html: html.map(str::to_owned),
+            edited: false,
+        };
+        event
+    }
+
+    #[test]
+    fn a_text_is_parsed_again_when_what_it_shows_changed() {
+        let mut event = text_event("a", None, MessageStyle::Text);
+        let source = BodySource::of(&event, " (edited)").expect("a text");
+        assert!(source.is_of(&event, " (edited)"));
+        // The sender's name is no part of an ordinary text.
+        event.sender.name = "Other".into();
+        assert!(source.is_of(&event, " (edited)"));
+        for changed in [
+            text_event("b", None, MessageStyle::Text),
+            text_event("a", Some("<b>a</b>"), MessageStyle::Text),
+            text_event("a", None, MessageStyle::Emote),
+        ] {
+            assert!(!source.is_of(&changed, " (edited)"));
         }
-        let before = body_source(&event);
-        event.sender.name = "Ava".into();
-        assert_ne!(body_source(&event), before);
-        event.content = EventContent::Redacted { reason: None };
-        assert_eq!(body_source(&event), None);
+        let EventContent::Message { edited, .. } = &mut event.content else {
+            panic!("a text");
+        };
+        *edited = true;
+        assert!(!source.is_of(&event, " (edited)"));
+        // The note is part of it, in the language it was written in.
+        let noted = BodySource::of(&event, " (edited)").expect("a text");
+        assert!(!noted.is_of(&event, " (bearbeitet)"));
+    }
+
+    #[test]
+    fn an_emote_is_parsed_again_for_a_new_name_and_other_events_never() {
+        let mut event = text_event("waves", None, MessageStyle::Emote);
+        let source = BodySource::of(&event, "").expect("a text");
+        event.sender.name = "New name".into();
+        assert!(!source.is_of(&event, ""));
+        event.content = EventContent::Unsupported;
+        assert!(BodySource::of(&event, "").is_none());
+        assert!(!source.is_of(&event, ""));
     }
 
     #[test]

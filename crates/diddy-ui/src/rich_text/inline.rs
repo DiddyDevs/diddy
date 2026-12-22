@@ -145,7 +145,8 @@ struct Interaction {
 }
 
 pub struct Laid {
-    flow: Flow,
+    /// Shared with the selection.
+    flow: Rc<Flow>,
     styled: StyledText,
 }
 
@@ -290,6 +291,7 @@ impl Element for InlineFlow {
             .with_highlights(highlights.collect::<Vec<_>>())
             .with_font_family_overrides(families);
         let (layout_id, ()) = styled.request_layout(None, inspector_id, window, cx);
+        let flow = Rc::new(flow);
         (layout_id, Laid { flow, styled })
     }
 
@@ -388,10 +390,7 @@ impl Element for InlineFlow {
             self.unit,
             bounds,
             laid.styled.layout().clone(),
-            UnitText {
-                text: flow.text.clone(),
-                edits: flow::copy_edits(flow),
-            },
+            UnitText::Flow(laid.flow.clone()),
         );
         let selected = selection
             .range_in(self.unit)
@@ -444,6 +443,7 @@ impl Element for InlineFlow {
             return;
         }
 
+        let view = window.current_view();
         let target_at = {
             let areas = painted.areas.clone();
             move |position: Point<Pixels>| {
@@ -500,7 +500,7 @@ impl Element for InlineFlow {
                         revealed
                             .borrow_mut()
                             .insert(flow::reveal_key(&scope, *ordinal));
-                        window.refresh();
+                        cx.notify(view);
                     }
                     _ => {}
                 }
@@ -512,7 +512,7 @@ impl Element for InlineFlow {
             let hitbox = painted.hitbox.clone();
             let hovered = interaction.hovered.clone();
             let actions = painted.actions.clone();
-            move |event: &MouseMoveEvent, phase, window, _| {
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
@@ -523,7 +523,7 @@ impl Element for InlineFlow {
                     .filter(|target| matches!(actions.get(*target), Some(Action::Url(_))));
                 if now != hovered.get() {
                     hovered.set(now);
-                    window.refresh();
+                    cx.notify(view);
                 }
             }
         });

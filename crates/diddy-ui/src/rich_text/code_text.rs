@@ -3,7 +3,7 @@
 
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, Pixels, StyledText, Window,
+    InspectorElementId, LayoutId, Pixels, SharedString, StyledText, Window,
 };
 
 use super::inline::{Geometry, selection_quads};
@@ -12,18 +12,22 @@ use super::selectable::{SelectionHandle, UnitText};
 pub struct CodeText {
     id: ElementId,
     styled: StyledText,
-    text: String,
+    text: SharedString,
     selection: SelectionHandle,
     unit: usize,
     color: Hsla,
+    on_paint: Option<OnPaint>,
 }
+
+/// What to do when the code is painted.
+pub type OnPaint = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 impl CodeText {
     /// `styled` shows `text`, highlighted; `color` paints the selection.
     pub fn new(
         id: impl Into<ElementId>,
         styled: StyledText,
-        text: String,
+        text: SharedString,
         selection: SelectionHandle,
         unit: usize,
         color: Hsla,
@@ -35,7 +39,14 @@ impl CodeText {
             selection,
             unit,
             color,
+            on_paint: None,
         }
+    }
+
+    /// Calls `on_paint` once the code is on screen, not while it is only built.
+    pub fn on_first_paint(mut self, on_paint: Option<OnPaint>) -> Self {
+        self.on_paint = on_paint;
+        self
     }
 }
 
@@ -82,10 +93,7 @@ impl Element for CodeText {
             self.unit,
             bounds,
             layout.clone(),
-            UnitText {
-                text: self.text.clone(),
-                edits: Vec::new(),
-            },
+            UnitText::Code(self.text.clone()),
         );
         let selection = self
             .selection
@@ -108,6 +116,9 @@ impl Element for CodeText {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(on_paint) = self.on_paint.take() {
+            on_paint(window, cx);
+        }
         for quad in painted.selection.drain(..) {
             window.paint_quad(quad);
         }

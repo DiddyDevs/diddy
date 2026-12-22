@@ -14,11 +14,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, DispatchPhase, FocusHandle, Global, Hitbox, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, TextLayout, Window,
-    actions,
+    App, Bounds, ClipboardItem, DispatchPhase, EntityId, FocusHandle, Global, Hitbox, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
+    TextLayout, Window, actions,
 };
 
+use super::flow::{self, Flow};
 use super::select::{
     self, Edit, Granularity, Pos, Rect, Selection, dragged, extract, granularity_of, join_units,
     nearest_unit, span_at,
@@ -44,15 +45,33 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// What a unit needs to turn selected bytes into text.
-pub struct UnitText {
-    pub text: String,
-    pub edits: Vec<Edit>,
+/// Shares what the unit was drawn from: every visible unit hands one over in
+/// every frame, and hardly any is ever selected.
+pub enum UnitText {
+    Flow(Rc<Flow>),
+    Code(SharedString),
+}
+
+impl UnitText {
+    fn text(&self) -> &str {
+        match self {
+            Self::Flow(flow) => &flow.text,
+            Self::Code(text) => text,
+        }
+    }
+
+    fn edits(&self) -> Vec<Edit> {
+        match self {
+            Self::Flow(flow) => flow::copy_edits(flow),
+            Self::Code(_) => Vec::new(),
+        }
+    }
 }
 
 struct Unit {
     bounds: Rect,
     layout: TextLayout,
-    text: Rc<UnitText>,
+    text: UnitText,
 }
 
 /// The press that is being dragged.
@@ -67,6 +86,8 @@ struct State {
     /// Where each unit was laid out in the last frame, by document order.
     units: Vec<Option<Unit>>,
     press: Option<Press>,
+    /// Where the pointer was when the drag was last followed.
+    dragged_to: Option<Point<Pixels>>,
     /// The pointer moved over text since the press: a drag, not a click.
     moved: bool,
     focus: Option<FocusHandle>,
@@ -82,27 +103,30 @@ impl std::fmt::Debug for SelectionHandle {
     }
 }
 
-/// The message whose text is selected, wherever it is on screen.
+/// The message whose text is selected and the view that shows it.
 #[derive(Default)]
-struct Active(Option<SelectionHandle>);
+struct Active(Option<(SelectionHandle, EntityId)>);
 
 impl Global for Active {}
 
 /// The selected text of the message that has a selection, for the menu and
 /// the keyboard.
 pub fn active_text(cx: &App) -> Option<String> {
-    cx.try_global::<Active>()?.0.as_ref()?.text()
+    cx.try_global::<Active>()?.0.as_ref()?.0.text()
 }
 
-/// Makes `handle` the one selection, and clears the one before it.
-fn activate(handle: &SelectionHandle, cx: &mut App) {
+/// Makes `handle`, shown in `view`, the one selection, and clears the one
+/// before it.
+fn activate(handle: &SelectionHandle, view: EntityId, cx: &mut App) {
     let previous = cx
         .default_global::<Active>()
         .0
-        .replace(handle.clone())
-        .filter(|previous| !Rc::ptr_eq(&previous.0, &handle.0));
-    if let Some(previous) = previous {
-        previous.clear();
+        .replace((handle.clone(), view))
+        .filter(|(previous, _)| !Rc::ptr_eq(&previous.0, &handle.0));
+    if let Some((previous, view)) = previous
+        && previous.clear()
+    {
+        cx.notify(view);
     }
 }
 
@@ -122,7 +146,7 @@ impl Unit {
             .layout
             .index_for_position(position)
             .unwrap_or_else(|closest| closest);
-        select::floor_boundary(&self.text.text, at)
+        select::floor_boundary(self.text.text(), at)
     }
 }
 
@@ -142,14 +166,14 @@ impl SelectionHandle {
         state.units[unit] = Some(Unit {
             bounds: rect_of(bounds),
             layout,
-            text: Rc::new(text),
+            text,
         });
     }
 
     /// The selected bytes of unit `unit`, to paint.
     pub fn range_in(&self, unit: usize) -> Option<Range<usize>> {
         let state = self.0.borrow();
-        let len = state.units.get(unit)?.as_ref()?.text.text.len();
+        let len = state.units.get(unit)?.as_ref()?.text.text().len();
         state.selection?.range_in(unit, len)
     }
 
@@ -159,8 +183,8 @@ impl SelectionHandle {
         let selection = state.selection.filter(|selection| !selection.is_empty())?;
         let parts = state.units.iter().enumerate().filter_map(|(ix, unit)| {
             let text = &unit.as_ref()?.text;
-            let range = selection.range_in(ix, text.text.len())?;
-            Some(extract(&text.text, &text.edits, range))
+            let range = selection.range_in(ix, text.text().len())?;
+            Some(extract(text.text(), &text.edits(), range))
         });
         let text = join_units(parts);
         (!text.is_empty()).then_some(text)
@@ -230,7 +254,7 @@ impl SelectionHandle {
             let at = Pos { unit, offset: 0 };
             return (at, at);
         };
-        let range = span_at(&found.text.text, found.offset_at(position), granularity);
+        let range = span_at(found.text.text(), found.offset_at(position), granularity);
         (
             Pos {
                 unit,
@@ -245,13 +269,21 @@ impl SelectionHandle {
 
     /// A press of the left button on unit `unit`: starts a selection, or with
     /// shift extends the one there is.
-    fn begin(&self, unit: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
-        activate(self, cx);
+    fn begin(
+        &self,
+        unit: usize,
+        event: &MouseDownEvent,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        activate(self, view, cx);
         let granularity = granularity_of(event.click_count);
         let (start, end) = self.span(unit, event.position, granularity);
         let selected = {
             let mut state = self.0.borrow_mut();
             state.moved = false;
+            state.dragged_to = None;
             match state.selection {
                 Some(previous) if event.modifiers.shift && granularity == Granularity::Char => {
                     state.selection = Some(Selection {
@@ -281,11 +313,18 @@ impl SelectionHandle {
         if selected {
             self.take_focus(window, cx);
         }
-        window.refresh();
+        cx.notify(view);
     }
 
     /// The pointer moved with the button held, over `unit`.
-    fn drag(&self, unit: usize, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    fn drag(
+        &self,
+        unit: usize,
+        position: Point<Pixels>,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(granularity) = self.0.borrow().press.as_ref().map(|p| p.granularity) else {
             return;
         };
@@ -307,12 +346,14 @@ impl SelectionHandle {
         if first_selection {
             self.take_focus(window, cx);
         }
-        window.refresh();
+        cx.notify(view);
     }
 
     /// Listens to the mouse for unit `unit`, whose text sits in `hitbox`.
     /// Called from the element's paint.
     pub fn listen(&self, unit: usize, hitbox: &Hitbox, window: &mut Window) {
+        // Only the view with the text is redrawn while selecting in it.
+        let view = window.current_view();
         window.on_mouse_event({
             let handle = self.clone();
             let hitbox = hitbox.clone();
@@ -321,10 +362,10 @@ impl SelectionHandle {
                     return;
                 }
                 if hitbox.is_hovered(window) {
-                    handle.begin(unit, event, window, cx);
+                    handle.begin(unit, event, view, window, cx);
                 } else if !handle.contains(event.position) && handle.clear() {
                     // A click elsewhere deselects.
-                    window.refresh();
+                    cx.notify(view);
                 }
             }
         });
@@ -339,9 +380,14 @@ impl SelectionHandle {
                     handle.0.borrow_mut().press = None;
                     return;
                 }
-                // Every unit of the message listens; the closest one acts.
-                if handle.nearest(event.position) == Some(unit) {
-                    handle.drag(unit, event.position, window, cx);
+                // Every unit of the message listens; the first one that hears
+                // of the move acts for the closest.
+                if handle.0.borrow_mut().dragged_to.replace(event.position) == Some(event.position)
+                {
+                    return;
+                }
+                if let Some(nearest) = handle.nearest(event.position) {
+                    handle.drag(nearest, event.position, view, window, cx);
                 }
             }
         });
@@ -367,9 +413,18 @@ pub fn copy_active(cx: &mut App) -> bool {
     }
 }
 
-/// Deselects the active message. Returns whether anything was selected.
+/// Deselects the active message and redraws it. Returns whether anything was
+/// selected.
 pub fn clear_active(cx: &mut App) -> bool {
-    cx.try_global::<Active>()
-        .and_then(|active| active.0.clone())
-        .is_some_and(|handle| handle.clear())
+    let active = cx
+        .try_global::<Active>()
+        .and_then(|active| active.0.clone());
+    let Some((handle, view)) = active else {
+        return false;
+    };
+    let cleared = handle.clear();
+    if cleared {
+        cx.notify(view);
+    }
+    cleared
 }
