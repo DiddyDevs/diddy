@@ -60,6 +60,11 @@ impl RoomStateEcho {
 
     /// The UI was sent something else (empty lists on sign-out or after
     /// clearing the cache): the next room state goes out whole.
+    /// The rooms the UI was sent last.
+    pub(crate) fn rooms(&self) -> &[RoomSummary] {
+        self.rooms.as_deref().unwrap_or_default()
+    }
+
     pub(crate) fn forget(&mut self) {
         *self = Self::default();
     }

@@ -757,6 +757,16 @@ impl Core {
         let _ = self.inner.events.try_send(event);
     }
 
+    /// The rooms the UI shows.
+    fn known_rooms(&self) -> Vec<crate::events::RoomSummary> {
+        self.inner
+            .room_state_echo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rooms()
+            .to_vec()
+    }
+
     fn forget_room_state(&self) {
         self.inner
             .room_state_echo
@@ -1032,6 +1042,7 @@ impl Core {
                 }
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
+            self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().watch_sync(sync.clone())),
             self.spawn(self.clone().watch_session(session_changes)),
             self.spawn(self.clone().watch_encryption(client.clone())),
@@ -1202,6 +1213,8 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        // What one of them has built since then belongs to the old session.
+        self.inner.timelines.clear();
         self.reset_call_observation();
         self.reset_encryption();
         self.clear_incoming_calls();
