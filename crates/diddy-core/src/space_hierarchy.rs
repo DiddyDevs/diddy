@@ -144,17 +144,24 @@ impl Failure {
     /// full request URL and nothing about the cause.
     fn message(&self) -> String {
         match self {
-            Self::Forbidden => "You are not allowed to see what is in this space.".into(),
-            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
-            Self::TimedOut => {
+            Self::Forbidden => {
+                diddy_i18n::t!("You are not allowed to see what is in this space.").into()
+            }
+            Self::RateLimited => {
+                diddy_i18n::t!("The server asks you to slow down. Try again in a moment.").into()
+            }
+            Self::TimedOut => diddy_i18n::t!(
                 "Your server is taking too long to list this space. Large spaces can take a \
                  while the first time; try again in a moment."
+            )
+            .into(),
+            Self::Unreachable => {
+                diddy_i18n::t!("Could not reach your server. Check your connection and try again.")
                     .into()
             }
-            Self::Unreachable => {
-                "Could not reach your server. Check your connection and try again.".into()
+            Self::Other(description) => {
+                diddy_i18n::t!("Could not list the space: {{reason}}", reason = description)
             }
-            Self::Other(description) => format!("Could not list the space: {description}"),
         }
     }
 }

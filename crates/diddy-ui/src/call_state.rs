@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use diddy_core::companion::CompanionView;
 use diddy_core::{
-    CallAudio, CallEndReason, CallEvent, CallSessionView, CallStatus, IncomingCall,
-    IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
+    CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallSessionView,
+    CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -63,7 +63,7 @@ pub struct CallUiState {
     room_calls: HashMap<String, Vec<String>>,
     /// Why we may not start or join a room's call (rooms where we may are
     /// absent).
-    blocked: HashMap<String, String>,
+    blocked: HashMap<String, CallBlock>,
     /// Our call, including one that broke, until its message is closed.
     pub session: Option<CallSessionView>,
     /// The call we were in last, while the room's list still has us in it.
@@ -369,7 +369,7 @@ impl CallUiState {
             .filter(|_| !self.in_call(room_id))?;
         Some(diddy_i18n::t!(
             "{{reason}} An admin can allow everybody to call in the room settings.",
-            reason = reason
+            reason = block_text(*reason)
         ))
     }
 
@@ -558,6 +558,110 @@ fn other_users(session: &CallSessionView) -> HashSet<&str> {
         .collect()
 }
 
+/// Why we may not start or join a room's call, for the user.
+pub fn block_text(block: CallBlock) -> &'static str {
+    match block {
+        CallBlock::Start => diddy_i18n::t!("You need permission to start calls in this room."),
+        CallBlock::Join => diddy_i18n::t!("You need permission to join calls in this room."),
+    }
+}
+
+/// A problem of the running call, for the user.
+pub fn notice_text(notice: CallNotice) -> &'static str {
+    use CallNotice as N;
+    match notice {
+        N::NoSpeakers => diddy_i18n::t!("No speakers available: you cannot hear the call."),
+        N::CameraStopped => diddy_i18n::t!("The camera stopped. Turn it on to try again."),
+        N::PreviousCameraNotRestarted => {
+            diddy_i18n::t!("The previous camera could not be restarted.")
+        }
+        N::ScreenShareEnded => diddy_i18n::t!(
+            "The screen share ended: no screen was chosen, or the system stopped the capture."
+        ),
+        N::UnverifiedDevice => diddy_i18n::t!(
+            "This device is not verified, so nobody in the call can hear or see you: calls only exchange keys with verified devices. Verify this device, or turn off \"Only verified devices\" in Settings \u{2192} Calls."
+        ),
+    }
+}
+
+/// What a call could not do, for the user.
+pub fn failure_text(failure: &CallFailure) -> String {
+    use CallFailure as F;
+    let text = match failure {
+        F::Unsupported => diddy_i18n::t!("This build of Diddy was made without call support."),
+        F::NotInCall => diddy_i18n::t!("You are not in a call."),
+        F::CallEnded => diddy_i18n::t!("The call has ended."),
+        F::NotConnected => diddy_i18n::t!("The call is not connected."),
+        F::Denied(block) => block_text(*block),
+        F::NoCallService => {
+            diddy_i18n::t!("This homeserver has no call service configured (no LiveKit focus).")
+        }
+        F::JoinFailed(reason) => {
+            return diddy_i18n::t!("Could not join the call: {{reason}}", reason = reason);
+        }
+        F::RoomStateUnreadable(reason) => {
+            return diddy_i18n::t!(
+                "could not read the room's call state: {{reason}}",
+                reason = reason
+            );
+        }
+        F::PublishMicrophone => diddy_i18n::t!("could not publish the microphone"),
+        F::PublishScreenShare => diddy_i18n::t!("could not publish the screen share"),
+        F::SoundboardDeafened => diddy_i18n::t!("Undeafen to use the soundboard."),
+        F::ClipEmpty => diddy_i18n::t!("The clip has no audio."),
+        F::ClipPlaying => diddy_i18n::t!("A soundboard clip is already playing."),
+        F::ClipCooldown => diddy_i18n::t!("Wait a second between clips."),
+        F::NoCamera => diddy_i18n::t!("No camera found."),
+        F::CameraList => diddy_i18n::t!("Could not list cameras"),
+        F::CameraStart => diddy_i18n::t!("Could not start the camera"),
+        F::CameraSelection => diddy_i18n::t!("Invalid camera selection"),
+        F::CameraVideo => diddy_i18n::t!("The camera stopped delivering usable video"),
+        F::CameraPublish => diddy_i18n::t!("Could not publish camera video"),
+        F::CameraSend => diddy_i18n::t!("Could not send camera video"),
+        F::CameraPermission => diddy_i18n::t!(
+            "Allow Diddy to use the camera in System Settings → Privacy & Security → Camera."
+        ),
+        F::CameraPlatform => diddy_i18n::t!("Camera capture is unavailable on this platform."),
+        F::AudioDeviceGone => {
+            diddy_i18n::t!("The selected audio device is no longer available.")
+        }
+        F::SystemSoundUnsupported => {
+            diddy_i18n::t!("Sharing the system sound is not available on this system.")
+        }
+        F::SystemSoundNeedsMacos => {
+            diddy_i18n::t!("Sharing the system sound needs macOS 14.2 or later.")
+        }
+        F::NoSoundServer => {
+            diddy_i18n::t!("No PulseAudio or PipeWire sound server was found.")
+        }
+        F::HandBeforeJoining => {
+            diddy_i18n::t!("You can raise your hand once you are in the call.")
+        }
+        F::HandsDisabled => diddy_i18n::t!("Raised hands are turned off in this call."),
+        F::RaiseHand(reason) => {
+            return diddy_i18n::t!("Could not raise your hand: {{reason}}", reason = reason);
+        }
+        F::LowerHand(reason) => {
+            return diddy_i18n::t!("Could not lower your hand: {{reason}}", reason = reason);
+        }
+    };
+    text.to_owned()
+}
+
+/// `error` with its causes, `failure` among them worded for the user; the
+/// rest is what the system or the SDK said.
+fn with_failure_worded(error: String, failure: Option<&CallFailure>) -> String {
+    match failure {
+        Some(failure) => error.replacen(&failure.to_string(), &failure_text(failure), 1),
+        None => error,
+    }
+}
+
+/// What to show for a call command that failed.
+pub fn error_text(error: &anyhow::Error) -> String {
+    with_failure_worded(format!("{error:#}"), error.downcast_ref())
+}
+
 /// Why a call ended, for the user.
 pub fn end_text(reason: CallEndReason) -> &'static str {
     use CallEndReason as R;
@@ -648,8 +752,11 @@ pub fn system_sound_line(sound: &SystemSoundState) -> Option<(String, bool)> {
             diddy_i18n::t!("Sharing your system sound (without Diddy itself)").to_owned(),
             false,
         )),
-        SystemSoundState::Failed(why) => Some((
-            diddy_i18n::t!("Sharing without sound: {{why}}", why = why),
+        SystemSoundState::Failed { why, failure } => Some((
+            diddy_i18n::t!(
+                "Sharing without sound: {{why}}",
+                why = with_failure_worded(why.clone(), failure.as_ref())
+            ),
             true,
         )),
     }
@@ -1071,13 +1178,11 @@ mod tests {
     #[test]
     fn the_call_button_says_why_it_is_blocked() {
         let mut state = CallUiState::default();
-        let access = |blocked: Option<&str>| CallEvent::RoomCallAccess {
+        let access = |blocked: Option<CallBlock>| CallEvent::RoomCallAccess {
             room_id: "!a".into(),
-            blocked: blocked.map(str::to_owned),
+            blocked,
         };
-        state.apply(access(Some(
-            "You need permission to start calls in this room.",
-        )));
+        state.apply(access(Some(CallBlock::Start)));
         assert_eq!(
             state.call_blocked_in("!a").as_deref(),
             Some(
@@ -1575,10 +1680,27 @@ mod tests {
         let (text, warning) = system_sound_line(&SystemSoundState::Sharing).expect("a line");
         assert_eq!(text, "Sharing your system sound (without Diddy itself)");
         assert!(!warning);
-        let failed = SystemSoundState::Failed("No sound server.".into());
+        let failed = SystemSoundState::Failed {
+            why: "No sound server.".into(),
+            failure: None,
+        };
         let (text, warning) = system_sound_line(&failed).expect("a line");
         assert_eq!(text, "Sharing without sound: No sound server.");
         assert!(warning);
+    }
+
+    #[test]
+    fn a_failure_keeps_what_caused_it() {
+        let error = anyhow::anyhow!("device busy").context(CallFailure::CameraStart);
+        assert_eq!(
+            error_text(&error),
+            "Could not start the camera: device busy"
+        );
+        let denied = anyhow::Error::new(CallFailure::Denied(CallBlock::Join));
+        assert_eq!(
+            error_text(&denied),
+            "You need permission to join calls in this room."
+        );
     }
 
     #[test]

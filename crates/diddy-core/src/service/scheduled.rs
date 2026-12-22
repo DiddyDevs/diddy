@@ -38,7 +38,7 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// request counts as failed.
 const SCHEDULE_TIMEOUT: Duration = Duration::from_secs(20);
 /// What a second command on a message that is on its way out is told.
-const BEING_SENT: &str = "This message is being sent.";
+const BEING_SENT: &str = diddy_i18n::t_mark!("This message is being sent.");
 
 /// What the homeserver says about delayed events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,7 +158,7 @@ impl Core {
     }
 
     async fn load_scheduled_for(&self, user_id: String) -> Result<()> {
-        const UNREADABLE: &str = "The scheduled messages could not be read";
+        const UNREADABLE: &str = diddy_i18n::t_mark!("The scheduled messages could not be read");
         if self.inner.scheduled.data().loaded_for.as_deref() == Some(user_id.as_str()) {
             return Ok(());
         }
@@ -175,13 +175,15 @@ impl Core {
                     Ok(records) => records,
                     Err(err) => {
                         warn!("the scheduled messages file is damaged: {err}");
-                        set_aside =
-                            Some(crate::private_file::set_aside(&path).context(UNREADABLE)?);
+                        set_aside = Some(
+                            crate::private_file::set_aside(&path)
+                                .context(diddy_i18n::text(UNREADABLE))?,
+                        );
                         Vec::new()
                     }
                 },
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(err) => return Err(err).context(UNREADABLE),
+                Err(err) => return Err(err).context(diddy_i18n::text(UNREADABLE)),
             };
             Ok((records, set_aside))
         })
@@ -197,10 +199,10 @@ impl Core {
         if let Some(kept) = set_aside {
             self.notify_scheduled(
                 String::new(),
-                UNREADABLE.to_owned(),
-                format!(
-                    "Diddy starts with an empty list and kept the file as {}.",
-                    kept.display()
+                diddy_i18n::text(UNREADABLE).to_owned(),
+                diddy_i18n::t!(
+                    "Diddy starts with an empty list and kept the file as {{path}}.",
+                    path = kept.display()
                 ),
             );
         }
@@ -250,9 +252,9 @@ impl Core {
         };
         if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
             warn!("saving the scheduled messages failed: {err:#}");
-            return Err(
-                err.context("The scheduled messages could not be saved, so nothing was changed")
-            );
+            return Err(err.context(diddy_i18n::t!(
+                "The scheduled messages could not be saved, so nothing was changed"
+            )));
         }
         let mut data = self.inner.scheduled.data();
         data.records = candidate;
@@ -270,7 +272,7 @@ impl Core {
                 return Ok(None);
             };
             if record.delivery == Delivery::Sending {
-                bail!(BEING_SENT);
+                bail!(diddy_i18n::text(BEING_SENT));
             }
             let user_id = data.loaded_for.clone().context("not logged in")?;
             let mut candidate = data.records.clone();
@@ -279,9 +281,9 @@ impl Core {
         };
         if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
             warn!("saving the scheduled messages failed: {err:#}");
-            return Err(
-                err.context("The scheduled messages could not be saved, so nothing was changed")
-            );
+            return Err(err.context(diddy_i18n::t!(
+                "The scheduled messages could not be saved, so nothing was changed"
+            )));
         }
         let mut data = self.inner.scheduled.data();
         data.records = candidate;
@@ -301,7 +303,7 @@ impl Core {
                 return Ok(None);
             };
             if record.delivery == Delivery::Sending {
-                bail!(BEING_SENT);
+                bail!(diddy_i18n::text(BEING_SENT));
             }
             let user_id = data.loaded_for.clone().context("not logged in")?;
             let mut candidate = data.records.clone();
@@ -310,9 +312,9 @@ impl Core {
         };
         if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
             warn!("saving the scheduled messages failed: {err:#}");
-            return Err(
-                err.context("The scheduled messages could not be saved, so nothing was changed")
-            );
+            return Err(err.context(diddy_i18n::t!(
+                "The scheduled messages could not be saved, so nothing was changed"
+            )));
         }
         let mut data = self.inner.scheduled.data();
         data.records = candidate;
@@ -337,8 +339,11 @@ impl Core {
                 if tell {
                     self.notify_scheduled(
                         due.room_id.clone(),
-                        "Scheduled message not sent yet".to_owned(),
-                        format!("Diddy will try again. {err:#}"),
+                        diddy_i18n::t!("Scheduled message not sent yet").to_owned(),
+                        diddy_i18n::t!(
+                            "Diddy will try again. {{error}}",
+                            error = format!("{err:#}")
+                        ),
                     );
                 }
                 Err(())
@@ -437,7 +442,7 @@ impl Core {
             let room_id = RoomId::parse(&request.room_id)?;
             let room = client.get_room(&room_id).context("unknown room")?;
             if room.state() != RoomState::Joined {
-                bail!("You are not in this room.");
+                bail!(diddy_i18n::t!("You are not in this room."));
             }
             let content = message_content(request.message.clone(), request.reply.as_ref())?;
             let encrypted = room.encryption_state().is_encrypted();
@@ -599,7 +604,9 @@ impl Core {
                             .to_owned(),
                         ..ScheduledDraft::default()
                     },
-                    (None, None) => bail!("This scheduled message is already gone."),
+                    (None, None) => {
+                        bail!(diddy_i18n::t!("This scheduled message is already gone."))
+                    }
                 }
             };
             core.finish_scheduled(&client, &key, UpdateAction::Cancel)
@@ -630,7 +637,7 @@ impl Core {
                     .iter()
                     .find(|event| event.delay_id == key)
                     .map(|event| event.delay_id.clone())
-                    .context("This scheduled message is already gone.")?,
+                    .context(diddy_i18n::t!("This scheduled message is already gone."))?,
             }
         };
         if let Err(err) = client
@@ -642,9 +649,14 @@ impl Core {
             // then it is gone for good, and what is on screen is stale.
             if self.server_lost(client, &delay_id).await {
                 self.forget(key).await;
-                bail!("The server already sent or cancelled this message.");
+                bail!(diddy_i18n::t!(
+                    "The server already sent or cancelled this message."
+                ));
             }
-            return Err(anyhow!("The server did not accept that: {err}"));
+            return Err(anyhow!(diddy_i18n::t!(
+                "The server did not accept that: {{error}}",
+                error = err
+            )));
         }
         self.forget(key).await;
         Ok(())
@@ -736,7 +748,7 @@ impl Core {
             .get_room(&room_id)
             .is_some_and(|room| room.state() == RoomState::Joined);
         if !joined {
-            bail!("You are no longer in this room.");
+            bail!(diddy_i18n::t!("You are no longer in this room."));
         }
         let content: RoomMessageEventContent = serde_json::from_value(record.content.clone())?;
         self.send_content(&room_id, content).await
@@ -773,8 +785,11 @@ impl Core {
                 Ok(()) if was_sent_late(record.send_at_ms, now) => {
                     self.notify_scheduled(
                         record.room_id.clone(),
-                        "Scheduled message sent late".to_owned(),
-                        format!("{room_name}: it was due earlier, but Diddy was not running."),
+                        diddy_i18n::t!("Scheduled message sent late").to_owned(),
+                        diddy_i18n::t!(
+                            "{{room}}: it was due earlier, but Diddy was not running.",
+                            room = room_name
+                        ),
                     );
                 }
                 Ok(()) => {}
@@ -782,7 +797,7 @@ impl Core {
                     warn!("sending a scheduled message failed: {err:#}");
                     self.notify_scheduled(
                         record.room_id.clone(),
-                        "Scheduled message not sent".to_owned(),
+                        diddy_i18n::t!("Scheduled message not sent").to_owned(),
                         format!("{room_name}: {err}"),
                     );
                 }

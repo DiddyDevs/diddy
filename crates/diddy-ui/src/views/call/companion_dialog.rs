@@ -112,7 +112,7 @@ impl CompanionDialog {
                     Ok(devices) => this.devices = Some(devices),
                     Err(err) => {
                         this.devices = Some(Vec::new());
-                        this.error = Some(format!("{err:#}").into());
+                        this.error = Some(crate::call_state::error_text(&err).into());
                     }
                 }
                 cx.notify();
@@ -162,7 +162,9 @@ impl CompanionDialog {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.asking = false;
-                this.error = result.err().map(|err| format!("{err:#}").into());
+                this.error = result
+                    .err()
+                    .map(|err| crate::call_state::error_text(&err).into());
                 cx.notify();
             })
             .ok();

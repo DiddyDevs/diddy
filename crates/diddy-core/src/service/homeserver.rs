@@ -59,8 +59,8 @@ fn is_connection_failure(err: &ClientBuildError) -> bool {
 /// The error the login form shows for a server that cannot be reached.
 fn could_not_connect(address: Option<&ServerAddress>) -> String {
     match address {
-        Some(address) => format!("Could not connect to {address}."),
-        None => "Could not connect to the homeserver.".to_owned(),
+        Some(address) => diddy_i18n::t!("Could not connect to {{address}}.", address = address),
+        None => diddy_i18n::t!("Could not connect to the homeserver.").to_owned(),
     }
 }
 

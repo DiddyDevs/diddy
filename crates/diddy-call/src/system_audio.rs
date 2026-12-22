@@ -94,7 +94,7 @@ pub(crate) fn start() -> Result<Box<dyn SystemAudioCapture>> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
-        anyhow::bail!("Sharing the system sound is not available on this system.")
+        anyhow::bail!(crate::CallFailure::SystemSoundUnsupported)
     }
 }
 

@@ -196,7 +196,7 @@ impl TimelineView {
                     .text_color(theme.muted_foreground)
                     .text_size(px(font_size::BODY))
                     .truncate()
-                    .child(SharedString::from(run.summary.clone())),
+                    .child(SharedString::from(rows::summarize_updates(&run.kinds))),
             )
             .child(
                 run_toggle(ix, label, &theme)

@@ -178,9 +178,9 @@ impl Core {
             let encryption = client.encryption();
             let identity = encryption.request_user_identity(&user_id).await?;
             core.refresh_encryption();
-            let identity = identity.context(
-                "This account has no cross-signing identity yet. Set up recovery first.",
-            )?;
+            let identity = identity.context(diddy_i18n::t!(
+                "This account has no cross-signing identity yet. Set up recovery first."
+            ))?;
             if encryption.has_devices_to_verify_against().await? {
                 let request = identity
                     .request_verification_with_methods(our_methods())
@@ -190,10 +190,10 @@ impl Core {
             }
             let devices = requestable_devices(&client).await?;
             if devices.is_empty() {
-                bail!(
+                bail!(diddy_i18n::t!(
                     "No other session of your account was found. Use your recovery key, or set \
                      up recovery if you have none."
-                );
+                ));
             }
             let mut requests = Vec::new();
             for device in devices {
@@ -209,7 +209,9 @@ impl Core {
                 }
             }
             if requests.is_empty() {
-                bail!("The request could not be sent to your other sessions. Try again.");
+                bail!(diddy_i18n::t!(
+                    "The request could not be sent to your other sessions. Try again."
+                ));
             }
             for request in &requests {
                 core.track_request(request.clone());
@@ -262,14 +264,20 @@ impl Core {
             encryption.request_user_identity(user).await?;
             let status = status_snapshot(&client).await;
             if !status.can_verify_another_device() {
-                bail!("Verify this session and unlock its signing keys first.");
+                bail!(diddy_i18n::t!(
+                    "Verify this session and unlock its signing keys first."
+                ));
             }
             let device = encryption
                 .get_device(user, target)
                 .await?
-                .context("This device has no encryption keys. Open Diddy on it and refresh.")?;
+                .context(diddy_i18n::t!(
+                    "This device has no encryption keys. Open Diddy on it and refresh."
+                ))?;
             if !device_can_receive_request(&client, &device) {
-                bail!("This device cannot receive verification requests.");
+                bail!(diddy_i18n::t!(
+                    "This device cannot receive verification requests."
+                ));
             }
             let request = device
                 .request_verification_with_methods(our_methods())
@@ -294,10 +302,9 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
-            request
-                .start_sas()
-                .await?
-                .context("Emoji verification is not available for this request.")?;
+            request.start_sas().await?.context(diddy_i18n::t!(
+                "Emoji verification is not available for this request."
+            ))?;
             Ok(())
         })
     }
@@ -664,10 +671,10 @@ impl Core {
             ensure_cross_signing(&client, options.password).await?;
             let status = status_snapshot(&client).await;
             if !status.cross_signing.is_complete() {
-                bail!(
+                bail!(diddy_i18n::t!(
                     "This session does not have the account's cross-signing keys. Verify it with \
                      another session or enter the recovery key first."
-                );
+                ));
             }
             let recovery = client.encryption().recovery();
             let enable = recovery.enable();
@@ -689,7 +696,7 @@ impl Core {
         self.run(async move {
             let input = recovery_input(&key_or_passphrase);
             if input.is_empty() {
-                bail!("Enter your recovery key or passphrase.");
+                bail!(diddy_i18n::t!("Enter your recovery key or passphrase."));
             }
             let client = core.client().await?;
             client
@@ -762,11 +769,10 @@ impl Core {
                     }
                     CrossSigningResetAuthType::OAuth(info) => {
                         handle.cancel().await;
-                        bail!(
-                            "Your account is managed by an OAuth provider. Approve the reset at \
-                             {} and try again.",
-                            info.approval_url
-                        );
+                        bail!(diddy_i18n::t!(
+                            "Your account is managed by an OAuth provider. Approve the reset at {{url}} and try again.",
+                            url = info.approval_url
+                        ));
                     }
                 }
             }
@@ -907,14 +913,17 @@ fn uiaa_failure(err: impl Into<anyhow::Error>) -> anyhow::Error {
     };
     let info: Option<&UiaaInfo> = sdk_error.and_then(|err| err.as_uiaa_response());
     match info.and_then(|info| info.auth_error.as_ref()) {
-        Some(body) => anyhow!("The server did not accept the password: {}", body.message),
+        Some(body) => anyhow!(diddy_i18n::t!(
+            "The server did not accept the password: {{reason}}",
+            reason = body.message
+        )),
         None => err,
     }
 }
 
 /// The message for a recovery key or passphrase that does not unlock secret
 /// storage.
-const WRONG_RECOVERY_KEY: &str = "That recovery key doesn't look right.";
+const WRONG_RECOVERY_KEY: &str = diddy_i18n::t_mark!("That recovery key doesn't look right.");
 
 /// Maps a failed recovery to what the user sees. A key or passphrase that does
 /// not decode or fails the MAC check gets a short message; the SDK detail goes
@@ -922,9 +931,11 @@ const WRONG_RECOVERY_KEY: &str = "That recovery key doesn't look right.";
 fn recover_error(err: RecoveryError) -> anyhow::Error {
     if is_wrong_recovery_key(&err) {
         warn!(error = %err, "recovery key or passphrase rejected");
-        return anyhow!(WRONG_RECOVERY_KEY);
+        return anyhow!(diddy_i18n::text(WRONG_RECOVERY_KEY));
     }
-    recovery_error(err).context("That recovery key or passphrase did not work")
+    recovery_error(err).context(diddy_i18n::t!(
+        "That recovery key or passphrase did not work"
+    ))
 }
 
 fn is_wrong_recovery_key(err: &RecoveryError) -> bool {
@@ -936,10 +947,10 @@ fn is_wrong_recovery_key(err: &RecoveryError) -> bool {
 
 fn recovery_error(err: RecoveryError) -> anyhow::Error {
     match err {
-        RecoveryError::BackupExistsOnServer => anyhow!(
+        RecoveryError::BackupExistsOnServer => anyhow!(diddy_i18n::t!(
             "This account already has a key backup that this session cannot use. Verify this \
              session with another session, enter the recovery key, or reset the identity."
-        ),
+        )),
         other => other.into(),
     }
 }

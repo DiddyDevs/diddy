@@ -13,7 +13,7 @@ pub const KEY_EXPORT_FILE_NAME: &str = "diddy-keys.txt";
 pub fn import_error_message(error: &RoomKeyImportError) -> String {
     match error {
         RoomKeyImportError::Export(KeyExportError::InvalidMac) => {
-            "Authentication check failed: Incorrect password?".to_owned()
+            diddy_i18n::t!("Authentication check failed: Incorrect password?").to_owned()
         }
         RoomKeyImportError::Export(
             KeyExportError::InvalidHeaders
@@ -21,12 +21,12 @@ pub fn import_error_message(error: &RoomKeyImportError) -> String {
             | KeyExportError::InvalidUtf8(_)
             | KeyExportError::Json(_)
             | KeyExportError::Decode(_),
-        ) => "Not a valid keyfile".to_owned(),
+        ) => diddy_i18n::t!("Not a valid keyfile").to_owned(),
         RoomKeyImportError::Export(KeyExportError::Io(err)) | RoomKeyImportError::Io(err) => {
-            format!("Could not read the file: {err}")
+            diddy_i18n::t!("Could not read the file: {{error}}", error = err)
         }
         RoomKeyImportError::StoreClosed => {
-            "Encryption is not ready yet. Try again in a moment.".to_owned()
+            diddy_i18n::t!("Encryption is not ready yet. Try again in a moment.").to_owned()
         }
         other => other.to_string(),
     }
@@ -61,7 +61,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             if passphrase.is_empty() {
-                bail!("Enter a password.");
+                bail!(diddy_i18n::t!("Enter a password."));
             }
             let client = core.client().await?;
             // The SDK writes the file in place with the umask's permissions.
@@ -74,10 +74,10 @@ impl Core {
                 .encryption()
                 .export_room_keys(staged.clone(), &passphrase, |_| true)
                 .await
-                .context("Could not export the keys")?;
+                .context(diddy_i18n::t!("Could not export the keys"))?;
             tokio::task::spawn_blocking(move || finish_export(&staged, &path))
                 .await
-                .context("Could not export the keys")??;
+                .context(diddy_i18n::t!("Could not export the keys"))??;
             drop(staging);
             Ok(())
         })
@@ -89,7 +89,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             if passphrase.is_empty() {
-                bail!("Enter the password.");
+                bail!(diddy_i18n::t!("Enter the password."));
             }
             let client = core.client().await?;
             let result = client

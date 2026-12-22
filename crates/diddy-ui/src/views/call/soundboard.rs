@@ -55,7 +55,7 @@ impl SoundboardMenu {
                     Ok(clips) => this.clips = Some(clips),
                     Err(error) => {
                         this.clips = Some(Vec::new());
-                        this.error = Some(format!("{error:#}").into());
+                        this.error = Some(crate::call_state::error_text(&error).into());
                     }
                 }
                 cx.notify();
@@ -81,7 +81,9 @@ impl SoundboardMenu {
             };
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.error = result.err().map(|error| format!("{error:#}").into());
+                this.error = result
+                    .err()
+                    .map(|error| crate::call_state::error_text(&error).into());
                 cx.notify();
             });
         })
@@ -101,7 +103,9 @@ impl SoundboardMenu {
             let result = import.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.error = result.err().map(|error| format!("{error:#}").into());
+                this.error = result
+                    .err()
+                    .map(|error| crate::call_state::error_text(&error).into());
                 // Some of several files may have been added all the same.
                 this.reload(cx);
                 cx.notify();

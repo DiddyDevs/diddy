@@ -166,13 +166,15 @@ pub struct RegistrationProgress {
 pub fn normalize_registration_username(username: &str) -> Result<String> {
     let username = username.trim().to_ascii_lowercase();
     if username.is_empty() {
-        bail!("Enter a username.");
+        bail!(diddy_i18n::t!("Enter a username."));
     }
     if !username
         .bytes()
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._=/+-".contains(&byte))
     {
-        bail!("Use only letters a–z, digits, or . _ = / + - in your username.");
+        bail!(diddy_i18n::t!(
+            "Use only letters a–z, digits, or . _ = / + - in your username."
+        ));
     }
     Ok(username)
 }
@@ -183,7 +185,7 @@ impl Core {
         self.run(async move {
             let mut pending = core.inner.registration.lock().await;
             if core.inner.active.lock().await.is_some() {
-                bail!("You are already signed in.");
+                bail!(diddy_i18n::t!("You are already signed in."));
             }
 
             let result = match command {
@@ -196,11 +198,15 @@ impl Core {
                     result
                 }
                 RegistrationCommand::Submit(RegistrationAction::Email(address)) => {
-                    let registration = pending.as_mut().context("Start registration again.")?;
+                    let registration = pending
+                        .as_mut()
+                        .context(diddy_i18n::t!("Start registration again."))?;
                     Some(registration.send_email(address).await?)
                 }
                 RegistrationCommand::Submit(action) => {
-                    let registration = pending.as_mut().context("Start registration again.")?;
+                    let registration = pending
+                        .as_mut()
+                        .context(diddy_i18n::t!("Start registration again."))?;
                     let auth = registration.flow.auth(action)?;
                     registration.advance(Some(auth)).await?
                 }
@@ -214,7 +220,9 @@ impl Core {
                     Ok(progress)
                 }
                 None => {
-                    let registration = pending.take().context("Start registration again.")?;
+                    let registration = pending
+                        .take()
+                        .context(diddy_i18n::t!("Start registration again."))?;
                     Ok(core.finish_registration(registration).await)
                 }
             }
@@ -302,7 +310,7 @@ impl PendingRegistration {
     ) -> Result<Self> {
         let homeserver = homeserver.trim();
         if homeserver.is_empty() || password.is_empty() {
-            bail!("Enter a homeserver and password.");
+            bail!(diddy_i18n::t!("Enter a homeserver and password."));
         }
         let username = normalize_registration_username(&username)?;
         let store = LoginStore::create(stores_dir)?;
@@ -316,7 +324,7 @@ impl PendingRegistration {
             .handle_refresh_tokens()
             .build()
             .await
-            .context("Homeserver not found.")?;
+            .context(diddy_i18n::t!("Homeserver not found."))?;
 
         // Some homeservers omit the endpoint. Registration is authoritative.
         if let Some(status) = availability(&client, &username).await
@@ -378,7 +386,7 @@ impl PendingRegistration {
                     if let Some(step) = browser_signup(&self.client).await {
                         return Ok(Some(RegistrationProgress { step, error: None }));
                     }
-                    bail!("Registration is disabled on this server.");
+                    bail!(diddy_i18n::t!("Registration is disabled on this server."));
                 }
                 let message = kind.map_or("Could not complete registration. Try again.", |kind| {
                     registration_error(Some(kind), submitted.as_ref())
@@ -402,7 +410,9 @@ impl PendingRegistration {
                 if let Some(step) = browser_signup(&self.client).await {
                     return Ok(Some(RegistrationProgress { step, error: None }));
                 }
-                bail!("This server requires a registration method Diddy does not support.");
+                bail!(diddy_i18n::t!(
+                    "This server requires a registration method Diddy does not support."
+                ));
             };
             let repeated = submitted.as_ref() == Some(&stage);
             if repeated && self.answered_from_form.contains(&stage) {
@@ -423,7 +433,7 @@ impl PendingRegistration {
                         step: RegistrationStep::EmailSent {
                             address: verification.address.clone(),
                         },
-                        error: repeated.then_some(EMAIL_NOT_CONFIRMED),
+                        error: repeated.then_some(diddy_i18n::text(EMAIL_NOT_CONFIRMED)),
                     }));
                 }
                 if let Some(address) = self.email.take() {
@@ -541,15 +551,16 @@ impl EmailVerification {
     }
 }
 
-const EMAIL_NOT_CONFIRMED: &str =
-    "Open the link in the email first, then continue. Check your spam folder if it is not there.";
+const EMAIL_NOT_CONFIRMED: &str = diddy_i18n::t_mark!(
+    "Open the link in the email first, then continue. Check your spam folder if it is not there."
+);
 
 /// Why `address` cannot be a verification address, if it cannot: one `@`
 /// with something on both sides, a dot in the domain, no spaces.
 pub fn email_problem(address: &str) -> Option<&'static str> {
     let address = address.trim();
     if address.is_empty() {
-        return Some("Enter your email address.");
+        return Some(diddy_i18n::t!("Enter your email address."));
     }
     let valid = address.split_once('@').is_some_and(|(local, domain)| {
         !local.is_empty()
@@ -558,7 +569,7 @@ pub fn email_problem(address: &str) -> Option<&'static str> {
             && !domain.starts_with('.')
             && !domain.ends_with('.')
     }) && !address.chars().any(char::is_whitespace);
-    (!valid).then_some("Enter a valid email address.")
+    (!valid).then_some(diddy_i18n::t!("Enter a valid email address."))
 }
 
 /// What to tell the person when the server did not send the verification
@@ -566,17 +577,25 @@ pub fn email_problem(address: &str) -> Option<&'static str> {
 /// no mail set up), which falls back to its browser page.
 fn email_send_error(kind: Option<&ErrorKind>, status: Option<u16>) -> Option<&'static str> {
     match kind {
-        Some(ErrorKind::ThreepidInUse) => Some("This email address is already in use."),
-        Some(ErrorKind::ThreepidDenied) => Some("This server does not accept this email address."),
-        Some(ErrorKind::InvalidParam | ErrorKind::BadJson) => Some("Enter a valid email address."),
-        Some(ErrorKind::LimitExceeded(_)) => Some("Too many attempts. Try again later."),
+        Some(ErrorKind::ThreepidInUse) => {
+            Some(diddy_i18n::t!("This email address is already in use."))
+        }
+        Some(ErrorKind::ThreepidDenied) => Some(diddy_i18n::t!(
+            "This server does not accept this email address."
+        )),
+        Some(ErrorKind::InvalidParam | ErrorKind::BadJson) => {
+            Some(diddy_i18n::t!("Enter a valid email address."))
+        }
+        Some(ErrorKind::LimitExceeded(_)) => {
+            Some(diddy_i18n::t!("Too many attempts. Try again later."))
+        }
         Some(
             ErrorKind::Unrecognized
             | ErrorKind::ThreepidMediumNotSupported
             | ErrorKind::ServerNotTrusted,
         ) => None,
         _ if matches!(status, Some(404 | 405 | 501)) => None,
-        _ => Some("Failed to send verification Email request."),
+        _ => Some(diddy_i18n::t!("Failed to send verification Email request.")),
     }
 }
 
@@ -591,10 +610,10 @@ pub enum UsernameAvailability {
 impl UsernameAvailability {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Free => "This username is free.",
-            Self::Taken => "This username is already taken.",
-            Self::Reserved => "This username is reserved.",
-            Self::Invalid => "The server rejected that username.",
+            Self::Free => diddy_i18n::t!("This username is free."),
+            Self::Taken => diddy_i18n::t!("This username is already taken."),
+            Self::Reserved => diddy_i18n::t!("This username is reserved."),
+            Self::Invalid => diddy_i18n::t!("The server rejected that username."),
         }
     }
 
@@ -698,7 +717,9 @@ impl Flow {
             .stages
             .iter()
             .find(|stage| !info.completed.contains(stage))
-            .context("The server did not finish registration after verification.")?;
+            .context(diddy_i18n::t!(
+                "The server did not finish registration after verification."
+            ))?;
         self.stage = Some(stage.clone());
         Ok(self.stage.clone())
     }
@@ -740,7 +761,9 @@ impl Flow {
                     verification,
                 })
             }
-            _ => bail!("The server did not provide a registration step."),
+            _ => bail!(diddy_i18n::t!(
+                "The server did not provide a registration step."
+            )),
         }
     }
 
@@ -749,7 +772,7 @@ impl Flow {
             (Some(AuthType::RegistrationToken), RegistrationAction::Token(token)) => {
                 let token = token.trim();
                 if token.is_empty() {
-                    bail!("Enter the registration token.");
+                    bail!(diddy_i18n::t!("Enter the registration token."));
                 }
                 let mut auth = RegistrationToken::new(token.to_owned());
                 auth.session.clone_from(&self.session);
@@ -766,11 +789,11 @@ impl Flow {
                 let verification = self
                     .email
                     .as_ref()
-                    .context("Enter your email address first.")?;
+                    .context(diddy_i18n::t!("Enter your email address first."))?;
                 let sid = verification
                     .sid
                     .clone()
-                    .context("Send the verification email first.")?;
+                    .context(diddy_i18n::t!("Send the verification email first."))?;
                 let credentials =
                     ThirdpartyIdCredentials::new(sid, verification.client_secret.clone());
                 let mut data = serde_json::Map::new();
@@ -793,7 +816,9 @@ impl Flow {
                     FallbackAcknowledgement::new(session),
                 ))
             }
-            _ => bail!("That action does not match the current registration step."),
+            _ => bail!(diddy_i18n::t!(
+                "That action does not match the current registration step."
+            )),
         }
     }
 }
@@ -839,9 +864,13 @@ fn choose_flow(flows: &[AuthFlow], with_email: bool) -> Option<&[AuthType]> {
 }
 
 fn policies(terms: Option<&LoginTermsParams>) -> Result<Vec<RegistrationPolicy>> {
-    let terms = terms.context("The server did not provide links to its terms.")?;
+    let terms = terms.context(diddy_i18n::t!(
+        "The server did not provide links to its terms."
+    ))?;
     if terms.policies.is_empty() {
-        bail!("The server did not provide links to its terms.");
+        bail!(diddy_i18n::t!(
+            "The server did not provide links to its terms."
+        ));
     }
     terms
         .policies
@@ -853,9 +882,12 @@ fn policies(terms: Option<&LoginTermsParams>) -> Result<Vec<RegistrationPolicy>>
                 .or_else(|| policy.translations.get("en-US"))
                 .or_else(|| policy.translations.get("en_US"))
                 .or_else(|| policy.translations.values().next())
-                .context("The server did not provide a link to a required policy.")?;
-            let url =
-                web_url(&translation.url).context("The server provided an invalid policy link.")?;
+                .context(diddy_i18n::t!(
+                    "The server did not provide a link to a required policy."
+                ))?;
+            let url = web_url(&translation.url).context(diddy_i18n::t!(
+                "The server provided an invalid policy link."
+            ))?;
             Ok(RegistrationPolicy {
                 name: translation.name.clone(),
                 url,
@@ -918,11 +950,15 @@ fn registration_error(kind: Option<&ErrorKind>, submitted: Option<&AuthType>) ->
     match (kind, submitted) {
         (Some(ErrorKind::UserInUse), _) => UsernameAvailability::Taken.message(),
         (Some(ErrorKind::Exclusive), _) => UsernameAvailability::Reserved.message(),
-        (Some(ErrorKind::InvalidUsername), _) => "The server rejected that username.",
-        (Some(ErrorKind::WeakPassword), _) => {
-            "The password is too weak. Choose a stronger password."
+        (Some(ErrorKind::InvalidUsername), _) => {
+            diddy_i18n::t!("The server rejected that username.")
         }
-        (Some(ErrorKind::LimitExceeded(_)), _) => "Too many attempts. Try again later.",
+        (Some(ErrorKind::WeakPassword), _) => {
+            diddy_i18n::t!("The password is too weak. Choose a stronger password.")
+        }
+        (Some(ErrorKind::LimitExceeded(_)), _) => {
+            diddy_i18n::t!("Too many attempts. Try again later.")
+        }
         (
             None
             | Some(
@@ -933,18 +969,18 @@ fn registration_error(kind: Option<&ErrorKind>, submitted: Option<&AuthType>) ->
                 | ErrorKind::UnknownToken(_),
             ),
             Some(AuthType::RegistrationToken),
-        ) => "That registration token is invalid or expired.",
+        ) => diddy_i18n::t!("That registration token is invalid or expired."),
         (
             None | Some(ErrorKind::Unauthorized | ErrorKind::Forbidden),
             Some(AuthType::ReCaptcha | AuthType::EmailIdentity),
-        ) => "Finish verification in your browser, then try again.",
+        ) => diddy_i18n::t!("Finish verification in your browser, then try again."),
         (None | Some(ErrorKind::Unauthorized | ErrorKind::Forbidden), Some(AuthType::Terms)) => {
-            "The server did not accept the terms confirmation."
+            diddy_i18n::t!("The server did not accept the terms confirmation.")
         }
         (Some(ErrorKind::Forbidden | ErrorKind::Unrecognized), None) => {
-            "Registration is disabled on this server."
+            diddy_i18n::t!("Registration is disabled on this server.")
         }
-        _ => "Registration failed. Try again.",
+        _ => diddy_i18n::t!("Registration failed. Try again."),
     }
 }
 

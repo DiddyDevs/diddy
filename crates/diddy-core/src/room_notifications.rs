@@ -112,13 +112,13 @@ fn combined_default(
 pub fn normalize_keyword(input: &str) -> Result<String> {
     let keyword = input.trim();
     if keyword.is_empty() {
-        bail!("Enter a keyword.");
+        bail!(diddy_i18n::t!("Enter a keyword."));
     }
     if keyword.starts_with('.') {
-        bail!("A keyword cannot start with a dot.");
+        bail!(diddy_i18n::t!("A keyword cannot start with a dot."));
     }
     if keyword.contains(['/', '\\']) {
-        bail!("A keyword cannot contain slashes.");
+        bail!(diddy_i18n::t!("A keyword cannot contain slashes."));
     }
     Ok(keyword.to_owned())
 }
@@ -240,7 +240,7 @@ impl Core {
                 Some(mode) => settings.set_room_notification_mode(&room_id, mode).await,
                 None => settings.delete_user_defined_room_rules(&room_id).await,
             }
-            .context("Could not change the notification setting.")?;
+            .context(diddy_i18n::t!("Could not change the notification setting."))?;
             core.notification_rules().invalidate_levels();
             // The push rules come back with a later sync; the room list should
             // not wait for it.
@@ -262,7 +262,9 @@ impl Core {
                 | RoomNotificationMode::MentionsAndKeywordsOnly),
             ) = mode_for_level(level)
             else {
-                bail!("The default is either all messages or mentions and keywords.");
+                bail!(diddy_i18n::t!(
+                    "The default is either all messages or mentions and keywords."
+                ));
             };
             let one_to_one = IsOneToOne::from(kind == RoomKind::Direct);
             let settings = core.push_settings()?;
@@ -271,7 +273,7 @@ impl Core {
                 settings
                     .set_default_room_notification_mode(encrypted, one_to_one, mode)
                     .await
-                    .context("Could not change the default.")?;
+                    .context(diddy_i18n::t!("Could not change the default."))?;
             }
             core.emit_notification_defaults(&settings).await;
             Ok(())
@@ -291,7 +293,7 @@ impl Core {
                     enabled,
                 )
                 .await
-                .context("Could not change the @room setting.")?;
+                .context(diddy_i18n::t!("Could not change the @room setting."))?;
             core.emit_notification_defaults(&settings).await;
             Ok(())
         })
@@ -306,7 +308,7 @@ impl Core {
             settings
                 .add_keyword(keyword.clone())
                 .await
-                .context("Could not add the keyword.")?;
+                .context(diddy_i18n::t!("Could not add the keyword."))?;
             let changes = crate::notify_modes::keyword_changes(
                 &settings.ruleset().await,
                 &keyword,
@@ -326,7 +328,7 @@ impl Core {
             settings
                 .remove_keyword(&keyword)
                 .await
-                .context("Could not remove the keyword.")?;
+                .context(diddy_i18n::t!("Could not remove the keyword."))?;
             core.emit_notification_defaults(&settings).await;
             Ok(())
         })

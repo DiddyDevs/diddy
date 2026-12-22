@@ -220,7 +220,7 @@ impl Core {
         }
         let content = fetch(client, event_type)
             .await
-            .context("Could not load the list from the server.")?;
+            .context(diddy_i18n::t!("Could not load the list from the server."))?;
         let id = hex::encode(rand::random::<[u8; 8]>());
         let Some(write) = journal.next(&content, change, id, now)? else {
             return Ok(None);
@@ -236,7 +236,7 @@ impl Core {
             .account()
             .set_account_data_raw(event_type.into(), raw)
             .await
-            .context("Could not save the change on the server.")?;
+            .context(diddy_i18n::t!("Could not save the change on the server."))?;
         let content = write.content.clone();
         journal.wrote(write);
         Ok(Some(content))

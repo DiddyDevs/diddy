@@ -85,24 +85,28 @@ pub(crate) fn prepare(edit: BadgeEdit, sender: &str, now: u64, nonce: u64) -> Re
             let name = name.trim();
             let emoji = emoji.trim();
             if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
-                bail!("Enter a badge name of 1 to 32 characters.");
+                bail!(diddy_i18n::t!("Enter a badge name of 1 to 32 characters."));
             }
             if emoji.chars().count() > 8 || emoji.chars().any(char::is_control) {
-                bail!("Use up to eight characters for the badge emoji.");
+                bail!(diddy_i18n::t!(
+                    "Use up to eight characters for the badge emoji."
+                ));
             }
             let mut def = json!({"createdBy":sender, "name":name});
             if !emoji.is_empty() {
                 def["emoji"] = json!(emoji);
             }
             if !color.trim().is_empty() {
-                def["color"] = json!(safe_color(&color).context("Enter a colour like #7aa2f7.")?);
+                def["color"] = json!(
+                    safe_color(&color).context(diddy_i18n::t!("Enter a colour like #7aa2f7."))?
+                );
             }
             let id = format!("c.{}.{now:x}{nonce:016x}", owner_tag(sender));
             (id, sender.to_owned(), Some(def))
         }
         BadgeEdit::Give { id, recipient } => {
             let user = UserId::parse(recipient.trim())
-                .context("Enter a Matrix ID like @alex:example.org.")?;
+                .context(diddy_i18n::t!("Enter a Matrix ID like @alex:example.org."))?;
             (id, user.to_string(), None)
         }
         BadgeEdit::Remove { id } => {

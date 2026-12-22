@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use diddy_i18n::t;
 use matrix_sdk::deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent};
 use matrix_sdk::ruma::{
     OwnedRoomId, RoomId, UInt, UserId,
@@ -97,21 +98,57 @@ impl RoomSetting {
         }
     }
 
-    /// Completes "You need power level 50 to …".
-    fn action(self) -> &'static str {
+    /// Why somebody below `level` may not change it.
+    fn needs_level(self, level: i64) -> String {
         match self {
-            Self::Name => "change the name",
-            Self::Topic => "change the topic",
-            Self::Avatar => "change the avatar",
-            Self::CanonicalAlias => "change the address",
-            Self::Encryption => "enable encryption",
-            Self::JoinRule => "change who can join",
-            Self::HistoryVisibility => "change who can read the history",
-            Self::Calls => "change who can call",
-            Self::Directory => "change the directory listing",
-            Self::Permissions => "change permissions",
-            Self::Roles => "edit power levels",
-            Self::Upgrade => "upgrade the room",
+            Self::Name => t!(
+                "You need power level {{level}} to change the name.",
+                level = level
+            ),
+            Self::Topic => t!(
+                "You need power level {{level}} to change the topic.",
+                level = level
+            ),
+            Self::Avatar => t!(
+                "You need power level {{level}} to change the avatar.",
+                level = level
+            ),
+            Self::CanonicalAlias => t!(
+                "You need power level {{level}} to change the address.",
+                level = level
+            ),
+            Self::Encryption => t!(
+                "You need power level {{level}} to enable encryption.",
+                level = level
+            ),
+            Self::JoinRule => t!(
+                "You need power level {{level}} to change who can join.",
+                level = level
+            ),
+            Self::HistoryVisibility => t!(
+                "You need power level {{level}} to change who can read the history.",
+                level = level
+            ),
+            Self::Calls => t!(
+                "You need power level {{level}} to change who can call.",
+                level = level
+            ),
+            Self::Directory => t!(
+                "You need power level {{level}} to change the directory listing.",
+                level = level
+            ),
+            Self::Permissions => t!(
+                "You need power level {{level}} to change permissions.",
+                level = level
+            ),
+            Self::Roles => t!(
+                "You need power level {{level}} to edit power levels.",
+                level = level
+            ),
+            Self::Upgrade => t!(
+                "You need power level {{level}} to upgrade the room.",
+                level = level
+            ),
         }
     }
 }
@@ -150,14 +187,15 @@ fn settings_access(levels: &RoomPowerLevels, user: &UserId) -> SettingsAccess {
         .into_iter()
         .filter_map(|setting| Some((setting, missing_level(levels, user, setting)?)))
         .map(|(setting, required)| {
-            let own = match levels.for_user(user) {
-                UserPowerLevel::Int(level) => format!("; yours is {}", i64::from(level)),
-                _ => String::new(),
-            };
-            let reason = format!(
-                "You need power level {required} to {}{own}.",
-                setting.action()
-            );
+            let mut reason = setting.needs_level(required);
+            if let UserPowerLevel::Int(level) = levels.for_user(user) {
+                // Our own level continues the sentence.
+                reason = t!(
+                    "{{refusal}}; yours is {{level}}.",
+                    refusal = reason.trim_end_matches('.'),
+                    level = i64::from(level)
+                );
+            }
             (setting, reason)
         })
         .collect();
@@ -194,7 +232,9 @@ impl JoinRuleSetting {
             Self::Invite => JoinRule::Invite,
             Self::Knock => JoinRule::Knock,
             Self::Public => JoinRule::Public,
-            Self::Restricted | Self::Other => bail!("That rule cannot be set here."),
+            Self::Restricted | Self::Other => {
+                bail!(diddy_i18n::t!("That rule cannot be set here."))
+            }
         })
     }
 }
@@ -248,7 +288,7 @@ impl HistorySetting {
             Self::Invited => HistoryVisibility::Invited,
             Self::Joined => HistoryVisibility::Joined,
             Self::WorldReadable => HistoryVisibility::WorldReadable,
-            Self::Other => bail!("That setting cannot be chosen here."),
+            Self::Other => bail!(diddy_i18n::t!("That setting cannot be chosen here.")),
         })
     }
 }
@@ -354,7 +394,7 @@ fn read_avatar(path: &Path, max_size: Option<u64>) -> Result<Avatar> {
         .ok()
         .and_then(|reader| reader.into_dimensions().ok());
     let Some((width, height)) = dimensions else {
-        bail!("Choose a PNG, JPEG, GIF or WebP picture.");
+        bail!(diddy_i18n::t!("Choose a PNG, JPEG, GIF or WebP picture."));
     };
     let mut info = ImageInfo::new();
     info.width = Some(UInt::from(width));
@@ -636,7 +676,7 @@ fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
     client
         .get_room(&RoomId::parse(room_id)?)
         .filter(|room| room.state() == RoomState::Joined)
-        .context("You are not in this room.")
+        .context(diddy_i18n::t!("You are not in this room."))
 }
 
 /// Writes the power levels that let everybody call, or not. Starts from the
@@ -666,7 +706,10 @@ async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Re
         return Ok(());
     }
     if let Some(required) = level_missing_for(&levels, room.own_user_id(), &changes) {
-        bail!("You need power level {required} to change who can call.");
+        bail!(t!(
+            "You need power level {{level}} to change who can call.",
+            level = required
+        ));
     }
     apply_level_changes(&mut content, &changes);
     room.send_state_event_raw("m.room.power_levels", "", content)
@@ -687,7 +730,7 @@ async fn set_permissions(
         .context(failed)?;
     // Writing levels where there are none would take away the creator's.
     if !content.is_object() {
-        bail!("The room's power levels could not be read.");
+        bail!(diddy_i18n::t!("The room's power levels could not be read."));
     }
     let me = room.own_user_id().as_str();
     let own_level =
@@ -777,7 +820,7 @@ impl Core {
                 .privacy_settings()
                 .get_room_visibility()
                 .await
-                .context("Could not read the directory listing.")?;
+                .context(diddy_i18n::t!("Could not read the directory listing."))?;
             Ok(visibility == Visibility::Public)
         })
     }

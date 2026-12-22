@@ -19,12 +19,13 @@ pub enum PasswordResetStart {
 }
 
 /// Shown when the server does not reset passwords by email at all.
-pub const UNSUPPORTED: &str =
-    "This server does not reset passwords by email. Ask its administrator for help.";
+pub const UNSUPPORTED: &str = diddy_i18n::t_mark!(
+    "This server does not reset passwords by email. Ask its administrator for help."
+);
 /// Shown when the new password is submitted before the link was opened.
 pub const LINK_NOT_OPENED: &str =
-    "The link in the email has not been opened yet. Open it, then try again.";
-const RATE_LIMITED: &str = "Too many attempts. Wait a moment and try again.";
+    diddy_i18n::t_mark!("The link in the email has not been opened yet. Open it, then try again.");
+const RATE_LIMITED: &str = diddy_i18n::t_mark!("Too many attempts. Wait a moment and try again.");
 
 /// Trims the address and checks that it looks like one. The homeserver has
 /// the final word; this only catches a username typed by mistake.
@@ -42,7 +43,7 @@ pub fn normalize_reset_email(input: &str) -> Result<String, &'static str> {
         {
             Ok(email.to_owned())
         }
-        _ => Err("Enter a valid email address."),
+        _ => Err(diddy_i18n::t!("Enter a valid email address.")),
     }
 }
 
@@ -85,20 +86,23 @@ pub(crate) fn request_token_error(
 ) -> String {
     match kind {
         Some(ErrorKind::ThreepidNotFound) => {
-            "No account on this server uses that email address.".to_owned()
+            diddy_i18n::t!("No account on this server uses that email address.").to_owned()
         }
         Some(ErrorKind::InvalidParam | ErrorKind::BadJson) => {
-            "Enter a valid email address.".to_owned()
+            diddy_i18n::t!("Enter a valid email address.").to_owned()
         }
-        Some(ErrorKind::LimitExceeded(_)) => RATE_LIMITED.to_owned(),
+        Some(ErrorKind::LimitExceeded(_)) => diddy_i18n::text(RATE_LIMITED).to_owned(),
         Some(
             ErrorKind::ThreepidDenied
             | ErrorKind::ThreepidMediumNotSupported
             | ErrorKind::ServerNotTrusted
             | ErrorKind::Unrecognized,
-        ) => UNSUPPORTED.to_owned(),
-        _ if matches!(status, Some(404 | 405 | 501)) => UNSUPPORTED.to_owned(),
-        _ => server_message(message, "Could not send the email. Try again."),
+        ) => diddy_i18n::text(UNSUPPORTED).to_owned(),
+        _ if matches!(status, Some(404 | 405 | 501)) => diddy_i18n::text(UNSUPPORTED).to_owned(),
+        _ => server_message(
+            message,
+            diddy_i18n::t!("Could not send the email. Try again."),
+        ),
     }
 }
 
@@ -125,13 +129,13 @@ pub(crate) fn finish_step(info: &UiaaInfo, in_session: bool) -> FinishStep {
             && !flow.stages.is_empty()
     });
     if !email_flow {
-        return FinishStep::Fail(UNSUPPORTED.to_owned());
+        return FinishStep::Fail(diddy_i18n::text(UNSUPPORTED).to_owned());
     }
     match &info.session {
         Some(session) if !in_session => FinishStep::RetryInSession(session.clone()),
         // The stage was sent and not accepted, without a reason: the address
         // is not validated yet.
-        _ => FinishStep::Fail(LINK_NOT_OPENED.to_owned()),
+        _ => FinishStep::Fail(diddy_i18n::text(LINK_NOT_OPENED).to_owned()),
     }
 }
 
@@ -143,16 +147,18 @@ pub(crate) fn finish_error(
 ) -> String {
     match kind {
         // Synapse: "Unable to get validated threepid" until the link is opened.
-        Some(ErrorKind::Unauthorized | ErrorKind::ThreepidAuthFailed) => LINK_NOT_OPENED.to_owned(),
+        Some(ErrorKind::Unauthorized | ErrorKind::ThreepidAuthFailed) => {
+            diddy_i18n::text(LINK_NOT_OPENED).to_owned()
+        }
         Some(ErrorKind::WeakPassword) => match message.map(str::trim) {
             Some(message) if !message.is_empty() => {
                 format!("Choose a stronger password: {message}")
             }
-            _ => "Choose a stronger password.".to_owned(),
+            _ => diddy_i18n::t!("Choose a stronger password.").to_owned(),
         },
-        Some(ErrorKind::LimitExceeded(_)) => RATE_LIMITED.to_owned(),
-        Some(ErrorKind::Unrecognized) => UNSUPPORTED.to_owned(),
-        _ if matches!(status, Some(404 | 405 | 501)) => UNSUPPORTED.to_owned(),
+        Some(ErrorKind::LimitExceeded(_)) => diddy_i18n::text(RATE_LIMITED).to_owned(),
+        Some(ErrorKind::Unrecognized) => diddy_i18n::text(UNSUPPORTED).to_owned(),
+        _ if matches!(status, Some(404 | 405 | 501)) => diddy_i18n::text(UNSUPPORTED).to_owned(),
         _ => server_message(message, "Could not reset the password. Try again."),
     }
 }

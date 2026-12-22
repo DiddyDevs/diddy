@@ -34,7 +34,8 @@ use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
 use anyhow::bail;
 use diddy_call::{
-    AudioDevices, CallAudio, CallEvent, ClipAudio, MediaDevice, ShareSource, VoiceSettings,
+    AudioDevices, CallAudio, CallBlock, CallEvent, CallFailure, ClipAudio, MediaDevice,
+    ShareSource, VoiceSettings,
 };
 use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
@@ -77,7 +78,7 @@ pub(crate) struct Calls {
     /// The last participants published per room, so only changes go out.
     published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
     /// Why we may not call, per room where we may not.
-    blocked: StdMutex<HashMap<OwnedRoomId, &'static str>>,
+    blocked: StdMutex<HashMap<OwnedRoomId, CallBlock>>,
     /// Rooms whose call access was last checked under the cached [`JoinPlan`];
     /// regular message/typing sync updates skip `room.power_levels()` unless
     /// `m.room.power_levels` or the join plan changed, or the previous read
@@ -552,7 +553,7 @@ impl Core {
         }
         self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
             room_id: room.room_id().to_string(),
-            blocked: denial.map(str::to_owned),
+            blocked: denial,
         }));
     }
 
@@ -810,7 +811,7 @@ fn permission_denial<E>(
     levels: &Result<RoomPowerLevels, E>,
     user: &UserId,
     plan: JoinPlan,
-) -> Option<&'static str> {
+) -> Option<CallBlock> {
     levels
         .as_ref()
         .ok()
@@ -978,7 +979,7 @@ impl Core {
         // Refused here with a reason instead of by the server with a 403.
         let levels = room.power_levels().await;
         let joined = match permission_denial(&levels, room.own_user_id(), plan) {
-            Some(denial) => Err(anyhow::anyhow!(denial)),
+            Some(denial) => Err(CallFailure::Denied(denial).into()),
             None => {
                 session::join(
                     room,
@@ -1040,27 +1041,27 @@ impl Core {
     }
 
     fn with_call(&self, action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {
-        let call = self.calls().current().context("You are not in a call.")?;
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
         action(&call)
     }
 
     async fn play_clip_inner(&self, clip: ClipAudio) -> Result<()> {
-        let call = self.calls().current().context("You are not in a call.")?;
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
         call.play_clip(clip).await
     }
 
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
-        let call = self.calls().current().context("You are not in a call.")?;
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
         call.start_screen_share(source).await
     }
 
     async fn set_camera_inner(&self, on: bool) -> Result<()> {
-        let call = self.calls().current().context("You are not in a call.")?;
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
         call.set_camera(on).await
     }
 
     async fn set_hand_raised_inner(&self, raised: bool) -> Result<()> {
-        let call = self.calls().current().context("You are not in a call.")?;
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
         call.set_hand_raised(raised).await
     }
 
@@ -1123,7 +1124,7 @@ impl CallHandle {
 }
 
 #[cfg(not(feature = "livekit"))]
-const UNSUPPORTED: &str = "This build of Diddy was made without call support.";
+const UNSUPPORTED: CallFailure = CallFailure::Unsupported;
 
 #[cfg(not(feature = "livekit"))]
 impl Core {

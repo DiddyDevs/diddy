@@ -399,8 +399,13 @@ impl RoomRoles {
     /// Why the user may not change a permission that is at `current`.
     pub fn locked(&self, current: i64) -> Option<String> {
         let own = self.own_level?;
-        (current > own)
-            .then(|| format!("You need power level {current} to change this; yours is {own}."))
+        (current > own).then(|| {
+            diddy_i18n::t!(
+                "You need power level {{level}} to change this; yours is {{own}}.",
+                level = current,
+                own = own
+            )
+        })
     }
 
     /// What a permission's picker says for `level`: the role, and that those
@@ -497,32 +502,39 @@ pub fn check_new_role(
 ) -> Result<NewRole, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Give the role a name.".to_owned());
+        return Err(diddy_i18n::t!("Give the role a name.").to_owned());
     }
     if name.chars().count() > MAX_ROLE_NAME {
-        return Err(format!(
-            "A name can have at most {MAX_ROLE_NAME} characters."
+        return Err(diddy_i18n::t!(
+            "A name can have at most {{max}} characters.",
+            max = MAX_ROLE_NAME
         ));
     }
     if name.chars().any(char::is_control) {
-        return Err("A name cannot contain control characters.".to_owned());
+        return Err(diddy_i18n::t!("A name cannot contain control characters.").to_owned());
     }
     let level: i64 = level
         .trim()
         .parse()
         .ok()
         .filter(|level| (-MAX_LEVEL..=MAX_LEVEL).contains(level))
-        .ok_or("Enter a whole number as the power, such as 75.")?;
+        .ok_or(diddy_i18n::t!(
+            "Enter a whole number as the power, such as 75."
+        ))?;
     if room.named.contains(&level) || BUILT_IN_LEVELS.contains(&level) {
-        return Err(format!(
-            "Power {level} already is the role {}.",
-            room.tag(level).name
+        return Err(diddy_i18n::t!(
+            "Power {{level}} already is the role {{role}}.",
+            level = level,
+            role = room.tag(level).name
         ));
     }
     if let Some(max) = room.max_new_level()
         && level > max
     {
-        return Err(format!("The power can be at most your own, {max}."));
+        return Err(diddy_i18n::t!(
+            "The power can be at most your own, {{max}}.",
+            max = max
+        ));
     }
     Ok(NewRole {
         level,
@@ -582,15 +594,17 @@ pub(crate) fn with_permissions(
     for &(permission, level) in changes {
         let current = permission.level_in(content);
         if !(-MAX_LEVEL..=MAX_LEVEL).contains(&level) {
-            return Err("That power level is out of range.".to_owned());
+            return Err(diddy_i18n::t!("That power level is out of range.").to_owned());
         }
         if let Some(own) = own_level
             && current != level
             && (current > own || level > own)
         {
             let needed = current.max(level);
-            return Err(format!(
-                "You need power level {needed} for this change; yours is {own}."
+            return Err(diddy_i18n::t!(
+                "You need power level {{level}} for this change; yours is {{own}}.",
+                level = needed,
+                own = own
             ));
         }
         permission.write(&mut next, level);

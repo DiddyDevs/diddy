@@ -98,11 +98,11 @@ fn changed_pack(
                     && !key.starts_with('@')
                     && key.len() <= 255
                     && !key.chars().any(char::is_control),
-                "Choose a pack name of up to 255 bytes that does not start with @."
+                diddy_i18n::t!("Choose a pack name of up to 255 bytes that does not start with @.")
             );
             ensure!(
                 current.is_null() || current.as_object().is_some_and(|obj| obj.is_empty()),
-                "There is already a pack with this name."
+                diddy_i18n::t!("There is already a pack with this name.")
             );
             Ok(json!({"pack":{"display_name":key}, "images":{}}))
         }
@@ -111,9 +111,9 @@ fn changed_pack(
         } => {
             ensure!(
                 current["pack"].is_object() || current["images"].is_object(),
-                "The pack no longer exists."
+                diddy_i18n::t!("The pack no longer exists.")
             );
-            let (uri, info) = upload.context("The upload failed.")?;
+            let (uri, info) = upload.context(diddy_i18n::t!("The upload failed."))?;
             let mut next = with_image(current, shortcode, uri, info).map_err(anyhow::Error::msg)?;
             next["images"][shortcode]["usage"] = usage.json();
             Ok(next)
@@ -129,21 +129,24 @@ fn changed_pack(
             let mut next = current.clone();
             let images = next["images"]
                 .as_object_mut()
-                .context("The pack no longer exists.")?;
+                .context(diddy_i18n::t!("The pack no longer exists."))?;
             ensure!(
                 old == shortcode || !images.contains_key(shortcode),
-                "There is already an emoji called :{shortcode}:."
+                diddy_i18n::t!(
+                    "There is already an emoji called :{{shortcode}}:.",
+                    shortcode = shortcode
+                )
             );
             let mut image = images
                 .remove(old)
                 .filter(Value::is_object)
-                .context("The image no longer exists.")?;
+                .context(diddy_i18n::t!("The image no longer exists."))?;
             image["usage"] = usage.json();
             images.insert(shortcode.to_owned(), image);
             Ok(next)
         }
         PackChange::Remove(code) => {
-            without_image(current, code).context("The image no longer exists.")
+            without_image(current, code).context(diddy_i18n::t!("The image no longer exists."))
         }
     }
 }
@@ -182,7 +185,7 @@ fn joined_room(client: &Client, id: &str) -> Result<Room> {
     client
         .get_room(&RoomId::parse(id)?)
         .filter(|room| room.state() == RoomState::Joined)
-        .context("You are not in this room.")
+        .context(diddy_i18n::t!("You are not in this room."))
 }
 
 async fn can_edit(room: &Room) -> bool {
@@ -271,7 +274,7 @@ impl Core {
             let room = joined_room(&client, &room_id)?;
             ensure!(
                 can_edit(&room).await,
-                "You cannot manage emojis and stickers here."
+                diddy_i18n::t!("You cannot manage emojis and stickers here.")
             );
             let upload = match &change {
                 PackChange::Add {
@@ -280,11 +283,14 @@ impl Core {
                     let before = fetch_pack(&room, &key).await?;
                     ensure!(
                         before["pack"].is_object() || before["images"].is_object(),
-                        "The pack no longer exists."
+                        diddy_i18n::t!("The pack no longer exists.")
                     );
                     ensure!(
                         before["images"].get(shortcode).is_none(),
-                        "There is already an emoji called :{shortcode}:."
+                        diddy_i18n::t!(
+                            "There is already an emoji called :{{shortcode}}:.",
+                            shortcode = shortcode
+                        )
                     );
                     if let Some(problem) = shortcode_problem(shortcode) {
                         bail!("{problem}");

@@ -21,7 +21,7 @@ impl Core {
             let client = core.client().await?;
             let list = fetch(&client, IGNORED_USERS_TYPE)
                 .await
-                .context("Could not load the blocked users.")?;
+                .context(diddy_i18n::t!("Could not load the blocked users."))?;
             Ok(ignored_user_ids(&parse_list(&list)?))
         })
     }
@@ -34,7 +34,7 @@ impl Core {
             let client = core.client().await?;
             let user = parse_user(&user_id)?;
             if client.user_id() == Some(user.as_ref()) {
-                return Err(anyhow!("You cannot block yourself."));
+                return Err(anyhow!(diddy_i18n::t!("You cannot block yourself.")));
             }
             core.change_ignored_users(&client, move |list| with_user(list, user.clone()))
                 .await
@@ -63,12 +63,15 @@ impl Core {
             change_content(content, &change)
         })
         .await
-        .context("Could not save the blocked users.")?;
+        .context(diddy_i18n::t!("Could not save the blocked users."))?;
         Ok(())
     }
 }
 
 fn parse_user(input: &str) -> Result<OwnedUserId> {
-    UserId::parse(input.trim())
-        .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))
+    UserId::parse(input.trim()).map_err(|_| {
+        anyhow!(diddy_i18n::t!(
+            "That is not a valid Matrix ID, e.g. @alice:example.org."
+        ))
+    })
 }

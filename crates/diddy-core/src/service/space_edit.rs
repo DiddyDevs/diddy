@@ -55,7 +55,7 @@ async fn child_content(space: &Room, child: &str) -> anyhow::Result<Option<Value
     let event = space
         .get_state_event(StateEventType::SpaceChild, child)
         .await
-        .context("Could not read the space")?;
+        .context(diddy_i18n::t!("Could not read the space"))?;
     Ok(match event {
         Some(RawAnySyncOrStrippedState::Sync(raw)) => raw.get_field("content")?,
         Some(RawAnySyncOrStrippedState::Stripped(raw)) => raw.get_field("content")?,
@@ -76,7 +76,7 @@ async fn listed_children(space: &Room) -> anyhow::Result<Vec<ChildOrder>> {
     let events = space
         .get_state_events(StateEventType::SpaceChild)
         .await
-        .context("Could not read the space")?;
+        .context(diddy_i18n::t!("Could not read the space"))?;
     Ok(events
         .into_iter()
         .filter_map(|event| {
@@ -104,7 +104,7 @@ async fn join_rules(room: &Room) -> anyhow::Result<Option<Value>> {
     let event = room
         .get_state_event(StateEventType::RoomJoinRules, "")
         .await
-        .context("Could not read the room")?;
+        .context(diddy_i18n::t!("Could not read the room"))?;
     Ok(match event {
         Some(RawAnySyncOrStrippedState::Sync(raw)) => raw.get_field("content")?,
         Some(RawAnySyncOrStrippedState::Stripped(raw)) => raw.get_field("content")?,
@@ -131,7 +131,7 @@ async fn send_child(space: &Room, child: &str, content: Value) -> anyhow::Result
     space
         .send_state_event_raw(SPACE_CHILD, child, content)
         .await
-        .map_err(|err| anyhow!(err).context("Could not change the space"))?;
+        .map_err(|err| anyhow!(err).context(diddy_i18n::t!("Could not change the space")))?;
     Ok(())
 }
 
@@ -207,9 +207,11 @@ impl Core {
             let moved = child_content(&from, child)
                 .await?
                 .filter(lists_a_child)
-                .context("This space does not list that room any more.")?;
+                .context(diddy_i18n::t!(
+                    "This space does not list that room any more."
+                ))?;
             let writes = plan_move(&listed_children(&to).await?, child, change.after.as_deref())
-                .context("The space changed meanwhile. Try again.")?;
+                .context(diddy_i18n::t!("The space changed meanwhile. Try again."))?;
             let new_order = writes
                 .iter()
                 .find(|(id, _)| id == child)
@@ -233,7 +235,9 @@ impl Core {
                 if let (Some(room), Some(rules)) = (room, new_rules) {
                     room.send_state_event_raw("m.room.join_rules", "", rules)
                         .await
-                        .map_err(|err| anyhow!(err).context("Could not change who may join"))?;
+                        .map_err(|err| {
+                            anyhow!(err).context(diddy_i18n::t!("Could not change who may join"))
+                        })?;
                 }
             }
             // The next move is planned from what sync has told us.
@@ -260,7 +264,9 @@ impl Core {
                 .await?
                 .and_then(|content| with_suggested(&content, suggested));
             let Some(content) = content else {
-                bail!("This space does not list that room any more.");
+                bail!(diddy_i18n::t!(
+                    "This space does not list that room any more."
+                ));
             };
             send_child(&space, &child_id, content).await
         })

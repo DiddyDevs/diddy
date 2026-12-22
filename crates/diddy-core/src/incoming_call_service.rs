@@ -95,7 +95,9 @@ impl Core {
                     sent = Err(err);
                 }
             }
-            sent.context("Could not tell the caller that you declined.")?;
+            sent.context(diddy_i18n::t!(
+                "Could not tell the caller that you declined."
+            ))?;
             Ok(())
         })
     }

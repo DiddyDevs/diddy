@@ -34,7 +34,7 @@ const QUEUED_BLOCKS: usize = 20;
 /// A stream that cannot be recorded this often is left alone, or every change
 /// of it would start over.
 const GIVE_UP_AFTER: u32 = 3;
-const NO_SERVER: &str = "No PulseAudio or PipeWire sound server was found.";
+const NO_SERVER: crate::CallFailure = crate::CallFailure::NoSoundServer;
 
 pub(super) struct PulseCapture {
     blocks: async_channel::Receiver<Vec<i16>>,

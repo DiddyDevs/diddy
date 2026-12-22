@@ -487,7 +487,11 @@ pub fn typing_parts(names: &[String]) -> Option<Vec<TypingPart>> {
             glue(", "),
             name(2),
             glue(diddy_i18n::t!(" and ")),
-            Name(format!("{} others", count - TYPING_NAMES)),
+            Name(diddy_i18n::tn!(
+                "{{count}} others",
+                "{{count}} others",
+                count - TYPING_NAMES
+            )),
             glue(diddy_i18n::t!(" are typing...")),
         ],
     })
@@ -1137,7 +1141,7 @@ mod tests {
         if let ItemKind::Event(event) = &mut item.kind {
             event.content = EventContent::State(diddy_core::state_text::StateContent {
                 kind: diddy_core::state_text::StateKind::Join,
-                spans: vec![diddy_core::state_text::StateSpan::Text("joined".into())],
+                sentence: diddy_core::state_text::StateSentence::NoChange,
             });
         }
         item

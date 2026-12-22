@@ -71,17 +71,40 @@ where
 /// The counts under a post ("1.3K replies", "1 repost"), in the order of X's
 /// own action bar; counts the API did not send are left out.
 pub fn post_stats(post: &XPostContent) -> Vec<String> {
-    let line = |count: Option<u64>, one: &str, many: &str| {
-        count.map(|n| {
-            let noun = if n == 1 { one } else { many };
-            format!("{} {noun}", compact_count(n))
-        })
-    };
+    // The number shown is rounded; the plural form goes by the exact one.
     [
-        line(post.replies, "reply", "replies"),
-        line(post.reposts, "repost", "reposts"),
-        line(post.likes, "like", "likes"),
-        line(post.views, "view", "views"),
+        post.replies.map(|n| {
+            diddy_i18n::tn!(
+                "{{number}} reply",
+                "{{number}} replies",
+                n,
+                number = compact_count(n)
+            )
+        }),
+        post.reposts.map(|n| {
+            diddy_i18n::tn!(
+                "{{number}} repost",
+                "{{number}} reposts",
+                n,
+                number = compact_count(n)
+            )
+        }),
+        post.likes.map(|n| {
+            diddy_i18n::tn!(
+                "{{number}} like",
+                "{{number}} likes",
+                n,
+                number = compact_count(n)
+            )
+        }),
+        post.views.map(|n| {
+            diddy_i18n::tn!(
+                "{{number}} view",
+                "{{number}} views",
+                n,
+                number = compact_count(n)
+            )
+        }),
     ]
     .into_iter()
     .flatten()
