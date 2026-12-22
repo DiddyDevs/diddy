@@ -898,7 +898,7 @@ impl Core {
                 store_passphrase: passphrase.clone(),
                 session: StoredAuth::Matrix(session),
             };
-            session::save(&self.inner.paths.session_file(), &stored)?;
+            self.save_session(stored.clone()).await?;
             Ok((client, stored))
         }
         .await;
@@ -1326,12 +1326,25 @@ impl Core {
         result
     }
 
+    /// Saves the session (file and OS keychain) on the blocking pool so
+    /// slow keychain IPC does not stall Tokio async workers.
+    pub(super) async fn save_session(&self, stored: StoredSession) -> Result<()> {
+        let path = self.inner.paths.session_file();
+        tokio::task::spawn_blocking(move || session::save(&path, &stored))
+            .await
+            .context("saving the session was interrupted")??;
+        Ok(())
+    }
+
     async fn remove_session(&self) -> Result<()> {
         let Some(active) = self.stop_session().await else {
             return Ok(());
         };
         drop(active.client);
-        session::remove(&self.inner.paths.session_file())?;
+        let session_path = self.inner.paths.session_file();
+        tokio::task::spawn_blocking(move || session::remove(&session_path))
+            .await
+            .context("removing the session was interrupted")??;
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
@@ -1344,12 +1357,21 @@ impl Core {
     /// What the welcome guide remembers for this account.
     pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
         let path = self.inner.paths.onboarding_file();
-        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+        self.run(async move {
+            tokio::task::spawn_blocking(move || crate::Onboarding::load(&path))
+                .await
+                .context("reading the welcome guide state was interrupted")
+        })
     }
 
     pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
         let path = self.inner.paths.onboarding_file();
-        self.run(async move { Ok(state.save(&path)?) })
+        self.run(async move {
+            tokio::task::spawn_blocking(move || state.save(&path))
+                .await
+                .context("saving the welcome guide state was interrupted")??;
+            Ok(())
+        })
     }
 
     async fn load_presence(&self) -> PresenceSettings {

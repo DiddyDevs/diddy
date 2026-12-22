@@ -1,15 +1,18 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::UInt;
+use matrix_sdk::ruma::api::error::ErrorKind;
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
+use tokio::sync::watch;
 
+use crate::media::ByteLru;
 use crate::service::{Core, CoreFuture};
 
 /// Cards shown under one message at most; a message full of links must not
@@ -807,6 +810,132 @@ impl Kept {
     }
 }
 
+/// Bounded RAM cache for external preview images (`og:image`, X photos and
+/// avatars) so room switches do not re-download them over HTTP every time.
+const WEB_IMAGE_CACHE_LIMIT: usize = 24 * 1024 * 1024;
+const WEB_IMAGE_CACHE_ENTRIES: usize = 512;
+
+/// How long to remember that a homeserver does not support `/preview_url`.
+const UNSUPPORTED_PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
+
+type InflightImage = Option<std::result::Result<Arc<Vec<u8>>, String>>;
+
+fn web_image_cache() -> &'static Mutex<ByteLru> {
+    static CACHE: OnceLock<Mutex<ByteLru>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ByteLru::new(WEB_IMAGE_CACHE_LIMIT, WEB_IMAGE_CACHE_ENTRIES)))
+}
+
+fn web_image_inflight() -> &'static Mutex<HashMap<String, watch::Receiver<InflightImage>>> {
+    static INFLIGHT: OnceLock<Mutex<HashMap<String, watch::Receiver<InflightImage>>>> =
+        OnceLock::new();
+    INFLIGHT.get_or_init(Mutex::default)
+}
+
+#[derive(Default)]
+struct UnsupportedPreviewServers {
+    servers: HashMap<String, Instant>,
+}
+
+impl UnsupportedPreviewServers {
+    fn is_unsupported(&self, server: &str, now: Instant) -> bool {
+        self.servers
+            .get(server)
+            .is_some_and(|at| now.saturating_duration_since(*at) < UNSUPPORTED_PREVIEW_TTL)
+    }
+
+    fn mark(&mut self, server: String, now: Instant) {
+        self.servers
+            .retain(|_, at| now.saturating_duration_since(*at) < UNSUPPORTED_PREVIEW_TTL);
+        self.servers.insert(server, now);
+    }
+}
+
+fn unsupported_preview_servers() -> &'static Mutex<UnsupportedPreviewServers> {
+    static SERVERS: OnceLock<Mutex<UnsupportedPreviewServers>> = OnceLock::new();
+    SERVERS.get_or_init(Mutex::default)
+}
+
+/// Whether a `/preview_url` error indicates the homeserver has disabled or does
+/// not implement URL previews (rather than a transient network error).
+fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -> bool {
+    matches!(kind, Some(ErrorKind::Unrecognized | ErrorKind::Forbidden))
+        || matches!(status, Some(403 | 404 | 405 | 501))
+}
+
+async fn fetch_web_image_cached(url: String) -> Result<Arc<Vec<u8>>> {
+    let cache = web_image_cache();
+    if let Some(bytes) = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&url)
+    {
+        return Ok(bytes);
+    }
+    let inflight = web_image_inflight();
+    let sender = loop {
+        if let Some(bytes) = cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&url)
+        {
+            return Ok(bytes);
+        }
+        let waiter = {
+            let mut map = inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(rx) = map.get(&url) {
+                Some(rx.clone())
+            } else {
+                let (tx, rx) = watch::channel(None);
+                map.insert(url.clone(), rx);
+                break tx;
+            }
+        };
+        if let Some(mut rx) = waiter {
+            let _ = rx.wait_for(Option::is_some).await;
+            if let Some(result) = rx.borrow().clone() {
+                return result.map_err(|msg| anyhow::anyhow!(msg));
+            }
+        }
+    };
+    struct Cleanup<'a> {
+        inflight: &'a Mutex<HashMap<String, watch::Receiver<InflightImage>>>,
+        key: Option<String>,
+    }
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            if let Some(key) = self.key.take() {
+                self.inflight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
+            }
+        }
+    }
+    let mut cleanup = Cleanup {
+        inflight,
+        key: Some(url.clone()),
+    };
+    let fetched = fetch_web_image(&url).await.map(Arc::new);
+    if let Ok(bytes) = &fetched {
+        cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.clone(), bytes.clone());
+    }
+    if let Some(key) = cleanup.key.take() {
+        inflight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+    }
+    let shared = match &fetched {
+        Ok(bytes) => Ok(bytes.clone()),
+        Err(err) => Err(err.to_string()),
+    };
+    let _ = sender.send(Some(shared));
+    fetched
+}
+
 fn kept() -> &'static Mutex<Kept> {
     static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
     KEPT.get_or_init(Mutex::default)
@@ -1068,14 +1197,31 @@ impl Core {
     }
 
     async fn server_preview(&self, url: &str, timestamp_ms: u64) -> Result<Option<LinkPreview>> {
+        let client = self.client().await?;
+        let server = client.homeserver().to_string();
+        if unsupported_preview_servers()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_unsupported(&server, Instant::now())
+        {
+            return Ok(None);
+        }
         let ts = UInt::new(timestamp_ms).map(MilliSecondsSinceUnixEpoch);
-        let data = self
-            .client()
-            .await?
-            .media()
-            .get_media_preview(url, ts)
-            .await?;
-        Ok(data.and_then(|json| preview_from_server(json.get(), url)))
+        match client.media().get_media_preview(url, ts).await {
+            Ok(data) => Ok(data.and_then(|json| preview_from_server(json.get(), url))),
+            Err(err) => {
+                let status = err
+                    .as_client_api_error()
+                    .map(|error| error.status_code.as_u16());
+                if is_unsupported_preview_error(err.client_api_error_kind(), status) {
+                    unsupported_preview_servers()
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .mark(server, Instant::now());
+                }
+                Err(err.into())
+            }
+        }
     }
 
     /// The audio of a music card's preview.
@@ -1087,9 +1233,7 @@ impl Core {
     pub fn fetch_link_image(&self, image: PreviewImage) -> CoreFuture<Arc<Vec<u8>>> {
         match image {
             PreviewImage::Mxc(uri) => self.fetch_scaled_thumbnail(uri, 800, 600),
-            PreviewImage::Http(url) => {
-                self.run(async move { Ok(Arc::new(fetch_web_image(&url).await?)) })
-            }
+            PreviewImage::Http(url) => self.run(fetch_web_image_cached(url)),
         }
     }
 }
@@ -1097,6 +1241,32 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_preview_errors_are_recognized_and_expire() {
+        assert!(is_unsupported_preview_error(
+            Some(&ErrorKind::Unrecognized),
+            Some(404)
+        ));
+        assert!(is_unsupported_preview_error(
+            Some(&ErrorKind::Forbidden),
+            Some(403)
+        ));
+        assert!(is_unsupported_preview_error(None, Some(404)));
+        assert!(is_unsupported_preview_error(None, Some(405)));
+        assert!(is_unsupported_preview_error(None, Some(501)));
+        assert!(!is_unsupported_preview_error(None, Some(500)));
+        assert!(!is_unsupported_preview_error(None, Some(429)));
+        assert!(!is_unsupported_preview_error(None, None));
+
+        let mut servers = UnsupportedPreviewServers::default();
+        let now = Instant::now();
+        let server = "https://matrix.example.org/".to_owned();
+        assert!(!servers.is_unsupported(&server, now));
+        servers.mark(server.clone(), now);
+        assert!(servers.is_unsupported(&server, now + Duration::from_secs(60)));
+        assert!(!servers.is_unsupported(&server, now + UNSUPPORTED_PREVIEW_TTL));
+    }
 
     #[test]
     fn urls_are_distinct_ordered_and_trimmed() {

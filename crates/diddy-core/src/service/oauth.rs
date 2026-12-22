@@ -301,7 +301,7 @@ impl Core {
                 tokens: full.user.tokens,
             },
         };
-        session::save(&self.inner.paths.session_file(), &stored)?;
+        self.save_session(stored.clone()).await?;
         // The session owns the store from here on.
         let _ = store.keep();
         info!(?stored, "signed in with OAuth");

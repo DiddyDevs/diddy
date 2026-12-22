@@ -66,6 +66,9 @@ struct Data {
 #[derive(Default)]
 pub(super) struct ScheduledState {
     data: Mutex<Data>,
+    /// Serialises disk loads and saves without holding `data` across awaits or
+    /// blocking Tokio worker threads.
+    io: tokio::sync::Mutex<()>,
     /// Wakes the sender when a message was added.
     wake: Notify,
 }
@@ -149,36 +152,48 @@ impl Core {
     /// Reads the records of the signed-in account once. A file that cannot be
     /// read is left alone and fails the call; one that is not a schedule is
     /// kept under another name, so that the next save does not replace it.
-    fn load_scheduled(&self, client: &Client) -> Result<()> {
+    async fn load_scheduled(&self, client: &Client) -> Result<()> {
         let user_id = client.user_id().context("not logged in")?.to_string();
-        self.load_scheduled_for(user_id)
+        self.load_scheduled_for(user_id).await
     }
 
-    fn load_scheduled_for(&self, user_id: String) -> Result<()> {
+    async fn load_scheduled_for(&self, user_id: String) -> Result<()> {
         const UNREADABLE: &str = "The scheduled messages could not be read";
-        let mut data = self.inner.scheduled.data();
-        if data.loaded_for.as_deref() == Some(user_id.as_str()) {
+        if self.inner.scheduled.data().loaded_for.as_deref() == Some(user_id.as_str()) {
+            return Ok(());
+        }
+        let _io = self.inner.scheduled.io.lock().await;
+        if self.inner.scheduled.data().loaded_for.as_deref() == Some(user_id.as_str()) {
             return Ok(());
         }
         let path = self.scheduled_file();
-        let mut set_aside = None;
-        let records = match std::fs::read(&path) {
-            Ok(bytes) => match StoredSchedule::decode(&bytes, &user_id) {
-                Ok(records) => records,
-                Err(err) => {
-                    warn!("the scheduled messages file is damaged: {err}");
-                    set_aside = Some(crate::private_file::set_aside(&path).context(UNREADABLE)?);
-                    Vec::new()
-                }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(err) => return Err(err).context(UNREADABLE),
-        };
-        data.records = records;
-        settle_interrupted(&mut data.records);
-        data.others.clear();
-        data.loaded_for = Some(user_id);
-        drop(data);
+        let user_for_read = user_id.clone();
+        let (mut records, set_aside) = tokio::task::spawn_blocking(move || {
+            let mut set_aside = None;
+            let records = match std::fs::read(&path) {
+                Ok(bytes) => match StoredSchedule::decode(&bytes, &user_for_read) {
+                    Ok(records) => records,
+                    Err(err) => {
+                        warn!("the scheduled messages file is damaged: {err}");
+                        set_aside =
+                            Some(crate::private_file::set_aside(&path).context(UNREADABLE)?);
+                        Vec::new()
+                    }
+                },
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(err) => return Err(err).context(UNREADABLE),
+            };
+            Ok((records, set_aside))
+        })
+        .await
+        .context("reading the scheduled messages was interrupted")??;
+        settle_interrupted(&mut records);
+        {
+            let mut data = self.inner.scheduled.data();
+            data.records = records;
+            data.others.clear();
+            data.loaded_for = Some(user_id);
+        }
         if let Some(kept) = set_aside {
             self.notify_scheduled(
                 String::new(),
@@ -204,48 +219,73 @@ impl Core {
         });
     }
 
-    /// Writes the records. Called with the lock held, so two writes cannot
-    /// swap places.
-    fn save_scheduled(&self, data: &Data) -> Result<()> {
-        let user_id = data.loaded_for.as_deref().context("not logged in")?;
-        let text = StoredSchedule::encode(user_id, &data.records)?;
-        crate::private_file::write(&self.scheduled_file(), text)?;
+    /// Writes `records` for `user_id` on the blocking pool. Callers hold
+    /// `self.inner.scheduled.io` so two writes cannot swap places.
+    async fn write_scheduled_file(
+        &self,
+        user_id: &str,
+        records: &[ScheduledMessage],
+    ) -> Result<()> {
+        let text = StoredSchedule::encode(user_id, records)?;
+        let path = self.scheduled_file();
+        tokio::task::spawn_blocking(move || crate::private_file::write(&path, text))
+            .await
+            .context("saving the scheduled messages was interrupted")??;
         Ok(())
     }
 
     /// Changes the records, on disk first: when the file cannot be written,
     /// nothing changes in memory either and the caller reports a failure.
-    fn commit_scheduled(
+    async fn commit_scheduled(
         &self,
-        data: &mut Data,
         change: impl FnOnce(&mut Vec<ScheduledMessage>),
     ) -> Result<()> {
-        let before = data.records.clone();
-        change(&mut data.records);
-        if let Err(err) = self.save_scheduled(data) {
-            data.records = before;
+        let _io = self.inner.scheduled.io.lock().await;
+        let (user_id, candidate) = {
+            let data = self.inner.scheduled.data();
+            let user_id = data.loaded_for.clone().context("not logged in")?;
+            let mut candidate = data.records.clone();
+            change(&mut candidate);
+            (user_id, candidate)
+        };
+        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
             warn!("saving the scheduled messages failed: {err:#}");
             return Err(
                 err.context("The scheduled messages could not be saved, so nothing was changed")
             );
         }
+        let mut data = self.inner.scheduled.data();
+        data.records = candidate;
         data.told_save_failed = false;
         Ok(())
     }
 
     /// Takes the record of this device with `key` out of the file and returns
     /// it, unless it is being sent. `None` when there is no such record.
-    fn take_local(&self, key: &str) -> Result<Option<ScheduledMessage>> {
-        let mut data = self.inner.scheduled.data();
-        let Some(record) = local_record(&data.records, key) else {
-            return Ok(None);
+    async fn take_local(&self, key: &str) -> Result<Option<ScheduledMessage>> {
+        let _io = self.inner.scheduled.io.lock().await;
+        let (user_id, record, candidate) = {
+            let data = self.inner.scheduled.data();
+            let Some(record) = local_record(&data.records, key) else {
+                return Ok(None);
+            };
+            if record.delivery == Delivery::Sending {
+                bail!(BEING_SENT);
+            }
+            let user_id = data.loaded_for.clone().context("not logged in")?;
+            let mut candidate = data.records.clone();
+            candidate.retain(|record| record.id != key);
+            (user_id, record, candidate)
         };
-        if record.delivery == Delivery::Sending {
-            bail!(BEING_SENT);
+        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
+            warn!("saving the scheduled messages failed: {err:#}");
+            return Err(
+                err.context("The scheduled messages could not be saved, so nothing was changed")
+            );
         }
-        self.commit_scheduled(&mut data, |records| {
-            records.retain(|record| record.id != key)
-        })?;
+        let mut data = self.inner.scheduled.data();
+        data.records = candidate;
+        data.told_save_failed = false;
         Ok(Some(record))
     }
 
@@ -253,30 +293,43 @@ impl Core {
     /// handed to the send queue, and returns it. The record stays until
     /// [`Self::finish_sending`], so that a message is never only in memory on
     /// its way out. `None` when there is no such record.
-    fn start_sending(&self, key: &str) -> Result<Option<ScheduledMessage>> {
-        let mut data = self.inner.scheduled.data();
-        let Some(record) = local_record(&data.records, key) else {
-            return Ok(None);
+    async fn start_sending(&self, key: &str) -> Result<Option<ScheduledMessage>> {
+        let _io = self.inner.scheduled.io.lock().await;
+        let (user_id, record, candidate) = {
+            let data = self.inner.scheduled.data();
+            let Some(record) = local_record(&data.records, key) else {
+                return Ok(None);
+            };
+            if record.delivery == Delivery::Sending {
+                bail!(BEING_SENT);
+            }
+            let user_id = data.loaded_for.clone().context("not logged in")?;
+            let mut candidate = data.records.clone();
+            set_delivery(&mut candidate, key, Delivery::Sending);
+            (user_id, record, candidate)
         };
-        if record.delivery == Delivery::Sending {
-            bail!(BEING_SENT);
+        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
+            warn!("saving the scheduled messages failed: {err:#}");
+            return Err(
+                err.context("The scheduled messages could not be saved, so nothing was changed")
+            );
         }
-        self.commit_scheduled(&mut data, |records| {
-            set_delivery(records, key, Delivery::Sending);
-        })?;
+        let mut data = self.inner.scheduled.data();
+        data.records = candidate;
+        data.told_save_failed = false;
         Ok(Some(record))
     }
 
     /// Like [`Self::start_sending`], for a message whose time has come:
     /// `Ok(None)` when it was cancelled or taken in hand meanwhile, and `Err`
     /// when the file cannot be written, which leaves it waiting.
-    fn start_due(&self, due: &ScheduledMessage) -> Result<Option<ScheduledMessage>, ()> {
+    async fn start_due(&self, due: &ScheduledMessage) -> Result<Option<ScheduledMessage>, ()> {
         let waits = local_record(&self.inner.scheduled.data().records, &due.id)
             .is_some_and(|record| record.delivery == Delivery::Waiting);
         if !waits {
             return Ok(None);
         }
-        match self.start_sending(&due.id) {
+        match self.start_sending(&due.id).await {
             Ok(record) => Ok(record),
             Err(err) => {
                 let tell =
@@ -297,7 +350,7 @@ impl Core {
     /// it is kept with the reason. Applied even when it cannot be written: the
     /// file then still says "being sent", which the next start reads as
     /// interrupted.
-    fn finish_sending(&self, key: &str, result: &Result<()>) {
+    async fn finish_sending(&self, key: &str, result: &Result<()>) {
         let change = |records: &mut Vec<ScheduledMessage>| match result {
             Ok(()) => records.retain(|record| record.id != key),
             Err(err) => set_delivery(
@@ -308,8 +361,8 @@ impl Core {
                 },
             ),
         };
-        let mut data = self.inner.scheduled.data();
-        if self.commit_scheduled(&mut data, change).is_err() {
+        if self.commit_scheduled(change).await.is_err() {
+            let mut data = self.inner.scheduled.data();
             change(&mut data.records);
         }
     }
@@ -380,7 +433,7 @@ impl Core {
                 bail!("{problem}");
             }
             let client = core.client().await?;
-            core.load_scheduled(&client)?;
+            core.load_scheduled(&client).await?;
             let room_id = RoomId::parse(&request.room_id)?;
             let room = client.get_room(&room_id).context("unknown room")?;
             if room.state() != RoomState::Joined {
@@ -447,10 +500,9 @@ impl Core {
                 reason: Some(reason),
                 delivery: Delivery::Waiting,
             };
-            let saved = {
-                let mut data = core.inner.scheduled.data();
-                core.commit_scheduled(&mut data, |records| records.push(record.clone()))
-            };
+            let saved = core
+                .commit_scheduled(|records| records.push(record.clone()))
+                .await;
             if let Err(err) = saved {
                 // Nothing was scheduled on this device. A message the server
                 // already holds is taken back, so that the failure is true.
@@ -482,7 +534,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            core.load_scheduled(&client)?;
+            core.load_scheduled(&client).await?;
             let mut rows = {
                 let data = core.inner.scheduled.data();
                 rows_in_room(&data.records, &data.others, &room_id)
@@ -499,7 +551,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            core.load_scheduled(&client)?;
+            core.load_scheduled(&client).await?;
             core.finish_scheduled(&client, &key, UpdateAction::Cancel)
                 .await
         })
@@ -510,11 +562,11 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            core.load_scheduled(&client)?;
-            match core.start_sending(&key)? {
+            core.load_scheduled(&client).await?;
+            match core.start_sending(&key).await? {
                 Some(local) => {
                     let result = core.send_local(&client, &local).await;
-                    core.finish_sending(&local.id, &result);
+                    core.finish_sending(&local.id, &result).await;
                     result
                 }
                 None => {
@@ -531,7 +583,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            core.load_scheduled(&client)?;
+            core.load_scheduled(&client).await?;
             let draft = {
                 let data = core.inner.scheduled.data();
                 let own = data.records.iter().find(|record| record.id == key);
@@ -566,7 +618,7 @@ impl Core {
         key: &str,
         action: UpdateAction,
     ) -> Result<()> {
-        if self.take_local(key)?.is_some() {
+        if self.take_local(key).await?.is_some() {
             return Ok(());
         }
         let delay_id = {
@@ -589,12 +641,12 @@ impl Core {
             // The server forgets a message once it is sent or cancelled;
             // then it is gone for good, and what is on screen is stale.
             if self.server_lost(client, &delay_id).await {
-                self.forget(key);
+                self.forget(key).await;
                 bail!("The server already sent or cancelled this message.");
             }
             return Err(anyhow!("The server did not accept that: {err}"));
         }
-        self.forget(key);
+        self.forget(key).await;
         Ok(())
     }
 
@@ -609,11 +661,19 @@ impl Core {
     /// Forgets a message the server sent, cancelled or lost. The server
     /// decides about these: a failed write is only logged, as the next
     /// comparison with its list drops a record it no longer has.
-    fn forget(&self, key: &str) {
-        let mut data = self.inner.scheduled.data();
-        data.records.retain(|record| record.id != key);
-        data.others.retain(|event| event.delay_id != key);
-        if let Err(err) = self.save_scheduled(&data) {
+    async fn forget(&self, key: &str) {
+        let _io = self.inner.scheduled.io.lock().await;
+        let snapshot = {
+            let mut data = self.inner.scheduled.data();
+            data.records.retain(|record| record.id != key);
+            data.others.retain(|event| event.delay_id != key);
+            data.loaded_for
+                .clone()
+                .map(|user_id| (user_id, data.records.clone()))
+        };
+        if let Some((user_id, records)) = snapshot
+            && let Err(err) = self.write_scheduled_file(&user_id, &records).await
+        {
             warn!("saving the scheduled messages failed: {err:#}");
         }
     }
@@ -645,12 +705,25 @@ impl Core {
                 return;
             }
         };
-        let mut data = self.inner.scheduled.data();
-        let result = reconcile_with_server(std::mem::take(&mut data.records), &list, requested_at);
-        let changed = !result.gone.is_empty();
-        data.records = result.keep;
-        data.others = result.others;
-        if changed && let Err(err) = self.save_scheduled(&data) {
+        let _io = self.inner.scheduled.io.lock().await;
+        let to_save = {
+            let mut data = self.inner.scheduled.data();
+            let result =
+                reconcile_with_server(std::mem::take(&mut data.records), &list, requested_at);
+            let changed = !result.gone.is_empty();
+            data.records = result.keep;
+            data.others = result.others;
+            changed
+                .then(|| {
+                    data.loaded_for
+                        .clone()
+                        .map(|user_id| (user_id, data.records.clone()))
+                })
+                .flatten()
+        };
+        if let Some((user_id, records)) = to_save
+            && let Err(err) = self.write_scheduled_file(&user_id, &records).await
+        {
             warn!("saving the scheduled messages failed: {err:#}");
         }
     }
@@ -690,12 +763,12 @@ impl Core {
             return Ok(());
         }
         for record in due {
-            let Some(record) = self.start_due(&record)? else {
+            let Some(record) = self.start_due(&record).await? else {
                 continue;
             };
             let room_name = room_label(client, &record.room_id);
             let result = self.send_local(client, &record).await;
-            self.finish_sending(&record.id, &result);
+            self.finish_sending(&record.id, &result).await;
             match result {
                 Ok(()) if was_sent_late(record.send_at_ms, now) => {
                     self.notify_scheduled(
@@ -725,7 +798,7 @@ impl Core {
         let mut next_server_sync = tokio::time::Instant::now();
         loop {
             // A no-op once the file was read.
-            if let Err(err) = self.load_scheduled(&client) {
+            if let Err(err) = self.load_scheduled(&client).await {
                 warn!("{err:#}");
                 tokio::time::sleep(MAX_WAIT).await;
                 continue;
@@ -829,9 +902,13 @@ mod tests {
         }
     }
 
+    fn run<T>(core: &Core, future: impl std::future::Future<Output = T>) -> T {
+        core.runtime_handle().block_on(future)
+    }
+
     fn core_in(dir: &std::path::Path) -> (Core, async_channel::Receiver<CoreEvent>) {
         let (core, events) = Core::new(crate::AppPaths::in_dir(dir)).unwrap();
-        core.load_scheduled_for(ME.to_owned()).unwrap();
+        run(&core, core.load_scheduled_for(ME.to_owned())).unwrap();
         (core, events)
     }
 
@@ -863,8 +940,10 @@ mod tests {
     }
 
     fn add(core: &Core, id: &str) -> Result<()> {
-        let mut data = core.inner.scheduled.data();
-        core.commit_scheduled(&mut data, |records| records.push(local(id)))
+        run(
+            core,
+            core.commit_scheduled(|records| records.push(local(id))),
+        )
     }
 
     #[test]
@@ -874,13 +953,13 @@ mod tests {
         add(&core, "a").unwrap();
 
         let unblock = block_writes(&core);
-        assert!(core.take_local("a").is_err());
+        assert!(run(&core, core.take_local("a")).is_err());
         assert_eq!(ids(&core), ["a"]);
         unblock();
         assert_eq!(stored_ids(&core), ["a"]);
 
         // The retry succeeds, and a restart does not find the message again.
-        assert_eq!(core.take_local("a").unwrap().unwrap().id, "a");
+        assert_eq!(run(&core, core.take_local("a")).unwrap().unwrap().id, "a");
         assert_eq!(ids(&core), [] as [&str; 0]);
         assert_eq!(stored_ids(&core), [] as [&str; 0]);
     }
@@ -917,10 +996,10 @@ mod tests {
         add(&core, "a").unwrap();
         add(&core, "b").unwrap();
 
-        let first = core.start_due(&local("a")).unwrap().unwrap();
-        core.finish_sending(&first.id, &Ok(()));
-        let second = core.start_due(&local("b")).unwrap().unwrap();
-        core.finish_sending(&second.id, &refused());
+        let first = run(&core, core.start_due(&local("a"))).unwrap().unwrap();
+        run(&core, core.finish_sending(&first.id, &Ok(())));
+        let second = run(&core, core.start_due(&local("b"))).unwrap().unwrap();
+        run(&core, core.finish_sending(&second.id, &refused()));
 
         let (restarted, _events) = core_in(dir.path());
         assert_eq!(ids(&restarted), ["b"]);
@@ -931,8 +1010,12 @@ mod tests {
             }
         );
         // It is not sent again on its own, but the user can.
-        assert_eq!(restarted.start_due(&local("b")), Ok(None));
-        assert!(restarted.start_sending("b").unwrap().is_some());
+        assert_eq!(run(&restarted, restarted.start_due(&local("b"))), Ok(None));
+        assert!(
+            run(&restarted, restarted.start_sending("b"))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -940,13 +1023,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (core, _events) = core_in(dir.path());
         add(&core, "a").unwrap();
-        core.start_sending("a").unwrap().unwrap();
+        run(&core, core.start_sending("a")).unwrap().unwrap();
 
         assert_eq!(stored_ids(&core), ["a"]);
         // Neither a second send nor a cancel gets hold of it meanwhile.
-        assert!(core.start_sending("a").is_err());
-        assert!(core.take_local("a").is_err());
-        assert_eq!(core.start_due(&local("a")), Ok(None));
+        assert!(run(&core, core.start_sending("a")).is_err());
+        assert!(run(&core, core.take_local("a")).is_err());
+        assert_eq!(run(&core, core.start_due(&local("a"))), Ok(None));
         // Diddy stops here: the next start asks instead of sending again.
         let (restarted, _events) = core_in(dir.path());
         assert!(matches!(
@@ -962,8 +1045,8 @@ mod tests {
         add(&core, "a").unwrap();
 
         let unblock = block_writes(&core);
-        assert_eq!(core.start_due(&local("a")), Err(()));
-        assert_eq!(core.start_due(&local("a")), Err(()));
+        assert_eq!(run(&core, core.start_due(&local("a"))), Err(()));
+        assert_eq!(run(&core, core.start_due(&local("a"))), Err(()));
         assert_eq!(delivery(&core, "a"), Delivery::Waiting);
         // The user is told once, not on every attempt.
         assert!(matches!(
@@ -973,7 +1056,7 @@ mod tests {
         assert!(events.try_recv().is_err());
         unblock();
 
-        assert!(core.start_due(&local("a")).unwrap().is_some());
+        assert!(run(&core, core.start_due(&local("a"))).unwrap().is_some());
     }
 
     #[test]
@@ -982,12 +1065,12 @@ mod tests {
         let (core, _events) = core_in(dir.path());
         add(&core, "a").unwrap();
         add(&core, "b").unwrap();
-        core.start_sending("a").unwrap();
-        core.start_sending("b").unwrap();
+        run(&core, core.start_sending("a")).unwrap();
+        run(&core, core.start_sending("b")).unwrap();
 
         let unblock = block_writes(&core);
-        core.finish_sending("a", &Ok(()));
-        core.finish_sending("b", &refused());
+        run(&core, core.finish_sending("a", &Ok(())));
+        run(&core, core.finish_sending("b", &refused()));
         assert_eq!(ids(&core), ["b"]);
         assert!(matches!(delivery(&core, "b"), Delivery::Failed { .. }));
         unblock();
@@ -1000,7 +1083,7 @@ mod tests {
         let path = core.scheduled_file();
         crate::private_file::write(&path, "{ broken").unwrap();
 
-        core.load_scheduled_for(ME.to_owned()).unwrap();
+        run(&core, core.load_scheduled_for(ME.to_owned())).unwrap();
         add(&core, "a").unwrap();
 
         let mut kept = path.clone().into_os_string();
@@ -1019,7 +1102,7 @@ mod tests {
         let (core, _events) = Core::new(crate::AppPaths::in_dir(dir.path())).unwrap();
         std::fs::create_dir_all(core.scheduled_file()).unwrap();
 
-        assert!(core.load_scheduled_for(ME.to_owned()).is_err());
+        assert!(run(&core, core.load_scheduled_for(ME.to_owned())).is_err());
         assert!(add(&core, "a").is_err());
         assert!(core.scheduled_file().is_dir());
     }

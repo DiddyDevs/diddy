@@ -9,50 +9,178 @@ use matrix_sdk::{
     },
 };
 use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex as StdMutex, OnceLock},
+    collections::HashMap,
+    sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
 };
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 
 // The SDK already caches downloads on disk. Keep small, frequently reused
-// files in RAM and let a large attachment go with its last reader.
-const CACHE_LIMIT: usize = 4 * 1024 * 1024;
-const CACHE_ENTRIES: usize = 512;
-static CACHE: OnceLock<Mutex<Lru>> = OnceLock::new();
+// files in RAM across room switches and let a large attachment go with its
+// last reader.
+const CACHE_LIMIT: usize = 24 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 2048;
+static CACHE: OnceLock<StdMutex<ByteLru>> = OnceLock::new();
 type InflightResult = Option<std::result::Result<Arc<Vec<u8>>, String>>;
 static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResult>>>> =
     OnceLock::new();
-#[derive(Default)]
-struct Lru {
-    entries: VecDeque<(String, Arc<Vec<u8>>)>,
-    bytes: usize,
+
+struct Entry {
+    key: String,
+    value: Arc<Vec<u8>>,
+    prev: Option<usize>,
+    next: Option<usize>,
 }
-impl Lru {
-    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
-        let index = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(index)?;
-        let value = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(value)
-    }
-    fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
-        if let Some(i) = self.entries.iter().position(|(k, _)| k == &key) {
-            let (_, old) = self.entries.remove(i).expect("index exists");
-            self.bytes -= old.capacity();
+
+/// O(1) bounded LRU byte cache backed by an indexed doubly-linked slab.
+pub(crate) struct ByteLru {
+    index: HashMap<String, usize>,
+    nodes: Vec<Option<Entry>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+}
+
+impl ByteLru {
+    pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            index: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+            bytes: 0,
+            max_bytes,
+            max_entries,
         }
-        if value.capacity() > CACHE_LIMIT {
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let id = *self.index.get(key)?;
+        self.move_to_tail(id);
+        self.nodes[id].as_ref().map(|node| node.value.clone())
+    }
+
+    pub(crate) fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
+        if let Some(id) = self.index.remove(&key) {
+            self.remove_node(id);
+        }
+        let size = value.capacity();
+        if size > self.max_bytes || self.max_entries == 0 {
             return;
         }
-        while self.entries.len() >= CACHE_ENTRIES || self.bytes + value.capacity() > CACHE_LIMIT {
-            if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes -= old.capacity();
-            } else {
+        while self.index.len() >= self.max_entries || self.bytes + size > self.max_bytes {
+            let Some(oldest) = self.head else {
                 break;
+            };
+            if let Some(entry) = self.remove_node(oldest) {
+                self.index.remove(&entry.key);
             }
         }
-        self.bytes += value.capacity();
-        self.entries.push_back((key, value));
+        let id = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(Entry {
+                key: key.clone(),
+                value,
+                prev: self.tail,
+                next: None,
+            });
+            slot
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(Some(Entry {
+                key: key.clone(),
+                value,
+                prev: self.tail,
+                next: None,
+            }));
+            slot
+        };
+        if let Some(tail) = self.tail {
+            if let Some(node) = self.nodes[tail].as_mut() {
+                node.next = Some(id);
+            }
+        } else {
+            self.head = Some(id);
+        }
+        self.tail = Some(id);
+        self.bytes += size;
+        self.index.insert(key, id);
     }
+
+    fn move_to_tail(&mut self, id: usize) {
+        if self.tail == Some(id) {
+            return;
+        }
+        let (prev, next) = match self.nodes[id].as_ref() {
+            Some(node) => (node.prev, node.next),
+            None => return,
+        };
+        match prev {
+            Some(prev_id) => {
+                if let Some(node) = self.nodes[prev_id].as_mut() {
+                    node.next = next;
+                }
+            }
+            None => self.head = next,
+        }
+        if let Some(next_id) = next
+            && let Some(node) = self.nodes[next_id].as_mut()
+        {
+            node.prev = prev;
+        }
+        let old_tail = self.tail;
+        if let Some(tail_id) = old_tail
+            && let Some(node) = self.nodes[tail_id].as_mut()
+        {
+            node.next = Some(id);
+        } else {
+            self.head = Some(id);
+        }
+        if let Some(node) = self.nodes[id].as_mut() {
+            node.prev = old_tail;
+            node.next = None;
+        }
+        self.tail = Some(id);
+    }
+
+    fn remove_node(&mut self, id: usize) -> Option<Entry> {
+        let entry = self.nodes[id].take()?;
+        self.bytes -= entry.value.capacity();
+        match entry.prev {
+            Some(prev_id) => {
+                if let Some(node) = self.nodes[prev_id].as_mut() {
+                    node.next = entry.next;
+                }
+            }
+            None => self.head = entry.next,
+        }
+        match entry.next {
+            Some(next_id) => {
+                if let Some(node) = self.nodes[next_id].as_mut() {
+                    node.prev = entry.prev;
+                }
+            }
+            None => self.tail = entry.prev,
+        }
+        self.free.push(id);
+        Some(entry)
+    }
+}
+
+fn media_cache() -> &'static StdMutex<ByteLru> {
+    CACHE.get_or_init(|| StdMutex::new(ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES)))
 }
 
 /// Rounds requested dimensions up to stable sizes to improve media cache hits.
@@ -165,14 +293,22 @@ impl Core {
         format: MediaFormat,
     ) -> Result<Arc<Vec<u8>>> {
         let scoped_key = format!("{}:{key}", self.account_id());
-        let cache = CACHE.get_or_init(|| Mutex::new(Lru::default()));
-        if let Some(bytes) = cache.lock().await.get(&scoped_key) {
+        let cache = media_cache();
+        if let Some(bytes) = cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&scoped_key)
+        {
             return Ok(bytes);
         }
 
         let inflight = INFLIGHT.get_or_init(|| StdMutex::new(HashMap::new()));
         let sender = loop {
-            if let Some(bytes) = cache.lock().await.get(&scoped_key) {
+            if let Some(bytes) = cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&scoped_key)
+            {
                 return Ok(bytes);
             }
             let waiter = {
@@ -227,7 +363,10 @@ impl Core {
         };
 
         if let Ok(bytes) = &fetched {
-            cache.lock().await.insert(scoped_key.clone(), bytes.clone());
+            cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(scoped_key.clone(), bytes.clone());
         }
         // Remove the registry entry before notifying waiters; `Cleanup::drop`
         // guarantees removal even if this task is cancelled mid-download.
@@ -251,17 +390,19 @@ mod tests {
     use super::*;
     #[test]
     fn lru_is_bounded_and_evicts_oldest_access() {
-        let mut lru = Lru::default();
+        let mut lru = ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES);
         lru.insert("a".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
         lru.insert("b".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
         assert!(lru.get("a").is_some());
         lru.insert("c".into(), Arc::new(vec![0; CACHE_LIMIT / 2]));
         assert!(lru.get("b").is_none());
-        assert!(lru.bytes <= CACHE_LIMIT);
+        assert!(lru.get("a").is_some());
+        assert!(lru.get("c").is_some());
+        assert!(lru.bytes() <= CACHE_LIMIT);
     }
     #[test]
     fn large_buffers_and_tiny_files_cannot_fill_the_cache_unboundedly() {
-        let mut lru = Lru::default();
+        let mut lru = ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES);
         lru.insert(
             "large".into(),
             Arc::new(Vec::with_capacity(CACHE_LIMIT + 1)),
@@ -270,8 +411,26 @@ mod tests {
         for i in 0..=CACHE_ENTRIES {
             lru.insert(i.to_string(), Arc::new(Vec::new()));
         }
-        assert_eq!(lru.entries.len(), CACHE_ENTRIES);
+        assert_eq!(lru.len(), CACHE_ENTRIES);
         assert!(lru.get("0").is_none());
+        assert!(lru.get(&CACHE_ENTRIES.to_string()).is_some());
+    }
+    #[test]
+    fn overwriting_an_entry_updates_bytes_and_recency() {
+        let mut lru = ByteLru::new(100, 4);
+        lru.insert("a".into(), Arc::new(vec![1; 40]));
+        lru.insert("b".into(), Arc::new(vec![2; 40]));
+        lru.insert("a".into(), Arc::new(vec![3; 50]));
+        assert_eq!(lru.bytes(), 90);
+        // "b" is now oldest and gets evicted when "c" arrives.
+        lru.insert("c".into(), Arc::new(vec![4; 40]));
+        assert!(lru.get("b").is_none());
+        assert_eq!(
+            lru.get("a").as_deref().map(Vec::as_slice),
+            Some(&[3; 50][..])
+        );
+        assert_eq!(lru.len(), 2);
+        assert_eq!(lru.bytes(), 90);
     }
 
     #[test]
