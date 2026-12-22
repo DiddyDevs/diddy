@@ -24,7 +24,8 @@ const UNSTABLE_NOTIFICATION_EVENT_TYPE: &str = "org.matrix.msc4075.rtc.notificat
 /// the lifetime counts from the server's timestamp.
 const MAX_CLOCK_OFFSET_MS: u64 = 20_000;
 
-/// Finished invites remembered so a redelivery does not ring again.
+/// Finished calls and withdrawals remembered so a redelivery or something that
+/// arrives late does not ring again.
 const REMEMBERED_INVITES: usize = 256;
 
 /// A client may announce one call in both shapes of invitation, e.g. while
@@ -260,8 +261,26 @@ pub(crate) enum EndReason {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PendingCalls {
     active: HashMap<String, Pending>,
-    /// Invites that are over.
-    finished: VecDeque<String>,
+    /// Calls that are over.
+    finished: VecDeque<Finished>,
+    /// When whom took their invitations back, by the server's clock.
+    withdrawals: VecDeque<Withdrawal>,
+}
+
+/// A call that is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Finished {
+    /// It was on offer here.
+    Offered { room_id: String, call: Pending },
+    /// Declined on another device before its invitation arrived.
+    Unseen { event_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Withdrawal {
+    room_id: String,
+    sender: String,
+    at_ms: u64,
 }
 
 impl Pending {
@@ -279,28 +298,80 @@ impl Pending {
         self.caller_id == other.caller_id
             && self.sent_at_ms.abs_diff(other.sent_at_ms) <= SAME_CALL_WINDOW_MS
     }
+
+    /// Whether `other` is this call's invitation in the other shape, which has
+    /// not come yet. Somebody who hangs up and calls again at once sends the
+    /// same shapes again, and that has to ring.
+    fn awaits(&self, other: &Pending) -> bool {
+        self.also.is_empty()
+            && self.legacy_format != other.legacy_format
+            && self.is_same_call(other)
+    }
 }
 
 impl PendingCalls {
     /// Offers a call, replacing an older one in the room. `false` if this
     /// invite is already on offer or over, or announces a call that is.
     pub fn offer(&mut self, room_id: &str, pending: Pending) -> bool {
-        if self.finished.contains(&pending.event_id) {
+        if self.is_over(room_id, &pending) {
             return false;
         }
-        if let Some(old) = self.active.get_mut(room_id) {
-            if old.has_event(&pending.event_id) {
+        if let Some(active) = self.active.get_mut(room_id) {
+            if active.has_event(&pending.event_id) {
                 return false;
             }
-            if old.is_same_call(&pending) {
-                old.also.push(pending.event_id);
+            if active.is_same_call(&pending) {
+                active.also.push(pending.event_id);
+                return false;
+            }
+            if active.sent_at_ms > pending.sent_at_ms {
+                // It arrived late: the caller has moved on.
+                self.finish(room_id, pending);
                 return false;
             }
         }
         if let Some(old) = self.active.insert(room_id.to_owned(), pending) {
-            self.finish_all(&old);
+            self.finish(room_id, old);
         }
         true
+    }
+
+    /// Whether the call `pending` announces is over. Remembers the invite if
+    /// that is news.
+    fn is_over(&mut self, room_id: &str, pending: &Pending) -> bool {
+        if self.withdrawals.iter().any(|withdrawal| {
+            withdrawal.room_id == room_id
+                && withdrawal.sender == pending.caller_id
+                && withdrawal.at_ms >= pending.sent_at_ms
+        }) {
+            return true;
+        }
+        for finished in &mut self.finished {
+            match finished {
+                Finished::Offered {
+                    room_id: room,
+                    call,
+                } if room == room_id => {
+                    if call.has_event(&pending.event_id) {
+                        return true;
+                    }
+                    if call.awaits(pending) {
+                        call.also.push(pending.event_id.clone());
+                        return true;
+                    }
+                }
+                Finished::Unseen { event_id } if *event_id == pending.event_id => {
+                    // Now we know what its other shape looks like.
+                    *finished = Finished::Offered {
+                        room_id: room_id.to_owned(),
+                        call: pending.clone(),
+                    };
+                    return true;
+                }
+                Finished::Offered { .. } | Finished::Unseen { .. } => {}
+            }
+        }
+        false
     }
 
     pub fn get(&self, room_id: &str) -> Option<&Pending> {
@@ -314,7 +385,7 @@ impl PendingCalls {
             return None;
         }
         let pending = self.active.remove(room_id)?;
-        self.finish_all(&pending);
+        self.finish(room_id, pending.clone());
         Some(pending)
     }
 
@@ -323,14 +394,26 @@ impl PendingCalls {
     pub fn declined_elsewhere(&mut self, room_id: &str, invite_event_id: &str) -> Option<Pending> {
         let ended = self.end(room_id, Some(invite_event_id));
         if ended.is_none() {
-            self.finish(invite_event_id.to_owned());
+            self.remember(Finished::Unseen {
+                event_id: invite_event_id.to_owned(),
+            });
         }
         ended
     }
 
-    /// `sender` withdrew their invite.
-    pub fn withdrawn(&mut self, room_id: &str, sender: &str) -> Option<Pending> {
-        if self.get(room_id)?.caller_id != sender {
+    /// `sender` withdrew the invites they had sent by `at_ms`, the server's
+    /// time. Remembered, as an invite can arrive after its withdrawal.
+    pub fn withdrawn(&mut self, room_id: &str, sender: &str, at_ms: u64) -> Option<Pending> {
+        if self.withdrawals.len() == REMEMBERED_INVITES {
+            self.withdrawals.pop_front();
+        }
+        self.withdrawals.push_back(Withdrawal {
+            room_id: room_id.to_owned(),
+            sender: sender.to_owned(),
+            at_ms,
+        });
+        let pending = self.get(room_id)?;
+        if pending.caller_id != sender || pending.sent_at_ms > at_ms {
             return None;
         }
         self.end(room_id, None)
@@ -368,19 +451,21 @@ impl PendingCalls {
     pub fn clear(&mut self) {
         self.active.clear();
         self.finished.clear();
+        self.withdrawals.clear();
     }
 
-    fn finish_all(&mut self, pending: &Pending) {
-        for id in pending.event_ids() {
-            self.finish(id.to_owned());
-        }
+    fn finish(&mut self, room_id: &str, call: Pending) {
+        self.remember(Finished::Offered {
+            room_id: room_id.to_owned(),
+            call,
+        });
     }
 
-    fn finish(&mut self, event_id: String) {
+    fn remember(&mut self, finished: Finished) {
         if self.finished.len() == REMEMBERED_INVITES {
             self.finished.pop_front();
         }
-        self.finished.push_back(event_id);
+        self.finished.push_back(finished);
     }
 }
 
@@ -652,9 +737,47 @@ mod tests {
     fn only_the_caller_can_withdraw() {
         let mut calls = PendingCalls::default();
         calls.offer(ROOM, pending("$one"));
-        assert!(calls.withdrawn(ROOM, "@carol:example.org").is_none());
-        assert!(calls.withdrawn(ROOM, BOB).is_some());
+        assert!(calls.withdrawn(ROOM, "@carol:example.org", NOW).is_none());
+        assert!(calls.withdrawn(ROOM, BOB, NOW).is_some());
         assert!(calls.get(ROOM).is_none());
+    }
+
+    /// An invite whose key came late, read after what followed it.
+    #[test]
+    fn a_late_invite_does_not_bring_an_old_call_back() {
+        let mut calls = PendingCalls::default();
+        assert!(calls.withdrawn(ROOM, BOB, NOW + 5_000).is_none());
+        assert!(!calls.offer(ROOM, pending_at("$one", NOW)), "hung up");
+        assert!(calls.offer(ROOM, pending_at("$two", NOW + 6_000)));
+        assert!(
+            calls.withdrawn(ROOM, BOB, NOW + 5_000).is_none(),
+            "the first call's withdrawal leaves the second alone"
+        );
+        let mut older = pending_at("$older", NOW - 60_000);
+        older.caller_id = "@carol:example.org".into();
+        assert!(!calls.offer(ROOM, older));
+        assert_eq!(calls.get(ROOM).unwrap().event_id, "$two");
+    }
+
+    #[test]
+    fn the_second_shape_of_a_call_that_is_over_stays_silent() {
+        let legacy = |event_id: &str, sent_at_ms| Pending {
+            legacy_format: true,
+            ..pending_at(event_id, sent_at_ms)
+        };
+        let mut calls = PendingCalls::default();
+        assert!(calls.offer(ROOM, pending_at("$invite", NOW)));
+        assert!(calls.end(ROOM, None).is_some());
+        assert!(!calls.offer(ROOM, legacy("$notification", NOW + 400)));
+        // Hung up and called again within seconds.
+        assert!(calls.offer(ROOM, legacy("$again", NOW + 5_000)));
+        assert!(!calls.offer(ROOM, pending_at("$again-invite", NOW + 5_400)));
+        assert!(calls.end(ROOM, None).is_some());
+        // The same after a decline that overtook the invitation.
+        let mut calls = PendingCalls::default();
+        calls.declined_elsewhere(ROOM, "$invite");
+        assert!(!calls.offer(ROOM, pending_at("$invite", NOW)));
+        assert!(!calls.offer(ROOM, legacy("$notification", NOW + 400)));
     }
 
     #[test]

@@ -17,7 +17,6 @@ struct Ringing {
     /// Each call is announced in both shapes of invitation.
     both_shapes: bool,
     late_keys: bool,
-    rules: fn() -> Vec<Rule<Ringing>>,
 }
 
 /// What travels to this device. The number is the call it is about.
@@ -85,7 +84,7 @@ impl State {
                 also: Vec::new(),
                 caller_id: BOB.into(),
                 kind: IncomingCallKind::Ring,
-                legacy_format: false,
+                legacy_format: matches!(event, Event::Notification(_)),
                 others_seen: false,
             },
         );
@@ -170,7 +169,7 @@ impl Model for Ringing {
                 event @ Event::Invite(call) => s.invited(event, call, 0),
                 event @ Event::Notification(call) => s.invited(event, call, 400),
                 Event::Withdrawal(call) => {
-                    s.calls.withdrawn(ROOM, BOB);
+                    s.calls.withdrawn(ROOM, BOB, 60_000 * call as u64 + 30_000);
                     // What he called before that is over as well.
                     s.over[..=call].fill(true);
                 }
@@ -193,7 +192,14 @@ impl Model for Ringing {
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-        (self.rules)()
+        vec![
+            rings_once(),
+            over_is_over(),
+            rings_until_over(),
+            rings_at_all(),
+            falls_silent(),
+            both_can_ring(),
+        ]
     }
 
     fn describe(&self, s: &State, action: &Action) -> String {
@@ -283,16 +289,6 @@ fn events_in_the_order_they_were_sent() {
     check(&Ringing {
         both_shapes: false,
         late_keys: false,
-        rules: || {
-            vec![
-                rings_once(),
-                over_is_over(),
-                rings_until_over(),
-                rings_at_all(),
-                falls_silent(),
-                both_can_ring(),
-            ]
-        },
     });
 }
 
@@ -301,16 +297,6 @@ fn a_call_announced_in_both_shapes() {
     check(&Ringing {
         both_shapes: true,
         late_keys: false,
-        rules: || {
-            vec![
-                rings_once().known_gap("its second invitation rings again"),
-                over_is_over().known_gap("its second invitation rings again"),
-                rings_until_over(),
-                rings_at_all(),
-                falls_silent(),
-                both_can_ring(),
-            ]
-        },
     });
 }
 
@@ -319,15 +305,5 @@ fn events_whose_keys_come_late() {
     check(&Ringing {
         both_shapes: false,
         late_keys: true,
-        rules: || {
-            vec![
-                rings_once(),
-                over_is_over().known_gap("an invitation read after its withdrawal rings"),
-                rings_until_over().known_gap("an older invitation replaces a newer one"),
-                rings_at_all(),
-                falls_silent(),
-                both_can_ring(),
-            ]
-        },
     });
 }
