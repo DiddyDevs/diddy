@@ -5,6 +5,9 @@ name: Release
 #   gh workflow run release.yml -f channel=nightly                  nightly now, skips the 6 h gate
 #   gh workflow run release.yml -f channel=stable [-f version=X.Y.Z]  promote the latest nightly
 #   git tag vX.Y.Z <sha> && git push origin vX.Y.Z                  stable from that exact commit
+# GitHub lets no workflow create a tag or branch at a commit whose workflows differ from main's.
+# If they changed since the latest nightly, a stable dispatch stops in `plan` and says to push
+# the tag instead.
 # Repository variable PAUSE_NIGHTLY=true stops the automatic nightlies; manual runs still work.
 #
 # Three channels:
@@ -329,15 +332,32 @@ jobs:
           gh release create "$TAG" dist/* "${args[@]}"
           gh release view "$TAG" --json url,isDraft,isPrerelease --jq '.'
 
-      # The `release` branch follows the latest stable release: a channel for the flake
-      # (`github:DiddyDevs/diddy/release`) and anyone who builds from source.
-      - name: Move the release branch
-        if: needs.plan.outputs.channel == 'stable' && needs.plan.outputs.latest == 'true'
-        run: |
+  # The `release` branch follows the latest stable release: a channel for the flake
+  # (`github:DiddyDevs/diddy/release`) and anyone who builds from source. A job of its own: if
+  # GitHub refuses the move (see the runbook), the release is out all the same, `finalize` runs
+  # and the error names the command that is left to run.
+  release-branch:
+    name: Move the release branch
+    needs: [plan, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.plan.outputs.channel == 'stable' && needs.plan.outputs.latest == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REF: ${{ needs.plan.outputs.ref }}
+    steps:
+      - run: |
           if gh api "repos/$GH_REPO/git/ref/heads/release" --silent 2>/dev/null; then
-            gh api -X PATCH "repos/$GH_REPO/git/refs/heads/release" -f sha="$REF" -F force=true --silent
+            request=(-X PATCH "repos/$GH_REPO/git/refs/heads/release" -F force=true)
           else
-            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/heads/release -f sha="$REF" --silent
+            request=(-X POST "repos/$GH_REPO/git/refs" -f ref=refs/heads/release)
+          fi
+          if ! gh api "${request[@]}" -f sha="$REF" --silent; then
+            echo "::error::Could not move the release branch. Do it by hand: git fetch origin && git push --force origin $REF:refs/heads/release"
+            exit 1
           fi
           echo "release → $REF"
 

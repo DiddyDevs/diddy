@@ -17,7 +17,7 @@ use crate::{
     files,
     gate::{
         CiRun, Comparison, LastNightly, checks_decision, ci_state, is_automatic_nightly,
-        nightly_gate,
+        nightly_gate, stable_tag_refusal,
     },
     time,
     version::{
@@ -161,6 +161,20 @@ fn assert_on_default_branch(repo: &str, sha: &str, branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// The git tree id of `.github/workflows` in a commit: equal ids, equal workflows.
+fn workflows_tree(repo: &str, sha: &str) -> Result<String> {
+    let tree = gh(&[
+        "api",
+        &format!("repos/{repo}/contents/.github?ref={sha}"),
+        "--jq",
+        r#".[] | select(.name == "workflows") | .sha"#,
+    ])?;
+    if tree.is_empty() {
+        bail!("Commit {sha} has no .github/workflows.");
+    }
+    Ok(tree)
+}
+
 pub fn run() -> Result<()> {
     let event = var("GITHUB_EVENT_NAME")?;
     let repo = var("GITHUB_REPOSITORY")?;
@@ -248,6 +262,17 @@ pub fn run() -> Result<()> {
             && parse(&version)? <= newest
         {
             bail!("v{version} is not newer than the latest stable release {tag}.");
+        }
+        // The dispatch runs on main, so `sha` is main's head. A pushed tag exists already.
+        if event == "workflow_dispatch"
+            && let Some(refusal) = stable_tag_refusal(
+                &workflows_tree(&repo, &git_ref)?,
+                &workflows_tree(&repo, &sha)?,
+                &version,
+                &git_ref,
+            )
+        {
+            bail!("{refusal}");
         }
         version
     } else {
