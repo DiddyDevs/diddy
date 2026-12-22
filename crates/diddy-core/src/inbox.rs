@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use futures_util::stream::{self, StreamExt as _};
 use matrix_sdk::ruma::api::client::push::get_notifications;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, push::Action, serde::Raw};
 use matrix_sdk::{Room, RoomState};
@@ -10,6 +11,8 @@ use crate::service::{Core, CoreFuture};
 use crate::timeline::{MemberProfile, member_profiles};
 
 const PAGE_SIZE: u32 = 24;
+/// Notifications and rooms looked up at the same time.
+const CONCURRENT_LOOKUPS: usize = 8;
 
 /// One entry of [`NotificationFeed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,34 +57,44 @@ impl Core {
             request.only = only_highlight.then(|| "highlight".to_owned());
             let response = client.send(request).await?;
 
-            let mut events = Vec::with_capacity(response.notifications.len());
-            for notification in response.notifications {
-                let Some(room) = client.get_room(&notification.room_id) else {
-                    continue;
-                };
-                if room.state() != RoomState::Joined {
-                    continue;
-                }
-                if let Some(event) = event_json(&room, &notification).await {
-                    events.push((room, notification, event));
-                }
-            }
+            // Decrypting may ask the key backup, so one slow event must not
+            // hold up the others; their order stays.
+            let events: Vec<_> = stream::iter(response.notifications)
+                .filter_map(|notification| {
+                    let room = client
+                        .get_room(&notification.room_id)
+                        .filter(|room| room.state() == RoomState::Joined);
+                    std::future::ready(room.map(|room| (room, notification)))
+                })
+                .map(|(room, notification)| async move {
+                    let event = event_json(&room, &notification).await?;
+                    Some((room, notification, event))
+                })
+                .buffered(CONCURRENT_LOOKUPS)
+                .filter_map(std::future::ready)
+                .collect()
+                .await;
             // A page often holds several notifications of one room: its name
             // and its senders' names are looked up once for all of them.
-            let mut rooms: HashMap<OwnedRoomId, RoomNames> = HashMap::new();
             let by_room = senders_by_room(
                 events
                     .iter()
                     .map(|(room, _, event)| (room.room_id(), event)),
             );
-            for (room_id, senders) in by_room {
-                let Some(room) = client.get_room(&room_id) else {
-                    continue;
-                };
-                let room_name = crate::room_state::room_name(&room).await;
-                let senders = member_profiles(&room, &senders).await.unwrap_or_default();
-                rooms.insert(room_id, RoomNames { room_name, senders });
-            }
+            let rooms: HashMap<OwnedRoomId, RoomNames> = stream::iter(by_room)
+                .map(|(room_id, senders)| {
+                    let room = client.get_room(&room_id);
+                    async move {
+                        let room = room?;
+                        let room_name = crate::room_state::room_name(&room).await;
+                        let senders = member_profiles(&room, &senders).await.unwrap_or_default();
+                        Some((room_id, RoomNames { room_name, senders }))
+                    }
+                })
+                .buffer_unordered(CONCURRENT_LOOKUPS)
+                .filter_map(std::future::ready)
+                .collect()
+                .await;
             let notifications = events
                 .iter()
                 .filter_map(|(room, notification, event)| {
