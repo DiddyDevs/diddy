@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use diddy_core::private_file::{self, Stored};
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, Window};
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,8 @@ pub(super) struct Drafts {
     clock: u64,
     /// Changed since the last write.
     dirty: bool,
+    /// The file holds drafts that could not be read: it is not written.
+    blocked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,8 +96,18 @@ impl Drafts {
         self.dirty
     }
 
-    /// The file content, and marks the drafts as written.
+    /// The write of [`Self::take_json`] did not reach the disk: the next
+    /// chance writes again.
+    pub fn write_failed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// The file content, and marks the drafts as written. `None` when the
+    /// file must be left as it is.
     pub fn take_json(&mut self) -> Option<String> {
+        if self.blocked {
+            return None;
+        }
         self.dirty = false;
         let mut ordered: Vec<_> = self.map.iter().collect();
         ordered.sort_by_key(|(_, (age, _))| *age);
@@ -107,22 +120,26 @@ impl Drafts {
         serde_json::to_string(&file).ok()
     }
 
-    /// Reads the file content; anything unreadable gives no drafts.
-    pub fn from_json(json: &str) -> Self {
+    fn from_file(file: File) -> Self {
         let mut drafts = Self::default();
-        if let Ok(file) = serde_json::from_str::<File>(json) {
-            for (room, draft) in file.drafts {
-                drafts.set(&room, draft);
-            }
+        for (room, draft) in file.drafts {
+            drafts.set(&room, draft);
         }
         drafts.dirty = false;
         drafts
     }
 
-    pub fn load(path: &PathBuf) -> Self {
-        std::fs::read_to_string(path)
-            .map(|json| Self::from_json(&json))
-            .unwrap_or_default()
+    /// Reads the drafts at `path`. A damaged file is kept as a copy before the
+    /// next draft replaces it; one that cannot be read is left alone.
+    pub fn load(path: &Path) -> Self {
+        match private_file::read_stored(path, |bytes| serde_json::from_slice::<File>(bytes)) {
+            Stored::Found(file) => Self::from_file(file),
+            Stored::Missing | Stored::Damaged(_) => Self::default(),
+            Stored::Blocked => Self {
+                blocked: true,
+                ..Self::default()
+            },
+        }
     }
 }
 
@@ -135,7 +152,7 @@ impl Workspace {
         self.state.read(cx).core().data_dir().join("drafts.json")
     }
 
-    pub(super) fn load_drafts(path: &PathBuf) -> Drafts {
+    pub(super) fn load_drafts(path: &Path) -> Drafts {
         Drafts::load(path)
     }
 
@@ -199,9 +216,11 @@ impl Workspace {
             return;
         };
         let path = self.drafts_path(cx);
-        cx.background_spawn(async move {
-            if let Err(err) = diddy_core::private_file::write(&path, json) {
+        let write = cx.background_spawn(async move { private_file::write(&path, json) });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = write.await {
                 tracing::warn!("saving the drafts failed: {err}");
+                this.update(cx, |this, _| this.drafts.write_failed()).ok();
             }
         })
         .detach();
@@ -360,6 +379,36 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_that_was_not_written_is_written_again() {
+        let mut drafts = Drafts::default();
+        drafts.set("!a:x", draft("hello"));
+        drafts.take_json();
+        drafts.write_failed();
+        assert!(drafts.is_dirty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.json");
+
+        std::fs::write(&path, "not json").unwrap();
+        let mut drafts = Drafts::load(&path);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("drafts.json.unreadable")).unwrap(),
+            "not json"
+        );
+        drafts.set("!a:x", draft("new"));
+        assert!(drafts.take_json().is_some());
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let mut drafts = Drafts::load(&path);
+        drafts.set("!a:x", draft("new"));
+        assert_eq!(drafts.take_json(), None);
+    }
+
+    #[test]
     fn drafts_survive_a_restart() {
         let mut drafts = Drafts::default();
         drafts.set(
@@ -376,15 +425,12 @@ mod tests {
             },
         );
         let json = drafts.take_json().expect("serialises");
-        let again = Drafts::from_json(&json);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.json");
+        std::fs::write(&path, json).unwrap();
+        let again = Drafts::load(&path);
         assert_eq!(again.get("!a:x"), drafts.get("!a:x"));
         assert!(!again.is_dirty());
-    }
-
-    #[test]
-    fn a_broken_file_gives_no_drafts() {
-        assert_eq!(Drafts::from_json("not json").get("!a:x"), None);
-        assert_eq!(Drafts::from_json("{}").get("!a:x"), None);
     }
 
     #[test]

@@ -6,19 +6,26 @@
 //! dictionaries are loaded and while "Spell Checking" is off.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use diddy_core::private_file::{self, Stored};
 use diddy_spell::{Speller, personal};
 use gpui::{App, AppContext as _, Global};
 
 use crate::settings;
+use crate::state::AppState;
+
+/// One toast for all words that could not be saved.
+const NOT_SAVED_KEY: &str = "dictionary-not-saved";
 
 #[derive(Default)]
 struct Spelling {
     speller: Option<Arc<Speller>>,
     own: Arc<BTreeSet<String>>,
     path: PathBuf,
+    /// The list at `path` could not be read: it is not written.
+    blocked: bool,
     /// Bumped whenever the answer for some word can change.
     generation: u64,
     /// Whether the dictionaries are loading or loaded, so the background
@@ -42,16 +49,34 @@ pub struct Checker {
 /// language (and English) load with the first text that asks for spell
 /// checking, see [`ensure_dictionaries`].
 pub fn init(path: PathBuf, cx: &mut App) {
-    let own = std::fs::read_to_string(&path)
-        .map(|text| personal::parse(&text))
-        .unwrap_or_default();
+    let (own, blocked) = read_words(&path);
     cx.set_global(Spelling {
         speller: None,
         own: Arc::new(own),
         path,
+        blocked,
         generation: 0,
         loading: false,
     });
+}
+
+/// The words of the list at `path`, and whether it must be left as it is. A
+/// list that is not text is kept as a copy before the next word replaces it.
+fn read_words(path: &Path) -> (BTreeSet<String>, bool) {
+    let parse = |bytes: &[u8]| std::str::from_utf8(bytes).map(personal::parse);
+    match private_file::read_stored(path, parse) {
+        Stored::Found(words) => (words, false),
+        Stored::Missing | Stored::Damaged(_) => (BTreeSet::new(), false),
+        Stored::Blocked => (BTreeSet::new(), true),
+    }
+}
+
+/// Writes the list, unless it is one that must not be replaced.
+fn write_words(path: &Path, blocked: bool, text: &str) -> std::io::Result<()> {
+    if blocked {
+        return Err(std::io::Error::other("the word list could not be read"));
+    }
+    private_file::write(path, text)
 }
 
 /// Loads the dictionaries once, the first time spell checking is on (#594):
@@ -106,7 +131,8 @@ pub fn checker(cx: &App) -> Option<Checker> {
 }
 
 /// "Add to dictionary": the word is no longer underlined anywhere, now and
-/// after a restart.
+/// after a restart. When it cannot be saved, a notice says that it is only
+/// accepted until Diddy closes.
 pub fn add_word(word: &str, cx: &mut App) {
     let Some(spelling) = cx.try_global::<Spelling>() else {
         return;
@@ -117,14 +143,58 @@ pub fn add_word(word: &str, cx: &mut App) {
     }
     let text = personal::serialize(&own);
     let path = spelling.path.clone();
+    let blocked = spelling.blocked;
+    let word = word.trim().to_owned();
     let spelling = cx.global_mut::<Spelling>();
     spelling.own = Arc::new(own);
     spelling.generation += 1;
-    cx.background_spawn(async move {
-        if let Err(err) = diddy_core::private_file::write(&path, text) {
-            tracing::warn!("saving the spelling word list failed: {err}");
-        }
+    let write = cx.background_spawn(async move { write_words(&path, blocked, &text) });
+    cx.spawn(async move |cx| {
+        let Err(err) = write.await else {
+            return;
+        };
+        tracing::warn!("saving the spelling word list failed: {err}");
+        cx.update(|cx| {
+            AppState::global(cx).update(cx, |state, cx| {
+                state.show_notice(
+                    NOT_SAVED_KEY,
+                    diddy_i18n::t!("Personal dictionary").to_owned(),
+                    diddy_i18n::t!(
+                        "“{{word}}” was not saved and is only accepted until you close Diddy.",
+                        word = word
+                    )
+                    .to_owned(),
+                    cx,
+                );
+            });
+        });
     })
     .detach();
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_list_that_cannot_be_used_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(personal::FILE_NAME);
+
+        std::fs::write(&path, b"caf\xe9\n").unwrap();
+        let (words, blocked) = read_words(&path);
+        assert!(words.is_empty() && !blocked);
+        write_words(&path, blocked, "new\n").unwrap();
+        let kept = dir
+            .path()
+            .join(format!("{}.unreadable", personal::FILE_NAME));
+        assert_eq!(std::fs::read(kept).unwrap(), b"caf\xe9\n");
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (_, blocked) = read_words(&path);
+        assert!(blocked);
+        assert!(write_words(&path, blocked, "new\n").is_err());
+    }
 }

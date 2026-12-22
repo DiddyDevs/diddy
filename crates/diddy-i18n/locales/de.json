@@ -566,6 +566,8 @@
     "Your settings could not be saved. The change only lasts until you close Diddy.": "Deine Einstellungen konnten nicht gespeichert werden. Die Änderung gilt nur, bis du Diddy schließt.",
     "Your settings could not be read, so the defaults are in use. Nothing is saved until the file can be read.": "Deine Einstellungen konnten nicht gelesen werden, deshalb gelten die Standardwerte. Es wird nichts gespeichert, bis die Datei lesbar ist.",
     "Your settings file is damaged, so the defaults are in use. Diddy kept a copy as {{path}}.": "Deine Einstellungsdatei ist beschädigt, deshalb gelten die Standardwerte. Diddy hat eine Kopie als {{path}} aufbewahrt.",
+    "Personal dictionary": "Persönliches Wörterbuch",
+    "“{{word}}” was not saved and is only accepted until you close Diddy.": "„{{word}}“ wurde nicht gespeichert und gilt nur, bis du Diddy schließt.",
     "Could not play: {{error}}": "Wiedergabe nicht möglich: {{error}}",
     "Pure Rust. Blazing Fast. No Rug.": "Pure Rust. Blazing Fast. No Rug.",
     "Preparing your login …": "Anmeldung wird vorbereitet …",

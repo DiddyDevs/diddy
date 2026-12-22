@@ -1258,6 +1258,27 @@ impl AppState {
         }
     }
 
+    /// A notice of Diddy's own, with nothing to open.
+    pub(crate) fn show_notice(
+        &mut self,
+        key: &str,
+        title: String,
+        body: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast(
+            Toast {
+                key: key.to_owned(),
+                room_id: None,
+                title,
+                body,
+                highlight: false,
+                stamp: 0,
+            },
+            cx,
+        );
+    }
+
     /// Shows `toast` in front of the others and closes it after
     /// [`toast_model::toast_duration`], unless the pointer is on the stack
     /// by then.

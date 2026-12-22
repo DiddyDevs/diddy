@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, Permission, validate_id};
-use crate::storage::write_atomic;
+use crate::storage::{read_json, write_atomic};
 
 /// A single wasm file larger than this is refused.
 pub const MAX_WASM_BYTES: u64 = 32 * 1024 * 1024;
@@ -171,11 +171,12 @@ impl PluginStore {
         self.root.join(STATE_FILE)
     }
 
-    fn load_state(&self) -> StateFile {
-        fs::read(self.state_path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// The saved state. An error means that the file is there and must not be
+    /// replaced.
+    fn load_state(&self) -> Result<StateFile> {
+        Ok(read_json(&self.state_path())
+            .context("could not read the plugin state")?
+            .unwrap_or_default())
     }
 
     fn save_state(&self, state: &StateFile) -> Result<()> {
@@ -186,7 +187,10 @@ impl PluginStore {
     /// All installed plugins, sorted by id. Folders without a valid manifest
     /// are skipped (and logged) so one broken plugin hides nothing else.
     pub fn list(&self) -> Vec<InstalledPlugin> {
-        let state = self.load_state();
+        let state = self.load_state().unwrap_or_else(|err| {
+            tracing::warn!("{err:#}");
+            StateFile::default()
+        });
         // No folder yet: nothing installed, but the built-in plugins are there.
         let entries = fs::read_dir(&self.root).into_iter().flatten();
         let mut plugins: Vec<InstalledPlugin> = entries
@@ -279,6 +283,8 @@ impl PluginStore {
             bail!("{} ships with Diddy and cannot be replaced", manifest.name);
         }
         fs::create_dir_all(&self.root)?;
+        // Before anything is moved: without the state there is no install.
+        let mut state = self.load_state()?;
 
         let staging = tempdir_in(&self.root)?;
         let result = (|| -> Result<()> {
@@ -313,7 +319,6 @@ impl PluginStore {
             return Err(err).context("could not move the plugin into place");
         }
 
-        let mut state = self.load_state();
         let previous = state.plugins.get(&manifest.id);
         // An update keeps what the user set.
         let plugin_state = PluginState {
@@ -337,7 +342,7 @@ impl PluginStore {
         let plugin = self
             .get(id)
             .with_context(|| format!("plugin {id} is not installed"))?;
-        let mut state = self.load_state();
+        let mut state = self.load_state()?;
         let entry = state
             .plugins
             .entry(id.to_owned())
@@ -356,7 +361,7 @@ impl PluginStore {
         let plugin = self
             .get(id)
             .with_context(|| format!("plugin {id} is not installed"))?;
-        let mut state = self.load_state();
+        let mut state = self.load_state()?;
         let entry = state
             .plugins
             .entry(id.to_owned())
@@ -371,11 +376,11 @@ impl PluginStore {
         if self.is_builtin(id) {
             bail!("this plugin ships with Diddy; switch it off instead");
         }
+        let mut state = self.load_state()?;
         let dir = self.root.join(id);
         if dir.exists() {
             fs::remove_dir_all(&dir).context("could not remove the plugin folder")?;
         }
-        let mut state = self.load_state();
         if state.plugins.remove(id).is_some() {
             self.save_state(&state)?;
         }
@@ -559,6 +564,27 @@ mod tests {
         fs::write(dir.join(MANIFEST_FILE), manifest_json(id, permissions)).expect("manifest");
         fs::write(dir.join(format!("{id}.wasm")), WASM).expect("wasm");
         dir
+    }
+
+    #[test]
+    fn a_state_file_that_cannot_be_used_is_not_lost() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("plugins");
+        let builtin = Builtin::new(manifest_json("clock", "").as_bytes(), WASM).expect("builtin");
+        let store = PluginStore::with_builtins(&root, vec![builtin]);
+        fs::create_dir_all(&root).expect("mkdir");
+
+        fs::write(root.join(STATE_FILE), "not json").expect("write");
+        store.set_enabled("clock", false).expect("off");
+        assert_eq!(
+            fs::read_to_string(root.join("state.json.unreadable")).expect("copy"),
+            "not json"
+        );
+
+        fs::remove_file(root.join(STATE_FILE)).expect("remove");
+        fs::create_dir(root.join(STATE_FILE)).expect("directory");
+        assert!(store.set_enabled("clock", false).is_err());
+        assert_eq!(store.list().len(), 1);
     }
 
     #[test]
