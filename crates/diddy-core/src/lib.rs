@@ -132,7 +132,7 @@ pub use events::{
     CoreEvent, ReadMark, ReadThread, RoomSummary, SessionState, SpaceSummary, SyncState,
     UserPresence,
 };
-pub use inbox::{InboxNotification, NotificationFeed};
+pub use inbox::{InboxNotification, NotificationFeed, PreviewText, Who};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;

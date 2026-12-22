@@ -1,3 +1,4 @@
+use diddy_i18n::t_mark;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 
@@ -102,7 +103,8 @@ pub enum PackUsage {
 
 impl PackUsage {
     pub const ALL: [Self; 3] = [Self::Both, Self::Emoji, Self::Sticker];
-    pub const LABELS: [&'static str; 3] = ["Both", "Emoji", "Sticker"];
+    /// English; shown with [`diddy_i18n::text`].
+    pub const LABELS: [&'static str; 3] = [t_mark!("Both"), t_mark!("Emoji"), t_mark!("Sticker")];
 
     pub fn index(self) -> usize {
         Self::ALL

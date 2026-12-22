@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow};
+use diddy_i18n::t;
 use matrix_sdk::ruma::api::client::room::upgrade_room;
 use matrix_sdk::ruma::{OwnedUserId, RoomId, RoomVersionId};
 
@@ -38,8 +39,9 @@ impl Core {
             let client = core.client().await?;
             let id = RoomId::parse(&room_id)?;
             let room = client.get_room(&id).context("unknown room")?;
-            let new_version = RoomVersionId::try_from(version.as_str())
-                .map_err(|_| anyhow!("{version} is not a room version."))?;
+            let new_version = RoomVersionId::try_from(version.as_str()).map_err(|_| {
+                anyhow!(t!("{{version}} is not a room version.", version = version))
+            })?;
             let creators = additional_creators(
                 &version,
                 &founders(&room).await,
@@ -53,7 +55,7 @@ impl Core {
             let response = client
                 .send(request)
                 .await
-                .context("Could not upgrade the room")?;
+                .context(t!("Could not upgrade the room"))?;
             Ok(response.replacement_room.to_string())
         })
     }

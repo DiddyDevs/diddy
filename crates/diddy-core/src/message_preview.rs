@@ -7,7 +7,7 @@ use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use serde_json::Value;
 
-use crate::inbox::event_text;
+use crate::inbox::{PreviewText, event_text};
 use crate::service::{Core, CoreFuture};
 
 /// What became of a message that was looked up by id.
@@ -19,8 +19,8 @@ pub enum MessagePreview {
         sender_name: String,
         /// Milliseconds since the epoch.
         timestamp_ms: u64,
-        /// Plain text, or a label for anything else ("Photo: cat.png").
-        body: String,
+        /// The words, or what stands for anything else ("Photo: cat.png").
+        body: PreviewText,
     },
     /// Deleted, or the server will not show it any more.
     Gone,

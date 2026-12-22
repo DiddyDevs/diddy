@@ -2,7 +2,17 @@
 //! binary of its own: the language is the whole process's, and the unit tests
 //! next to the code expect English.
 
+use diddy_core::bot_card::TrackState;
+use diddy_core::encryption::{CancelKind, cancel_message};
+use diddy_core::moderation::{ModerationAction, ModerationReport, redaction_summary};
+use diddy_core::polls::{self, PollAnswer, PollContent};
+use diddy_core::scheduled::{
+    Delivery, INTERRUPTED, Route, SendAtCheck, StoredSchedule, count_label, failure_reason,
+    format_duration,
+};
+use diddy_core::settings::NotificationContent;
 use diddy_core::state_text::{StateContent, StateKind, StateSentence, StateSpan};
+use diddy_core::{PreviewText, Who};
 
 #[test]
 fn state_lines_are_worded_in_the_language_on_screen() {
@@ -22,6 +32,9 @@ fn state_lines_are_worded_in_the_language_on_screen() {
         },
     };
     assert_eq!(invited.to_plain(), "Ava invited {{actor}}");
+    // A preview loaded before the switch, as the inbox keeps them.
+    let preview = PreviewText::Invited(Who::Named("{{name}}".into()));
+    assert_eq!(preview.to_plain(), "Invited {{name}}");
 
     assert_eq!(diddy_i18n::select("de"), "de");
     assert_eq!(
@@ -40,4 +53,100 @@ fn state_lines_are_worded_in_the_language_on_screen() {
             StateSpan::Text(" eingeladen".into()),
         ]
     );
+
+    assert_eq!(preview.to_plain(), "Hat {{name}} eingeladen");
+    previews();
+    polls_stay_english_only_where_sent();
+    scheduled_messages();
+    other_texts();
+}
+
+// Called from the one test above: the language is chosen there.
+
+fn previews() {
+    for (preview, german) in [
+        (PreviewText::Encrypted, "Verschlüsselte Nachricht"),
+        (PreviewText::Poll(None), "📊 Umfrage"),
+        (PreviewText::Photo(Some("a.png".into())), "Foto: a.png"),
+        (PreviewText::Joined, "Ist dem Raum beigetreten"),
+        (PreviewText::Kicked(Who::You), "Hat dich entfernt"),
+        (PreviewText::Written("Photo".into()), "Photo"),
+    ] {
+        assert_eq!(preview.to_plain(), german);
+    }
+}
+
+fn polls_stay_english_only_where_sent() {
+    let poll = PollContent {
+        question: "Lunch?".into(),
+        answers: vec![PollAnswer {
+            id: "a".into(),
+            text: "Pizza".into(),
+            voters: vec!["@a:x".into()],
+        }],
+        max_selections: 1,
+        disclosed: false,
+        ended: false,
+    };
+    let tally = poll.tally(None);
+    assert_eq!(
+        polls::hint(&poll),
+        "Wähle eine Antwort · Ergebnisse erscheinen nach Ende der Umfrage"
+    );
+    assert_eq!(polls::footer(&tally, false), "1 Stimme abgegeben");
+    assert_eq!(
+        polls::check_draft("", &[], true, 1),
+        Err("Gib eine Frage ein.")
+    );
+    // Sent to the room, so not in the sender's language.
+    assert_eq!(
+        polls::end_text(&poll, &tally),
+        "The poll has ended. Top answer: Pizza"
+    );
+}
+
+fn scheduled_messages() {
+    // A file written before this change: the reason is stored in English.
+    let file = r#"{"version":1,"user_id":"@me:x","messages":[{"id":"a","room_id":"!r:x",
+        "send_at_ms":1,"created_at_ms":1,"route":"local","content":{},"draft":{"text":"hi"},
+        "delivery":{"state":"failed","reason":"Diddy stopped while sending it. Check the room before you send it again."}}]}"#;
+    let records = StoredSchedule::decode(file.as_bytes(), "@me:x").expect("an old file");
+    let Delivery::Failed { reason } = &records[0].delivery else {
+        panic!("{:?}", records[0].delivery);
+    };
+    assert_eq!(reason, INTERRUPTED);
+    assert_eq!(
+        failure_reason(reason),
+        "Diddy wurde während des Sendens beendet. Sieh im Raum nach, bevor du sie erneut sendest."
+    );
+    assert_eq!(failure_reason("{{reason}}"), "{{reason}}");
+
+    assert_eq!(Route::Local.label(), "Nur während Diddy läuft");
+    assert_eq!(format_duration(48 * 60 * 60 * 1000), "2 Tage");
+    assert_eq!(count_label(1), "1 geplante Nachricht");
+    assert_eq!(
+        SendAtCheck::TooFar.message(),
+        Some("Höchstens ein Jahr im Voraus.")
+    );
+}
+
+fn other_texts() {
+    assert_eq!(
+        cancel_message(CancelKind::Other, false, "{{reason}}"),
+        "Die Verifizierung ist fehlgeschlagen: {{reason}}."
+    );
+    let report = ModerationReport {
+        done: vec!["{{reason}}".into()],
+        failed: vec![("@c:x".into(), "{{user}}".into())],
+    };
+    assert_eq!(
+        report.summary(ModerationAction::Ban),
+        "{{reason}} wurde gebannt. @c:x konnte nicht gebannt werden: {{user}}."
+    );
+    assert_eq!(
+        redaction_summary(2, 0, false),
+        "2 Nachrichten wurden gelöscht."
+    );
+    assert_eq!(TrackState::Playing.label(), "Läuft gerade");
+    assert_eq!(NotificationContent::Full.label(), "Vollständige Vorschau");
 }

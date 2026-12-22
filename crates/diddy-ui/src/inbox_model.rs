@@ -444,7 +444,7 @@ mod tests {
             sender_id: "@a:x".into(),
             sender_name: "a".into(),
             timestamp_ms: 0,
-            body: "hi".into(),
+            body: diddy_core::PreviewText::Written("hi".into()),
             is_read: read,
             is_highlight: false,
         }

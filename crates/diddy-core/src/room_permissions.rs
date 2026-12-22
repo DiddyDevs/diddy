@@ -3,6 +3,7 @@
 //! this client does not know survive a write. Pure; the glue is in
 //! `room_settings.rs`.
 
+use diddy_i18n::t_mark;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
@@ -138,6 +139,7 @@ pub struct PermissionItem {
 /// Rows under one title.
 #[derive(Clone, Copy, Debug)]
 pub struct PermissionGroup {
+    /// English, as the items' names; shown with [`diddy_i18n::text`].
     pub name: &'static str,
     pub items: &'static [PermissionItem],
 }
@@ -146,94 +148,112 @@ const fn item(name: &'static str, permission: Permission) -> PermissionItem {
     PermissionItem { name, permission }
 }
 
-const OTHER_MESSAGES: PermissionItem = item("Other Message Events", Permission::OtherMessages);
-const OTHER_SETTINGS: PermissionItem = item("Other Settings", Permission::OtherSettings);
-const INVITE: PermissionItem = item("Invite", Permission::Invite);
-const KICK: PermissionItem = item("Kick", Permission::Kick);
-const BAN: PermissionItem = item("Ban", Permission::Ban);
+const OTHER_MESSAGES: PermissionItem =
+    item(t_mark!("Other Message Events"), Permission::OtherMessages);
+const OTHER_SETTINGS: PermissionItem = item(t_mark!("Other Settings"), Permission::OtherSettings);
+const INVITE: PermissionItem = item(t_mark!("Invite"), Permission::Invite);
+const KICK: PermissionItem = item(t_mark!("Kick"), Permission::Kick);
+const BAN: PermissionItem = item(t_mark!("Ban"), Permission::Ban);
 const PUBLISH_ADDRESS: PermissionItem = item(
-    "Publish Address",
+    t_mark!("Publish Address"),
     Permission::State("m.room.canonical_alias"),
 );
 const CHANGE_PERMISSIONS: PermissionItem = item(
-    "Change All Permission",
+    t_mark!("Change All Permission"),
     Permission::State("m.room.power_levels"),
 );
 const EDIT_ROLES: PermissionItem = item(
-    "Edit Power Levels",
+    t_mark!("Edit Power Levels"),
     Permission::State(POWER_LEVEL_TAGS_EVENT),
 );
 const EMOJIS: PermissionItem = item(
-    "Manage Emojis & Stickers",
+    t_mark!("Manage Emojis & Stickers"),
     Permission::State("im.ponies.room_emotes"),
 );
-const SERVER_ACLS: PermissionItem =
-    item("Change Server ACLs", Permission::State("m.room.server_acl"));
+const SERVER_ACLS: PermissionItem = item(
+    t_mark!("Change Server ACLs"),
+    Permission::State("m.room.server_acl"),
+);
 
 const ROOM_GROUPS: &[PermissionGroup] = &[
     PermissionGroup {
-        name: "Messages",
+        name: t_mark!("Messages"),
         items: &[
-            item("Send Messages", Permission::Message("m.room.message")),
-            item("Send Stickers", Permission::Message("m.sticker")),
-            item("Send Reactions", Permission::Message("m.reaction")),
-            item("Ping @room", Permission::PingRoom),
-            item("Pin Messages", Permission::State("m.room.pinned_events")),
+            item(
+                t_mark!("Send Messages"),
+                Permission::Message("m.room.message"),
+            ),
+            item(t_mark!("Send Stickers"), Permission::Message("m.sticker")),
+            item(t_mark!("Send Reactions"), Permission::Message("m.reaction")),
+            item(t_mark!("Ping @room"), Permission::PingRoom),
+            item(
+                t_mark!("Pin Messages"),
+                Permission::State("m.room.pinned_events"),
+            ),
             OTHER_MESSAGES,
         ],
     },
     PermissionGroup {
-        name: "Calls",
-        items: &[item("Start or Join Call", Permission::Calls)],
+        name: t_mark!("Calls"),
+        items: &[item(t_mark!("Start or Join Call"), Permission::Calls)],
     },
     PermissionGroup {
-        name: "Moderation",
+        name: t_mark!("Moderation"),
         items: &[
             INVITE,
             KICK,
             BAN,
-            item("Delete Others Messages", Permission::Redact),
+            item(t_mark!("Delete Others Messages"), Permission::Redact),
             item(
-                "Delete Self Messages",
+                t_mark!("Delete Self Messages"),
                 Permission::Message("m.room.redaction"),
             ),
         ],
     },
     PermissionGroup {
-        name: "Room Overview",
+        name: t_mark!("Room Overview"),
         items: &[
-            item("Room Avatar", Permission::State("m.room.avatar")),
-            item("Room Name", Permission::State("m.room.name")),
-            item("Room Topic", Permission::State("m.room.topic")),
+            item(t_mark!("Room Avatar"), Permission::State("m.room.avatar")),
+            item(t_mark!("Room Name"), Permission::State("m.room.name")),
+            item(t_mark!("Room Topic"), Permission::State("m.room.topic")),
         ],
     },
     PermissionGroup {
-        name: "Settings",
+        name: t_mark!("Settings"),
         items: &[
-            item("Change Room Access", Permission::State("m.room.join_rules")),
+            item(
+                t_mark!("Change Room Access"),
+                Permission::State("m.room.join_rules"),
+            ),
             PUBLISH_ADDRESS,
             CHANGE_PERMISSIONS,
             EDIT_ROLES,
-            item("Enable Encryption", Permission::State("m.room.encryption")),
             item(
-                "History Visibility",
+                t_mark!("Enable Encryption"),
+                Permission::State("m.room.encryption"),
+            ),
+            item(
+                t_mark!("History Visibility"),
                 Permission::State("m.room.history_visibility"),
             ),
             item(
-                "Delete Messages Automatically",
+                t_mark!("Delete Messages Automatically"),
                 Permission::State("m.room.retention"),
             ),
-            item("Upgrade Room", Permission::State("m.room.tombstone")),
+            item(
+                t_mark!("Upgrade Room"),
+                Permission::State("m.room.tombstone"),
+            ),
             OTHER_SETTINGS,
         ],
     },
     PermissionGroup {
-        name: "Other",
+        name: t_mark!("Other"),
         items: &[
             EMOJIS,
             SERVER_ACLS,
             item(
-                "Modify Widgets",
+                t_mark!("Modify Widgets"),
                 Permission::State("im.vector.modular.widgets"),
             ),
         ],
@@ -243,40 +263,46 @@ const ROOM_GROUPS: &[PermissionGroup] = &[
 /// The shorter list of a space.
 const SPACE_GROUPS: &[PermissionGroup] = &[
     PermissionGroup {
-        name: "Manage",
+        name: t_mark!("Manage"),
         items: &[
-            item("Manage space rooms", Permission::State("m.space.child")),
-            item("Message Events", Permission::OtherMessages),
+            item(
+                t_mark!("Manage space rooms"),
+                Permission::State("m.space.child"),
+            ),
+            item(t_mark!("Message Events"), Permission::OtherMessages),
         ],
     },
     PermissionGroup {
-        name: "Moderation",
+        name: t_mark!("Moderation"),
         items: &[INVITE, KICK, BAN],
     },
     PermissionGroup {
-        name: "Space Overview",
+        name: t_mark!("Space Overview"),
         items: &[
-            item("Space Avatar", Permission::State("m.room.avatar")),
-            item("Space Name", Permission::State("m.room.name")),
-            item("Space Topic", Permission::State("m.room.topic")),
+            item(t_mark!("Space Avatar"), Permission::State("m.room.avatar")),
+            item(t_mark!("Space Name"), Permission::State("m.room.name")),
+            item(t_mark!("Space Topic"), Permission::State("m.room.topic")),
         ],
     },
     PermissionGroup {
-        name: "Settings",
+        name: t_mark!("Settings"),
         items: &[
             item(
-                "Change Space Access",
+                t_mark!("Change Space Access"),
                 Permission::State("m.room.join_rules"),
             ),
             PUBLISH_ADDRESS,
             CHANGE_PERMISSIONS,
             EDIT_ROLES,
-            item("Upgrade Space", Permission::State("m.room.tombstone")),
+            item(
+                t_mark!("Upgrade Space"),
+                Permission::State("m.room.tombstone"),
+            ),
             OTHER_SETTINGS,
         ],
     },
     PermissionGroup {
-        name: "Other",
+        name: t_mark!("Other"),
         items: &[EMOJIS, SERVER_ACLS],
     },
 ];

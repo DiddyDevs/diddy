@@ -141,17 +141,17 @@ fn past_label(past_ms: u64) -> String {
         .is_some_and(|n| (n - 1.).abs() < f64::EPSILON);
     if singular {
         match unit {
-            "day" => diddy_i18n::t!("{{count}} day", count = value),
-            "hour" => diddy_i18n::t!("{{count}} hour", count = value),
-            "minute" => diddy_i18n::t!("{{count}} minute", count = value),
-            _ => diddy_i18n::t!("{{count}} second", count = value),
+            "day" => diddy_i18n::tc!("span", "{{count}} day", count = value),
+            "hour" => diddy_i18n::tc!("span", "{{count}} hour", count = value),
+            "minute" => diddy_i18n::tc!("span", "{{count}} minute", count = value),
+            _ => diddy_i18n::tc!("span", "{{count}} second", count = value),
         }
     } else {
         match unit {
-            "day" => diddy_i18n::t!("{{count}} days", count = value),
-            "hour" => diddy_i18n::t!("{{count}} hours", count = value),
-            "minute" => diddy_i18n::t!("{{count}} minutes", count = value),
-            _ => diddy_i18n::t!("{{count}} seconds", count = value),
+            "day" => diddy_i18n::tc!("span", "{{count}} days", count = value),
+            "hour" => diddy_i18n::tc!("span", "{{count}} hours", count = value),
+            "minute" => diddy_i18n::tc!("span", "{{count}} minutes", count = value),
+            _ => diddy_i18n::tc!("span", "{{count}} seconds", count = value),
         }
     }
 }

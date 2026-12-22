@@ -8,6 +8,7 @@
 
 mod badges;
 
+use diddy_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -697,7 +698,7 @@ impl Core {
         }
         if !backup_saved && shared_rooms == 0 {
             bail!(last_error.map_or_else(
-                || "Could not save your profile.".to_owned(),
+                || t!("Could not save your profile.").to_owned(),
                 |err| diddy_i18n::t!(
                     "Could not save your profile: {{error}}",
                     error = format!("{err:#}")

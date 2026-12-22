@@ -2,6 +2,7 @@
 //! member lists. The commands that use them are in `service/membership.rs`.
 
 use crate::create_options::{CreateOptions, RoomAccess};
+use diddy_i18n::{t, tc};
 use std::collections::BTreeMap;
 
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -100,11 +101,11 @@ impl Membership {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Joined => "Joined",
-            Self::Invited => "Invited",
-            Self::Left => "Left",
-            Self::Kicked => "Kicked",
-            Self::Banned => "Banned",
+            Self::Joined => tc!("membership", "Joined"),
+            Self::Invited => tc!("membership", "Invited"),
+            Self::Left => tc!("membership", "Left"),
+            Self::Kicked => tc!("membership", "Kicked"),
+            Self::Banned => tc!("membership", "Banned"),
         }
     }
 
@@ -141,10 +142,10 @@ impl MemberSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::AToZ => "A to Z",
-            Self::ZToA => "Z to A",
-            Self::Newest => "Newest",
-            Self::Oldest => "Oldest",
+            Self::AToZ => t!("A to Z"),
+            Self::ZToA => t!("Z to A"),
+            Self::Newest => t!("Newest"),
+            Self::Oldest => t!("Oldest"),
         }
     }
 }
@@ -267,28 +268,39 @@ pub enum LeaveWarning {
 impl LeaveWarning {
     pub fn message(self) -> &'static str {
         match self {
-            Self::LastMember => {
-                "You are the last person here. Once you leave, nobody may be able to join this \
-                 room again, including you."
-            }
-            Self::NobodyCanInvite => {
-                "Nobody who stays is allowed to invite people, so you will not be able to come \
-                 back."
-            }
-            Self::LastAdminInviteOnly => {
-                "You are the only admin of this invite-only room. Nobody will be able to manage \
-                 it, and you need a new invite to come back."
-            }
-            Self::LastAdmin => {
+            Self::LastMember => t!(
+                "You are the last person here. Once you leave, nobody may be able to join this room again, including you."
+            ),
+            Self::NobodyCanInvite => t!(
+                "Nobody who stays is allowed to invite people, so you will not be able to come back."
+            ),
+            Self::LastAdminInviteOnly => t!(
+                "You are the only admin of this invite-only room. Nobody will be able to manage it, and you need a new invite to come back."
+            ),
+            Self::LastAdmin => t!(
                 "You are the only admin. Nobody will be able to manage this room after you leave."
-            }
-            Self::InviteOnly => "This room is invite-only. You need a new invite to come back.",
+            ),
+            Self::InviteOnly => t!("This room is invite-only. You need a new invite to come back."),
         }
     }
 
     /// [`message`](Self::message) for leaving a space.
-    pub fn space_message(self) -> String {
-        self.message().replace("room", "space")
+    pub fn space_message(self) -> &'static str {
+        match self {
+            Self::LastMember => t!(
+                "You are the last person here. Once you leave, nobody may be able to join this space again, including you."
+            ),
+            Self::NobodyCanInvite => self.message(),
+            Self::LastAdminInviteOnly => t!(
+                "You are the only admin of this invite-only space. Nobody will be able to manage it, and you need a new invite to come back."
+            ),
+            Self::LastAdmin => t!(
+                "You are the only admin. Nobody will be able to manage this space after you leave."
+            ),
+            Self::InviteOnly => {
+                t!("This space is invite-only. You need a new invite to come back.")
+            }
+        }
     }
 
     /// Whether leaving is likely irreversible.
@@ -360,33 +372,23 @@ impl JoinRefusal {
     /// `access` is the room's join rule, when the server would tell.
     pub(crate) fn message(&self, access: Option<JoinAccess>) -> String {
         match self {
-            Self::NotFound => "No room was found at that address.".into(),
+            Self::NotFound => t!("No room was found at that address.").into(),
             Self::Forbidden => match access {
                 Some(JoinAccess::InviteOnly) => {
-                    "This room is invite-only. Ask a member to invite you.".into()
+                    t!("This room is invite-only. Ask a member to invite you.").into()
                 }
-                Some(JoinAccess::Knock) => "This room is invite-only. Asking to join it is not \
-                     supported yet, so ask a member to invite you."
-                    .into(),
+                Some(JoinAccess::Knock) => t!("This room is invite-only. Asking to join it is not supported yet, so ask a member to invite you.").into(),
                 Some(JoinAccess::Restricted) => Self::NotInAllowedSpace.message(access),
-                Some(JoinAccess::Public) => "You are not allowed to join this room. You may \
-                     have been banned from it."
-                    .into(),
-                None => "You are not allowed to join this room. It may be invite-only, or you \
-                     may have been banned."
-                    .into(),
+                Some(JoinAccess::Public) => t!("You are not allowed to join this room. You may have been banned from it.").into(),
+                None => t!("You are not allowed to join this room. It may be invite-only, or you may have been banned.").into(),
             },
-            Self::NoKnownServers => "No server could be found that knows this room. Use a \
-                 matrix.to link that includes `via` servers."
-                .into(),
-            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
+            Self::NoKnownServers => t!("No server could be found that knows this room. Use a matrix.to link that includes `via` servers.").into(),
+            Self::RateLimited => t!("The server asks you to slow down. Try again in a moment.").into(),
             Self::UnsupportedVersion => {
-                "Your homeserver does not support this room's version.".into()
+                t!("Your homeserver does not support this room's version.").into()
             }
-            Self::NotInAllowedSpace => "Only members of certain spaces can join this room. Join \
-                 the space first, or ask for an invite."
-                .into(),
-            Self::Other(description) => format!("Could not join the room: {description}"),
+            Self::NotInAllowedSpace => t!("Only members of certain spaces can join this room. Join the space first, or ask for an invite.").into(),
+            Self::Other(description) => t!("Could not join the room: {{reason}}", reason = description),
         }
     }
 }
@@ -424,21 +426,26 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
     let input = input.strip_prefix('#').unwrap_or(input);
     let local = match input.split_once(':') {
         Some((local, server)) if server == own_server => local,
-        Some(_) => return Err(format!("The address has to be on {own_server}.")),
+        Some(_) => {
+            return Err(t!(
+                "The address has to be on {{server}}.",
+                server = own_server
+            ));
+        }
         None => input,
     };
     if local.is_empty() {
-        return Err("A public room needs an address.".into());
+        return Err(t!("A public room needs an address.").into());
     }
     if local
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '#')
     {
-        return Err("The address cannot contain spaces or #.".into());
+        return Err(t!("The address cannot contain spaces or #.").into());
     }
     // The whole alias, with `#` and `:`, is limited to 255 bytes.
     if local.len() + own_server.len() + 2 > 255 {
-        return Err("The address is too long.".into());
+        return Err(t!("The address is too long.").into());
     }
     Ok(local.to_owned())
 }

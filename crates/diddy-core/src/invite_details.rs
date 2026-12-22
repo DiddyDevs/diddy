@@ -6,6 +6,7 @@
 //!
 //! [`InviteSummary`]: crate::InviteSummary
 
+use diddy_i18n::t;
 use std::collections::HashMap;
 
 use anyhow::Context as _;
@@ -138,7 +139,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let id = RoomId::parse(&room_id).context("Not a room ID.")?;
+            let id = RoomId::parse(&room_id).context(t!("Not a room ID."))?;
             let room = client
                 .get_room(&id)
                 .context(diddy_i18n::t!("That room is not known."))?;

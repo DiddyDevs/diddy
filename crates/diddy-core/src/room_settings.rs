@@ -682,7 +682,7 @@ fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
 /// Writes the power levels that let everybody call, or not. Starts from the
 /// server's current content, so a change that has not synced yet is kept.
 async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Result<()> {
-    let failed = "The change was not saved.";
+    let failed = t!("The change was not saved.");
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomPowerLevels,
@@ -724,7 +724,7 @@ async fn set_permissions(
     room: &Room,
     changes: &[(Permission, i64)],
 ) -> Result<()> {
-    let failed = "The change was not saved.";
+    let failed = t!("The change was not saved.");
     let content = server_content(client, room, POWER_LEVELS_EVENT)
         .await
         .context(failed)?;
@@ -750,7 +750,7 @@ async fn add_role(
     room: &Room,
     role: &NewRole,
 ) -> Result<()> {
-    let failed = "The role was not saved.";
+    let failed = t!("The role was not saved.");
     let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
         .await
         .context(failed)?;
@@ -837,7 +837,7 @@ impl Core {
             {
                 bail!("{reason}");
             }
-            let failed = "The change was not saved.";
+            let failed = t!("The change was not saved.");
             match change {
                 RoomChange::Name(name) => {
                     room.set_name(name.trim().to_owned())

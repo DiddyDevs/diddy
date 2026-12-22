@@ -4,6 +4,7 @@
 //! from other devices show up there.
 
 use diddy_core::SavedMessage;
+use diddy_core::saved_messages::SaveError;
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
 use crate::message_model::Available;
@@ -143,7 +144,7 @@ impl SavedStore {
             let result = request.await;
             this.update(cx, |this, cx| {
                 if let Err(err) = result {
-                    let text = save_error_text(saved, &format!("{err:#}"));
+                    let text = save_error_text(saved, &err);
                     on_error(text, cx);
                 }
                 this.reload(cx);
@@ -154,18 +155,16 @@ impl SavedStore {
     }
 }
 
-/// What to tell the user when saving or removing failed. The core's own
-/// sentence for a full list is kept; anything else gets the previous
-/// client's.
-fn save_error_text(was_saved: bool, error: &str) -> String {
+/// What to tell the user when saving or removing failed: a full list is said
+/// as such, anything else gets the previous client's sentence.
+fn save_error_text(was_saved: bool, error: &anyhow::Error) -> String {
     if was_saved {
         diddy_i18n::text(crate::inbox_model::SAVED_REMOVE_FAILED).to_owned()
-    } else if error.starts_with("You can save up to") {
+    } else if matches!(error.downcast_ref(), Some(SaveError::Full)) {
         diddy_i18n::t!(
             "You can save up to {{limit}} messages. Remove some from Inbox > Saved first.",
             limit = diddy_core::saved_messages::SAVED_MESSAGES_LIMIT
         )
-        .to_owned()
     } else {
         diddy_i18n::t!("Could not save this message. Please try again.").to_owned()
     }
@@ -191,15 +190,20 @@ mod tests {
 
     #[test]
     fn errors_use_the_previous_wording() {
+        let offline = anyhow::anyhow!("offline");
         assert_eq!(
-            save_error_text(true, "offline"),
+            save_error_text(true, &offline),
             "Could not remove this bookmark. Please try again."
         );
         assert_eq!(
-            save_error_text(false, "offline"),
+            save_error_text(false, &offline),
             "Could not save this message. Please try again."
         );
-        let full = "You can save up to 300 messages. Remove some from Inbox > Saved first.";
-        assert_eq!(save_error_text(false, full), full);
+        // Recognised by its type, also below a context.
+        let full = anyhow::Error::new(SaveError::Full).context("saving");
+        assert_eq!(
+            save_error_text(false, &full),
+            "You can save up to 300 messages. Remove some from Inbox > Saved first."
+        );
     }
 }

@@ -288,7 +288,7 @@ impl RoomSettingsDialog {
                 cx,
                 before,
                 format!(":{}:", image.shortcode),
-                Some(PackUsage::LABELS[image.usage.index()].into()),
+                Some(diddy_i18n::text(PackUsage::LABELS[image.usage.index()]).into()),
                 controls,
             ));
             if editing && edit {
@@ -296,7 +296,7 @@ impl RoomSettingsDialog {
                 let usage = kit::segmented(
                     cx,
                     "room-pack-usage",
-                    &PackUsage::LABELS,
+                    &PackUsage::LABELS.map(diddy_i18n::text),
                     self.packs.usage.index(),
                     move |index, _, cx| {
                         view.update(cx, |this, cx| {

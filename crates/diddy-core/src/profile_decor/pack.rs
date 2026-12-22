@@ -40,7 +40,10 @@ impl Slot {
         use EffectPreset::*;
         use FramePreset::*;
         match self {
-            Self::Nameplate => NAMEPLATE_PRESETS.iter().map(|p| (p.id, p.label)).collect(),
+            Self::Nameplate => NAMEPLATE_PRESETS
+                .iter()
+                .map(|p| (p.id, diddy_i18n::text(p.label)))
+                .collect(),
             Self::Effect => [Sparkles, Petals, Embers, Snow, Hearts, Aurora]
                 .into_iter()
                 .map(|p| (p.id(), p.label()))

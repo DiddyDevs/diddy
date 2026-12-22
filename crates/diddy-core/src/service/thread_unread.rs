@@ -18,6 +18,7 @@
 //! receipt; the watcher marks them as out of date then (see
 //! `room_state::stale_after_reading`).
 
+use diddy_i18n::t;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -813,7 +814,7 @@ impl Watch {
             event
                 .content
                 .as_ref()
-                .map_or_else(|| "Unsupported message".to_owned(), content_snippet)
+                .map_or_else(|| t!("Unsupported message").to_owned(), content_snippet)
         };
         let latest = match &item.latest_event {
             Some(latest) => Some(ThreadReply {

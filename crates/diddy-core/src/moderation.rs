@@ -2,6 +2,8 @@
 //! messages: what a run reports, and which events a bulk delete picks. The
 //! requests are in `service/moderation.rs`.
 
+use diddy_i18n::{t, tn};
+
 /// What is done to each person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModerationAction {
@@ -14,25 +16,87 @@ pub enum ModerationAction {
 }
 
 impl ModerationAction {
-    /// The past tense, for "Banned 2 people.".
-    pub fn past(self) -> &'static str {
+    /// "Banned @a:x.org.": it was done to one person.
+    fn done_one(self, user: &str) -> String {
         match self {
-            Self::Invite => "Invited",
-            Self::Disinvite => "Disinvited",
-            Self::Kick => "Kicked",
-            Self::Ban => "Banned",
-            Self::Unban => "Unbanned",
+            Self::Invite => t!("Invited {{user}}.", user = user),
+            Self::Disinvite => t!("Disinvited {{user}}.", user = user),
+            Self::Kick => t!("Kicked {{user}}.", user = user),
+            Self::Ban => t!("Banned {{user}}.", user = user),
+            Self::Unban => t!("Unbanned {{user}}.", user = user),
         }
     }
 
-    /// The infinitive, for "Could not ban …".
-    pub fn verb(self) -> &'static str {
+    /// "Banned 2 people."
+    fn done_many(self, count: usize) -> String {
         match self {
-            Self::Invite => "invite",
-            Self::Disinvite => "disinvite",
-            Self::Kick => "kick",
-            Self::Ban => "ban",
-            Self::Unban => "unban",
+            Self::Invite => tn!(
+                "Invited {{count}} person.",
+                "Invited {{count}} people.",
+                count
+            ),
+            Self::Disinvite => tn!(
+                "Disinvited {{count}} person.",
+                "Disinvited {{count}} people.",
+                count
+            ),
+            Self::Kick => tn!(
+                "Kicked {{count}} person.",
+                "Kicked {{count}} people.",
+                count
+            ),
+            Self::Ban => tn!(
+                "Banned {{count}} person.",
+                "Banned {{count}} people.",
+                count
+            ),
+            Self::Unban => tn!(
+                "Unbanned {{count}} person.",
+                "Unbanned {{count}} people.",
+                count
+            ),
+        }
+    }
+
+    /// "Could not ban @a:x.org: …", with the reason as it is.
+    fn refused(self, user: &str, reason: &str) -> String {
+        match self {
+            Self::Invite => t!(
+                "Could not invite {{user}}: {{reason}}",
+                user = user,
+                reason = reason
+            ),
+            Self::Disinvite => t!(
+                "Could not disinvite {{user}}: {{reason}}",
+                user = user,
+                reason = reason
+            ),
+            Self::Kick => t!(
+                "Could not kick {{user}}: {{reason}}",
+                user = user,
+                reason = reason
+            ),
+            Self::Ban => t!(
+                "Could not ban {{user}}: {{reason}}",
+                user = user,
+                reason = reason
+            ),
+            Self::Unban => t!(
+                "Could not unban {{user}}: {{reason}}",
+                user = user,
+                reason = reason
+            ),
+        }
+    }
+
+    /// There was nobody to do it to.
+    fn nobody(self) -> &'static str {
+        match self {
+            Self::Invite => t!("Nobody to invite."),
+            Self::Disinvite => t!("Nobody to disinvite."),
+            Self::Kick => t!("Nobody to kick."),
+            Self::Ban => t!("Nobody to ban."),
+            Self::Unban => t!("Nobody to unban."),
         }
     }
 }
@@ -48,24 +112,24 @@ pub struct ModerationReport {
 impl ModerationReport {
     /// The line to show: `Banned @a:x.org.`, `Kicked 3 people. Could not kick …`.
     pub fn summary(&self, action: ModerationAction) -> String {
-        let mut text = match self.done.as_slice() {
-            [] => String::new(),
-            [one] => format!("{} {one}.", action.past()),
-            many => format!("{} {} people.", action.past(), many.len()),
-        };
+        let mut lines = Vec::new();
+        match self.done.as_slice() {
+            [] => {}
+            [one] => lines.push(action.done_one(one)),
+            many => lines.push(action.done_many(many.len())),
+        }
         for (user, reason) in &self.failed {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&format!("Could not {} {user}: {reason}", action.verb()));
+            let mut line = action.refused(user, reason);
             if !reason.ends_with(['.', '!', '?']) {
-                text.push('.');
+                line.push('.');
             }
+            lines.push(line);
         }
-        if text.is_empty() {
-            text = format!("Nobody to {}.", action.verb());
+        if lines.is_empty() {
+            action.nobody().to_owned()
+        } else {
+            lines.join(" ")
         }
-        text
     }
 }
 
@@ -129,15 +193,26 @@ pub const REDACT_PAGE_SIZE: u32 = 100;
 /// The line to show once a bulk delete is over.
 pub fn redaction_summary(deleted: usize, failed: usize, incomplete: bool) -> String {
     let mut text = match deleted {
-        0 => "No messages to delete.".to_owned(),
-        1 => "Deleted 1 message.".to_owned(),
-        many => format!("Deleted {many} messages."),
+        0 => t!("No messages to delete.").to_owned(),
+        count => tn!(
+            "Deleted {{count}} message.",
+            "Deleted {{count}} messages.",
+            count
+        ),
     };
     if failed > 0 {
-        text.push_str(&format!(" {failed} could not be deleted."));
+        text.push(' ');
+        text.push_str(&tn!(
+            "{{count}} could not be deleted.",
+            "{{count}} could not be deleted.",
+            failed
+        ));
     }
     if incomplete {
-        text.push_str(" The room is too long to look through everything; run it again.");
+        text.push(' ');
+        text.push_str(t!(
+            "The room is too long to look through everything; run it again."
+        ));
     }
     text
 }

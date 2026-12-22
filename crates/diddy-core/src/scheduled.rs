@@ -1,3 +1,4 @@
+use diddy_i18n::{t, t_mark, tn};
 use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
 use matrix_sdk::ruma::events::{Mentions, relation::Reply};
 use matrix_sdk::ruma::{EventId, OwnedUserId, UserId};
@@ -34,8 +35,8 @@ impl Route {
     /// scheduled messages.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Server => "Sent by the server",
-            Self::Local => "Only while Diddy runs",
+            Self::Server => t!("Sent by the server"),
+            Self::Local => t!("Only while Diddy runs"),
         }
     }
 }
@@ -121,31 +122,33 @@ pub struct RouteExplanation {
 pub fn route_explanation(choice: RouteChoice, max_delay_ms: Option<u64>) -> RouteExplanation {
     if choice.route == Route::Server {
         return RouteExplanation {
-            title: "Sent by the server",
+            title: Route::Server.label(),
             text: if choice.encrypted_ahead {
-                "Your homeserver sends it at that time, even if Diddy is closed. It is encrypted now: people or devices that join this chat before then may not be able to read it.".to_owned()
+                t!("Your homeserver sends it at that time, even if Diddy is closed. It is encrypted now: people or devices that join this chat before then may not be able to read it.").to_owned()
             } else {
-                "Your homeserver sends it at that time, even if Diddy is closed.".to_owned()
+                t!("Your homeserver sends it at that time, even if Diddy is closed.").to_owned()
             },
         };
     }
-    let local = "Sent by this device at that time if Diddy is running; otherwise as soon as you open Diddy again (marked as sent late).";
+    let local = t!(
+        "Sent by this device at that time if Diddy is running; otherwise as soon as you open Diddy again (marked as sent late)."
+    );
     let why = match choice.reason {
         RouteReason::NoServerSupport => {
-            Some("Your homeserver does not support scheduled messages.".to_owned())
+            Some(t!("Your homeserver does not support scheduled messages.").to_owned())
         }
         RouteReason::TooFarForServer => Some(match max_delay_ms {
-            Some(max) => format!(
-                "Your homeserver schedules at most {} ahead.",
-                format_duration(max)
+            Some(max) => t!(
+                "Your homeserver schedules at most {{duration}} ahead.",
+                duration = format_duration(max)
             ),
-            None => "Your homeserver does not accept such a long delay.".to_owned(),
+            None => t!("Your homeserver does not accept such a long delay.").to_owned(),
         }),
-        RouteReason::ServerFailed => Some("Your homeserver could not schedule it.".to_owned()),
+        RouteReason::ServerFailed => Some(t!("Your homeserver could not schedule it.").to_owned()),
         RouteReason::Server | RouteReason::ChosenLocal => None,
     };
     RouteExplanation {
-        title: "Only while Diddy runs",
+        title: Route::Local.label(),
         text: match why {
             Some(why) => format!("{why} {local}"),
             None => local.to_owned(),
@@ -155,13 +158,16 @@ pub fn route_explanation(choice: RouteChoice, max_delay_ms: Option<u64>) -> Rout
 
 /// "1 hour", "2 days", "30 minutes": the server's limit in the dialog.
 pub fn format_duration(ms: u64) -> String {
-    let unit = |n: u64, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     if ms >= DAY && ms.is_multiple_of(DAY) {
-        unit(ms / DAY, "day")
+        tn!("{{count}} day", "{{count}} days", ms / DAY)
     } else if ms >= HOUR {
-        unit(ms / HOUR, "hour")
+        tn!("{{count}} hour", "{{count}} hours", ms / HOUR)
     } else {
-        unit((ms / MINUTE).max(1), "minute")
+        tn!(
+            "{{count}} minute",
+            "{{count}} minutes",
+            (ms / MINUTE).max(1)
+        )
     }
 }
 
@@ -178,8 +184,8 @@ impl SendAtCheck {
     pub fn message(self) -> Option<&'static str> {
         match self {
             Self::Ok => None,
-            Self::TooFar => Some("At most one year ahead."),
-            Self::Past | Self::TooSoon => Some("Pick a time at least a minute from now."),
+            Self::TooFar => Some(t!("At most one year ahead.")),
+            Self::Past | Self::TooSoon => Some(t!("Pick a time at least a minute from now.")),
         }
     }
 }
@@ -356,9 +362,20 @@ pub enum Delivery {
 }
 
 /// Why a message found half sent counts as failed: it is not sent again on
-/// its own, as the send queue may already have it.
+/// its own, as the send queue may already have it. Stored in this English
+/// form; [`failure_reason`] words it.
 pub const INTERRUPTED: &str =
-    "Diddy stopped while sending it. Check the room before you send it again.";
+    t_mark!("Diddy stopped while sending it. Check the room before you send it again.");
+
+/// A stored failure reason as it is shown. [`INTERRUPTED`] is worded in the
+/// language on screen; anything else is what the error said when it happened.
+pub fn failure_reason(reason: &str) -> &str {
+    if reason == INTERRUPTED {
+        diddy_i18n::text(INTERRUPTED)
+    } else {
+        reason
+    }
+}
 
 /// What the records of a file that was just read mean: none is being sent.
 pub fn settle_interrupted(records: &mut [ScheduledMessage]) {
@@ -550,9 +567,10 @@ const PREVIEW_CHARS: usize = 80;
 
 /// "1 scheduled message", "3 scheduled messages".
 pub fn count_label(count: usize) -> String {
-    format!(
-        "{count} scheduled message{}",
-        if count == 1 { "" } else { "s" }
+    tn!(
+        "{{count}} scheduled message",
+        "{{count}} scheduled messages",
+        count
     )
 }
 
