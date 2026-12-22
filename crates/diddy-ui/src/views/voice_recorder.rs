@@ -52,6 +52,9 @@ impl EventEmitter<VoiceEvent> for VoiceRecorderButton {}
 pub const TOO_SHORT: &str =
     diddy_i18n::t_mark!("The recording was too short to send. Record a little longer.");
 
+/// Shown in place of the live waveform once the longest recording is reached.
+const LIMIT_REACHED: &str = diddy_i18n::t_mark!("Time limit reached");
+
 /// The clip to send for a recording, or [`TOO_SHORT`] for one too short to
 /// be meant.
 pub fn clip_from_recording(recording: VoiceRecording) -> Result<VoiceClip, &'static str> {
@@ -144,7 +147,10 @@ impl VoiceRecorderButton {
                 let running = this
                     .update(cx, |this, cx| {
                         cx.notify();
-                        this.generation == generation && matches!(this.phase, Phase::Recording(_))
+                        // A full recording no longer changes; the redraw
+                        // above has just shown that.
+                        this.generation == generation
+                            && matches!(&this.phase, Phase::Recording(r) if !r.is_full())
                     })
                     .unwrap_or(false);
                 if !running {
@@ -246,6 +252,9 @@ impl Render for VoiceRecorderButton {
             Phase::Recording(recorder) => (Some(recorder), false),
             Phase::Stopping => (None, true),
         };
+        // At the limit the microphone is closed; the clip waits to be sent
+        // or discarded.
+        let full = recorder.is_some_and(VoiceRecorder::is_full);
         let elapsed = recorder.map_or(0, |r| r.elapsed().as_millis() as u64);
         // The most recent loudness, oldest first; quiet bars while it fills.
         let mut levels = recorder.map_or_else(Vec::new, |r| r.recent_levels(LIVE_BARS));
@@ -266,13 +275,16 @@ impl Render for VoiceRecorderButton {
                     .hover(move |el| el.bg(hover).text_color(theme.danger))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
-            .child(
-                div()
-                    .size(px(8.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(theme.danger),
-            )
+            // The red dot says that the microphone is open.
+            .when(!full, |el| {
+                el.child(
+                    div()
+                        .size(px(8.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.danger),
+                )
+            })
             .child(
                 div()
                     .min_w(px(36.))
@@ -288,11 +300,22 @@ impl Render for VoiceRecorderButton {
                     .flex_none()
                     .gap(px(2.))
                     .justify_end()
-                    .children(levels.into_iter().map(move |level| {
-                        // A floor so silence still draws a dot.
-                        let height = 3. + level.clamp(0., 1.).sqrt() * 22.;
-                        div().w(px(3.)).h(px(height)).rounded_full().bg(bar)
-                    })),
+                    .map(|el| {
+                        if full {
+                            return el.justify_center().child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(font_size::CAPTION))
+                                    .text_color(theme.muted_foreground)
+                                    .child(diddy_i18n::text(LIMIT_REACHED)),
+                            );
+                        }
+                        el.children(levels.into_iter().map(move |level| {
+                            // A floor so silence still draws a dot.
+                            let height = 3. + level.clamp(0., 1.).sqrt() * 22.;
+                            div().w(px(3.)).h(px(height)).rounded_full().bg(bar)
+                        }))
+                    }),
             )
             .child(
                 round(
