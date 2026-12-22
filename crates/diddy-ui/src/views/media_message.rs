@@ -26,6 +26,7 @@ use crate::media_model::{
     PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, upload_fraction,
     upload_label, view_key, waits_for_view,
 };
+use crate::originals;
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -165,6 +166,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let owned = media.clone();
     let loading = image.is_none() && blur.is_none() && !hidden && !held;
     let reveal_key = key.to_owned();
+    let pointed = media.clone();
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "picture-{key}"
@@ -216,6 +218,10 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .when(held, |el| el.child(view_cover(&theme)))
         .when_some(uploading, |el, progress| {
             el.child(upload_overlay(progress, &theme))
+        })
+        // So that the viewer has the original when the click comes.
+        .when(!hidden && !held, |el| {
+            el.on_hover(move |over, _, cx| originals::hovered(&pointed, *over, cx))
         })
         // A picture that has not loaded yet opens in the viewer too; a
         // spoiler is clicked open first, and a held back picture is loaded.
