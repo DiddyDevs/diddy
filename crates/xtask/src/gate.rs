@@ -204,6 +204,22 @@ pub fn checks_decision(
     }
 }
 
+/// Why `release.yml` cannot publish a stable release of the commit `sha`, if it cannot. GitHub
+/// refuses the workflow token a new tag or branch at a commit whose workflows differ from
+/// main's (403 "Resource not accessible by integration"). Publishing is the last step, so
+/// without this the refusal comes after every build. `released` and `main` are the git tree ids
+/// of `.github/workflows` in the two commits. A person may push the tag, and a tag that exists
+/// needs no permission to create one.
+pub fn stable_tag_refusal(released: &str, main: &str, version: &str, sha: &str) -> Option<String> {
+    (released != main).then(|| {
+        format!(
+            "The workflows on main changed since {sha}, and GitHub does not let a workflow tag \
+             such a commit. Push the tag yourself, which starts the release: \
+             git fetch origin && git tag v{version} {sha} && git push origin v{version}"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +407,12 @@ mod tests {
     fn a_tag_without_a_passed_run_runs_the_checks() {
         let decision = decide(Channel::Stable, "push", CiState::Failed).unwrap();
         assert!(decision.release && !decision.verified);
+    }
+
+    #[test]
+    fn a_stable_release_needs_the_workflows_of_main() {
+        assert_eq!(stable_tag_refusal("a1", "a1", "0.1.0", "c0ffee"), None);
+        let refusal = stable_tag_refusal("a1", "b2", "0.1.0", "c0ffee").unwrap();
+        assert!(refusal.contains("git tag v0.1.0 c0ffee && git push origin v0.1.0"));
     }
 }
