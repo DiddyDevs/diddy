@@ -41,7 +41,7 @@ enum Run {
 struct Device {
     /// The paths in the library.
     library: BTreeSet<&'static str>,
-    pending: SoundList,
+    file: SyncFile,
     run: Run,
     again: bool,
 }
@@ -82,14 +82,13 @@ impl State {
             Run::Idle => {
                 let device = &mut self.devices[i];
                 device.again = false;
-                let sent = device.pending.clone();
+                let sent = device.file.pending.clone();
                 let local: Vec<_> = device
                     .library
                     .iter()
                     .map(|&p| (p.into(), p.into()))
                     .collect();
-                let next = self.account.with_changes(&sent, now);
-                let next = next.with_unknown(&local, now);
+                let next = self.account.next(&device.file.known, &sent, &local, now);
                 device.run = if next == self.account {
                     Run::Follow {
                         sent,
@@ -123,8 +122,8 @@ impl State {
             }
             Run::Follow { sent, account } => {
                 let device = &mut self.devices[i];
-                device.pending = device.pending.without(&sent);
-                let list = account.with_changes(&device.pending, now);
+                device.file.synced(&sent, &account);
+                let list = account.with_changes(&device.file.pending, now);
                 let library = device.library.iter();
                 let clips: Vec<_> = library
                     .map(|&path| LocalSound {
@@ -204,14 +203,14 @@ impl Model for Boards {
             Action::Add(i, path) => {
                 let device = &mut s.devices[i];
                 device.library.insert(path);
-                device.pending.add(path, path, now);
+                device.file.pending.add(path, path, now);
                 device.again = true;
                 s.last.insert(path, true);
             }
             Action::Remove(i, path) => {
                 let device = &mut s.devices[i];
                 device.library.remove(path);
-                device.pending.remove(path, now);
+                device.file.pending.remove(path, now);
                 device.again = true;
                 s.last.insert(path, false);
             }
@@ -273,7 +272,11 @@ fn nothing_left_to_send() -> Rule<Boards> {
     Rule::settled(
         "the account gets every change",
         "◇□ ∀ d: pending_d = ∅",
-        |_, s: &State| s.devices.iter().all(|d| d.pending == SoundList::default()),
+        |_, s: &State| {
+            s.devices
+                .iter()
+                .all(|d| d.file.pending == SoundList::default())
+        },
     )
 }
 
@@ -300,7 +303,7 @@ fn sounds_added_and_removed_on_two_devices() {
         rules: || {
             vec![
                 all_the_same(),
-                as_the_user_left_it().known_gap("a removal is lost when two devices write at once"),
+                as_the_user_left_it(),
                 nothing_left_to_send(),
             ]
         },

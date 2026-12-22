@@ -256,7 +256,7 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         return Ok(());
     }
     if file.owner.as_deref() != Some(&me) {
-        file.owner = Some(me);
+        file.follow(me);
         write_file(&library, &file)?;
     }
     let local: Vec<(String, String)> = clips(&library, cx)
@@ -265,11 +265,13 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         .filter_map(|clip| Some((clip.myinstants?, clip.name)))
         .collect();
     let sent = file.pending;
-    let account = core.sync_soundboard(sent.clone(), local).await?;
+    let account = core
+        .sync_soundboard(file.known, sent.clone(), local)
+        .await?;
 
     // Changes made while that was on its way stay pending, and count already.
     let mut file = read_file(&library);
-    file.pending = file.pending.without(&sent);
+    file.synced(&sent, &account);
     write_file(&library, &file)?;
     let list = account.with_changes(&file.pending, now_ms());
 

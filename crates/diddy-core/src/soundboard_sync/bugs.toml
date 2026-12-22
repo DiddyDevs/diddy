@@ -1,8 +1,29 @@
 # Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
 
 [[bug]]
+name = "sounds-change-during-a-run-is-forgotten"
+file = "soundboard_sync.rs"
+find = "!sent.removed.contains(marker)"
+plant = "false"
+rule = "what was added stays and what was removed stays away"
+
+[[bug]]
 name = "sounds-unknown-ones-are-not-shared"
 file = "soundboard_sync.rs"
 find = "next.sound(path).is_none() && !next.is_removed(path)"
 plant = "false"
 rule = "all devices have the same sounds"
+
+[[bug]]
+name = "sounds-removed-ones-count-as-unknown"
+file = "soundboard_sync.rs"
+find = "next.sound(path).is_none() && !next.is_removed(path)"
+plant = "next.sound(path).is_none()"
+rule = "what was added stays and what was removed stays away"
+
+[[bug]]
+name = "sounds-lost-changes-stay-lost"
+file = "soundboard_sync.rs"
+find = "self.known = account.clone()"
+plant = "()"
+rule = "what was added stays and what was removed stays away"
