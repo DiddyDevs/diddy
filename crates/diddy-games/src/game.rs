@@ -128,7 +128,7 @@ pub fn create(
     // The lines between the arms let the games be added side by side without merge conflicts.
     match kind {
         // #831
-        GameKind::Poker => Err(Refusal::NotAvailable),
+        GameKind::Poker => Ok(Box::new(crate::poker::Poker::new(options, players, ctx)?)),
 
         // #832
         GameKind::LastCard => Ok(Box::new(LastCard::new(options, players, ctx)?)),
@@ -306,10 +306,7 @@ mod tests {
 
     #[test]
     fn no_game_is_available_yet() {
-        for kind in GameKind::ALL {
-            if kind == GameKind::LastCard {
-                continue;
-            }
+        for kind in [GameKind::Blackjack, GameKind::Roulette] {
             let fewest = players(*kind.players().start() as u32);
             assert_eq!(create_with(kind, &fewest), Some(Refusal::NotAvailable));
         }
