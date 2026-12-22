@@ -30,8 +30,9 @@ const Chips = (() => {
     const value = Math.trunc(Number(n) || 0);
     const [size, unit] = value >= 1e9 ? [1e9, "G"] : value >= 1e6 ? [1e6, "M"] : value >= 1000 ? [1000, "k"] : [1, ""];
     // Rounded down: never show more than there is.
-    const short = Math.floor((value / size) * 10) / 10;
-    return new Intl.NumberFormat(locale(), { maximumFractionDigits: short >= 100 ? 0 : 1, useGrouping: false })
+    const parts = value >= 100 * size ? 1 : 10;
+    const short = Math.floor((value / size) * parts) / parts;
+    return new Intl.NumberFormat(locale(), { maximumFractionDigits: 1, useGrouping: false })
       .format(short) + unit;
   }
 

@@ -838,9 +838,10 @@ const RouletteRules = (() => {
       update(pub, priv, state) {
         if (!pub || !Array.isArray(pub.seats) || !pub.options) return;
         view = [pub, state];
-        if (pub.round !== round || pub.phase !== "betting" || state.closed) forget();
-        round = pub.round;
         const seat = mine();
+        // Whoever stood up has nothing on the way any more.
+        if (pub.round !== round || pub.phase !== "betting" || state.closed || !seat) forget();
+        round = pub.round;
         const seen = RouletteRules.bets(seat);
         if (pub.phase !== "betting" && seen.size) repeatable = seat.bets;
         const sum = total(seen);

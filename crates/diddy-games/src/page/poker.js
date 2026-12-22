@@ -637,7 +637,8 @@ const PokerRules = (() => {
           table.hand.replaceChildren();
           for (const cards of root.querySelectorAll(".seat-cards")) cards.replaceChildren();
         }
-        if (moved.size) notes = moved;
+        // After a skipped view it may not be known who did what: better no word than an old one.
+        if (moved.size || prev?.turn !== pub.turn || prev?.state !== pub.state) notes = moved;
         if (pub.to_act) notes.delete(pub.to_act.player);
         revealed = state.initial || state.closed || Anim.reduced()
           ? pub.board.length : Math.min(revealed, pub.board.length);

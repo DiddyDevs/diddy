@@ -83,6 +83,8 @@
     let draftRound;
     let amount = 0;
 
+    const most = () => Math.min(view.pub.options.max_bet, view.me?.stack ?? 0);
+
     function choose(value) {
       amount = value;
       field.value = amount ? chips(amount) : "";
@@ -114,7 +116,7 @@
       if (deciding && !me.can_rebuy) {
         if (!betting.isConnected) table.amount.append(betting);
         const min = options.min_bet;
-        const max = Math.min(options.max_bet, me.stack);
+        const max = most();
         const valid = amount >= min && amount <= max;
         const repeat = me.last_bet;
         UI.attr(field, "aria-invalid", field.value && !valid ? "true" : null);
@@ -123,7 +125,8 @@
         UI.keyed(discs, values.filter((v) => v >= min || v === 1 || v === 5).slice(0, 6), {
           key: (v) => v,
           create: (v) => UI.h("button", { type: "button", "aria-label": t("add", { amount: chips(v) }),
-            on: { click: () => { if (amount + v <= max) choose(amount + v); } } }, Chips.disc(v)),
+            // The button outlives this round, so it asks for the limit of the one it is pressed in.
+            on: { click: () => { if (amount + v <= most()) choose(amount + v); } } }, Chips.disc(v)),
           update: (el, v) => UI.attr(el, "aria-disabled", amount + v > max ? "true" : null),
         });
         Actions.update(edit, [
