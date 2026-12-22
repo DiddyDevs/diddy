@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
@@ -296,11 +297,25 @@ pub(crate) fn decodable_format(bytes: &[u8]) -> Option<ImageFormat> {
         .then_some(format)
 }
 
-/// `bytes` as a picture for GPUI, if it can decode them. Reads every chunk of
-/// an animation, copies and hashes the bytes: call it off the UI thread.
+/// `bytes` as a picture for GPUI, if it can decode them or they are a HEIC,
+/// which it gets as a PNG. Reads every chunk of an animation, copies and
+/// hashes the bytes: call it off the UI thread.
 pub(crate) fn encoded_image(bytes: Arc<Vec<u8>>) -> Option<Image> {
+    if diddy_core::heif::is_heic(&bytes) {
+        let png = png_of(&diddy_core::heif::decode(&bytes)?)?;
+        return Some(Image::from_bytes(ImageFormat::Png, png));
+    }
     let format = decodable_format(&bytes)?;
     Some(Image::from_bytes(format, Arc::unwrap_or_clone(bytes)))
+}
+
+/// Quickly rather than small: the PNG only stays in memory.
+fn png_of(picture: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut png = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);
+    picture.write_with_encoder(encoder).ok()?;
+    Some(png)
 }
 
 /// Thumbnails are whatever the server produced, so trust the bytes rather
@@ -342,6 +357,16 @@ mod tests {
         );
         assert_eq!(sniff_format(b"<svg"), None);
         assert_eq!(sniff_format(b""), None);
+    }
+
+    #[test]
+    fn a_heic_reaches_gpui_as_a_png() {
+        let heic = include_bytes!("../../diddy-core/src/fixtures/heif/rotated.heic");
+        let image = encoded_image(Arc::new(heic.to_vec())).expect("heic");
+        assert_eq!(image.format, ImageFormat::Png);
+        let picture = image::load_from_memory(&image.bytes).expect("png");
+        assert_eq!((picture.width(), picture.height()), (112, 160));
+        assert!(encoded_image(Arc::new(heic[..300].to_vec())).is_none());
     }
 
     #[test]

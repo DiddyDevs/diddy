@@ -414,6 +414,16 @@ pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> PreviewTex
         "m.video" => P::Video,
         "m.audio" if content.get("org.matrix.msc3245.voice").is_some() => P::Voice,
         "m.audio" => P::Audio,
+        // A HEIC sent as a file is shown as a photo ([`crate::heif`]).
+        "m.file"
+            if crate::heif::file_is_photo(
+                content["info"]["mimetype"].as_str(),
+                name.as_deref().unwrap_or_default(),
+                content["info"]["size"].as_u64(),
+            ) =>
+        {
+            P::Photo(name)
+        }
         "m.file" => P::File(name),
         "m.location" => P::Location,
         _ => {
@@ -745,6 +755,14 @@ mod tests {
             (
                 json!({ "msgtype": "m.file", "body": "doc.pdf" }),
                 "File: doc.pdf",
+            ),
+            (
+                json!({ "msgtype": "m.file", "body": "IMG_1.HEIC" }),
+                "Photo: IMG_1.HEIC",
+            ),
+            (
+                json!({ "msgtype": "m.file", "body": "shot", "info": { "mimetype": "image/heif" } }),
+                "Photo: shot",
             ),
             (
                 json!({ "msgtype": "m.location", "body": "geo" }),

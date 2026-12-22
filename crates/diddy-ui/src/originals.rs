@@ -85,6 +85,11 @@ pub fn load(source: &MediaSourceRef, cx: &mut App) -> Loading {
                 return None;
             }
         };
+        // GPUI cannot decode HEIC: its pixels are painted as they are decoded.
+        if diddy_core::heif::is_heic(&bytes) {
+            let frame = crate::preview_shrink::bgra(diddy_core::heif::decode(&bytes)?);
+            return Some(Arc::new(RenderImage::new(vec![frame])));
+        }
         let image = crate::images::encoded_image(bytes)?;
         match image.to_image_data(renderer) {
             Ok(picture) => Some(picture),

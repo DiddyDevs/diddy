@@ -198,7 +198,7 @@ pub fn is_previewable_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "heif"
         )
     })
 }
@@ -547,6 +547,7 @@ mod tests {
     #[test]
     fn previewable_images_by_extension() {
         assert!(is_previewable_image("a.PNG"));
+        assert!(is_previewable_image("IMG_1.HEIC"));
         assert!(!is_previewable_image("a.svg"));
         assert!(!is_previewable_image("png"));
     }
