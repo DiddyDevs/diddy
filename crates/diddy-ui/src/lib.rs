@@ -66,6 +66,7 @@ mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
+mod recency;
 mod register_form_model;
 pub mod rich_text;
 pub mod room_list_rows;
@@ -102,6 +103,7 @@ mod video_model;
 mod video_player;
 pub mod views;
 mod waiting;
+mod watchers;
 mod window_bounds;
 mod withdraw_model;
 

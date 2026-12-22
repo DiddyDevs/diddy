@@ -1,7 +1,7 @@
 //! Link cards and their pictures, loaded once per link.
 //!
 //! The core keeps the answers too; this keeps the state per link so a render
-//! pass never asks twice, and refreshes the windows when something arrives.
+//! pass never asks twice, and redraws the views that wait when something arrives.
 //! A link that gave nothing (or an error) stays empty for the session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -13,6 +13,7 @@ use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
 use crate::media_budget::{self, Key};
 use crate::preview_shrink;
 use crate::state::AppState;
+use crate::waiting::{self, Waiting};
 
 /// Cards kept in memory at once.
 const MAX_CARDS: usize = 300;
@@ -43,6 +44,9 @@ struct LinkUi {
     /// Decoded pictures are bounded and visibility-protected by `media_budget`.
     pictures: HashMap<PreviewImage, Slot>,
     failed_pictures: VecDeque<PreviewImage>,
+    /// The views to redraw once a card or a picture arrives.
+    cards_waiting: Waiting<(String, bool)>,
+    pictures_waiting: Waiting<PreviewImage>,
 }
 
 impl LinkUi {
@@ -93,8 +97,15 @@ pub enum CardState {
     Ready(Arc<LinkCard>),
 }
 
-/// The card of `url`, started loading on the first call.
-pub fn card(url: &str, timestamp_ms: u64, encrypted: bool, cx: &mut App) -> CardState {
+/// The card of `url`, started loading on the first call; `view` is redrawn
+/// once it is there.
+pub fn card(
+    url: &str,
+    timestamp_ms: u64,
+    encrypted: bool,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> CardState {
     let key = (url.to_owned(), encrypted);
     let ui = cx.default_global::<LinkUi>();
     if let Some(card) = ui.cards.get(&key) {
@@ -105,6 +116,7 @@ pub fn card(url: &str, timestamp_ms: u64, encrypted: bool, cx: &mut App) -> Card
         ui.touch_card(&key);
         return state;
     }
+    ui.cards_waiting.wait(key.clone(), view);
     if ui.cards_loading.contains(&key) {
         return CardState::Loading;
     }
@@ -123,8 +135,10 @@ pub fn card(url: &str, timestamp_ms: u64, encrypted: bool, cx: &mut App) -> Card
             }
         };
         cx.update(|cx| {
-            cx.default_global::<LinkUi>().finish_card(key, card);
-            cx.refresh_windows();
+            let ui = cx.default_global::<LinkUi>();
+            let redraw = ui.cards_waiting.arrived(&key);
+            ui.finish_card(key, card);
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();
@@ -140,10 +154,15 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
     let ui = cx.default_global::<LinkUi>();
     match ui.pictures.get(image) {
         Some(Slot::Ready(picture)) => return Some(picture.clone()),
-        Some(Slot::Loading | Slot::Failed) => return None,
+        Some(Slot::Failed) => return None,
+        Some(Slot::Loading) => {
+            ui.pictures_waiting.wait(image.clone(), view);
+            return None;
+        }
         None => {}
     }
     ui.pictures.insert(image.clone(), Slot::Loading);
+    ui.pictures_waiting.wait(image.clone(), view);
     let request = AppState::global(cx)
         .read(cx)
         .core()
@@ -155,7 +174,9 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
             if !media_budget::scrolled_past(&Key::LinkPicture(key.clone()), view, cx) {
                 return false;
             }
-            cx.default_global::<LinkUi>().pictures.remove(&key);
+            let ui = cx.default_global::<LinkUi>();
+            ui.pictures.remove(&key);
+            ui.pictures_waiting.arrived(&key);
             true
         }) {
             return;
@@ -183,6 +204,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
             }
         };
         cx.update(|cx| {
+            let redraw = cx.default_global::<LinkUi>().pictures_waiting.arrived(&key);
             match decoded {
                 Some((picture, bytes)) => {
                     let replaced = cx
@@ -198,7 +220,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
                     cx.default_global::<LinkUi>().record_failed_picture(key);
                 }
             }
-            cx.refresh_windows();
+            waiting::redraw(redraw, cx);
         });
     })
     .detach();

@@ -24,6 +24,7 @@ use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
 use crate::theme::{ActiveTheme as _, img};
 use crate::video_model::play_label;
 use crate::video_player::{self, VideoPlayback};
+use crate::watchers::{self, Watched};
 
 /// Text and icons on the dark video.
 const ON_VIDEO: Hsla = hsla(0., 0., 1., 0.95);
@@ -424,7 +425,8 @@ fn scrub_area(media: &MediaContent) -> AnyElement {
     let media = media.clone();
     canvas(
         |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            watchers::note(Watched::Video, window, cx);
             let fraction_at = move |x: gpui::Pixels| {
                 seek_fraction(x.into(), bounds.left().into(), bounds.size.width.into())
             };

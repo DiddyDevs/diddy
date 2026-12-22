@@ -36,7 +36,7 @@ use crate::message_model::{
     thread_reply_count_label,
 };
 use crate::rich_text::{Mention, RichText};
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, apply_diff, is_group_start, neighbours,
@@ -151,6 +151,9 @@ impl ThreadPanel {
         // redraws only when notified: the rows read profiles from the app
         // state and the message menu whether a message is saved.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
         let saved = crate::saved_store::store(cx);
         cx.observe(&saved, |_, _, cx| cx.notify()).detach();
 

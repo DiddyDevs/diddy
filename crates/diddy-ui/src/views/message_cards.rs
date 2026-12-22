@@ -20,6 +20,7 @@ use crate::link_cache;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme};
 use crate::track_player::{self, Playback, Track};
+use crate::watchers::{self, Watched};
 
 /// Widest bot card.
 const CARD_MAX_WIDTH: f32 = 460.;
@@ -102,7 +103,7 @@ fn want_ticks(cx: &mut App) {
                 let ui = cx.default_global::<CardUi>();
                 let keep = ui.tick_wanted.is_some_and(|at| at.elapsed() < TICK * 3);
                 if keep {
-                    cx.refresh_windows();
+                    watchers::redraw(Watched::CardClock, cx);
                 } else {
                     ui.ticking = false;
                 }
@@ -472,7 +473,8 @@ fn track_progress(
 ) -> Option<AnyElement> {
     let theme = cx.theme().clone();
     let now = now_ms();
-    if bot_card::track_ticks(card, now) {
+    let ticks = bot_card::track_ticks(card, now);
+    if ticks {
         want_ticks(cx);
     }
     let position = bot_card::live_position(card, now);
@@ -553,6 +555,7 @@ fn track_progress(
         v_flex()
             .gap(px(4.))
             .child(area)
+            .when(ticks, |el| el.child(watchers::watch(Watched::CardClock)))
             .child(times_row(times))
             .into_any_element(),
     )
@@ -582,6 +585,7 @@ fn seek_area(key: &str, room_id: &str, seek: String, duration: f64) -> AnyElemen
                 )
             };
             let hovered = key.clone();
+            let view = window.current_view();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
@@ -591,10 +595,10 @@ fn seek_area(key: &str, room_id: &str, seek: String, duration: f64) -> AnyElemen
                 let was = ui.hover.as_ref().is_some_and(|(k, _)| *k == hovered);
                 if inside {
                     ui.hover = Some((hovered.clone(), fraction_at(event.position.x)));
-                    cx.refresh_windows();
+                    cx.notify(view);
                 } else if was {
                     ui.hover = None;
-                    cx.refresh_windows();
+                    cx.notify(view);
                 }
             });
             let room_id = room_id.clone();
@@ -927,6 +931,7 @@ fn volume_panel(
         canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, _| {
+                let view = window.current_view();
                 let at = move |x: gpui::Pixels| {
                     f64::from(crate::audio_model::seek_fraction(
                         x.into(),
@@ -956,7 +961,7 @@ fn volume_panel(
                         && event.pressed_button == Some(MouseButton::Left)
                     {
                         *value = at(event.position.x).round();
-                        cx.refresh_windows();
+                        cx.notify(view);
                     }
                 });
                 let up_key = key.clone();
@@ -1462,6 +1467,7 @@ fn preview_button(key: &str, preview: &str, cx: &mut App) -> AnyElement {
             track_player::toggle(&track, cx);
         })
         .children(ring)
+        .child(watchers::watch(Watched::Track))
         .child(glyph(
             if playing {
                 assets::CARD_PREVIEW_PAUSE

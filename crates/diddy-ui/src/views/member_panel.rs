@@ -24,7 +24,7 @@ use crate::membership_model::{
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
-use crate::state::{AppState, member_online};
+use crate::state::{AppState, StateChange, member_online};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 pub(super) const PANEL_WIDTH: Pixels = px(280.);
@@ -111,15 +111,20 @@ impl MemberPanel {
             _ => {}
         })
         .detach();
+        cx.observe(&state, |this, _, cx| {
+            this.regroup(cx);
+            cx.notify();
+        })
+        .detach();
         // Presence moves members between their group and "Offline"; badges
         // and names follow presence and profiles.
-        cx.observe(&state, |this, _, cx| {
-            if this.presence_generation != this.state.read(cx).presence_generation
-                && this.refresh_presence(cx)
-            {
-                this.rebuild_rows(cx);
+        cx.subscribe(&state, |this, _, change: &StateChange, cx| match change {
+            StateChange::Presence(_) => {
+                this.regroup(cx);
+                cx.notify();
             }
-            cx.notify();
+            StateChange::Profile(_) => cx.notify(),
+            StateChange::RoomTyping | StateChange::Toasts => {}
         })
         .detach();
         // The sort order is a setting.
@@ -226,6 +231,15 @@ impl MemberPanel {
             *previous = current;
         }
         changed
+    }
+
+    /// Moves members between the groups after somebody came or went.
+    fn regroup(&mut self, cx: &mut Context<Self>) {
+        if self.presence_generation != self.state.read(cx).presence_generation
+            && self.refresh_presence(cx)
+        {
+            self.rebuild_rows(cx);
+        }
     }
 
     fn sort(cx: &App) -> MemberSort {

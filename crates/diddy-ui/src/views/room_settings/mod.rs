@@ -26,7 +26,7 @@ use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible
 use super::settings::kit::{self, fs};
 use super::titlebar;
 use crate::components::{Alert, Avatar, Button, Spinner, h_flex, icon, v_flex};
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::ActiveTheme as _;
 
 /// What to do once the server took a change.
@@ -87,6 +87,9 @@ impl RoomSettingsDialog {
         .detach();
         // The notification mode comes with the room list.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
 
         let developer = developer::Developer::new(window, cx);
         let packs = packs::PacksState::new(window, cx);

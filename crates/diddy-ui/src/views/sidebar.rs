@@ -38,7 +38,7 @@ use crate::room_list_rows::{self, Entry, Header, Parts, Row, Section};
 use crate::search_model::SearchScope;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_model::changed_rows;
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 pub const RAIL_WIDTH: f32 = 66.;
@@ -85,6 +85,12 @@ pub struct Sidebar {
     list_selection: Option<RailSelection>,
     /// The rows of the room list as of the last draw.
     list_rows: Vec<Row>,
+    /// What stands in the place of the rows, if there are none to show.
+    list_empty: Option<rail::EmptyList>,
+    /// The rooms, what is selected or the settings changed since the rows
+    /// were built. Hovering a row, scrolling and moving pictures draw the
+    /// sidebar again too, and must not sort and copy every room for it.
+    list_stale: bool,
 }
 
 /// How far past the edges of the room list rows are built ahead.
@@ -98,7 +104,29 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this: &mut Self, _, cx| {
+            this.list_stale = true;
+            cx.notify();
+        })
+        .detach();
+        // Folded categories, their labels' language, …
+        cx.observe(&crate::settings::store(cx), |this, _, cx| {
+            this.list_stale = true;
+            cx.notify();
+        })
+        .detach();
+        redraw_on(&state, cx, |this: &Self, change, cx| {
+            let state = this.state.read(cx);
+            match change {
+                StateChange::RoomTyping => true,
+                StateChange::Presence(user_id) => state.is_dm_partner(user_id),
+                // Also the people in a call, listed under its room.
+                StateChange::Profile(user_id) => {
+                    state.is_dm_partner(user_id) || state.calls.is_in_a_call(user_id)
+                }
+                StateChange::Toasts => false,
+            }
+        });
         // "Invite" is enabled once the room menu has read the permission.
         cx.observe(&room_menu, |_, _, cx| cx.notify()).detach();
 
@@ -121,6 +149,8 @@ impl Sidebar {
             list_keys: Vec::new(),
             list_selection: None,
             list_rows: Vec::new(),
+            list_empty: None,
+            list_stale: true,
         }
     }
 
@@ -357,8 +387,8 @@ impl Sidebar {
             )
     }
 
-    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
+    /// Works out the rows of the room list, see [`Self::list_stale`].
+    fn build_list(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let selected = rail::highlighted_room(state.selected_room.as_deref(), state.page.as_ref())
             .map(str::to_owned);
@@ -367,7 +397,6 @@ impl Sidebar {
         let spaces = state.spaces.as_slice();
         let toggled = state.toggled_categories(cx);
         let call_room = state.calls.active_room().map(str::to_owned);
-        let title = rail::title(&selection, spaces).to_owned();
         let has_left_rooms = !state.left_rooms.is_empty();
 
         let kept = rail::Kept {
@@ -397,7 +426,10 @@ impl Sidebar {
         let space_direct = rail::space_direct_messages(
             &selection,
             rooms,
-            crate::settings::current(cx).direct_messages_in_spaces,
+            crate::settings::store(cx)
+                .read(cx)
+                .settings()
+                .direct_messages_in_spaces,
             space_direct_folded,
             kept,
         );
@@ -506,8 +538,21 @@ impl Sidebar {
             selected,
         };
         self.sync_list(room_list_rows::rows(parts), &selection);
+        self.list_empty = empty_state;
+    }
 
-        let body = match empty_state {
+    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.list_stale) {
+            self.build_list(cx);
+        }
+        let theme = cx.theme().clone();
+        let (selection, title) = {
+            let state = self.state.read(cx);
+            let title = rail::title(&state.rail, &state.spaces).to_owned();
+            (state.rail.clone(), title)
+        };
+
+        let body = match self.list_empty {
             Some(kind) => {
                 let empty_state = self.render_empty_state(kind, &theme, cx);
                 let membership_rows = match selection {
@@ -1408,7 +1453,19 @@ pub struct SpaceRail {
 
 impl SpaceRail {
     pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
+        // Not whenever the sidebar redraws: that is for every row the pointer
+        // crosses and every frame of a moving picture in it.
+        cx.observe(&AppState::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        let mut tiles = sidebar.read(cx).rail_tiles.clone();
+        cx.observe(&sidebar, move |_, sidebar, cx| {
+            let now = &sidebar.read(cx).rail_tiles;
+            if tiles != *now {
+                tiles = now.clone();
+                cx.notify();
+            }
+        })
+        .detach();
         Self { sidebar }
     }
 }

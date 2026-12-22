@@ -54,12 +54,13 @@ pub(super) fn for_event<V: 'static>(
         .unwrap_or("local")
         .to_owned();
     let theme = cx.theme().clone();
+    let view = Some(cx.entity_id());
     let states: Vec<_> = urls
         .iter()
         .map(|url| {
             (
                 url,
-                link_cache::card(url, event.timestamp_ms, encrypted, cx),
+                link_cache::card(url, event.timestamp_ms, encrypted, view, cx),
             )
         })
         .filter(|(_, state)| !matches!(state, CardState::Empty))
@@ -67,7 +68,6 @@ pub(super) fn for_event<V: 'static>(
     if states.is_empty() {
         return None;
     }
-    let view = Some(cx.entity_id());
     let cards: Vec<AnyElement> = states
         .into_iter()
         .enumerate()

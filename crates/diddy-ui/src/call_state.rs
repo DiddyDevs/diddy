@@ -244,6 +244,13 @@ impl CallUiState {
         self.room_calls.get(room_id).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether `user_id` is in the call of any of our rooms.
+    pub fn is_in_a_call(&self, user_id: &str) -> bool {
+        let listed = self.room_calls.values().flatten().any(|id| id == user_id);
+        let session = self.session.iter().flat_map(|s| &s.participants);
+        listed || session.into_iter().any(|p| p.user_id == user_id)
+    }
+
     /// What the room's call button says instead of working, if our power
     /// level does not let us start or join the call. Never for the call we
     /// are in: that button leaves it.

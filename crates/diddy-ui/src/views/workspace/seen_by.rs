@@ -127,9 +127,10 @@ impl Workspace {
                             .border_2()
                             .border_color(ring)
                             .child(
+                                // Still: at this size a GIF shows nothing, and
+                                // its frames would redraw the workspace.
                                 Avatar::new(user.name.clone())
                                     .seed(user.id.clone())
-                                    .place(crate::avatar_motion_model::AvatarPlace::MemberList)
                                     .image(user.avatar_url.clone())
                                     .person()
                                     .size(px(18.)),

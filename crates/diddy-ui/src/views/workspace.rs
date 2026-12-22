@@ -28,7 +28,7 @@ use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::plugins;
 use crate::settings as prefs;
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
 
@@ -215,6 +215,16 @@ impl Workspace {
             cx.notify()
         })
         .detach();
+        // The header shows a direct chat's partner; the reply bar and the pins
+        // show their senders.
+        redraw_on(&state, cx, |this: &Self, change, cx| match change {
+            StateChange::Profile(_) => true,
+            StateChange::Presence(user_id) => {
+                let room = this.state.read(cx).selected_room();
+                room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
+            }
+            StateChange::RoomTyping | StateChange::Toasts => false,
+        });
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)

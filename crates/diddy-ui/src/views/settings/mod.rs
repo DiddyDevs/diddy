@@ -32,7 +32,7 @@ use super::titlebar;
 use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::ActiveTheme as _;
 use diddy_i18n::{t, t_mark};
 
@@ -186,6 +186,9 @@ impl SettingsView {
         cx.observe_global::<crate::audio::Audio>(|_, cx| soundboard::load(cx))
             .detach();
         let state = AppState::global(cx);
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
         cx.observe(&state, |this, state, cx| {
             // A session transition invalidates the settings on screen.
             let signed_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });

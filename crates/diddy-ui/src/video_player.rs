@@ -25,6 +25,7 @@ use crate::state::AppState;
 use crate::video_model::{
     FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, waits,
 };
+use crate::watchers::{self, Watched};
 
 /// What the player of one video shows.
 #[derive(Clone)]
@@ -208,7 +209,7 @@ pub fn move_scrub(source: &MediaSourceRef, fraction: f32, cx: &mut App) {
         && scrubbed == source
     {
         *position = fraction;
-        cx.refresh_windows();
+        watchers::redraw(Watched::Video, cx);
     }
 }
 
@@ -288,6 +289,7 @@ pub fn toggle_mute(cx: &mut App) {
 /// decoder makes frames big enough for the largest player, and replaced
 /// frames leave the window.
 pub fn painted(source: &MediaSourceRef, size: (f32, f32), window: &mut Window, cx: &mut App) {
+    watchers::note(Watched::Video, window, cx);
     let ui = cx.default_global::<VideoUi>();
     for image in ui.stale.drain(..) {
         let _ = window.drop_image(image);
@@ -570,7 +572,7 @@ fn ensure_ticker(cx: &mut App) {
                 }
                 if changed || (running && now - last_refresh >= POSITION_REFRESH) {
                     last_refresh = now;
-                    cx.refresh_windows();
+                    watchers::redraw(Watched::Video, cx);
                 }
                 keep
             });

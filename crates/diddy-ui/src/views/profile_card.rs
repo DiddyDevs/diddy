@@ -37,7 +37,7 @@ use crate::profile_card_model::{
 };
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size};
 use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
@@ -453,6 +453,11 @@ impl ProfileCard {
     ) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(
+            &state,
+            cx,
+            |this: &Self, change, _| matches!(change, StateChange::Profile(id) | StateChange::Presence(id) if *id == this.user.id),
+        );
         // Somebody looking at a profile wants the current one.
         state.update(cx, |state, cx| {
             state.request_profile(user.id.clone(), true, cx)
