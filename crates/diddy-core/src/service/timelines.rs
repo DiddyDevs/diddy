@@ -22,13 +22,21 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
+use crate::events::RoomSummary;
 use crate::timeline::{
     NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
 };
 
 /// Built timelines kept alive after the UI leaves a room, so coming back is
-/// instant and keeps the loaded history. Others are dropped.
-const MAX_CACHED_TIMELINES: usize = 3;
+/// instant and keeps the loaded history. Others are dropped. People go back
+/// and forth between more than a handful of rooms, and building one again
+/// reads its events and members from the store.
+const MAX_CACHED_TIMELINES: usize = 10;
+
+/// How long after the session started the first rooms are prepared, and how
+/// many: together with what is open they fit [`MAX_CACHED_TIMELINES`].
+const PREPARE_AFTER: Duration = Duration::from_secs(2);
+const PREPARED_ROOMS: usize = 4;
 
 /// Receipts are coalesced over this window; the latest event at the end wins.
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(800);
@@ -54,6 +62,8 @@ struct TimelineCache {
     clock: u64,
     /// The newest request to show each room, see [`Timelines::view_seq`].
     latest_view: HashMap<OwnedRoomId, u64>,
+    /// Held by whoever builds the timeline of a room.
+    building: HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>,
 }
 
 struct Entry {
@@ -115,6 +125,20 @@ fn eviction_order<K: Clone>(entries: &[(K, u64, bool)], max: usize) -> Vec<K> {
         .collect()
 }
 
+/// The rooms that are most likely opened next: those with unread messages,
+/// then the others, the most recently active first.
+fn rooms_to_prepare(rooms: &[RoomSummary], max: usize) -> Vec<String> {
+    let mut rooms: Vec<&RoomSummary> = rooms.iter().collect();
+    rooms.sort_by_key(|room| {
+        std::cmp::Reverse((
+            room.unread_highlights > 0,
+            room.unread_notifications > 0,
+            room.recency,
+        ))
+    });
+    rooms.iter().take(max).map(|room| room.id.clone()).collect()
+}
+
 impl Timelines {
     fn lock(&self) -> MutexGuard<'_, TimelineCache> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
@@ -127,6 +151,15 @@ impl Timelines {
         let entry = cache.entries.get_mut(room_id)?;
         entry.last_used = clock;
         Some(entry.timeline.clone())
+    }
+
+    /// The lock to hold while building the timeline of `room_id`.
+    fn building(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<()>> {
+        self.lock()
+            .building
+            .entry(room_id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Stores `timeline` unless another task was faster; returns the stored one.
@@ -410,7 +443,13 @@ impl Core {
             if typing && !core.inner.send_typing.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let (_, room) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
+            // Not through the timeline: building one only for this would read
+            // the room's messages.
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .filter(|room| room.state() == RoomState::Joined)
+                .context("room is not joined")?;
             room.typing_notice(typing).await?;
             Ok(())
         })
@@ -479,15 +518,52 @@ impl Core {
         if room.state() != RoomState::Joined {
             anyhow::bail!("room is not joined");
         }
-        if let Some(timeline) = self.inner.timelines.get(room_id) {
+        let timelines = &self.inner.timelines;
+        if let Some(timeline) = timelines.get(room_id) {
             return Ok((timeline, room));
         }
-        let timeline = build_timeline(&room).await?;
-        let timeline = self
-            .inner
-            .timelines
-            .insert(room_id.to_owned(), Arc::new(timeline));
-        Ok((timeline, room))
+        // Building takes long (the SDK reads the sender and the receipts of
+        // each message on its own), and opening a room asks for its timeline
+        // from several places: they all wait for the one that came first,
+        // which may be [`Self::prepare_room`].
+        let building = timelines.building(room_id);
+        let _building = building.lock().await;
+        if let Some(timeline) = timelines.get(room_id) {
+            return Ok((timeline, room));
+        }
+        let built = build_timeline(&room).await;
+        let timeline =
+            built.map(|timeline| timelines.insert(room_id.to_owned(), Arc::new(timeline)));
+        timelines.lock().building.remove(room_id);
+        Ok((timeline?, room))
+    }
+
+    /// Builds the timeline of a room that is likely to be opened next, so
+    /// that opening it shows its messages at once. One at a time: the room
+    /// that is really opened must not wait for guesses.
+    pub fn prepare_room(&self, room_id: String) -> CoreFuture<()> {
+        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let core = self.clone();
+        self.run(async move {
+            let room_id = RoomId::parse(&room_id)?;
+            let _one = ONE.acquire().await?;
+            core.timeline_for(&room_id).await?;
+            Ok(())
+        })
+    }
+
+    /// [`Self::prepare_room`] for the rooms people go to first after a start,
+    /// once the start is over.
+    pub(super) async fn prepare_first_rooms(self) {
+        tokio::time::sleep(PREPARE_AFTER).await;
+        if !self.is_on_screen() {
+            return;
+        }
+        for room_id in rooms_to_prepare(&self.known_rooms(), PREPARED_ROOMS) {
+            if let Err(err) = self.prepare_room(room_id).await {
+                debug!("preparing a room failed: {err:#}");
+            }
+        }
     }
 
     async fn open_room_inner(
@@ -528,17 +604,6 @@ impl Core {
             debug!(%room_id, "a newer request to show the room came first");
             return Ok(());
         }
-        if let Some(active) = self.inner.active.lock().await.as_ref()
-            && self.inner.timelines.is_latest_view(&room_id, seq)
-        {
-            // Makes sliding sync deliver this room's events even if it is far
-            // down the room list.
-            active
-                .sync
-                .room_list_service()
-                .set_room_subscriptions(&[&room_id])
-                .await;
-        }
         let shown = focused.unwrap_or_else(|| timeline.clone());
         self.inner.timelines.start_tasks(&room_id, seq, || {
             vec![
@@ -551,6 +616,19 @@ impl Core {
                 self.spawn(self.clone().forward_typing(room_id.clone(), room)),
             ]
         });
+        // After the tasks: what is known already shows without waiting for the
+        // sync, which may be busy.
+        if let Some(active) = self.inner.active.lock().await.as_ref()
+            && self.inner.timelines.is_latest_view(&room_id, seq)
+        {
+            // Makes sliding sync deliver this room's events even if it is far
+            // down the room list.
+            active
+                .sync
+                .room_list_service()
+                .set_room_subscriptions(&[&room_id])
+                .await;
+        }
         Ok(())
     }
 
@@ -746,6 +824,29 @@ mod tests {
             assert_eq!(peak.get(), count.min(MARK_READ_CONCURRENCY));
             assert_eq!(done.get(), count);
         }
+    }
+
+    #[test]
+    fn unread_and_recent_rooms_are_prepared_first() {
+        let room = |id: &str, unread, highlights, recency| RoomSummary {
+            id: id.to_owned(),
+            unread_notifications: unread,
+            unread_highlights: highlights,
+            recency,
+            ..Default::default()
+        };
+        let rooms = [
+            room("!quiet", 0, 0, None),
+            room("!read", 0, 0, Some(90)),
+            room("!unread-old", 3, 0, Some(10)),
+            room("!unread-new", 1, 0, Some(20)),
+            room("!mention", 1, 1, Some(5)),
+        ];
+        assert_eq!(
+            rooms_to_prepare(&rooms, 4),
+            ["!mention", "!unread-new", "!unread-old", "!read"]
+        );
+        assert!(rooms_to_prepare(&[], 4).is_empty());
     }
 
     #[test]

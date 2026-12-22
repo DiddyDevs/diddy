@@ -7,7 +7,7 @@
 //! them. Clicks and hover are resolved against the same ranges.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::theme::img;
@@ -15,8 +15,8 @@ use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element,
-    ElementId, FontWeight, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla,
-    ImageSource, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    ElementId, Font, FontWeight, Global, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
+    Hsla, ImageSource, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, StrikethroughStyle,
     StyledText, TextLayout, UnderlineStyle, Window, div, point, px, quad, size,
 };
@@ -145,7 +145,8 @@ struct Interaction {
 }
 
 pub struct Laid {
-    flow: Flow,
+    /// Shared with the selection.
+    flow: Rc<Flow>,
     styled: StyledText,
 }
 
@@ -199,8 +200,8 @@ impl Element for InlineFlow {
             .any(|run| run.style.muted || run.image.as_ref().is_some_and(|image| image.emoticon));
         let (wide, narrow) = if has_slots {
             (
-                measure(window, flow::WIDE_SPACE),
-                measure(window, flow::PAD),
+                measure(window, cx, flow::WIDE_SPACE),
+                measure(window, cx, flow::PAD),
             )
         } else {
             (0., 0.)
@@ -215,7 +216,7 @@ impl Element for InlineFlow {
                 .map(|run| {
                     (
                         run.text.clone(),
-                        measure_text(window, &run.text, flow::NOTE_SIZE),
+                        measure_text(window, cx, &run.text, flow::NOTE_SIZE),
                     )
                 })
                 .collect()
@@ -290,6 +291,7 @@ impl Element for InlineFlow {
             .with_highlights(highlights.collect::<Vec<_>>())
             .with_font_family_overrides(families);
         let (layout_id, ()) = styled.request_layout(None, inspector_id, window, cx);
+        let flow = Rc::new(flow);
         (layout_id, Laid { flow, styled })
     }
 
@@ -304,101 +306,120 @@ impl Element for InlineFlow {
     ) -> Painted {
         laid.styled
             .prepaint(None, inspector_id, bounds, &mut (), window, cx);
-        let geometry = Geometry::of(laid.styled.layout());
         let flow = &laid.flow;
-        let font_size = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let selection = &self.env.selection;
+        selection.register(
+            self.unit,
+            bounds,
+            hitbox.clone(),
+            laid.styled.layout().clone(),
+            UnitText::Flow(laid.flow.clone()),
+        );
+        let selected_range = selection.range_in(self.unit);
+        let needs_geometry = !flow.boxes.is_empty()
+            || !flow.targets.is_empty()
+            || !flow.slots.is_empty()
+            || selected_range.is_some();
+        let geometry = needs_geometry.then(|| Geometry::of(laid.styled.layout()));
+        let font_size = if !flow.slots.is_empty() {
+            f32::from(window.text_style().font_size.to_pixels(window.rem_size()))
+        } else {
+            0.
+        };
 
         // Boxes, outermost first so that a code chip stays on a spoiler's fill.
-        let mut boxes: Vec<_> = flow.boxes.iter().collect();
-        boxes.sort_by_key(|span| std::cmp::Reverse(span.range.len()));
         let mut quads = Vec::new();
-        for span in boxes {
-            let (fill, line) = self.palette.fill_of(span.kind);
-            for segment in geometry.segments(&span.range) {
-                quads.push(box_quad(&geometry, &segment, fill, line));
+        if let Some(geometry) = geometry.as_ref()
+            && !flow.boxes.is_empty()
+        {
+            let mut boxes: Vec<_> = flow.boxes.iter().collect();
+            boxes.sort_by_key(|span| std::cmp::Reverse(span.range.len()));
+            for span in boxes {
+                let (fill, line) = self.palette.fill_of(span.kind);
+                for segment in geometry.segments(&span.range) {
+                    quads.push(box_quad(geometry, &segment, fill, line));
+                }
             }
         }
 
         // Click and hover areas, innermost first.
-        let mut targets: Vec<_> = flow.targets.iter().enumerate().collect();
-        targets.sort_by_key(|(_, target)| target.range.len());
         let mut areas = Vec::new();
-        for (index, target) in targets {
-            for segment in geometry.segments(&target.range) {
-                areas.push(Area {
-                    bounds: geometry.bounds_of(&segment),
-                    target: index,
-                });
+        if let Some(geometry) = geometry.as_ref()
+            && !flow.targets.is_empty()
+        {
+            let mut targets: Vec<_> = flow.targets.iter().enumerate().collect();
+            targets.sort_by_key(|(_, target)| target.range.len());
+            for (index, target) in targets {
+                for segment in geometry.segments(&target.range) {
+                    areas.push(Area {
+                        bounds: geometry.bounds_of(&segment),
+                        target: index,
+                    });
+                }
             }
         }
 
         // Custom emoji go on top of the spaces reserved for them.
         let mut images = Vec::new();
-        for slot in &flow.slots {
-            let image = match &slot.content {
-                SlotContent::Emoticon(image) => image,
-                SlotContent::Note(text) => {
-                    if let Some(element) =
-                        note_element(&geometry, slot, text, font_size, &self.palette, window, cx)
-                    {
-                        images.push(element);
+        if let Some(geometry) = geometry.as_ref() {
+            for slot in &flow.slots {
+                let image = match &slot.content {
+                    SlotContent::Emoticon(image) => image,
+                    SlotContent::Note(text) => {
+                        if let Some(element) =
+                            note_element(geometry, slot, text, font_size, &self.palette, window, cx)
+                        {
+                            images.push(element);
+                        }
+                        continue;
                     }
+                };
+                let (source, format) = emoticon_source(image);
+                let Some(picture) =
+                    media_cache::image(&source, format, Some(window.current_view()), cx)
+                else {
                     continue;
-                }
-            };
-            let (source, format) = emoticon_source(image);
-            let Some(picture) =
-                media_cache::image(&source, format, Some(window.current_view()), cx)
-            else {
-                continue;
-            };
-            let Some(segment) = geometry.segments(&slot.range).into_iter().next() else {
-                continue;
-            };
-            let (width, height) = flow::emoticon_size(image, font_size);
-            let cell = geometry.bounds_of(&segment);
-            let top = cell.origin.y + (cell.size.height - px(height)) / 2.;
-            let origin = point(cell.origin.x + (cell.size.width - px(width)) / 2., top);
-            let mut element = div()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(4.))
-                .overflow_hidden()
-                .child(
-                    img(ImageSource::from(picture))
-                        .w(px(width))
-                        .h(px(height))
-                        .object_fit(gpui::ObjectFit::Contain),
-                )
-                .into_any_element();
-            element.prepaint_as_root(
-                origin,
-                size(
-                    gpui::AvailableSpace::Definite(px(width)),
-                    gpui::AvailableSpace::Definite(px(height)),
-                ),
-                window,
-                cx,
-            );
-            images.push(element);
+                };
+                let Some(segment) = geometry.segments(&slot.range).into_iter().next() else {
+                    continue;
+                };
+                let (width, height) = flow::emoticon_size(image, font_size);
+                let cell = geometry.bounds_of(&segment);
+                let top = cell.origin.y + (cell.size.height - px(height)) / 2.;
+                let origin = point(cell.origin.x + (cell.size.width - px(width)) / 2., top);
+                let mut element = div()
+                    .w(px(width))
+                    .h(px(height))
+                    .rounded(px(4.))
+                    .overflow_hidden()
+                    .child(
+                        img(ImageSource::from(picture))
+                            .w(px(width))
+                            .h(px(height))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    )
+                    .into_any_element();
+                element.prepaint_as_root(
+                    origin,
+                    size(
+                        gpui::AvailableSpace::Definite(px(width)),
+                        gpui::AvailableSpace::Definite(px(height)),
+                    ),
+                    window,
+                    cx,
+                );
+                images.push(element);
+            }
         }
 
-        let selection = &self.env.selection;
-        selection.register(
-            self.unit,
-            bounds,
-            laid.styled.layout().clone(),
-            UnitText {
-                text: flow.text.clone(),
-                edits: flow::copy_edits(flow),
-            },
-        );
-        let selected = selection
-            .range_in(self.unit)
-            .map(|range| selection_quads(&geometry, &range, self.palette.selection))
-            .unwrap_or_default();
+        let selected = match (geometry.as_ref(), selected_range) {
+            (Some(geometry), Some(range)) => {
+                selection_quads(geometry, &range, self.palette.selection)
+            }
+            _ => Vec::new(),
+        };
 
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         Painted {
             quads,
             selection: selected,
@@ -437,13 +458,11 @@ impl Element for InlineFlow {
             (state.clone(), state)
         });
         window.set_cursor_style(CursorStyle::IBeam, &painted.hitbox);
-        self.env
-            .selection
-            .listen(self.unit, &painted.hitbox, window);
         if painted.actions.is_empty() {
             return;
         }
 
+        let view = window.current_view();
         let target_at = {
             let areas = painted.areas.clone();
             move |position: Point<Pixels>| {
@@ -500,7 +519,7 @@ impl Element for InlineFlow {
                         revealed
                             .borrow_mut()
                             .insert(flow::reveal_key(&scope, *ordinal));
-                        window.refresh();
+                        cx.notify(view);
                     }
                     _ => {}
                 }
@@ -508,53 +527,83 @@ impl Element for InlineFlow {
         });
 
         // Links are underlined while the pointer is over them.
-        window.on_mouse_event({
-            let hitbox = painted.hitbox.clone();
-            let hovered = interaction.hovered.clone();
-            let actions = painted.actions.clone();
-            move |event: &MouseMoveEvent, phase, window, _| {
-                if phase != DispatchPhase::Bubble {
-                    return;
+        if painted
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Url(_)))
+        {
+            window.on_mouse_event({
+                let hitbox = painted.hitbox.clone();
+                let hovered = interaction.hovered.clone();
+                let actions = painted.actions.clone();
+                move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let now = hitbox
+                        .is_hovered(window)
+                        .then(|| target_at(event.position))
+                        .flatten()
+                        .filter(|target| matches!(actions.get(*target), Some(Action::Url(_))));
+                    if now != hovered.get() {
+                        hovered.set(now);
+                        cx.notify(view);
+                    }
                 }
-                let now = hitbox
-                    .is_hovered(window)
-                    .then(|| target_at(event.position))
-                    .flatten()
-                    .filter(|target| matches!(actions.get(*target), Some(Action::Url(_))));
-                if now != hovered.get() {
-                    hovered.set(now);
-                    window.refresh();
-                }
-            }
-        });
+            });
+        }
     }
 }
 
-/// The advance of `character` in the current font.
-fn measure(window: &mut Window, character: char) -> f32 {
+/// Cached glyph/note advances keyed by font, pixel size and text so scrolling
+/// edited messages or custom emoji does not re-shape identical spacers.
+#[derive(Default)]
+struct MeasureCache(HashMap<(Font, u32, String), f32>);
+
+impl Global for MeasureCache {}
+
+const MEASURE_CACHE_LIMIT: usize = 128;
+
+fn cached_advance(window: &mut Window, cx: &mut App, text: &str, font_size: Pixels) -> f32 {
     let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let text = SharedString::from(character.to_string());
-    let run = style.to_run(text.len());
-    f32::from(
+    let key = (
+        style.font(),
+        f32::from(font_size).to_bits(),
+        text.to_owned(),
+    );
+    if let Some(width) = cx
+        .try_global::<MeasureCache>()
+        .and_then(|cache| cache.0.get(&key).copied())
+    {
+        return width;
+    }
+    let shared = SharedString::from(text.to_owned());
+    let run = style.to_run(shared.len());
+    let width = f32::from(
         window
             .text_system()
-            .shape_line(text, font_size, &[run], None)
+            .shape_line(shared, font_size, &[run], None)
             .width,
-    )
+    );
+    let cache = cx.default_global::<MeasureCache>();
+    if cache.0.len() >= MEASURE_CACHE_LIMIT {
+        cache.0.clear();
+    }
+    cache.0.insert(key, width);
+    width
+}
+
+/// The advance of `character` in the current font.
+fn measure(window: &mut Window, cx: &mut App, character: char) -> f32 {
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let mut buf = [0u8; 4];
+    cached_advance(window, cx, character.encode_utf8(&mut buf), font_size)
 }
 
 /// The advance of `text` in the current font at `font_size` pixels.
-fn measure_text(window: &mut Window, text: &str, font_size: f32) -> f32 {
-    let style = window.text_style();
-    let text = SharedString::from(text.to_owned());
-    let run = style.to_run(text.len());
-    f32::from(
-        window
-            .text_system()
-            .shape_line(text, px(font_size), &[run], None)
-            .width,
-    )
+fn measure_text(window: &mut Window, cx: &mut App, text: &str, font_size: f32) -> f32 {
+    cached_advance(window, cx, text, px(font_size))
 }
 
 /// A note drawn smaller on the room reserved for it, on the text's baseline.
@@ -671,10 +720,10 @@ pub(super) struct Geometry {
     origin: Point<Pixels>,
     line_height: Pixels,
     lines: Vec<Line>,
+    visual: Vec<VisualLine>,
 }
 
 struct Line {
-    visual: VisualLine,
     layout: std::sync::Arc<gpui::WrappedLineLayout>,
     /// Where the logical line this visual line belongs to starts in the flow.
     logical_start: usize,
@@ -684,6 +733,7 @@ impl Geometry {
     pub(super) fn of(layout: &TextLayout) -> Self {
         let bounds = layout.bounds();
         let mut lines = Vec::new();
+        let mut visual = Vec::new();
         let mut row = 0;
         let mut logical_start = 0;
         for wrapped in layout.line_layouts() {
@@ -693,11 +743,11 @@ impl Geometry {
                 .iter()
                 .map(|boundary| wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index);
             for end in boundaries.chain([wrapped.len()]) {
+                visual.push(VisualLine {
+                    range: logical_start + start..logical_start + end,
+                    row,
+                });
                 lines.push(Line {
-                    visual: VisualLine {
-                        range: logical_start + start..logical_start + end,
-                        row,
-                    },
                     layout: wrapped.clone(),
                     logical_start,
                 });
@@ -710,12 +760,12 @@ impl Geometry {
             origin: bounds.origin,
             line_height: layout.line_height(),
             lines,
+            visual,
         }
     }
 
     pub(super) fn segments(&self, range: &std::ops::Range<usize>) -> Vec<Segment> {
-        let visual: Vec<VisualLine> = self.lines.iter().map(|line| line.visual.clone()).collect();
-        flow::segments(range, &visual, &|line, index| {
+        flow::segments(range, &self.visual, &|line, index| {
             let Some(found) = self.lines.get(line.row) else {
                 return 0.;
             };

@@ -298,6 +298,16 @@ pub fn thread_root_quote(
         ItemKind::Event(event) if event.event_id.as_deref() == Some(root_event_id) => Some(event),
         _ => None,
     });
+    thread_root_quote_from_event(loaded, root_event_id, in_reply_to)
+}
+
+/// Like [`thread_root_quote`], when the caller already looked up the root
+/// event by id without scanning `items`.
+pub fn thread_root_quote_from_event(
+    loaded: Option<&EventItem>,
+    root_event_id: &str,
+    in_reply_to: Option<&ReplyPreview>,
+) -> ReplyPreview {
     let state = match (loaded, in_reply_to) {
         (Some(root), _) if matches!(root.content, EventContent::Redacted { .. }) => {
             ReplyState::Unavailable
@@ -375,15 +385,42 @@ pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
         .collect()
 }
 
+/// Compact inputs for [`reaction_tooltip`], so chips defer shortcode lookup
+/// and text formatting until hovered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReactionTooltip {
+    key: String,
+    senders: Vec<String>,
+    total: usize,
+}
+
+impl ReactionTooltip {
+    pub fn from_group(group: &ReactionGroup) -> Self {
+        Self {
+            key: group.key.clone(),
+            senders: group.senders.iter().take(TOOLTIP_NAMES).cloned().collect(),
+            total: group.count.max(group.senders.len()),
+        }
+    }
+
+    pub fn format(&self) -> String {
+        reaction_tooltip_parts(&self.key, &self.senders, self.total)
+    }
+}
+
 pub fn reaction_tooltip(group: &ReactionGroup) -> String {
-    let who = reactors_label(&group.senders, group.count);
-    if is_custom_reaction(&group.key) {
+    reaction_tooltip_parts(&group.key, &group.senders, group.count)
+}
+
+fn reaction_tooltip_parts(key: &str, senders: &[String], count: usize) -> String {
+    let who = reactors_label(senders, count);
+    if is_custom_reaction(key) {
         return diddy_i18n::t!("{{who}} reacted with a custom emoji", who = who);
     }
     diddy_i18n::t!(
         "{{who}} reacted with :{{code}}:",
         who = who,
-        code = reaction_shortcode(&group.key)
+        code = reaction_shortcode(key)
     )
 }
 
@@ -438,22 +475,70 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
-/// What a message's text is parsed from: its HTML or plain body, and for an
-/// emote the sender's name in front. When it changes, the text is parsed again.
-pub fn body_source(event: &EventItem) -> Option<String> {
+/// What the parsed text of a message was made from, to tell when it has to be
+/// parsed again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BodySource {
+    text: String,
+    /// Kept alongside formatted HTML so link-card extraction invalidates if
+    /// the plain body ever changes independently.
+    plain_body: Option<String>,
+    /// The sender's name if the text starts with it (an emote).
+    emote_by: Option<String>,
+    /// The note after an edited text, in the language it was made in.
+    note: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct SourceParts<'a> {
+    text: &'a str,
+    plain_body: Option<&'a str>,
+    emote_by: Option<&'a str>,
+    note: Option<&'a str>,
+}
+
+impl BodySource {
+    /// `None` if `event` is no text message.
+    pub fn of(event: &EventItem, edited_note: &str) -> Option<Self> {
+        let parts = source_parts(event, edited_note)?;
+        Some(Self {
+            text: parts.text.to_owned(),
+            plain_body: parts.plain_body.map(str::to_owned),
+            emote_by: parts.emote_by.map(str::to_owned),
+            note: parts.note.map(str::to_owned),
+        })
+    }
+
+    /// Whether `event` still has this source. Asked for every row in every
+    /// frame, so it compares without copying the text.
+    pub fn is_of(&self, event: &EventItem, edited_note: &str) -> bool {
+        source_parts(event, edited_note)
+            == Some(SourceParts {
+                text: self.text.as_str(),
+                plain_body: self.plain_body.as_deref(),
+                emote_by: self.emote_by.as_deref(),
+                note: self.note.as_deref(),
+            })
+    }
+}
+
+/// The text a message is parsed from, whose name goes before it and the note
+/// after it.
+fn source_parts<'a>(event: &'a EventItem, edited_note: &'a str) -> Option<SourceParts<'a>> {
     let EventContent::Message {
         style,
         body,
         formatted_html,
-        ..
+        edited,
     } = &event.content
     else {
         return None;
     };
-    let source = formatted_html.as_ref().unwrap_or(body);
-    Some(match style {
-        MessageStyle::Emote => format!("emote:{}\n{source}", event.sender.name),
-        _ => source.clone(),
+    Some(SourceParts {
+        text: formatted_html.as_ref().unwrap_or(body),
+        plain_body: formatted_html.as_ref().map(|_| body.as_str()),
+        emote_by: (*style == MessageStyle::Emote).then_some(event.sender.name.as_str()),
+        note: edited.then_some(edited_note),
     })
 }
 
@@ -462,6 +547,24 @@ pub fn sender_name_in<'a>(items: &'a [TimelineItem], user_id: &str) -> Option<&'
     items.iter().rev().find_map(|item| match &item.kind {
         ItemKind::Event(event) if event.sender.id == user_id => Some(event.sender.name.as_str()),
         _ => None,
+    })
+}
+
+/// Whether a row of `items` shows `user_id` as the sender of its message or
+/// of the one it replies to.
+pub fn shows_sender(items: &[TimelineItem], user_id: &str) -> bool {
+    items.iter().any(|item| match &item.kind {
+        ItemKind::Event(event) => {
+            event.sender.id == user_id
+                || matches!(
+                    &event.relations.in_reply_to,
+                    Some(reply) if matches!(
+                        &reply.state,
+                        ReplyState::Ready { sender_id, .. } if sender_id == user_id
+                    )
+                )
+        }
+        _ => false,
     })
 }
 
@@ -565,18 +668,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn emotes_are_parsed_again_when_the_name_changes() {
+    fn text_event(text: &str, html: Option<&str>, kind: MessageStyle) -> EventItem {
         let mut event = event_of(event("a", false, false));
-        assert_eq!(body_source(&event).as_deref(), Some("a"));
-        if let EventContent::Message { style, .. } = &mut event.content {
-            *style = MessageStyle::Emote;
+        event.content = EventContent::Message {
+            style: kind,
+            body: text.into(),
+            formatted_html: html.map(str::to_owned),
+            edited: false,
+        };
+        event
+    }
+
+    #[test]
+    fn a_text_is_parsed_again_when_what_it_shows_changed() {
+        let mut event = text_event("a", None, MessageStyle::Text);
+        let source = BodySource::of(&event, " (edited)").expect("a text");
+        assert!(source.is_of(&event, " (edited)"));
+        // The sender's name is no part of an ordinary text.
+        event.sender.name = "Other".into();
+        assert!(source.is_of(&event, " (edited)"));
+        for changed in [
+            text_event("b", None, MessageStyle::Text),
+            text_event("a", Some("<b>a</b>"), MessageStyle::Text),
+            text_event("a", None, MessageStyle::Emote),
+        ] {
+            assert!(!source.is_of(&changed, " (edited)"));
         }
-        let before = body_source(&event);
-        event.sender.name = "Ava".into();
-        assert_ne!(body_source(&event), before);
-        event.content = EventContent::Redacted { reason: None };
-        assert_eq!(body_source(&event), None);
+        let EventContent::Message { edited, .. } = &mut event.content else {
+            panic!("a text");
+        };
+        *edited = true;
+        assert!(!source.is_of(&event, " (edited)"));
+        // The note is part of it, in the language it was written in.
+        let noted = BodySource::of(&event, " (edited)").expect("a text");
+        assert!(!noted.is_of(&event, " (bearbeitet)"));
+    }
+
+    #[test]
+    fn an_emote_is_parsed_again_for_a_new_name_and_other_events_never() {
+        let mut event = text_event("waves", None, MessageStyle::Emote);
+        let source = BodySource::of(&event, "").expect("a text");
+        event.sender.name = "New name".into();
+        assert!(!source.is_of(&event, ""));
+        event.content = EventContent::Unsupported;
+        assert!(BodySource::of(&event, "").is_none());
+        assert!(!source.is_of(&event, ""));
     }
 
     #[test]
@@ -1064,5 +1200,38 @@ mod tests {
         assert!(!Available::for_event(&event, moderator, true).pin);
         event.content = EventContent::Redacted { reason: None };
         assert!(!Available::for_event(&event, moderator, false).pin);
+    }
+
+    #[test]
+    fn lazy_reaction_tooltip_matches_eager_output() {
+        for (key, senders, count) in [
+            ("👍", vec![], 0usize),
+            ("👍", vec![], 2),
+            ("👍", vec!["Alice".into()], 1),
+            ("👍", vec!["Alice".into(), "Bob".into()], 2),
+            (
+                "👍",
+                vec!["A".into(), "B".into(), "C".into(), "D".into()],
+                5,
+            ),
+            (
+                "mxc://example.org/emo",
+                vec!["Alice".into(), "Bob".into()],
+                4,
+            ),
+        ] {
+            let group = ReactionGroup {
+                key: key.into(),
+                count,
+                own: false,
+                senders,
+                sender_ids: Vec::new(),
+                sender_avatars: Vec::new(),
+            };
+            assert_eq!(
+                ReactionTooltip::from_group(&group).format(),
+                reaction_tooltip(&group)
+            );
+        }
     }
 }

@@ -163,7 +163,7 @@ impl SettingsSync {
             return;
         }
         // Offline or off: it runs again once it is ready or turned on.
-        if self.ready.is_none() || !prefs::current(cx).sync_settings {
+        if self.ready.is_none() || !prefs::get(cx).sync_settings {
             return;
         }
         self.running = true;
@@ -202,7 +202,7 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
             &user_id,
             state.own_user_id(),
             &state.sync,
-            prefs::current(cx).sync_settings,
+            prefs::get(cx).sync_settings,
         ) {
             return None;
         }

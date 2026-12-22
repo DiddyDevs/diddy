@@ -2246,7 +2246,13 @@ impl SettingsView {
                 .rounded(px(8.))
                 .overflow_hidden()
                 .bg(background)
-                .child(nameplate_backdrop(&layers, background, px(8.), cx))
+                .child(nameplate_backdrop(
+                    &layers,
+                    background,
+                    px(8.),
+                    cx.entity_id(),
+                    cx,
+                ))
                 .child(
                     Avatar::new(name.clone())
                         .seed(stored.user_id.clone())

@@ -236,7 +236,7 @@ impl Core {
             passphrase,
             ..
         } = registration;
-        let stored = (|| {
+        let stored = async {
             let session = client
                 .matrix_auth()
                 .session()
@@ -247,9 +247,10 @@ impl Core {
                 store_passphrase: passphrase,
                 session: StoredAuth::Matrix(session),
             };
-            session::save(&self.inner.paths.session_file(), &stored)?;
+            self.save_session(stored.clone()).await?;
             Ok(stored)
-        })();
+        }
+        .await;
         let result = match stored {
             Ok(stored) => {
                 let _ = store.keep();

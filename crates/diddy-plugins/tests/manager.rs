@@ -25,7 +25,7 @@ fn source(parent: &Path, permissions: &str, wasm: &[u8]) -> PathBuf {
 }
 
 fn manager(root: &Path) -> PluginManager {
-    PluginManager::new(root.join("plugins"), Limits::default()).expect("manager")
+    PluginManager::new(root.join("plugins"), Limits::default())
 }
 
 fn install(manager: &PluginManager, source: &Path) {
@@ -82,6 +82,27 @@ fn activate_registers_the_commands_of_plugins_already_on_disk() {
     assert!(!restarted.has_command("shrug"), "nothing is loaded yet");
     restarted.activate();
     assert!(restarted.has_command("shrug"));
+}
+
+#[test]
+fn the_engine_starts_only_for_a_plugin_that_has_something_to_do() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    let sources = tmp.path().join("call");
+    install(&manager(tmp.path()), &source(&sources, r#""call""#, &wasm));
+
+    // Only a call needs this one: starting Diddy must not pay for it.
+    let restarted = manager(tmp.path());
+    restarted.activate();
+    assert!(!restarted.engine_started());
+    assert_eq!(restarted.summaries()[0].status, PluginStatus::Enabled);
+
+    let reader = tmp.path().join("reader");
+    install(&restarted, &source(&reader, r#""read-messages""#, &wasm));
+    let again = manager(tmp.path());
+    assert!(!again.engine_started(), "nothing is loaded yet");
+    again.activate();
+    assert!(again.engine_started());
 }
 
 #[test]

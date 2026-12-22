@@ -23,7 +23,7 @@ use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
-    Available, is_custom_reaction, reaction_tooltip, thread_unread_count_label,
+    Available, ReactionTooltip, is_custom_reaction, thread_unread_count_label,
 };
 use crate::theme::{ActiveTheme, Theme, font_size};
 use crate::timeline_model::quote_geometry;
@@ -127,11 +127,8 @@ pub fn sender_link<V: EventEmitter<MessageIntent>>(
 }
 
 /// The emojis used most for reactions and in the picker, best first.
-pub fn recent_emojis(data_dir: &std::path::Path) -> Vec<String> {
-    crate::emoji::EmojiRecents::new(data_dir.join("emoji-recents.json"))
-        .ranked()
-        .map(str::to_owned)
-        .collect()
+pub fn recent_emojis(data_dir: &std::path::Path, cx: &mut App) -> Vec<String> {
+    crate::emoji::cached_recents(data_dir.join("emoji-recents.json"), cx)
 }
 
 pub fn copy_text(text: String, cx: &mut App) {
@@ -296,7 +293,7 @@ pub fn reaction_chips(
     let chips = reactions.iter().enumerate().map(|(ix, group)| {
         let handler = handler.clone();
         let key = group.key.clone();
-        let tip: SharedString = reaction_tooltip(group).into();
+        let tip = ReactionTooltip::from_group(group);
         let viewer_key = group.key.clone();
         let viewer = handler.clone();
         let (fill, fill_hover, fill_active, border, text) = if group.own {
@@ -341,7 +338,7 @@ pub fn reaction_chips(
                         handler(MessageAction::React(key.clone()), window, cx)
                     })
             })
-            .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+            .tooltip(move |_, cx| Tooltip::text(SharedString::from(tip.format()), cx))
             // Right-click opens the reaction viewer at this reaction.
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                 cx.stop_propagation();

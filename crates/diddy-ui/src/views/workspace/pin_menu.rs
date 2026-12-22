@@ -91,7 +91,10 @@ impl Workspace {
                     if this.pins.room_id.as_ref() != Some(&room_id) {
                         return;
                     }
-                    this.pins.ids = ids;
+                    this.pins.ids = ids.clone();
+                    this.timeline.update(cx, |timeline, cx| {
+                        timeline.set_pinned_ids(&room_id, ids, cx);
+                    });
                     this.load_pin_previews(cx);
                     cx.notify();
                 })
@@ -192,7 +195,10 @@ impl Workspace {
         if self.pins.room_id.as_deref() != Some(room_id) {
             return;
         }
-        self.pins.ids = ids;
+        self.pins.ids = ids.clone();
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.set_pinned_ids(room_id, ids, cx);
+        });
         self.load_pin_previews(cx);
         cx.notify();
     }

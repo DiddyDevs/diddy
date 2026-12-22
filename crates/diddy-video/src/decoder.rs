@@ -13,7 +13,7 @@ use mp4::{MediaType, Mp4Reader, TrackType};
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 
-use crate::convert::{Matrix, YuvPlanes, fit_size, yuv_to_bgra};
+use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
 use crate::ready::{Readiness, media_end, sample_ends};
@@ -77,12 +77,22 @@ impl VideoFile {
         reader: impl Read + Seek + Send + 'static,
         size: Option<u64>,
     ) -> Result<Self> {
+        Self::open_stream_with_end(reader, size).map(|(file, _)| file)
+    }
+
+    /// Like [`Self::open_stream`], also returning the byte offset where
+    /// playable data ends so callers do not scan the container boxes twice.
+    pub fn open_stream_with_end(
+        reader: impl Read + Seek + Send + 'static,
+        size: Option<u64>,
+    ) -> Result<(Self, u64)> {
         // The header is read in small pieces; a buffer saves a wait for
         // each of them.
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let end = media_end(&mut reader, size).context("could not read the video")?;
         reader.seek(std::io::SeekFrom::Start(0))?;
-        Self::open_source(Box::new(reader), end, true)
+        let file = Self::open_source(Box::new(reader), end, true)?;
+        Ok((file, end))
     }
 
     /// The end of what playing reads of an MP4 file (of `size` bytes, if
@@ -172,14 +182,15 @@ impl VideoFile {
             height: u32::from(track.height()),
             duration: table.duration(track.duration()),
         };
+        let track_id = track.track_id();
         let readiness = if compute_readiness {
-            readiness(&reader)
+            readiness(&reader, track_id, &table)
         } else {
             Readiness::default()
         };
         Ok(Self {
             readiness,
-            track_id: track.track_id(),
+            track_id,
             length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
             headers,
             table,
@@ -194,8 +205,13 @@ impl VideoFile {
 }
 
 /// Where the samples of the picture and sound tracks end and when they are
-/// shown, for playing while the file downloads.
-fn readiness<R: Read + Seek>(reader: &Mp4Reader<R>) -> Readiness {
+/// shown, for playing while the file downloads. Reuses `video_table` for
+/// `video_track_id` instead of building its `SampleTable` a second time.
+fn readiness<R: Read + Seek>(
+    reader: &Mp4Reader<R>,
+    video_track_id: u32,
+    video_table: &SampleTable,
+) -> Readiness {
     let mut readiness = Readiness::default();
     for track in reader.tracks().values() {
         if !matches!(track.track_type(), Ok(TrackType::Video | TrackType::Audio)) {
@@ -221,6 +237,10 @@ fn readiness<R: Read + Seek>(reader: &Mp4Reader<R>) -> Readiness {
             &stbl.stsz.sample_sizes,
             count,
         );
+        if track.track_id() == video_track_id {
+            readiness.add(&ends, video_table);
+            continue;
+        }
         let stts: Vec<_> = stbl
             .stts
             .entries
@@ -271,6 +291,9 @@ pub struct VideoDecoder {
     flushed: Option<VecDeque<VideoFrame>>,
     max_size: (u32, u32),
     scratch: Vec<u8>,
+    converter: Converter,
+    /// Returned BGRA buffers waiting to be reused for subsequent frames.
+    recycled: Vec<Vec<u8>>,
 }
 
 fn new_decoder() -> Result<Decoder> {
@@ -299,7 +322,17 @@ impl VideoDecoder {
             flushed: None,
             max_size,
             scratch: Vec::new(),
+            converter: Converter::default(),
+            recycled: Vec::new(),
         })
+    }
+
+    /// Returns a no-longer-needed BGRA buffer to the decoder so the next frame
+    /// can reuse its allocation.
+    pub fn recycle(&mut self, buf: Vec<u8>) {
+        if self.recycled.len() < 4 && buf.capacity() > 0 {
+            self.recycled.push(buf);
+        }
     }
 
     pub fn info(&self) -> VideoInfo {
@@ -312,15 +345,22 @@ impl VideoDecoder {
     }
 
     /// Goes back to the key frame before `to`; the next frame handed over is
-    /// the one on screen at `to`.
+    /// the one on screen at `to`. Flushes the existing OpenH264 decoder
+    /// instead of tearing down and recreating it on every loop or seek.
     pub fn seek(&mut self, to: Duration) -> Result<()> {
-        self.decoder = new_decoder()?;
+        if let Some(rest) = self.flushed.take() {
+            for frame in rest {
+                self.recycle(frame.bgra);
+            }
+        }
+        if self.decoder.flush_remaining().is_err() {
+            self.decoder = new_decoder()?;
+        }
         self.next = self.file.table.start_for(to);
         self.skip_before = self.file.table.shown_at(to);
         self.pending.clear();
         self.next_picture = Duration::ZERO;
         self.needs_headers = true;
-        self.flushed = None;
         Ok(())
     }
 
@@ -382,7 +422,14 @@ impl VideoDecoder {
                 continue;
             }
             self.next_picture = time.saturating_add(self.min_interval);
-            return Ok(Some(to_frame(&picture, time, self.max_size)));
+            let bgra = self.recycled.pop().unwrap_or_default();
+            return Ok(Some(to_frame(
+                &mut self.converter,
+                &picture,
+                time,
+                self.max_size,
+                bgra,
+            )));
         }
     }
 
@@ -399,7 +446,14 @@ impl VideoDecoder {
             let time = self.file.table.time(pts);
             if pts >= self.skip_before && time >= self.next_picture {
                 self.next_picture = time.saturating_add(self.min_interval);
-                rest.push_back(to_frame(&picture, time, self.max_size));
+                let bgra = self.recycled.pop().unwrap_or_default();
+                rest.push_back(to_frame(
+                    &mut self.converter,
+                    &picture,
+                    time,
+                    self.max_size,
+                    bgra,
+                ));
             }
         }
         self.flushed = Some(rest);
@@ -408,9 +462,11 @@ impl VideoDecoder {
 }
 
 fn to_frame(
+    converter: &mut Converter,
     picture: &impl openh264::formats::YUVSource,
     pts: Duration,
     max: (u32, u32),
+    mut bgra: Vec<u8>,
 ) -> VideoFrame {
     let (width, height) = picture.dimensions();
     let (width_u32, height_u32) = (
@@ -425,11 +481,12 @@ fn to_frame(
         strides: picture.strides(),
         size: (width, height),
     };
+    converter.convert_into(&planes, target, Matrix::for_height(height), &mut bgra);
     VideoFrame {
         pts,
         width: target.0,
         height: target.1,
-        bgra: yuv_to_bgra(&planes, target, Matrix::for_height(height)),
+        bgra,
     }
 }
 
@@ -605,6 +662,12 @@ pub(crate) mod tests {
         let file = VideoFile::from_file(std::fs::File::open(path).unwrap()).unwrap();
         let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).unwrap();
         let first = decoder.next_frame().unwrap().unwrap();
+        // Mid-stream seek before draining to EOF exercises flushing buffered B-frames.
+        let second = decoder.next_frame().unwrap().unwrap();
+        assert_eq!(second.pts, Duration::from_millis(100));
+        decoder.seek(Duration::from_millis(200)).unwrap();
+        let third = decoder.next_frame().unwrap().unwrap();
+        assert_eq!(third.pts, Duration::from_millis(200));
         while decoder.next_frame().unwrap().is_some() {}
         decoder.seek(Duration::ZERO).unwrap();
         assert_eq!(decoder.next_frame().unwrap(), Some(first));

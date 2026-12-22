@@ -17,6 +17,7 @@ use gpui::{App, Global};
 use crate::audio::Audio;
 use crate::audio_model::{at_fraction, decode_hint, next_rate, start_position, track_length};
 use crate::state::AppState;
+use crate::watchers::{self, Watched};
 
 /// How often the position on screen is refreshed while playing.
 const TICK: Duration = Duration::from_millis(100);
@@ -191,7 +192,7 @@ pub fn move_scrub(source: &TrackKey, fraction: f32, cx: &mut App) {
         && scrubbed == source
     {
         *position = fraction;
-        cx.refresh_windows();
+        watchers::redraw(Watched::Track, cx);
     }
 }
 
@@ -410,7 +411,7 @@ fn ensure_ticker(cx: &mut App) {
                             ui.ticking = false;
                             return false;
                         }
-                        cx.refresh_windows();
+                        watchers::redraw(Watched::Track, cx);
                         true
                     }
                     Some(_) => {

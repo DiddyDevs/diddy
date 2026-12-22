@@ -403,7 +403,7 @@ impl Render for ConnectionsView {
         let can_add = !self.busy && !self.server.read(cx).value().trim().is_empty();
         let local_test_server = shows_local_test_server(
             cfg!(debug_assertions),
-            crate::settings::current(cx).developer_tools,
+            crate::settings::get(cx).developer_tools,
         );
         let form = v_flex()
             .gap_2()

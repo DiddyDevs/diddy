@@ -14,9 +14,9 @@ use diddy_core::profile_decor::{
 use diddy_core::{FetchFormat, MediaSourceRef, UserProfile};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, Hsla, ImageSource,
-    ObjectFit, Pixels, Rgba, SharedString, div, ease_in_out, linear_color_stop, linear_gradient,
-    px, relative, rgb, rgba,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, EntityId, Hsla,
+    ImageSource, ObjectFit, Pixels, Rgba, SharedString, div, ease_in_out, linear_color_stop,
+    linear_gradient, px, relative, rgb, rgba,
 };
 
 use crate::assets::{VINE_CORNER, VINE_CORNER_FLIPPED};
@@ -52,20 +52,22 @@ pub fn nameplate_of(profile: Option<&UserProfile>, cx: &App) -> Option<Nameplate
     resolve_nameplate(&plate, decor_prefs(cx).animate_nameplates)
 }
 
-fn picture(mxc: &str, animate: bool, cx: &mut App) -> Option<ImageSource> {
+fn picture(mxc: &str, animate: bool, view: EntityId, cx: &mut App) -> Option<ImageSource> {
     if animate {
         // The whole file: a server's thumbnail of a GIF stands still, and
         // an animated PNG needs its frames split out to move.
         let source = MediaSourceRef::Plain(mxc.to_owned());
-        media_cache::moving_image(&source, None, cx).or_else(|| {
-            // Too big to play, or not a picture we decode ourselves: the
-            // server's still thumbnail beats an empty row.
-            media_cache::moving_failed(&source, cx)
-                .then(|| images::banner(mxc, None, cx).map(ImageSource::from))
-                .flatten()
-        })
+        media_cache::moving_image(&source, Some(view), cx)
+            .map(ImageSource::Render)
+            .or_else(|| {
+                // Too big to play, or not a picture we decode ourselves: the
+                // server's still thumbnail beats an empty row.
+                media_cache::moving_failed(&source, cx)
+                    .then(|| images::banner(mxc, Some(view), cx).map(ImageSource::from))
+                    .flatten()
+            })
     } else {
-        images::banner(mxc, None, cx).map(ImageSource::from)
+        images::banner(mxc, Some(view), cx).map(ImageSource::from)
     }
 }
 
@@ -182,11 +184,12 @@ fn flow_offset(delta: f32) -> f32 {
 /// row with `.overflow_hidden()`; `surface` is the colour the row sits on,
 /// which keeps the name on the left readable. GPUI clips to rectangles
 /// only, so every layer, the picture included, gets the row's `rounding`
-/// itself.
+/// itself. `view` is the view the row is in, redrawn once a picture arrives.
 pub fn nameplate_backdrop(
     layers: &NameplateLayers,
     surface: Hsla,
     rounding: Pixels,
+    view: EntityId,
     cx: &mut App,
 ) -> AnyElement {
     let colours: Option<AnyElement> = match &layers.background {
@@ -222,31 +225,15 @@ pub fn nameplate_backdrop(
     let playing = layers
         .video
         .as_deref()
-        .and_then(|mxc| nameplate_video::frame(mxc, cx).map(|frame| (mxc, frame)));
+        .and_then(|mxc| nameplate_video::frame(mxc, cx));
     let media = match playing {
-        Some((mxc, frame)) => Some(positioned_image(
-            ElementId::Name(format!("nameplate-video-{mxc}").into()),
-            ImageSource::Render(frame),
-            layers.image_pos,
-            rounding,
-            cx,
-        )),
+        Some(frame) => Some(ImageSource::Render(frame)),
         None => layers
             .image
             .as_deref()
-            .and_then(|mxc| {
-                picture(mxc, decor_prefs(cx).animate_nameplates, cx).map(|source| (mxc, source))
-            })
-            .map(|(mxc, source)| {
-                positioned_image(
-                    ElementId::Name(format!("nameplate-{mxc}").into()),
-                    source,
-                    layers.image_pos,
-                    rounding,
-                    cx,
-                )
-            }),
-    };
+            .and_then(|mxc| picture(mxc, decor_prefs(cx).animate_nameplates, view, cx)),
+    }
+    .map(|source| positioned_image(source, layers.image_pos, rounding));
     let watch = layers.video.as_deref().map(nameplate_video::watch);
     let (fade, veil) = match layers.fit {
         // In from the right: the name keeps the plain row colour.

@@ -188,6 +188,7 @@ impl Cipher {
 struct Download {
     shared: Arc<Shared>,
     task: Mutex<Option<tokio::task::AbortHandle>>,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Drop for Download {
@@ -197,11 +198,17 @@ impl Drop for Download {
         }
         let path = {
             let state = self.shared.lock();
-            (!state.done).then(|| state.path.clone())
+            (!state.done && !state.path.as_os_str().is_empty()).then(|| state.path.clone())
         };
         self.shared.fail("the download was cancelled".to_owned());
         if let Some(path) = path {
-            let _ = fs::remove_file(path);
+            if let Some(runtime) = &self.runtime {
+                runtime.spawn_blocking(move || {
+                    let _ = fs::remove_file(path);
+                });
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -489,9 +496,50 @@ fn sweep_parts(dir: &Path) {
     });
 }
 
+enum PreparedStream {
+    Cached {
+        path: PathBuf,
+        len: u64,
+    },
+    Download {
+        part: PathBuf,
+        cached: PathBuf,
+        file: File,
+    },
+}
+
+fn prepare_stream(dir: &Path, uri: &str) -> Result<PreparedStream> {
+    fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    sweep_parts(dir);
+    let cached = dir.join(cache_name(uri));
+    if let Ok(meta) = fs::metadata(&cached)
+        && meta.is_file()
+    {
+        // Marks it as used, so the cache keeps it longest.
+        if let Ok(file) = OpenOptions::new().append(true).open(&cached) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        return Ok(PreparedStream::Cached {
+            path: cached,
+            len: meta.len(),
+        });
+    }
+    // Each download writes its own partial file, so two players of the
+    // same file do not step on each other.
+    let part = dir.join(format!(
+        "{}.{}.{PART}",
+        cache_name(uri),
+        crate::session::random_string(8)
+    ));
+    let file = crate::private_file::create(&part)
+        .with_context(|| format!("could not create {}", part.display()))?;
+    Ok(PreparedStream::Download { part, cached, file })
+}
+
 impl Core {
     /// Starts downloading `source` into the disk cache, or opens it there.
-    /// Returns at once; read the file with [`MediaStream::reader`].
+    /// Returns at once without touching the filesystem on the calling thread;
+    /// read the file with [`MediaStream::reader`].
     pub fn stream_media(&self, source: &MediaSourceRef) -> Result<MediaStream> {
         let sdk_source = source.to_sdk()?;
         let (uri, cipher, hash) = match &sdk_source {
@@ -502,67 +550,65 @@ impl Core {
             }
         };
         let dir = self.media_cache_dir();
-        fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-        sweep_parts(&dir);
-        let cached = dir.join(cache_name(&uri));
-        if let Ok(meta) = fs::metadata(&cached)
-            && meta.is_file()
-        {
-            // Marks it as used, so the cache keeps it longest.
-            if let Ok(file) = OpenOptions::new().append(true).open(&cached) {
-                let _ = file.set_modified(SystemTime::now());
-            }
-            let shared = Shared::new(State {
-                written: meta.len(),
-                total: Some(meta.len()),
-                done: true,
-                error: None,
-                path: cached,
-            });
-            return Ok(MediaStream {
-                download: Arc::new(Download {
-                    shared,
-                    task: Mutex::new(None),
-                }),
-                cipher,
-            });
-        }
-        // Each download writes its own partial file, so two players of the
-        // same file do not step on each other.
-        let part = dir.join(format!(
-            "{}.{}.{PART}",
-            cache_name(&uri),
-            crate::session::random_string(8)
-        ));
-        let file = crate::private_file::create(&part)
-            .with_context(|| format!("could not create {}", part.display()))?;
-        let shared = Shared::new(State {
-            path: part.clone(),
-            ..State::default()
-        });
+        let shared = Shared::new(State::default());
         let download = Arc::new(Download {
             shared: shared.clone(),
             task: Mutex::new(None),
+            runtime: Some(self.runtime_handle()),
         });
         let core = self.clone();
         let task = self.spawn(async move {
+            let dir_for_prep = dir.clone();
+            let uri_for_prep = uri.clone();
+            let prepared =
+                tokio::task::spawn_blocking(move || prepare_stream(&dir_for_prep, &uri_for_prep))
+                    .await;
+            let (part, cached, file) = match prepared {
+                Ok(Ok(PreparedStream::Cached { path, len })) => {
+                    shared.update(|state| {
+                        state.written = len;
+                        state.total = Some(len);
+                        state.done = true;
+                        state.path = path;
+                    });
+                    return;
+                }
+                Ok(Ok(PreparedStream::Download { part, cached, file })) => (part, cached, file),
+                Ok(Err(error)) => {
+                    tracing::warn!("preparing the media cache failed: {error:#}");
+                    shared.fail(format!("{error:#}"));
+                    return;
+                }
+                Err(error) => {
+                    shared.fail(format!("preparing the media cache stopped: {error}"));
+                    return;
+                }
+            };
+            shared.update(|state| state.path = part.clone());
             let result = download_into(&core, &uri, file, &shared, hash).await;
             match result {
                 Ok(()) => {
                     // Into the cache under its final name; readers that
                     // have the partial file open keep reading it.
-                    shared.update(|state| {
-                        if fs::rename(&part, &cached).is_ok() {
-                            state.path = cached;
-                        }
-                        state.done = true;
-                    });
-                    let _ = tokio::task::spawn_blocking(move || evict(&dir, CACHE_LIMIT)).await;
+                    let shared_for_move = shared.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        shared_for_move.update(|state| {
+                            if fs::rename(&part, &cached).is_ok() {
+                                state.path = cached;
+                            }
+                            state.done = true;
+                        });
+                        evict(&dir, CACHE_LIMIT);
+                    })
+                    .await;
                 }
                 Err(error) => {
                     tracing::warn!("downloading a media file failed: {error:#}");
                     shared.fail(format!("{error:#}"));
-                    let _ = fs::remove_file(&part);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = fs::remove_file(&part);
+                    })
+                    .await;
                 }
             }
         });
@@ -640,11 +686,13 @@ fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
 }
 
 /// Writes the file to `file` as it arrives and checks its hash at the end.
+/// Disk writes and SHA-256 hashing run on the blocking pool so large video
+/// downloads do not stall the Tokio async worker threads.
 async fn download_into(
     core: &Core,
     uri: &str,
     mut file: File,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     hash: Option<[u8; 32]>,
 ) -> Result<()> {
     let client = core.client().await?;
@@ -652,20 +700,51 @@ async fn download_into(
     let url = crate::media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
     let mut response = crate::media_fetch::get_media(&client, url, authenticated).await?;
     shared.update(|state| state.total = response.content_length());
-    let mut sha = Sha256::new();
-    crate::media_fetch::read_capped(
-        &mut response,
-        crate::media_fetch::MAX_STREAM_BYTES,
-        |chunk| {
-            file.write_all(chunk)?;
-            sha.update(chunk);
-            shared.update(|state| state.written += chunk.len() as u64);
-            Ok(())
-        },
-    )
-    .await?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+    let writer_shared = shared.clone();
+    let writer = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
+        let mut sha = Sha256::new();
+        while let Some(chunk) = rx.blocking_recv() {
+            file.write_all(&chunk)?;
+            sha.update(&chunk);
+            writer_shared.update(|state| state.written += chunk.len() as u64);
+        }
+        let digest = sha.finalize();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        Ok(out)
+    });
+    let read_result = async {
+        let cap = crate::media_fetch::MAX_STREAM_BYTES;
+        let announced = response.content_length();
+        if !crate::media_fetch::within_cap(0, announced, cap) {
+            bail!(crate::media_fetch::too_large(cap));
+        }
+        let mut received = 0u64;
+        loop {
+            let chunk = tokio::time::timeout(crate::media_fetch::STALL, response.chunk())
+                .await
+                .map_err(|_| anyhow::anyhow!("the download stalled"))??;
+            let Some(chunk) = chunk else {
+                return Ok(());
+            };
+            received = received.saturating_add(chunk.len() as u64);
+            if !crate::media_fetch::within_cap(received, None, cap) {
+                bail!(crate::media_fetch::too_large(cap));
+            }
+            if tx.send(chunk.to_vec()).await.is_err() {
+                bail!("writing the media file stopped");
+            }
+        }
+    }
+    .await;
+    drop(tx);
+    let digest = writer
+        .await
+        .context("writing the media file was interrupted")??;
+    read_result?;
     if let Some(expected) = hash
-        && sha.finalize().as_slice() != expected.as_slice()
+        && digest.as_slice() != expected.as_slice()
     {
         bail!("the file was changed on the server (its hash does not match)");
     }
@@ -882,6 +961,7 @@ mod tests {
                     path: source.clone(),
                 }),
                 task: Mutex::new(None),
+                runtime: None,
             }),
             cipher: Some(cipher.clone()),
         };

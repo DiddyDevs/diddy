@@ -4,12 +4,15 @@
 mod developer;
 pub use developer::EditableState;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent};
 use matrix_sdk::ruma::{
-    RoomId, UInt, UserId,
+    OwnedRoomId, RoomId, UInt, UserId,
     api::client::{room::Visibility, state::get_state_event_for_key},
     api::error::ErrorKind,
     events::{
@@ -425,30 +428,93 @@ pub(crate) async fn local_role_tags(room: &Room) -> Value {
     state_content(room, POWER_LEVEL_TAGS_EVENT).await
 }
 
+/// How long a room's fetched role tags stay fresh across room switches when no
+/// sync update touches them.
+const ROLE_TAGS_TTL: Duration = Duration::from_secs(5 * 60);
+const ROLE_TAGS_CACHE_LIMIT: usize = 128;
+
+/// Per-session cache of fetched `in.cinny.room.power_level_tags` state so
+/// switching back and forth between rooms does not fire an HTTP request on
+/// every switch.
+#[derive(Clone, Default)]
+pub(crate) struct RoleTagCache {
+    entries: Arc<StdMutex<HashMap<OwnedRoomId, (Instant, Value)>>>,
+}
+
+impl RoleTagCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedRoomId, (Instant, Value)>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn fresh(&self, room_id: &RoomId, now: Instant) -> Option<Value> {
+        let map = self.lock();
+        let (stored_at, value) = map.get(room_id)?;
+        (now.saturating_duration_since(*stored_at) < ROLE_TAGS_TTL).then(|| value.clone())
+    }
+
+    pub(crate) fn insert(&self, room_id: OwnedRoomId, content: Value, now: Instant) {
+        let mut map = self.lock();
+        if map.len() >= ROLE_TAGS_CACHE_LIMIT
+            && !map.contains_key(&room_id)
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, (stored_at, _))| *stored_at)
+                .map(|(id, _)| id.clone())
+        {
+            map.remove(&oldest);
+        }
+        map.insert(room_id, (now, content));
+    }
+
+    pub(crate) fn invalidate(&self, room_id: &RoomId) {
+        self.lock().remove(room_id);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
 /// For a one-off member list outside the live panel.
-pub(crate) async fn role_tags(room: &Room) -> Value {
+pub(crate) async fn role_tags(cache: &RoleTagCache, room: &Room) -> Value {
+    if let Some(cached) = cache.fresh(room.room_id(), Instant::now()) {
+        return cached;
+    }
     match server_content(&room.client(), room, POWER_LEVEL_TAGS_EVENT).await {
-        Ok(content) => content,
+        Ok(content) => {
+            cache.insert(room.room_id().to_owned(), content.clone(), Instant::now());
+            content
+        }
         Err(_) => local_role_tags(room).await,
     }
 }
 
 /// Sliding sync does not request custom roles in required_state and the SDK
-/// does not store them from the timeline. Show the local version immediately,
-/// then refresh from the server whenever sync brings a new version or a gap.
-/// Dropping the receiver also cancels an outstanding request.
-pub(crate) async fn watch_role_tags(room: &Room) -> watch::Receiver<Value> {
+/// does not store them from the timeline. Show the cached or local version
+/// immediately, then refresh from the server when uncached or whenever sync
+/// brings a new version or a gap. Dropping the receiver also cancels an
+/// outstanding request.
+pub(crate) async fn watch_role_tags(cache: &RoleTagCache, room: &Room) -> watch::Receiver<Value> {
     let client = room.client();
     let mut updates = client.subscribe_to_room_updates(room.room_id());
-    let (tx, rx) = watch::channel(local_role_tags(room).await);
+    let (initial, mut current) = match cache.fresh(room.room_id(), Instant::now()) {
+        Some(cached) => (cached, true),
+        None => (local_role_tags(room).await, false),
+    };
+    let (tx, rx) = watch::channel(initial);
     let room = room.clone();
+    let cache = cache.clone();
     tokio::spawn(async move {
         let refresh = async {
-            let mut current = false;
             loop {
                 if !current {
                     match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
                         Ok(content) => {
+                            cache.insert(
+                                room.room_id().to_owned(),
+                                content.clone(),
+                                Instant::now(),
+                            );
                             tx.send_if_modified(|tags| replace_role_tags(tags, content));
                             current = true;
                         }
@@ -460,10 +526,14 @@ pub(crate) async fn watch_role_tags(room: &Room) -> watch::Receiver<Value> {
                         if updates.timeline.limited
                             || brings_role_tags(&updates.state, &updates.timeline.events) =>
                     {
+                        cache.invalidate(room.room_id());
                         current = false;
                     }
                     Ok(_) => {}
-                    Err(RecvError::Lagged(_)) => current = false,
+                    Err(RecvError::Lagged(_)) => {
+                        cache.invalidate(room.room_id());
+                        current = false;
+                    }
                     Err(RecvError::Closed) => return,
                 }
             }
@@ -487,7 +557,7 @@ fn replace_role_tags(tags: &mut Value, content: Value) -> bool {
 }
 
 /// Whether a sync update carries a new version of the role names.
-fn brings_role_tags(state: &State, timeline: &[TimelineEvent]) -> bool {
+pub(crate) fn brings_role_tags(state: &State, timeline: &[TimelineEvent]) -> bool {
     has_state_type(state, timeline, |kind| kind == POWER_LEVEL_TAGS_EVENT)
 }
 
@@ -631,14 +701,21 @@ async fn set_permissions(
     Ok(())
 }
 
-async fn add_role(client: &Client, room: &Room, role: &NewRole) -> Result<()> {
+async fn add_role(
+    cache: &RoleTagCache,
+    client: &Client,
+    room: &Room,
+    role: &NewRole,
+) -> Result<()> {
     let failed = "The role was not saved.";
     let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
         .await
         .context(failed)?;
-    room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", with_role(&tags, role))
+    let next = with_role(&tags, role);
+    room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", next.clone())
         .await
         .context(failed)?;
+    cache.insert(room.room_id().to_owned(), next, Instant::now());
     Ok(())
 }
 
@@ -674,7 +751,7 @@ impl Core {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
-        let mut roles = watch_role_tags(&room).await;
+        let mut roles = watch_role_tags(self.role_tags(), &room).await;
         loop {
             let tags = roles.borrow_and_update().clone();
             let settings = load(&room, &tags).await;
@@ -770,7 +847,7 @@ impl Core {
                     set_permissions(&client, &room, &changes).await?;
                 }
                 RoomChange::AddRole(role) => {
-                    add_role(&client, &room, &role).await?;
+                    add_role(core.role_tags(), &client, &room, &role).await?;
                 }
             }
             Ok(())
@@ -1008,6 +1085,42 @@ mod tests {
         ))
         .unwrap();
         assert!(brings_role_tags(&State::After(vec![roles]), &[]));
+    }
+
+    #[test]
+    fn role_tag_cache_expires_invalidates_and_evicts_oldest() {
+        let cache = RoleTagCache::default();
+        let now = Instant::now();
+        let room_a = RoomId::parse("!a:example.org").unwrap();
+        let tags_a = serde_json::json!({"50": {"name": "Mod"}});
+        cache.insert(room_a.clone(), tags_a.clone(), now);
+        assert_eq!(
+            cache.fresh(&room_a, now + Duration::from_secs(60)),
+            Some(tags_a)
+        );
+        assert_eq!(cache.fresh(&room_a, now + ROLE_TAGS_TTL), None);
+
+        cache.invalidate(&room_a);
+        assert_eq!(cache.fresh(&room_a, now), None);
+
+        for i in 0..=ROLE_TAGS_CACHE_LIMIT {
+            let id = RoomId::parse(format!("!r{i}:example.org")).unwrap();
+            cache.insert(id, Value::Null, now + Duration::from_secs(i as u64));
+        }
+        assert_eq!(
+            cache.fresh(
+                &RoomId::parse("!r0:example.org").unwrap(),
+                now + Duration::from_secs(ROLE_TAGS_CACHE_LIMIT as u64)
+            ),
+            None
+        );
+        assert_eq!(
+            cache.fresh(
+                &RoomId::parse(format!("!r{ROLE_TAGS_CACHE_LIMIT}:example.org")).unwrap(),
+                now + Duration::from_secs(ROLE_TAGS_CACHE_LIMIT as u64)
+            ),
+            Some(Value::Null)
+        );
     }
 
     #[test]

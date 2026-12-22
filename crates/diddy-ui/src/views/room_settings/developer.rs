@@ -88,7 +88,7 @@ impl RoomSettingsDialog {
 
     fn send_event(&mut self, state: bool, cx: &mut Context<Self>) {
         let dev = &mut self.developer;
-        if dev.busy || !crate::settings::current(cx).developer_tools {
+        if dev.busy || !crate::settings::get(cx).developer_tools {
             return;
         }
         let send = self.state.read(cx).core().send_custom_room_event(

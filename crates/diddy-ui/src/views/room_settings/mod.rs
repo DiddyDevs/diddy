@@ -26,7 +26,7 @@ use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible
 use super::settings::kit::{self, fs};
 use super::titlebar;
 use crate::components::{Alert, Avatar, Button, Spinner, h_flex, icon, v_flex};
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::ActiveTheme as _;
 
 /// What to do once the server took a change.
@@ -87,6 +87,9 @@ impl RoomSettingsDialog {
         .detach();
         // The notification mode comes with the room list.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
 
         let developer = developer::Developer::new(window, cx);
         let packs = packs::PacksState::new(window, cx);
@@ -357,11 +360,7 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let is_space = kind == RoomKind::Space;
-        match shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        ) {
+        match shown_page(self.page, kind, crate::settings::get(cx).developer_tools) {
             Page::General => self.general_page(settings, kind, partner, window, cx),
             Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
@@ -415,16 +414,11 @@ impl RoomSettingsDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        let shown = shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        );
-        let rows: Vec<AnyElement> =
-            visible_pages(kind, crate::settings::current(cx).developer_tools)
-                .into_iter()
-                .map(|page| self.nav_row(page, page == shown, cx))
-                .collect();
+        let shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
+        let rows: Vec<AnyElement> = visible_pages(kind, crate::settings::get(cx).developer_tools)
+            .into_iter()
+            .map(|page| self.nav_row(page, page == shown, cx))
+            .collect();
 
         v_flex()
             .w(px(270.))
@@ -487,11 +481,7 @@ impl Render for RoomSettingsDialog {
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
-        let page_shown = shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        );
+        let page_shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
         let sections = match self.settings.clone() {
             Some(settings) => self.page_body(&settings, kind, partner.as_ref(), window, cx),
             None => vec![

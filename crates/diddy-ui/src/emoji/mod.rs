@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use diddy_core::private_file::{self, Stored};
 use emojis::{Emoji, Group, SkinTone};
+use gpui::AppContext as _;
 use serde::{Deserialize, Serialize};
 
 mod board;
@@ -236,8 +237,17 @@ impl EmojiRecents {
     }
 
     pub fn record(&mut self, emoji: &str) -> io::Result<()> {
-        if emojis::get(emoji).is_none() {
+        if !self.record_in_memory(emoji) {
             return Ok(());
+        }
+        self.persist()
+    }
+
+    /// Updates the in-memory usage history without touching disk. Returns
+    /// whether `emoji` was recognized and recorded.
+    pub fn record_in_memory(&mut self, emoji: &str) -> bool {
+        if emojis::get(emoji).is_none() {
+            return false;
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -262,7 +272,26 @@ impl EmojiRecents {
             });
         }
         self.sort_and_cap();
-        self.persist()
+        true
+    }
+
+    /// Merges disk-loaded entries beneath any picks recorded before the load
+    /// finished, adopting the file path (or `None` when blocked).
+    fn merge_loaded(&mut self, loaded: Self) {
+        self.path = loaded.path;
+        for entry in loaded.entries {
+            if let Some(existing) = self
+                .entries
+                .iter_mut()
+                .find(|existing| existing.emoji == entry.emoji)
+            {
+                existing.count = existing.count.saturating_add(entry.count);
+                existing.last_used = existing.last_used.max(entry.last_used);
+            } else {
+                self.entries.push(entry);
+            }
+        }
+        self.sort_and_cap();
     }
 
     pub fn ranked(&self) -> impl Iterator<Item = &str> {
@@ -276,22 +305,141 @@ impl EmojiRecents {
         self.entries.truncate(Self::MAX_ENTRIES);
     }
 
-    fn persist(&self) -> io::Result<()> {
+    fn encode_persist(&self) -> io::Result<Option<(PathBuf, Vec<u8>)>> {
         let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        let bytes = serde_json::to_vec(&self.entries).map_err(io::Error::other)?;
+        Ok(Some((path.clone(), bytes)))
+    }
+
+    fn persist(&self) -> io::Result<()> {
+        let Some((path, bytes)) = self.encode_persist()? else {
             return Ok(());
         };
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-        let bytes = serde_json::to_vec(&self.entries).map_err(io::Error::other)?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-        temporary.write_all(&bytes)?;
-        temporary
-            .persist(path)
-            .map(|_| ())
-            .map_err(|error| error.error)
+        persist_bytes(&path, &bytes)
+    }
+}
+
+fn persist_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
+}
+
+/// Process-wide in-memory cache of [`EmojiRecents`] so opening a menu or
+/// picker and picking an emoji never block the UI thread on disk I/O.
+#[derive(Default)]
+struct RecentsStore {
+    path: Option<PathBuf>,
+    recents: EmojiRecents,
+    loaded: bool,
+    loading: bool,
+    /// Pending local picks made before the initial background read completed.
+    dirty_before_load: bool,
+    /// Serializes background writes so an older write cannot overwrite a newer one.
+    write_lock: std::sync::Arc<std::sync::Mutex<()>>,
+}
+
+impl gpui::Global for RecentsStore {}
+
+/// Warms the cached recent emojis from `path` in the background.
+pub fn prepare_recents(path: PathBuf, cx: &mut gpui::App) {
+    let store = cx.default_global::<RecentsStore>();
+    if store.path.as_ref() == Some(&path) && (store.loaded || store.loading) {
+        return;
+    }
+    store.path = Some(path.clone());
+    store.recents = EmojiRecents {
+        entries: Vec::new(),
+        path: Some(path.clone()),
+    };
+    store.loaded = false;
+    store.loading = true;
+    store.dirty_before_load = false;
+    let load_path = path.clone();
+    let load = cx.background_spawn(async move { EmojiRecents::new(load_path) });
+    cx.spawn(async move |cx| {
+        let loaded = load.await;
+        let flush = cx.update(|cx| {
+            let store = cx.default_global::<RecentsStore>();
+            if store.path.as_ref() != Some(&path) {
+                return None;
+            }
+            store.recents.merge_loaded(loaded);
+            store.loaded = true;
+            store.loading = false;
+            let flush = store
+                .dirty_before_load
+                .then(|| {
+                    store.dirty_before_load = false;
+                    store
+                        .recents
+                        .encode_persist()
+                        .ok()
+                        .flatten()
+                        .map(|(p, bytes)| (p, bytes, store.write_lock.clone()))
+                })
+                .flatten();
+            cx.refresh_windows();
+            flush
+        });
+        if let Some((path, bytes, lock)) = flush {
+            cx.background_spawn(async move {
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = persist_bytes(&path, &bytes);
+            })
+            .detach();
+        }
+    })
+    .detach();
+}
+
+/// Returns the cached recent emojis for `path` without touching disk on the UI
+/// thread, kicking off a background load on the first call.
+pub fn cached_recents(path: PathBuf, cx: &mut gpui::App) -> Vec<String> {
+    prepare_recents(path, cx);
+    cx.global::<RecentsStore>()
+        .recents
+        .ranked()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Records `emoji` in memory immediately and persists the updated history on
+/// a background thread.
+pub fn record_recent(path: PathBuf, emoji: &str, cx: &mut gpui::App) {
+    prepare_recents(path, cx);
+    let write = {
+        let store = cx.default_global::<RecentsStore>();
+        if !store.recents.record_in_memory(emoji) {
+            return;
+        }
+        if !store.loaded {
+            store.dirty_before_load = true;
+            return;
+        }
+        store
+            .recents
+            .encode_persist()
+            .ok()
+            .flatten()
+            .map(|(p, bytes)| (p, bytes, store.write_lock.clone()))
+    };
+    if let Some((path, bytes, lock)) = write {
+        cx.background_spawn(async move {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = persist_bytes(&path, &bytes);
+        })
+        .detach();
     }
 }
 
@@ -471,5 +619,30 @@ mod tests {
             .unwrap_or("waving");
         let hits = search_with_skin_tone(query, 1, SkinTone::Medium);
         assert_eq!(hits.first().map(|hit| hit.emoji.as_str()), Some("👋🏽"));
+    }
+
+    #[test]
+    fn merge_loaded_combines_counts_and_keeps_picks_made_before_load() {
+        let mut live = EmojiRecents::default();
+        assert!(live.record_in_memory("🚀"));
+        let loaded = EmojiRecents {
+            entries: vec![
+                UsageEntry {
+                    emoji: "🚀".into(),
+                    count: 2,
+                    last_used: 10,
+                },
+                UsageEntry {
+                    emoji: "😄".into(),
+                    count: 2,
+                    last_used: 20,
+                },
+            ],
+            path: Some(PathBuf::from("/tmp/recents.json")),
+        };
+        live.merge_loaded(loaded);
+        assert_eq!(live.ranked().collect::<Vec<_>>(), ["🚀", "😄"]);
+        assert_eq!(live.entries[0].count, 3);
+        assert_eq!(live.path, Some(PathBuf::from("/tmp/recents.json")));
     }
 }

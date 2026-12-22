@@ -253,7 +253,7 @@ impl Render for ExploreNav {
         let state = self.state.read(cx);
         let own = own_server(state);
         let target = state.explore.clone();
-        let added = settings::current(cx).explore_servers;
+        let added = settings::get(cx).explore_servers.clone();
         let is_shown = |server: &str| matches!(&target, ExploreTarget::Server(s) if s.eq_ignore_ascii_case(server));
 
         let mut top = vec![self.nav_row(

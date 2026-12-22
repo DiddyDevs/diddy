@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::anyhow;
+use futures_util::StreamExt as _;
 use matrix_sdk::ruma::api::client::filter::RoomEventFilter;
 use matrix_sdk::ruma::api::client::search::search_events::v3::{
     Categories, Criteria, EventContext, OrderBy, Request, SearchKeys,
@@ -163,13 +164,26 @@ impl Core {
             }
 
             // Fall back to the locally known member name when the server did
-            // not send a profile (it is optional): one batch lookup per room.
-            for (hit_room, senders) in unnamed_senders(&raw_hits, room_id.as_deref()) {
-                let Some(room) = client.get_room(&hit_room) else {
-                    continue;
-                };
-                let users = distinct_users(senders.iter().map(|(_, sender)| &**sender));
-                let Some(profiles) = member_profiles(&room, &users).await else {
+            // not send a profile (it is optional): batch lookups across rooms
+            // in parallel instead of waiting on each room serially.
+            let lookups: Vec<_> = unnamed_senders(&raw_hits, room_id.as_deref())
+                .into_iter()
+                .filter_map(|(hit_room, senders)| {
+                    let room = client.get_room(&hit_room)?;
+                    let users = distinct_users(senders.iter().map(|(_, sender)| &**sender));
+                    Some((room, users, senders))
+                })
+                .collect();
+            let resolved: Vec<_> = futures_util::stream::iter(lookups)
+                .map(|(room, users, senders)| async move {
+                    let profiles = member_profiles(&room, &users).await;
+                    (senders, profiles)
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+            for (senders, profiles) in resolved {
+                let Some(profiles) = profiles else {
                     continue;
                 };
                 for (index, sender) in senders {

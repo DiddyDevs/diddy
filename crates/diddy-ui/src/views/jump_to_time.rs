@@ -177,7 +177,7 @@ fn caption(text: &'static str, cx: &App) -> gpui::Div {
 impl Render for JumpToTimeDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let hour24 = settings::current(cx).hour24_clock;
+        let hour24 = settings::get(cx).hour24_clock;
         let this = cx.entity();
         let open_picker = self.open_picker;
 

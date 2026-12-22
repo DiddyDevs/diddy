@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -27,7 +27,7 @@ use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{
     Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
-use super::selectable::SelectionHandle;
+use super::selectable::{SelectionHandle, SelectionListener};
 
 /// The note after an edited message's text.
 pub const EDITED_NOTE: &str = diddy_i18n::t_mark!(" (edited)");
@@ -35,7 +35,10 @@ pub const EDITED_NOTE: &str = diddy_i18n::t_mark!(" (edited)");
 /// A parsed Matrix message body. Parsing is pure and can be done away from the UI thread.
 #[derive(Clone, Debug, Default)]
 pub struct RichText {
-    document: Document,
+    /// Shared: a row gets a clone of the whole text for every frame.
+    document: Rc<Document>,
+    /// [`Self::mentions`], collected once.
+    mentions: Rc<OnceCell<Vec<Mention>>>,
     revealed_spoilers: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
     /// Which text of the message can be selected, and where.
@@ -49,27 +52,44 @@ struct CodeState {
     copied: HashMap<String, Instant>,
     /// Long blocks the reader expanded.
     expanded: HashSet<String>,
-    /// Highlighting, computed once per block.
-    highlights: HashMap<String, Rc<code::Tokens>>,
+    /// What is worked out once per block.
+    blocks: HashMap<String, CodeBlock>,
+    /// The blocks being highlighted.
+    highlighting: HashSet<String>,
+}
+
+/// A code block's text as shown and its highlighting.
+#[derive(Clone, Debug)]
+struct CodeBlock {
+    text: SharedString,
+    collapsible: bool,
+    /// `None` until the grammar has run, in the background: reading a grammar
+    /// for the first time takes longer than a frame. The code shows in one
+    /// colour until then.
+    tokens: Option<Rc<code::Tokens>>,
 }
 
 impl RichText {
     pub fn from_html(html: &str) -> Self {
-        Self {
-            document: from_html(html),
-            revealed_spoilers: Rc::default(),
-            code: Rc::default(),
-            selection: SelectionHandle::default(),
-        }
+        Self::of(from_html(html))
     }
     pub fn from_plain(text: &str) -> Self {
+        Self::of(from_plain(text))
+    }
+
+    fn of(document: Document) -> Self {
         Self {
-            document: from_plain(text),
-            revealed_spoilers: Rc::default(),
-            code: Rc::default(),
-            selection: SelectionHandle::default(),
+            document: Rc::new(document),
+            ..Self::default()
         }
     }
+
+    /// The text to change; what was worked out from the old one is dropped.
+    fn document_mut(&mut self) -> &mut Document {
+        self.mentions = Rc::default();
+        Rc::make_mut(&mut self.document)
+    }
+
     /// The selection of the text, shared by clones.
     pub fn selection(&self) -> &SelectionHandle {
         &self.selection
@@ -80,7 +100,11 @@ impl RichText {
     }
 
     /// The users and rooms the message mentions, each once, in order.
-    pub fn mentions(&self) -> Vec<Mention> {
+    pub fn mentions(&self) -> &[Mention] {
+        self.mentions.get_or_init(|| self.collect_mentions())
+    }
+
+    fn collect_mentions(&self) -> Vec<Mention> {
         fn runs_of(block: &Block, out: &mut Vec<Mention>) {
             let mut take = |runs: &[InlineRun]| {
                 for run in runs {
@@ -118,11 +142,12 @@ impl RichText {
             link: None,
             image: None,
         };
-        match self.document.blocks.first_mut() {
+        let document = self.document_mut();
+        match document.blocks.first_mut() {
             Some(Block::Paragraph(runs)) => runs.insert(0, run),
-            _ => self.document.blocks.insert(0, Block::Paragraph(vec![run])),
+            _ => document.blocks.insert(0, Block::Paragraph(vec![run])),
         }
-        self.document.emoji_only = false;
+        document.emoji_only = false;
         self
     }
 
@@ -138,9 +163,10 @@ impl RichText {
             link: None,
             image: None,
         };
-        match self.document.blocks.last_mut() {
+        let blocks = &mut self.document_mut().blocks;
+        match blocks.last_mut() {
             Some(Block::Paragraph(runs)) => runs.push(run),
-            _ => self.document.blocks.push(Block::Paragraph(vec![run])),
+            _ => blocks.push(Block::Paragraph(vec![run])),
         }
         self
     }
@@ -175,7 +201,11 @@ pub fn rich_text_element_in(
         code: rich_text.code.clone(),
         units: Cell::new(0),
     };
-    column(&rich_text.document.blocks, &ctx, &[])
+    div()
+        .flex()
+        .flex_col()
+        .child(column(&rich_text.document.blocks, &ctx, &[]))
+        .child(SelectionListener::new(rich_text.selection.clone()))
 }
 
 /// What every block needs to draw itself.
@@ -340,22 +370,65 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     }
 }
 
+/// Highlights the block `key` in the background and redraws `view` with it.
+fn highlight_later(
+    state: Rc<RefCell<CodeState>>,
+    key: String,
+    language: Option<String>,
+    view: gpui::EntityId,
+    cx: &mut gpui::App,
+) {
+    let text = {
+        let mut state = state.borrow_mut();
+        if !state.highlighting.insert(key.clone()) {
+            return;
+        }
+        state.blocks.get(&key).map(|block| block.text.clone())
+    };
+    let Some(text) = text else { return };
+    let tokens = cx
+        .background_executor()
+        .spawn(async move { code::highlight(&text, language.as_deref()) });
+    cx.spawn(async move |cx| {
+        let tokens = tokens.await;
+        {
+            let mut state = state.borrow_mut();
+            state.highlighting.remove(&key);
+            if let Some(block) = state.blocks.get_mut(&key) {
+                block.tokens = Some(Rc::new(tokens));
+            }
+        }
+        cx.update(|cx| cx.notify(view));
+    })
+    .detach();
+}
+
 fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     let theme = ctx.theme;
     let key = scope(path);
-    let code_text = text.trim_end().to_owned();
-    let collapsible = code::is_collapsible(&code_text);
-    let (copied, expanded, tokens) = {
+    let (copied, expanded, block) = {
         let mut state = ctx.code.borrow_mut();
         let copied = code::shows_copied(state.copied.get(&key).copied(), Instant::now());
         let expanded = state.expanded.contains(&key);
-        let tokens = state
-            .highlights
+        let block = state
+            .blocks
             .entry(key.clone())
-            .or_insert_with(|| Rc::new(code::highlight(&code_text, language)))
+            .or_insert_with(|| {
+                let text = SharedString::from(text.trim_end().to_owned());
+                CodeBlock {
+                    collapsible: code::is_collapsible(&text),
+                    tokens: (!code::highlights(&text, language)).then(Rc::default),
+                    text,
+                }
+            })
             .clone();
-        (copied, expanded, tokens)
+        (copied, expanded, block)
     };
+    let CodeBlock {
+        text: code_text,
+        collapsible,
+        tokens,
+    } = block;
     let collapsed = collapsible && !expanded;
 
     let copy = {
@@ -386,7 +459,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                 diddy_i18n::t!("Copy")
             })
             .on_click(move |_, window, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.clone()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied_text.to_string()));
                 state
                     .borrow_mut()
                     .copied
@@ -436,6 +509,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
     let len = code_text.len();
     let highlights: Vec<_> = tokens
         .iter()
+        .flat_map(|tokens| tokens.iter())
         .map(|(range, token)| (range.clone(), token_style(*token, theme)))
         .collect();
     let styled = StyledText::new(code_text.clone())
@@ -448,7 +522,15 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
         ctx.env.selection.clone(),
         ctx.next_unit(),
         theme.selection,
-    );
+    )
+    .on_first_paint(tokens.is_none().then(|| {
+        let state = ctx.code.clone();
+        let key = key.clone();
+        let language = language.map(str::to_owned);
+        Box::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+            highlight_later(state, key, language, window.current_view(), cx)
+        }) as super::code_text::OnPaint
+    }));
 
     div()
         .flex()

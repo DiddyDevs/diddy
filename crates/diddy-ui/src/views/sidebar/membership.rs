@@ -369,7 +369,7 @@ impl Sidebar {
                                     .ok();
                             }
                             SpaceEntry::AutoJoin => {
-                                let on = prefs::current(cx).auto_joins(&id);
+                                let on = prefs::get(cx).auto_joins(&id);
                                 prefs::edit(cx, |settings| settings.set_auto_join(&id, !on));
                             }
                             SpaceEntry::Invite => dialogs.update(cx, |dialogs, cx| {
@@ -546,7 +546,7 @@ impl Sidebar {
             Menu::Home => self.render_home_menu(context, cx).align_end(),
             Menu::RailHome => self.render_home_menu(context, cx),
             Menu::Space(space_id) => {
-                let groups = list_menu::space_menu(prefs::current(cx).developer_tools);
+                let groups = list_menu::space_menu(prefs::get(cx).developer_tools);
                 self.render_space_menu(context, space_id, groups, cx)
                     .align_end()
             }

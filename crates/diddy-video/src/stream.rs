@@ -19,6 +19,7 @@ enum Command {
     /// Wake a decoder with a full queue only when a slot is freed. No
     /// polling while a background video is paused in an inactive window.
     Consumed,
+    Recycle(Vec<u8>),
     Seek(u64, Duration),
     MaxSize((u32, u32)),
 }
@@ -77,8 +78,10 @@ impl VideoStream {
     pub fn seek(&mut self, to: Duration) {
         self.generation += 1;
         // Drain before sending the command so even a fast restart keeps
-        // the first frame of the new generation.
-        while self.frames.try_recv().is_ok() {}
+        // the first frame of the new generation, recycling discarded buffers.
+        while let Ok((_, frame)) = self.frames.try_recv() {
+            let _ = self.commands.send(Command::Recycle(frame.bgra));
+        }
         let _ = self.commands.send(Command::Seek(self.generation, to));
     }
 
@@ -91,10 +94,11 @@ impl VideoStream {
         loop {
             match self.frames.try_recv() {
                 Ok((generation, frame)) => {
-                    let _ = self.commands.send(Command::Consumed);
                     if generation == self.generation {
+                        let _ = self.commands.send(Command::Consumed);
                         return Some(frame);
                     }
+                    let _ = self.commands.send(Command::Recycle(frame.bgra));
                 }
                 Err(_) => return None,
             }
@@ -124,6 +128,10 @@ fn run(
      -> bool {
         match command {
             Command::Consumed => false,
+            Command::Recycle(buf) => {
+                decoder.recycle(buf);
+                false
+            }
             Command::Seek(next, to) => {
                 *generation = next;
                 *done = false;
@@ -171,6 +179,7 @@ fn run(
                             match commands.recv() {
                                 Ok(command) => {
                                     if apply(&mut decoder, command, &mut generation, &mut done) {
+                                        decoder.recycle(item.1.bgra);
                                         break;
                                     }
                                 }

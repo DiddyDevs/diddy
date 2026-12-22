@@ -32,14 +32,30 @@ pub const MAX_THUMBNAIL_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_IN_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 /// Files streamed to disk: videos, audio and saved files.
 pub const MAX_STREAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-/// Whole files downloaded into memory at once. Thumbnails do not wait.
-const PARALLEL_FILES: usize = 4;
+/// Whole files downloaded into memory at once. Thumbnails do not wait. In an
+/// encrypted room every picture is a whole file.
+const PARALLEL_FILES: usize = 16;
+/// Of those, how many may be big ([`is_big`]).
+const PARALLEL_BIG_FILES: usize = 4;
+/// Files up to this size are small: with all of [`PARALLEL_FILES`] on their
+/// way they take less memory than one of the biggest file.
+const SMALL_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Files from this size on are checked and decrypted on a thread for blocking
+/// work: for a big one that takes longer than anything else may wait.
+const DECRYPT_ELSEWHERE_BYTES: usize = 512 * 1024;
 /// A download that gets no bytes for this long has failed.
 pub(crate) const STALL: Duration = Duration::from_secs(60);
 /// The longest a single download may take; the stall timeout ends dead ones.
 pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 static PARALLEL: Semaphore = Semaphore::const_new(PARALLEL_FILES);
+static PARALLEL_BIG: Semaphore = Semaphore::const_new(PARALLEL_BIG_FILES);
+
+/// Whether a file of the announced size waits for one of the few slots for big
+/// ones. A size that was not announced may be anything.
+fn is_big(announced: Option<u64>) -> bool {
+    announced.is_none_or(|bytes| bytes > SMALL_FILE_BYTES)
+}
 
 /// Why a download was stopped for its size.
 pub fn too_large(cap: u64) -> String {
@@ -176,27 +192,53 @@ async fn fetch(client: &Client, request: &MediaRequestParameters) -> Result<Vec<
     } else {
         MAX_IN_MEMORY_BYTES
     };
-    // Up to 256 MB each: only a few whole files at once.
-    let _permit = match thumbnail {
+    let authenticated = uses_authenticated_media(client).await?;
+    let url = media_url(&client.homeserver(), &uri, authenticated, thumbnail)?;
+    // Held until the bytes are read.
+    let mut permit = match thumbnail {
         Some(_) => None,
         None => Some(PARALLEL.acquire().await?),
     };
-    let authenticated = uses_authenticated_media(client).await?;
-    let url = media_url(&client.homeserver(), &uri, authenticated, thumbnail)?;
-    let mut response = get_media(client, url, authenticated).await?;
+    let mut response = get_media(client, url.clone(), authenticated).await?;
+    if permit.is_some() && is_big(response.content_length()) {
+        // Up to 256 MB each: only a few of them at once, and those that wait
+        // leave their place to the small ones.
+        drop(permit.take());
+        permit = match PARALLEL_BIG.try_acquire() {
+            Ok(big) => Some(big),
+            Err(_) => {
+                // The server would not wait for us that long: ask again.
+                drop(response);
+                let big = PARALLEL_BIG.acquire().await?;
+                response = get_media(client, url, authenticated).await?;
+                Some(big)
+            }
+        };
+    }
     let mut bytes = Vec::new();
     read_capped(&mut response, cap, |chunk| {
         bytes.extend_from_slice(chunk);
         Ok(())
     })
     .await?;
-    if let Some((cipher, hash)) = encrypted {
+    let Some((cipher, hash)) = encrypted else {
+        return Ok(bytes);
+    };
+    let bytes_len = bytes.len();
+    let decrypt = move || {
         if Sha256::digest(&bytes).as_slice() != hash.as_slice() {
             bail!("the file was changed on the server (its hash does not match)");
         }
         cipher.apply(0, &mut bytes);
-    }
-    Ok(bytes)
+        Ok(bytes)
+    };
+    let decrypted = if bytes_len >= DECRYPT_ELSEWHERE_BYTES {
+        tokio::task::spawn_blocking(decrypt).await?
+    } else {
+        decrypt()
+    };
+    drop(permit);
+    decrypted
 }
 
 /// The SDK's media fetcher with the caps of this module. Progress is not
@@ -250,6 +292,16 @@ mod tests {
         assert!(!within_cap(0, Some(11), 10));
         // One that announces little but sends more is stopped by what arrives.
         assert!(!within_cap(11, Some(5), 10));
+    }
+
+    #[test]
+    fn only_files_that_may_be_big_wait_for_a_big_slot() {
+        assert!(!is_big(Some(0)));
+        assert!(!is_big(Some(SMALL_FILE_BYTES)));
+        assert!(is_big(Some(SMALL_FILE_BYTES + 1)));
+        assert!(is_big(None));
+        // The small ones together stay below the cap of a single file.
+        assert!(PARALLEL_FILES as u64 * SMALL_FILE_BYTES <= MAX_IN_MEMORY_BYTES);
     }
 
     #[test]

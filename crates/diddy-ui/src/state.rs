@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
 use crate::rail::{self, RailSelection, RailView, Unread};
+use crate::recency::Recency;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
 use crate::views::update_banner::Updates;
@@ -66,14 +67,17 @@ pub struct AppState {
     pub session: SessionState,
     pub sync: SyncState,
     pub rooms: Vec<RoomSummary>,
+    /// Bumped whenever `rooms` or `spaces` changes so views like QuickSearch
+    /// skip rebuilding on unrelated `AppState` notifications.
+    pub(crate) rooms_spaces_revision: u64,
     pub presences: HashMap<String, UserPresence>,
-    presence_order: VecDeque<String>,
+    presence_recency: Recency<String>,
     pub own_presence: PresenceSettings,
     /// Changes only when the member panel may need to regroup people.
     pub(crate) presence_generation: u64,
     /// Profiles loaded so far, by user id.
     pub profiles: HashMap<String, Arc<UserProfile>>,
-    profile_order: VecDeque<String>,
+    profile_recency: Recency<String>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
     /// Direct-chat partners whose presence has been asked for this session.
@@ -322,6 +326,42 @@ fn profile_repeats(known: Option<&UserProfile>, reported: &UserProfile) -> bool 
 /// Member lists go straight to the member panel.
 impl EventEmitter<CoreEvent> for AppState {}
 
+/// Changes that come often and concern few views. They are emitted instead of
+/// notified: every view of the window observes [`AppState`], so a notify
+/// redraws all of them, also the cached ones, and somebody typing in another
+/// room must not cost a redraw of the messages on screen.
+///
+/// A view that shows one of these subscribes to it, usually with
+/// [`redraw_on`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StateChange {
+    /// [`AppState::presences`] of this user.
+    Presence(String),
+    /// [`AppState::profile`] of this user, who is not the signed-in one.
+    Profile(String),
+    /// [`AppState::typing_rooms`].
+    RoomTyping,
+    /// [`AppState::toasts`] or whether the pointer is on them.
+    Toasts,
+}
+
+impl EventEmitter<StateChange> for AppState {}
+
+/// Redraws the view `cx` for the changes `shows` picks, in addition to what it
+/// observes.
+pub fn redraw_on<V: 'static>(
+    state: &Entity<AppState>,
+    cx: &mut Context<V>,
+    shows: impl Fn(&V, &StateChange, &App) -> bool + 'static,
+) {
+    cx.subscribe(state, move |this, _, change: &StateChange, cx| {
+        if shows(this, change, cx) {
+            cx.notify();
+        }
+    })
+    .detach();
+}
+
 impl AppState {
     pub fn new(
         core: Core,
@@ -337,12 +377,13 @@ impl AppState {
             session: SessionState::Restoring,
             sync: SyncState::Idle,
             rooms: Vec::new(),
+            rooms_spaces_revision: 0,
             presences: HashMap::new(),
-            presence_order: VecDeque::new(),
+            presence_recency: Recency::default(),
             presence_generation: 0,
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
-            profile_order: VecDeque::new(),
+            profile_recency: Recency::default(),
             profile_requests: HashMap::new(),
             presence_requests: HashSet::new(),
             own_avatar_url: None,
@@ -621,11 +662,12 @@ impl AppState {
         self.core_generation += 1;
         self.switched_account = Some(profile);
         self.rooms.clear();
+        self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         self.session_expired = false;
         self.apply(CoreEvent::Session(SessionState::Restoring), cx);
         self.apply_settings_to_cores(&crate::settings::current(cx));
         self.core
-            .initialize_call_devices(crate::settings::current(cx).call_devices);
+            .initialize_call_devices(crate::settings::get(cx).call_devices.clone());
         match (events, promoted) {
             (None, Some(account)) => {
                 self.core_serial = account.serial;
@@ -655,6 +697,7 @@ impl AppState {
         account.sync = std::mem::replace(&mut self.sync, SyncState::Idle);
         account.rooms = std::mem::take(&mut self.rooms);
         account.spaces = std::mem::take(&mut self.spaces);
+        self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         account.invites = std::mem::take(&mut self.invites);
         account.invites_loaded = self.invites_loaded;
         account.left_rooms = std::mem::take(&mut self.left_rooms);
@@ -742,7 +785,7 @@ impl AppState {
                 let new = new_invite_count(&account.invites, &invites);
                 if account.invites_loaded && new > 0 && account.alerts_allowed() {
                     let (title, body) = invite_notification(new);
-                    let content = crate::settings::current(cx).notification_content;
+                    let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_invite_notification(&account.account_id(), title, body, cx);
                     if let Some(audio) = cx.try_global::<Audio>() {
@@ -797,7 +840,7 @@ impl AppState {
                     let tag = desktop::notification_tag(&account_id, &room_id);
                     self.notified
                         .note_message(tag, event_id, thread_root, sent_ts_ms);
-                    let content = crate::settings::current(cx).notification_content;
+                    let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_notification(&account_id, room_id, title, body, cx);
                     play_message_sound(is_highlight, cx);
@@ -871,9 +914,7 @@ impl AppState {
     /// Asks for a profile unless that happened recently. Cheap enough to call
     /// while rendering; the answer arrives as `CoreEvent::Profile`.
     pub fn ensure_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
-        if self.profiles.contains_key(user_id) {
-            touch_lru(&mut self.profile_order, user_id);
-        }
+        self.profile_recency.touch(user_id);
         let now = Instant::now();
         if self
             .profile_requests
@@ -905,17 +946,17 @@ impl AppState {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        for user_id in new {
-            self.presence_requests.insert(user_id.clone());
-            let request = self.core.request_presence(user_id);
-            cx.background_spawn(async move {
-                // Common: many servers do not share presence.
-                if let Err(err) = request.await {
-                    tracing::debug!("no presence: {err:#}");
-                }
-            })
-            .detach();
+        if new.is_empty() {
+            return;
         }
+        self.presence_requests.extend(new.iter().cloned());
+        let requests = self.core.request_presences(new);
+        cx.background_spawn(async move {
+            if let Err(err) = requests.await {
+                tracing::debug!("asking for presences failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -1289,7 +1330,7 @@ impl AppState {
         let duration = toast_model::toast_duration(&toast.title, &toast.body);
         self.toasts = toast_model::upsert(&self.toasts, toast);
         self.expire_toast_later(key, stamp, duration, cx);
-        cx.notify();
+        cx.emit(StateChange::Toasts);
     }
 
     fn expire_toast_later(&self, key: String, stamp: u64, after: Duration, cx: &mut Context<Self>) {
@@ -1317,7 +1358,7 @@ impl AppState {
             if self.toasts.is_empty() {
                 self.toasts_hovered = false;
             }
-            cx.notify();
+            cx.emit(StateChange::Toasts);
         }
     }
 
@@ -1328,7 +1369,7 @@ impl AppState {
     pub fn set_toasts_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.toasts_hovered != hovered {
             self.toasts_hovered = hovered;
-            cx.notify();
+            cx.emit(StateChange::Toasts);
         }
     }
 
@@ -1424,6 +1465,7 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.toasts.clear();
                     self.spaces.clear();
+                    self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
                     self.pending_room = None;
@@ -1438,10 +1480,10 @@ impl AppState {
                     self.verifications.clear();
                     self.dismissed_verifications.clear();
                     self.presences.clear();
-                    self.presence_order.clear();
+                    self.presence_recency.clear();
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
-                    self.profile_order.clear();
+                    self.profile_recency.clear();
                     self.profile_requests.clear();
                     self.presence_requests.clear();
                     self.own_avatar_url = None;
@@ -1476,6 +1518,7 @@ impl AppState {
                     self.update_focused_room();
                 }
                 self.spaces = spaces;
+                self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 if let Some(room) = self.space_room.take() {
                     match self.spaces.iter().find(|space| space.id == room.id) {
                         Some(space) => self.space_room = Some(space_as_room(space)),
@@ -1556,9 +1599,10 @@ impl AppState {
                     self.typing_rooms.remove(&room_id)
                 };
                 // Every keystroke elsewhere repeats the update; only a change redraws.
-                if !changed {
-                    return;
+                if changed {
+                    cx.emit(StateChange::RoomTyping);
                 }
+                return;
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
@@ -1587,6 +1631,7 @@ impl AppState {
                     .map(str::to_owned)
                     .collect();
                 self.rooms = rooms;
+                self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
                 }
@@ -1687,7 +1732,7 @@ impl AppState {
                 notes_url,
                 asset,
             } => {
-                let skipped = crate::settings::current(cx).skipped_update_version;
+                let skipped = crate::settings::get(cx).skipped_update_version.clone();
                 self.updates
                     .announce(version, notes_url, asset, &skipped, false);
             }
@@ -1711,21 +1756,21 @@ impl AppState {
                 let unchanged =
                     known.is_some_and(|known| presence_shows_the_same(known, &presence));
                 self.presences.insert(user_id.clone(), presence);
-                touch_lru(&mut self.presence_order, &user_id);
-                if self.presences.len() > MAX_CACHED_PRESENCES {
+                self.presence_recency.insert(user_id.clone());
+                if self.presence_recency.len() > MAX_CACHED_PRESENCES {
                     let protected = self.protected_users(&user_id);
-                    for victim in evict_lru(
-                        &mut self.presences,
-                        &mut self.presence_order,
-                        MAX_CACHED_PRESENCES,
-                        &protected,
-                    ) {
+                    for victim in self
+                        .presence_recency
+                        .evict(MAX_CACHED_PRESENCES, |id| protected.contains(id))
+                    {
+                        self.presences.remove(&victim);
                         self.presence_requests.remove(&victim);
                     }
                 }
-                if unchanged {
-                    return;
+                if !unchanged {
+                    cx.emit(StateChange::Presence(user_id));
                 }
+                return;
             }
             CoreEvent::RoomThreads { room_id, threads } => {
                 // A late report for a room we left must not replace the
@@ -1752,19 +1797,23 @@ impl AppState {
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
                 self.profiles.insert(user_id.clone(), profile);
-                touch_lru(&mut self.profile_order, &user_id);
-                if self.profiles.len() > MAX_CACHED_PROFILES {
+                self.profile_recency.insert(user_id.clone());
+                if self.profile_recency.len() > MAX_CACHED_PROFILES {
                     let protected = self.protected_users(&user_id);
-                    for victim in evict_lru(
-                        &mut self.profiles,
-                        &mut self.profile_order,
-                        MAX_CACHED_PROFILES,
-                        &protected,
-                    ) {
+                    for victim in self
+                        .profile_recency
+                        .evict(MAX_CACHED_PROFILES, |id| protected.contains(id))
+                    {
+                        self.profiles.remove(&victim);
                         self.profile_requests.remove(&victim);
                     }
                 }
                 if unchanged {
+                    return;
+                }
+                // Our own name and picture show in many places.
+                if self.own_user_id() != Some(user_id.as_str()) {
+                    cx.emit(StateChange::Profile(user_id));
                     return;
                 }
             }
@@ -1785,6 +1834,13 @@ impl AppState {
         cx.notify();
     }
 
+    /// Whether `user_id` is the other person of one of our direct chats.
+    pub fn is_dm_partner(&self, user_id: &str) -> bool {
+        self.rooms
+            .iter()
+            .any(|room| room.is_direct && room.dm_user_id.as_deref() == Some(user_id))
+    }
+
     fn protected_users(&self, newest: &str) -> HashSet<String> {
         let mut protected = HashSet::new();
         protected.insert(newest.to_owned());
@@ -1802,47 +1858,13 @@ impl AppState {
     }
 }
 
-fn touch_lru(order: &mut VecDeque<String>, key: &str) {
-    if let Some(pos) = order.iter().position(|existing| existing == key) {
-        order.remove(pos);
-    }
-    order.push_back(key.to_owned());
-}
-
-fn evict_lru<V>(
-    map: &mut HashMap<String, V>,
-    order: &mut VecDeque<String>,
-    limit: usize,
-    protected: &HashSet<String>,
-) -> Vec<String> {
-    let mut evicted = Vec::new();
-    let mut scanned = 0usize;
-    let max_scan = order.len();
-    while map.len() > limit && scanned < max_scan {
-        let Some(candidate) = order.pop_front() else {
-            break;
-        };
-        scanned += 1;
-        if protected.contains(&candidate) {
-            if map.contains_key(&candidate) {
-                order.push_back(candidate);
-            }
-            continue;
-        }
-        if map.remove(&candidate).is_some() {
-            evicted.push(candidate);
-        }
-    }
-    evicted
-}
-
 /// Tells about an incoming call; `account` names an account in the
 /// background.
 fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &IncomingCall, cx: &App) {
     let (title, body) = call_state::incoming_notification(call);
     let title = match account {
         Some(account) => desktop::naming_account(
-            crate::settings::current(cx).notification_content,
+            crate::settings::get(cx).notification_content,
             &title,
             account,
         ),
@@ -2059,28 +2081,5 @@ mod tests {
         assert!(!profile_repeats(Some(&profile("Ava")), &profile("Leo")));
         // The first answer always shows.
         assert!(!profile_repeats(None, &profile("Ava")));
-    }
-
-    #[test]
-    fn evict_lru_preserves_recent_and_protected_users() {
-        let mut map = HashMap::new();
-        let mut order = VecDeque::new();
-        for user in ["@me:e", "@dm:e", "@old:e", "@mid:e", "@new:e"] {
-            map.insert(user.to_owned(), 1u8);
-            touch_lru(&mut order, user);
-        }
-        // Touching @old keeps it ahead of @mid.
-        touch_lru(&mut order, "@old:e");
-        let protected: HashSet<String> = ["@me:e", "@dm:e", "@new:e"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let evicted = evict_lru(&mut map, &mut order, 4, &protected);
-        assert_eq!(evicted, vec!["@mid:e".to_owned()]);
-        assert!(map.contains_key("@me:e"));
-        assert!(map.contains_key("@dm:e"));
-        assert!(map.contains_key("@old:e"));
-        assert!(map.contains_key("@new:e"));
-        assert!(!map.contains_key("@mid:e"));
     }
 }

@@ -6,6 +6,8 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::config::StoreConfig;
+use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{
@@ -16,7 +18,10 @@ use matrix_sdk::ruma::{
     },
     serde::Raw,
 };
-use matrix_sdk::{Client, Room, SessionChange};
+use matrix_sdk::{
+    Client, Room, SessionChange, SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore,
+    SqliteStateStore,
+};
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -199,6 +204,10 @@ struct Inner {
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
     thread_watch: thread_unread::ThreadWatch,
+    /// Cached `in.cinny.room.power_level_tags` per room across room switches.
+    role_tags: crate::room_settings::RoleTagCache,
+    /// Caps concurrent reply-quote fetches when opening or paginating timelines.
+    reply_fetches: Arc<tokio::sync::Semaphore>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
     /// Cached DM partners and space children shared across sync and ad-hoc
@@ -276,6 +285,39 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
         .passphrase(Some(passphrase))
 }
 
+/// Opens the stores of a session as the SDK's builder does, but all at the same
+/// time. Each derives its key from the passphrase first, with 200,000 rounds of
+/// hashing that take a few hundred milliseconds of computing; the builder
+/// opens them in one task, where one waits for the other, and nothing shows
+/// until the last one is open.
+async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
+    /// Runs `open` on a thread of its own: the key takes too long for the
+    /// threads that serve everything else.
+    async fn elsewhere<S: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
+        open: impl Future<Output = Result<S, E>> + Send + 'static,
+    ) -> Result<S> {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || runtime.block_on(open))
+            .await?
+            .map_err(Into::into)
+    }
+    let config = || store_config(path, passphrase);
+    let (state, crypto, events, media) = (config(), config(), config(), config());
+    let (state, crypto, events, media) = tokio::try_join!(
+        elsewhere(async move { SqliteStateStore::open_with_config(&state).await }),
+        elsewhere(async move { SqliteCryptoStore::open_with_config(&crypto).await }),
+        elsewhere(async move { SqliteEventCacheStore::open_with_config(&events).await }),
+        elsewhere(async move { SqliteMediaStore::open_with_config(&media).await }),
+    )?;
+    // The name the builder uses by default for this lock.
+    let lock = CrossProcessLockConfig::multi_process("main");
+    Ok(StoreConfig::new(lock)
+        .state_store(state)
+        .crypto_store(crypto)
+        .event_cache_store(events)
+        .media_store(media))
+}
+
 impl Core {
     pub(crate) fn downgrade(&self) -> WeakCore {
         WeakCore(Arc::downgrade(&self.inner))
@@ -337,6 +379,8 @@ impl Core {
                 timelines: Default::default(),
                 threads: Default::default(),
                 thread_watch: Default::default(),
+                role_tags: Default::default(),
+                reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 stale_counts: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
@@ -616,6 +660,26 @@ impl Core {
         self.publish_presence().await
     }
 
+    /// Notes whether this account is on screen and tells the server in the
+    /// background: nothing on screen waits for the answer. Of several changes
+    /// in a row the last one wins, see [`Self::publish_presence`].
+    fn show_on_screen(&self, on_screen: bool) {
+        if self.inner.on_screen.swap(on_screen, Ordering::Relaxed) == on_screen {
+            return;
+        }
+        let core = self.clone();
+        self.spawn(async move {
+            if core.inner.active.lock().await.is_some()
+                && let Err(err) = core.publish_presence().await
+            {
+                warn!(
+                    on_screen,
+                    "setting the presence of an account failed: {err:#}"
+                );
+            }
+        });
+    }
+
     /// Tells the server the presence this account shows now, from its chosen
     /// preset, automatic idle and whether it is on screen.
     async fn publish_presence(&self) -> Result<()> {
@@ -623,14 +687,16 @@ impl Core {
         self.inner
             .presence_generation
             .fetch_add(1, Ordering::AcqRel);
+        let client = self.client().await?;
+        // One at a time, each with what holds once it is its turn, so an older
+        // state never goes out after a newer one.
+        let _publish = self.inner.presence_publish.lock().await;
         let settings = self.inner.presence.lock().await.clone();
         let published = settings
             .published_presence(self.is_on_screen(), self.inner.idle.load(Ordering::Relaxed));
         self.inner
             .is_dnd
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
-        let client = self.client().await?;
-        let _publish = self.inner.presence_publish.lock().await;
         apply_presence(&client, &settings, published, true).await
     }
 
@@ -726,6 +792,16 @@ impl Core {
         let _ = self.inner.events.try_send(event);
     }
 
+    /// The rooms the UI shows.
+    fn known_rooms(&self) -> Vec<crate::events::RoomSummary> {
+        self.inner
+            .room_state_echo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .rooms()
+            .to_vec()
+    }
+
     fn forget_room_state(&self) {
         self.inner
             .room_state_echo
@@ -750,6 +826,10 @@ impl Core {
         &self.inner.space_listings
     }
 
+    pub(crate) fn role_tags(&self) -> &crate::room_settings::RoleTagCache {
+        &self.inner.role_tags
+    }
+
     pub(crate) async fn client(&self) -> Result<Client> {
         let active = self.inner.active.lock().await;
         Ok(active.as_ref().context("not logged in")?.client.clone())
@@ -768,10 +848,7 @@ impl Core {
 
         let client = Client::builder()
             .homeserver_url(&stored.homeserver)
-            .sqlite_store_with_config_and_cache_path(
-                store_config(&stored.store_dir, &stored.store_passphrase),
-                None::<PathBuf>,
-            )
+            .store_config(open_stores(&stored.store_dir, &stored.store_passphrase).await?)
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -828,7 +905,7 @@ impl Core {
                 store_passphrase: passphrase.clone(),
                 session: StoredAuth::Matrix(session),
             };
-            session::save(&self.inner.paths.session_file(), &stored)?;
+            self.save_session(stored.clone()).await?;
             Ok((client, stored))
         }
         .await;
@@ -1004,6 +1081,7 @@ impl Core {
                 }
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
+            self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().watch_sync(sync.clone())),
             self.spawn(self.clone().watch_session(session_changes)),
             self.spawn(self.clone().watch_encryption(client.clone())),
@@ -1047,16 +1125,27 @@ impl Core {
                 update = updates.recv() => match update {
                     Ok(update) => {
                         let mut reads = self.inner.room_reads.lock().await;
-                        forget_rooms(&mut reads, update.iter_all_room_ids());
+                        forget_rooms(
+                            &mut reads,
+                            &self.inner.role_tags,
+                            &self.inner.thread_watch,
+                            &update,
+                        );
                     }
-                    Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
+                    Err(RecvError::Lagged(_)) => {
+                        self.inner.room_reads.lock().await.clear();
+                        self.inner.role_tags.clear();
+                        self.inner.thread_watch.invalidate_lists();
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
                     Ok(info) => {
                         // Loading the member list sends no room update, only
                         // this; the room's members may have changed.
-                        self.inner.room_reads.lock().await.forget(&info.room_id);
+                        if room_state::members_may_have_changed(info.reasons) {
+                            self.inner.room_reads.lock().await.forget(&info.room_id);
+                        }
                         if !room_state::counts_may_have_changed(info.reasons) {
                             continue;
                         }
@@ -1073,14 +1162,26 @@ impl Core {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
-                        Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
-                        Err(TryRecvError::Lagged(_)) => reads.clear(),
+                        Ok(update) => forget_rooms(
+                            &mut reads,
+                            &self.inner.role_tags,
+                            &self.inner.thread_watch,
+                            &update,
+                        ),
+                        Err(TryRecvError::Lagged(_)) => {
+                            reads.clear();
+                            self.inner.role_tags.clear();
+                            self.inner.thread_watch.invalidate_lists();
+                        }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
                 loop {
                     match infos.try_recv() {
-                        Ok(info) => reads.forget(&info.room_id),
+                        Ok(info) if room_state::members_may_have_changed(info.reasons) => {
+                            reads.forget(&info.room_id)
+                        }
+                        Ok(_) => {}
                         Err(TryRecvError::Lagged(_)) => reads.clear(),
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
@@ -1163,6 +1264,7 @@ impl Core {
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.thread_watch.clear();
+        self.inner.role_tags.clear();
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
@@ -1174,6 +1276,8 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        // What one of them has built since then belongs to the old session.
+        self.inner.timelines.clear();
         self.reset_call_observation();
         self.reset_encryption();
         self.clear_incoming_calls();
@@ -1229,12 +1333,25 @@ impl Core {
         result
     }
 
+    /// Saves the session (file and OS keychain) on the blocking pool so
+    /// slow keychain IPC does not stall Tokio async workers.
+    pub(super) async fn save_session(&self, stored: StoredSession) -> Result<()> {
+        let path = self.inner.paths.session_file();
+        tokio::task::spawn_blocking(move || session::save(&path, &stored))
+            .await
+            .context("saving the session was interrupted")??;
+        Ok(())
+    }
+
     async fn remove_session(&self) -> Result<()> {
         let Some(active) = self.stop_session().await else {
             return Ok(());
         };
         drop(active.client);
-        session::remove(&self.inner.paths.session_file())?;
+        let session_path = self.inner.paths.session_file();
+        tokio::task::spawn_blocking(move || session::remove(&session_path))
+            .await
+            .context("removing the session was interrupted")??;
         if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
@@ -1247,12 +1364,21 @@ impl Core {
     /// What the welcome guide remembers for this account.
     pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
         let path = self.inner.paths.onboarding_file();
-        self.run(async move { Ok(crate::Onboarding::load(&path)) })
+        self.run(async move {
+            tokio::task::spawn_blocking(move || crate::Onboarding::load(&path))
+                .await
+                .context("reading the welcome guide state was interrupted")
+        })
     }
 
     pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
         let path = self.inner.paths.onboarding_file();
-        self.run(async move { Ok(state.save(&path)?) })
+        self.run(async move {
+            tokio::task::spawn_blocking(move || state.save(&path))
+                .await
+                .context("saving the welcome guide state was interrupted")??;
+            Ok(())
+        })
     }
 
     async fn load_presence(&self) -> PresenceSettings {
@@ -1336,19 +1462,64 @@ fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
     user_ids.iter().any(|user| Some(user.as_ref()) != own)
 }
 
-/// Makes `reads` read the `rooms` of a sync room update again.
-fn forget_rooms<'a>(
+/// Makes `reads` read the rooms again whose state a sync response may have
+/// changed, and drops cached role tags / thread lists touched by the update.
+fn forget_rooms(
     reads: &mut room_state::RoomReads,
-    rooms: impl IntoIterator<Item = &'a matrix_sdk::ruma::OwnedRoomId>,
+    role_tags: &crate::room_settings::RoleTagCache,
+    thread_watch: &thread_unread::ThreadWatch,
+    update: &matrix_sdk::sync::RoomUpdates,
 ) {
-    for room_id in rooms {
-        reads.forget(room_id);
+    for room_id in update.iter_all_room_ids() {
+        let joined = update.joined.get(room_id);
+        let unchanged = joined.is_some_and(|joined| !room_state::state_may_have_changed(joined));
+        if !unchanged {
+            reads.forget(room_id);
+        }
+        match joined {
+            Some(joined) => {
+                if joined.timeline.limited
+                    || crate::room_settings::brings_role_tags(
+                        &joined.state,
+                        &joined.timeline.events,
+                    )
+                {
+                    role_tags.invalidate(room_id);
+                }
+                if joined.timeline.limited
+                    || thread_unread::brings_thread_reply(&joined.timeline.events)
+                {
+                    thread_watch.invalidate_room(room_id);
+                }
+            }
+            None => {
+                role_tags.invalidate(room_id);
+                thread_watch.invalidate_room(room_id);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
+        let dir = tempfile::tempdir().unwrap();
+        // Written by the SDK's builder, as after signing in.
+        Client::builder()
+            .homeserver_url("http://127.0.0.1:1")
+            .sqlite_store_with_config_and_cache_path(
+                store_config(dir.path(), "right"),
+                None::<PathBuf>,
+            )
+            .build()
+            .await
+            .unwrap();
+        assert!(open_stores(dir.path(), "right").await.is_ok());
+        assert!(open_stores(dir.path(), "wrong").await.is_err());
+    }
 
     #[test]
     fn only_someone_else_typing_counts() {

@@ -123,47 +123,77 @@ pub fn member_tag(power: i64, tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
     }
 }
 
+/// Precomputed lowercase name and user-ID keys for a [`RoomMembers`] slice so
+/// filtering and alphabetical sorting do not allocate lowercase strings per
+/// member on every keystroke.
+#[derive(Clone, Debug, Default)]
+pub struct MemberSearchIndex {
+    keys: Vec<(String, String)>,
+}
+
+impl MemberSearchIndex {
+    pub fn build(members: &[MemberSummary]) -> Self {
+        Self {
+            keys: members
+                .iter()
+                .map(|member| (member.name().to_lowercase(), member.user_id.to_lowercase()))
+                .collect(),
+        }
+    }
+}
+
 pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
     query: &MemberQuery,
     present: impl Fn(&str) -> Option<bool>,
 ) -> MemberList {
+    let index = MemberSearchIndex::build(members);
+    member_rows_indexed(members, &index, tags, query, present)
+}
+
+pub fn member_rows_indexed(
+    members: &[MemberSummary],
+    index: &MemberSearchIndex,
+    tags: &BTreeMap<i64, PowerTag>,
+    query: &MemberQuery,
+    present: impl Fn(&str) -> Option<bool>,
+) -> MemberList {
     let needle = query.search.trim().to_lowercase();
-    // Keep sort keys only for alphabetical ordering. Date sorts need a
-    // name only while testing a non-empty search.
-    let alphabetical = matches!(query.sort, MemberSort::AToZ | MemberSort::ZToA);
-    let mut names = Vec::new();
-    if alphabetical {
-        names.resize_with(members.len(), String::new);
-    }
     let mut shown = Vec::new();
     for (ix, member) in members.iter().enumerate() {
         if member.membership != query.filter {
             continue;
         }
-        if alphabetical || !needle.is_empty() {
-            let name = member.name().to_lowercase();
-            if !needle.is_empty()
-                && !name.contains(&needle)
-                && !member.user_id.to_lowercase().contains(&needle)
-            {
+        if !needle.is_empty() {
+            let matched = match index.keys.get(ix) {
+                Some((name, user_id)) => name.contains(&needle) || user_id.contains(&needle),
+                None => {
+                    member.name().to_lowercase().contains(&needle)
+                        || member.user_id.to_lowercase().contains(&needle)
+                }
+            };
+            if !matched {
                 continue;
-            }
-            if alphabetical {
-                names[ix] = name;
             }
         }
         shown.push(ix);
     }
     shown.sort_by(|&a, &b| {
         let (left, right) = (&members[a], &members[b]);
+        let key = |ix: usize| {
+            index
+                .keys
+                .get(ix)
+                .map(|(name, _)| name.as_str())
+                .unwrap_or("")
+        };
         right
             .power_level
             .cmp(&left.power_level)
             .then_with(|| match query.sort {
-                MemberSort::AToZ => names[a].cmp(&names[b]),
-                MemberSort::ZToA => names[b].cmp(&names[a]),
+                MemberSort::AToZ => key(a).cmp(key(b)),
+                MemberSort::ZToA => key(b).cmp(key(a)),
                 MemberSort::Newest => right.since.cmp(&left.since),
                 MemberSort::Oldest => left.since.cmp(&right.since),
             })
@@ -340,6 +370,16 @@ mod tests {
     fn grouped_by_power_tag_then_by_name() {
         let members = members();
         let list = member_rows(&members, &no_tags(), &query(""), UNKNOWN);
+        assert_eq!(
+            list,
+            member_rows_indexed(
+                &members,
+                &MemberSearchIndex::build(&members),
+                &no_tags(),
+                &query(""),
+                UNKNOWN,
+            )
+        );
         assert_eq!(
             names(&members, &list),
             [

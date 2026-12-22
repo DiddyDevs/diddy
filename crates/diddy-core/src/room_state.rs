@@ -3,10 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
+use futures_util::stream::{self, StreamExt as _};
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
+use matrix_sdk::sync::{JoinedRoomUpdate, State};
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use tracing::trace;
@@ -58,6 +60,11 @@ impl RoomStateEcho {
         events
     }
 
+    /// The rooms the UI was sent last.
+    pub(crate) fn rooms(&self) -> &[RoomSummary] {
+        self.rooms.as_deref().unwrap_or_default()
+    }
+
     /// The UI was sent something else (empty lists on sign-out or after
     /// clearing the cache): the next room state goes out whole.
     pub(crate) fn forget(&mut self) {
@@ -88,6 +95,7 @@ pub(crate) async fn load(
     let joined = client.joined_rooms();
     let joined_ids: HashSet<&RoomId> = joined.iter().map(|room| room.room_id()).collect();
     reads.retain(|room_id| joined_ids.contains(&room_id));
+    reads.fetch_missing(&joined).await;
     for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {
@@ -430,7 +438,9 @@ struct MemberProfile {
 ///
 /// Every store write of a room's member or state events (sync, loading the
 /// member list) sends a sync room update or a room info update for that room;
-/// the room is [forgotten](Self::forget) then and read again.
+/// the room is [forgotten](Self::forget) then and read again, unless the
+/// update says that it brought neither ([`state_may_have_changed`],
+/// [`members_may_have_changed`]).
 #[derive(Default)]
 pub(crate) struct RoomReads {
     /// The other person of a direct chat and their local profile in it.
@@ -438,7 +448,76 @@ pub(crate) struct RoomReads {
     space_children: HashMap<OwnedRoomId, Vec<RawChild>>,
 }
 
+/// How many rooms are read from the store at the same time.
+const CONCURRENT_READS: usize = 8;
+
+/// Whether a sync response for a room can have changed its state or members.
+/// Most bring only messages, receipts or typing notices.
+pub(crate) fn state_may_have_changed(update: &JoinedRoomUpdate) -> bool {
+    let state = match &update.state {
+        State::Before(events) | State::After(events) => events,
+    };
+    // After a gap anything may have happened.
+    update.timeline.limited
+        || !state.is_empty()
+        || update.timeline.events.iter().any(|event| {
+            // Only state events have a state key, usually an empty one. An
+            // event that cannot be read counts as one.
+            !matches!(event.raw().get_field::<String>("state_key"), Ok(None))
+        })
+}
+
+/// Whether a room info update can come with a change of the room's members or
+/// state: not one that is only about messages and reading them.
+pub(crate) fn members_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> bool {
+    let messages = RoomInfoNotableUpdateReasons::RECENCY_STAMP
+        | RoomInfoNotableUpdateReasons::LATEST_EVENT
+        | RoomInfoNotableUpdateReasons::READ_RECEIPT
+        | RoomInfoNotableUpdateReasons::UNREAD_MARKER;
+    reasons.is_empty() || !messages.contains(reasons)
+}
+
 impl RoomReads {
+    /// Reads what is not known of `rooms`, several at a time: at the start
+    /// that is every direct chat and every space, and the room list waits for
+    /// all of them.
+    async fn fetch_missing(&mut self, rooms: &[Room]) {
+        let mut spaces = Vec::new();
+        let mut partners = Vec::new();
+        for room in rooms {
+            if room.is_space() {
+                if !self.space_children.contains_key(room.room_id()) {
+                    spaces.push(room.clone());
+                }
+            } else if let Some(user) = dm_target(room)
+                && self.partner_profile(room.room_id(), &user).is_none()
+            {
+                partners.push((room.clone(), user));
+            }
+        }
+        // A store error is not kept: the next rebuild tries again.
+        let children: Vec<_> = stream::iter(spaces)
+            .map(|space| async move {
+                let children = read_space_children(&space).await?;
+                Some((space.room_id().to_owned(), children))
+            })
+            .buffer_unordered(CONCURRENT_READS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        let profiles: Vec<_> = stream::iter(partners)
+            .map(|(room, user)| async move {
+                let profile = read_member_profile(&room, &user).await.ok()?;
+                Some((room.room_id().to_owned(), (user, profile)))
+            })
+            .buffer_unordered(CONCURRENT_READS)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        self.space_children.extend(children);
+        self.dm_partners.extend(profiles);
+    }
+
     /// The room changed: it is read again next time.
     pub(crate) fn forget(&mut self, room_id: &RoomId) {
         self.dm_partners.remove(room_id);
@@ -466,11 +545,10 @@ impl RoomReads {
 
     /// The single other person of a direct chat, if there is exactly one.
     async fn dm_partner(&mut self, room: &Room) -> (Option<String>, MemberProfile) {
-        let targets = room.direct_targets();
-        let mut users = targets.iter().filter_map(|target| target.as_user_id());
-        let (Some(user), None) = (users.next(), users.next()) else {
+        let Some(user) = dm_target(room) else {
             return (None, MemberProfile::default());
         };
+        let user = user.as_ref();
         // `m.direct` is account data, not room state: a new partner is read
         // even if the room did not change.
         let member = match self.partner_profile(room.room_id(), user) {
@@ -501,6 +579,16 @@ impl RoomReads {
         self.space_children
             .insert(space.room_id().to_owned(), children.clone());
         children
+    }
+}
+
+/// The other person of a direct chat, if there is exactly one.
+fn dm_target(room: &Room) -> Option<OwnedUserId> {
+    let targets = room.direct_targets();
+    let mut users = targets.iter().filter_map(|target| target.as_user_id());
+    match (users.next(), users.next()) {
+        (Some(user), None) => Some(user.to_owned()),
+        _ => None,
     }
 }
 
@@ -554,6 +642,9 @@ mod tests {
         assert!(!super::is_call_room_type(Some("io.element.video")));
         assert!(!super::is_call_room_type(None));
     }
+
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
 
     use super::*;
 
@@ -648,6 +739,55 @@ mod tests {
         assert_eq!(reads.dm_partners.len(), 1);
         reads.clear();
         assert!(reads.dm_partners.is_empty() && reads.space_children.is_empty());
+    }
+
+    fn joined(state: usize, events: &[&str], limited: bool) -> JoinedRoomUpdate {
+        let raw = |json: &str| Raw::from_json_string(json.to_owned()).expect("json");
+        let mut update = JoinedRoomUpdate {
+            state: State::After(
+                (0..state)
+                    .map(|_| raw(r#"{"state_key":""}"#).cast_unchecked())
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        update.timeline.limited = limited;
+        update.timeline.events = events
+            .iter()
+            .map(|json| TimelineEvent::from_plaintext(raw(json)))
+            .collect();
+        update
+    }
+
+    #[test]
+    fn messages_leave_what_was_read_of_a_room() {
+        const MESSAGE: &str = r#"{"type":"m.room.message","content":{"body":"hi"}}"#;
+        const JOIN: &str = r#"{"type":"m.room.member","state_key":"@a:x.org","content":{}}"#;
+        const NAME: &str = r#"{"type":"m.room.name","state_key":"","content":{}}"#;
+        assert!(!state_may_have_changed(&joined(0, &[], false)));
+        assert!(!state_may_have_changed(&joined(
+            0,
+            &[MESSAGE, MESSAGE],
+            false
+        )));
+        assert!(state_may_have_changed(&joined(0, &[MESSAGE, JOIN], false)));
+        assert!(state_may_have_changed(&joined(0, &[NAME], false)));
+        assert!(state_may_have_changed(&joined(1, &[MESSAGE], false)));
+        assert!(state_may_have_changed(&joined(0, &[MESSAGE], true)));
+    }
+
+    #[test]
+    fn room_info_about_messages_leaves_what_was_read_of_a_room() {
+        use RoomInfoNotableUpdateReasons as Reasons;
+        assert!(!members_may_have_changed(Reasons::READ_RECEIPT));
+        assert!(!members_may_have_changed(
+            Reasons::LATEST_EVENT | Reasons::RECENCY_STAMP
+        ));
+        assert!(members_may_have_changed(
+            Reasons::LATEST_EVENT | Reasons::DISPLAY_NAME
+        ));
+        assert!(members_may_have_changed(Reasons::NONE));
+        assert!(members_may_have_changed(Reasons::empty()));
     }
 
     #[test]

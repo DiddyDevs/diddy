@@ -235,9 +235,7 @@ pub(crate) fn run(
     let Some(plugins) = Plugins::try_global(cx) else {
         return Task::ready(Vec::new());
     };
-    let Some(manager) = plugins.read(cx).manager().cloned() else {
-        return Task::ready(Vec::new());
-    };
+    let manager = plugins.read(cx).manager().clone();
     let work = cx.background_spawn(async move { deliver(&manager) });
     cx.spawn(async move |cx| {
         let dispatch = work.await;

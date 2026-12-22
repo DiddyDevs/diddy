@@ -332,7 +332,7 @@ impl SettingsView {
                     "soundboard-keys-background",
                     diddy_i18n::t!("Keys also in the background"),
                     Some(diddy_i18n::text(KEYS_BACKGROUND)),
-                    prefs::current(cx).soundboard_hotkeys_background,
+                    prefs::get(cx).soundboard_hotkeys_background,
                     |on, _, cx| prefs::edit(cx, |s| s.soundboard_hotkeys_background = on),
                 )],
             ));
@@ -353,7 +353,7 @@ impl SettingsView {
 
     /// The switch for downloading synced sounds by itself, and its warning.
     fn auto_download_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let on = prefs::current(cx).soundboard_auto_download;
+        let on = prefs::get(cx).soundboard_auto_download;
         let toggle = cx.listener(move |this, on: &bool, _, cx| {
             if *on {
                 // Turning it on makes this device contact MyInstants: ask first.

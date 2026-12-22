@@ -107,7 +107,7 @@ pub(crate) fn starts_closed(cx: &App) -> bool {
 }
 
 fn held(source: Source, down: bool, cx: &mut App) {
-    let delay = settings::current(cx).push_to_talk_release_ms;
+    let delay = settings::get(cx).push_to_talk_release_ms;
     let step = cx.update_global::<PushToTalkUi, _>(|ui, _| {
         if ui.active.is_some() {
             ui.machine.set_held(source, down, delay)

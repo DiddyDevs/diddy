@@ -35,6 +35,13 @@ const CONTENT_WIDTH: Pixels = px(964.);
 /// How far outside the window rows are drawn ahead.
 const OVERDRAW: Pixels = px(400.);
 
+#[derive(Clone)]
+enum CachedRow {
+    Header(rows::Header),
+    Room(rows::Item),
+    Tail(rows::Foot),
+}
+
 pub struct LobbyView {
     state: Entity<AppState>,
     space_id: String,
@@ -42,6 +49,10 @@ pub struct LobbyView {
     list: ListState,
     /// What the list holds, so only the rows that changed are replaced.
     row_keys: Vec<String>,
+    /// Flattened rows built once when tree, rooms/spaces or folded sections
+    /// change instead of recomputing `tree.sections` per visible row.
+    cached_rows: Vec<CachedRow>,
+    rows_stale: bool,
     /// IDs of the rooms being joined.
     joining: HashSet<String>,
     /// The last join or change that failed.
@@ -83,7 +94,19 @@ impl LobbyView {
             }
             this.load_open(cx);
             this.check_rights(cx);
+            this.rows_stale = true;
             cx.notify();
+        })
+        .detach();
+        let mut folded = crate::settings::get(cx).folded_categories.clone();
+        cx.observe(&crate::settings::store(cx), move |this, store, cx| {
+            let now = &store.read(cx).settings().folded_categories;
+            if folded != *now {
+                folded = now.clone();
+                this.rows_stale = true;
+                this.load_open(cx);
+                cx.notify();
+            }
         })
         .detach();
         // The ⋮ is pressed while the sidebar shows its menu.
@@ -96,6 +119,8 @@ impl LobbyView {
             tree,
             list: ListState::new(0, ListAlignment::Top, OVERDRAW),
             row_keys: Vec::new(),
+            cached_rows: Vec::new(),
+            rows_stale: true,
             joining: HashSet::new(),
             error: None,
             editable: HashMap::new(),
@@ -156,6 +181,7 @@ impl LobbyView {
             let result = response.await.map_err(|err| format!("{err:#}"));
             this.update(cx, |this, cx| {
                 if this.tree.apply(&request, result) {
+                    this.rows_stale = true;
                     this.load_open(cx);
                     this.check_rights(cx);
                     cx.notify();
@@ -164,6 +190,7 @@ impl LobbyView {
             .ok();
         })
         .detach();
+        self.rows_stale = true;
         cx.notify();
     }
 
@@ -229,25 +256,13 @@ impl LobbyView {
         let content = if index == 0 {
             self.render_hero(cx)
         } else {
-            let open = self.open_sections(cx);
-            let sections = self.tree.sections(open);
-            let rows = lobby_rows(&sections);
-            let Some(&row) = rows.get(index - 1) else {
+            let Some(row) = self.cached_rows.get(index - 1).cloned() else {
                 return div().into_any_element();
             };
             match row {
-                LobbyRow::Header(section) => {
-                    let header = rows::Header::of(&sections[section], section == 0);
-                    self.render_section_header(header, cx)
-                }
-                LobbyRow::Room { section, room } => {
-                    let item = rows::Item::of(&sections[section], room);
-                    self.render_room(item, cx)
-                }
-                LobbyRow::Tail(section) => {
-                    let tail = rows::Foot::of(&sections[section]);
-                    self.render_tail(tail, cx)
-                }
+                CachedRow::Header(header) => self.render_section_header(header, cx),
+                CachedRow::Room(item) => self.render_room(item, cx),
+                CachedRow::Tail(tail) => self.render_tail(tail, cx),
             }
         };
         // Rows share one centred column.
@@ -261,14 +276,29 @@ impl LobbyView {
 
     /// Tells the list which rows changed since it was last drawn.
     fn sync_list(&mut self, cx: &App) {
+        if !self.rows_stale {
+            return;
+        }
+        self.rows_stale = false;
         let open = self.open_sections(cx);
         let sections = self.tree.sections(open);
-        let mut keys = vec!["hero".to_owned()];
-        keys.extend(
-            lobby_rows(&sections)
-                .into_iter()
-                .map(|row| row_key(&sections, row)),
-        );
+        let rows = lobby_rows(&sections);
+        let mut keys = Vec::with_capacity(rows.len() + 1);
+        keys.push("hero".to_owned());
+        let mut cached = Vec::with_capacity(rows.len());
+        for row in rows {
+            keys.push(row_key(&sections, row));
+            cached.push(match row {
+                LobbyRow::Header(section) => {
+                    CachedRow::Header(rows::Header::of(&sections[section], section == 0))
+                }
+                LobbyRow::Room { section, room } => {
+                    CachedRow::Room(rows::Item::of(&sections[section], room))
+                }
+                LobbyRow::Tail(section) => CachedRow::Tail(rows::Foot::of(&sections[section])),
+            });
+        }
+        self.cached_rows = cached;
         if let Some((range, count)) = changed_rows(&self.row_keys, &keys) {
             self.list.splice(range, count);
             self.row_keys = keys;

@@ -8,10 +8,20 @@ use super::TimelineView;
 
 impl TimelineView {
     /// Called when the settings close over the room: streams the live
-    /// timeline afresh and shows its newest messages.
+    /// timeline afresh. What was on screen before stays there meanwhile.
     pub fn uncovered(&mut self, cx: &mut Context<Self>) {
         if reload_when_uncovered(self.room_id.is_some(), self.focused) {
-            self.back_to_live(cx);
+            if self.loaded
+                && let Some(room_id) = self.room_id.clone()
+            {
+                // What shows stays until the new stream is there.
+                self.awaits_snapshot = true;
+                self.paginating = false;
+                self.list.remeasure();
+                self.open_live(room_id, cx);
+            } else {
+                self.back_to_live(cx);
+            }
             cx.notify();
         }
     }

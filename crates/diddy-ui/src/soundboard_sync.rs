@@ -319,7 +319,7 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
             let same_account = this.state.read(cx).core_generation() == generation;
             // The list syncs either way; downloading is for the user to
             // allow, and they can turn it off between two downloads.
-            let automatic = crate::settings::current(cx).soundboard_auto_download;
+            let automatic = crate::settings::get(cx).soundboard_auto_download;
             let skip = !download_wanted(&sound, automatic, &requested)
                 || (!asked && this.failed.contains(&sound.path));
             if same_account && !skip {

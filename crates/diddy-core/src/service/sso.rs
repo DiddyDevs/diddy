@@ -227,7 +227,7 @@ impl Core {
             store_passphrase: passphrase,
             session: StoredAuth::Matrix(session),
         };
-        session::save(&self.inner.paths.session_file(), &stored)?;
+        self.save_session(stored.clone()).await?;
         // The session owns the store from here on.
         let _ = store.keep();
         info!(?stored, "signed in with single sign-on");

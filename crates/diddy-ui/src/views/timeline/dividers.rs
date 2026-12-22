@@ -16,7 +16,7 @@ fn pill_text(label: impl Into<SharedString>) -> gpui::Div {
 
 /// A centred capsule on the surface-variant fill with a hairline, quiet text.
 /// There are no lines beside it.
-pub fn day_divider(label: String, theme: &Theme) -> AnyElement {
+pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
     h_flex()
         .w_full()
         .justify_center()

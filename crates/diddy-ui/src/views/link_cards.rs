@@ -13,20 +13,20 @@ use gpui::{
 use crate::components::{Spinner, h_flex, v_flex};
 use crate::link_cache::{self, CardState};
 use crate::link_card_model::{
-    CARD_WIDTH, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, card_urls,
-    parse_hex_color, picture_box, post_date_label, post_stats,
+    CARD_WIDTH, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, parse_hex_color,
+    picture_box, post_date_label, post_stats,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
 
-/// The cards of a message, as a row under it. `None` if the message has no
-/// links, previews are off for this room, or the message is still sending.
-pub(super) fn for_event<V: 'static>(
+/// The cards of a message, as a row under it. `None` if `urls` is empty,
+/// previews are off for this room, or the message is still sending.
+pub(super) fn for_urls<V: 'static>(
     event: &EventItem,
+    urls: &[String],
     max_width: f32,
     cx: &mut Context<V>,
 ) -> Option<AnyElement> {
-    let urls = card_urls(&event.content);
     if urls.is_empty() {
         return None;
     }
@@ -54,12 +54,13 @@ pub(super) fn for_event<V: 'static>(
         .unwrap_or("local")
         .to_owned();
     let theme = cx.theme().clone();
+    let view = Some(cx.entity_id());
     let states: Vec<_> = urls
         .iter()
         .map(|url| {
             (
                 url,
-                link_cache::card(url, event.timestamp_ms, encrypted, cx),
+                link_cache::card(url, event.timestamp_ms, encrypted, view, cx),
             )
         })
         .filter(|(_, state)| !matches!(state, CardState::Empty))
@@ -67,7 +68,6 @@ pub(super) fn for_event<V: 'static>(
     if states.is_empty() {
         return None;
     }
-    let view = Some(cx.entity_id());
     let cards: Vec<AnyElement> = states
         .into_iter()
         .enumerate()

@@ -7,7 +7,9 @@ use std::hash::Hash;
 use diddy_core::{FetchFormat, MediaSourceRef, PreviewImage};
 use gpui::{App, Context, EntityId, Global};
 
-const MAX_BYTES: usize = 12 * 1024 * 1024;
+/// Room for the pictures of the last few rooms, so that going back to one
+/// shows them at once instead of reading and decoding them again.
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200;
 
 pub type Source = (MediaSourceRef, FetchFormat);
@@ -63,20 +65,16 @@ impl<K: Eq + Hash, V: Eq + Hash> Budget<K, V> {
         view.is_some_and(|id| self.visible.contains_key(&id)) && !self.in_use(key)
     }
 
-    fn trim(&mut self) -> Vec<K> {
-        self.trim_to(MAX_BYTES)
-    }
-
     fn leave_room(&mut self, view: V) -> Vec<K> {
         if let Some(keys) = self.visible.get_mut(&view) {
             keys.clear();
         }
-        self.trim_to(0)
+        self.trim()
     }
 
-    fn trim_to(&mut self, limit: usize) -> Vec<K> {
+    fn trim(&mut self) -> Vec<K> {
         let mut removed = Vec::new();
-        while self.bytes > limit || self.ready.len() > MAX_ENTRIES {
+        while self.over_budget() {
             let Some(i) = self.ready.iter().position(|(key, _)| !self.in_use(key)) else {
                 break;
             };
@@ -126,7 +124,9 @@ pub fn ready(key: Key, bytes: usize, cx: &mut App) {
 }
 
 /// The timeline entity survives a room switch and may not render again
-/// (e.g. on the welcome page). Retire its pixels even below the LRU limit.
+/// (e.g. on the welcome page): nothing of the old room is visible any more.
+/// Its pictures stay while there is room for them, for when it is opened
+/// again.
 pub fn leave_room<V: 'static>(cx: &mut Context<V>) {
     let view = cx.entity_id();
     let removed = cx.default_global::<Media>().leave_room(view);
@@ -159,7 +159,7 @@ mod tests {
             budget.visible.entry(0).or_default().clear();
             budget.draw(row, Some(0));
             let size = if row % 3 == 0 {
-                12 * 1024 * 1024
+                MAX_BYTES
             } else {
                 800 * 600 * 4
             };
@@ -167,7 +167,7 @@ mod tests {
             assert!(!budget.trim().contains(&row));
             assert!(budget.bytes <= MAX_BYTES);
         }
-        assert!(budget.ready.len() < 10);
+        assert!(budget.ready.len() < 20);
     }
 
     #[test]
@@ -201,20 +201,23 @@ mod tests {
     }
 
     #[test]
-    fn leaving_a_room_frees_pixels_but_preserves_an_open_thread() {
+    fn a_room_left_keeps_its_pictures_until_others_need_the_space() {
         let mut budget = Budget::default();
         for view in [1, 2] {
             budget.visible.entry(view).or_default();
             budget.draw("shared", Some(view));
         }
         budget.draw("chat", Some(1));
-        budget.insert("chat", 100);
-        budget.insert("shared", 50);
-        assert_eq!(budget.leave_room(1), ["chat"]);
+        budget.insert("chat", MAX_BYTES / 2);
+        budget.insert("shared", MAX_BYTES / 2);
+        assert!(budget.leave_room(1).is_empty());
         assert!(budget.scrolled_past(&"chat", Some(1)));
-        assert_eq!(budget.bytes, 50);
+        // The next room's pictures push it out, not the open thread's.
+        budget.draw("next", Some(1));
+        budget.insert("next", MAX_BYTES / 4);
+        assert_eq!(budget.trim(), ["chat"]);
+        budget.insert("bigger", MAX_BYTES / 2);
         assert_eq!(budget.leave_room(2), ["shared"]);
-        assert_eq!(budget.bytes, 0);
     }
 
     #[test]

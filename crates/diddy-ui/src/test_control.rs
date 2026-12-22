@@ -390,7 +390,7 @@ fn open_room(room_id: &str, cx: &mut App) -> Result<Value, String> {
 
 async fn send_message(room_id: String, body: String, cx: &mut AsyncApp) -> Result<Value, String> {
     let send = cx.update(|cx| {
-        let plain = !prefs::current(cx).markdown_formatting;
+        let plain = !prefs::get(cx).markdown_formatting;
         core(cx).send_message(
             room_id,
             Outgoing {
@@ -499,7 +499,7 @@ async fn select_devices(
             crate::audio::device_changed(kind, cx);
         });
     }
-    let devices = cx.update(|cx| prefs::current(cx).call_devices);
+    let devices = cx.update(|cx| prefs::get(cx).call_devices.clone());
     Ok(json!({
         "input": devices.device(CallDeviceKind::Microphone),
         "output": devices.device(CallDeviceKind::Speakers),
@@ -515,7 +515,7 @@ async fn list_devices(cx: &mut AsyncApp) -> Result<Value, String> {
             .map(|d| json!({ "id": d.id, "name": d.name }))
             .collect()
     };
-    let selected = cx.update(|cx| prefs::current(cx).call_devices);
+    let selected = cx.update(|cx| prefs::get(cx).call_devices.clone());
     Ok(json!({
         "inputs": list(&devices.inputs),
         "outputs": list(&devices.outputs),
@@ -594,8 +594,8 @@ fn participant(p: &CallParticipant, meters: &meter::Snapshot) -> Value {
         "is_local": p.is_local,
         "connected": p.connected,
         "audio_track_subscribed": audio.is_some(),
-        "decryptable": !p.undecryptable,
-        "unable_to_decrypt": p.undecryptable,
+        "decryptable": p.key_problem.is_none(),
+        "unable_to_decrypt": p.key_problem.is_some(),
         "speaking": p.speaking,
         "mic_muted": p.mic_muted,
         "camera_on": p.camera_on,

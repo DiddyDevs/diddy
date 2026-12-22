@@ -71,7 +71,7 @@ impl SoundboardMenu {
         self.busy = true;
         self.error = None;
         let library = cx.global::<Audio>().soundboard.clone();
-        let volume = prefs::current(cx).sound_volume;
+        let volume = prefs::get(cx).sound_volume;
         let core = self.state.read(cx).core().clone();
         let decoded = cx.background_spawn(async move { clip_audio(&library, id, volume) });
         cx.spawn(async move |this, cx| {

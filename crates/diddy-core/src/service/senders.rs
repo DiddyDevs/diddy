@@ -44,7 +44,7 @@ impl Core {
     /// Follow raw sync here so an open timeline around an older message
     /// sees role changes too, independently of the visible event filter.
     pub(super) async fn forward_senders(self, room: Room) {
-        let mut updates = MemberUpdates::new(&room).await;
+        let mut updates = MemberUpdates::new(&room, &self.inner.role_tags).await;
         // The eager call observation that used to run for every joined room
         // synced the whole member list (#594 gates it on calls alone). This
         // open room fetches it itself and reports again once it lands, so the
@@ -103,25 +103,29 @@ pub(super) async fn load_senders(room: &Room) -> RoomSenders {
 }
 
 async fn senders_with_tags(room: &Room, tags: &Value) -> RoomSenders {
-    let levels = state_values(room, "m.room.power_levels").await;
+    // Routing only needs the ID index. Loading full members also decrypts
+    // every member event and profile each time the room is opened. Run all six
+    // local store lookups side by side instead of waiting on them one by one.
+    let client = room.client();
+    let state_store = client.state_store();
+    let (levels, create, bot_events, bot_command_events, members, direct) = tokio::join!(
+        state_values(room, "m.room.power_levels"),
+        state_values(room, "m.room.create"),
+        state_values(room, BOT_EVENT),
+        state_values(room, BOT_COMMANDS_EVENT),
+        state_store.get_user_ids(room.room_id(), RoomMemberships::JOIN),
+        room.is_direct(),
+    );
     let levels = levels.first().map_or(Value::Null, |e| e["content"].clone());
-    let create = state_values(room, "m.room.create").await;
     let create = create.first().cloned().unwrap_or(Value::Null);
     let creators = creators(&create);
     let bots = bots(
-        &announcements(&state_values(room, BOT_EVENT).await),
-        &announcements(&state_values(room, BOT_COMMANDS_EVENT).await),
+        &announcements(&bot_events),
+        &announcements(&bot_command_events),
     );
-    // Routing only needs the ID index. Loading full members also decrypts
-    // every member event and profile each time the room is opened.
-    let members = room
-        .client()
-        .state_store()
-        .get_user_ids(room.room_id(), RoomMemberships::JOIN)
-        .await
-        .unwrap_or_default();
+    let members = members.unwrap_or_default();
     let via = via_servers(&levels, &creators, create["sender"].as_str(), &members);
     let mut senders = RoomSenders::new(&levels, tags, creators, bots, via);
-    senders.direct = room.is_direct().await.unwrap_or(false);
+    senders.direct = direct.unwrap_or(false);
     senders
 }

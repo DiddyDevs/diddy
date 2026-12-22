@@ -20,7 +20,9 @@ use super::membership::power_level;
 use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
 use crate::membership::{MemberSummary, Membership, RoomMembers};
-use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
+use crate::room_settings::{
+    RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
+};
 use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
 
 /// A busy room changes many members at once; they are reported together.
@@ -29,20 +31,27 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// There is one member panel, so one watcher.
 #[derive(Default)]
 pub(super) struct MemberWatch {
-    current: Mutex<Option<(String, JoinHandle<()>)>>,
+    current: Mutex<Option<(String, bool, JoinHandle<()>)>>,
 }
 
 impl MemberWatch {
-    fn lock(&self) -> MutexGuard<'_, Option<(String, JoinHandle<()>)>> {
+    fn lock(&self) -> MutexGuard<'_, Option<(String, bool, JoinHandle<()>)>> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn watching_mode(&self, room_id: &str) -> Option<bool> {
+        self.lock()
+            .as_ref()
+            .filter(|(id, _, _)| id == room_id)
+            .map(|(_, include_historic, _)| *include_historic)
+    }
+
     fn is_watching(&self, room_id: &str) -> bool {
-        self.lock().as_ref().is_some_and(|(id, _)| id == room_id)
+        self.watching_mode(room_id).is_some()
     }
 
     pub(super) fn close(&self) {
-        if let Some((_, task)) = self.lock().take() {
+        if let Some((_, _, task)) = self.lock().take() {
             task.abort();
         }
     }
@@ -51,15 +60,31 @@ impl MemberWatch {
 impl Core {
     /// Sends [`CoreEvent::Members`] for `room_id` now and whenever its members
     /// or power levels change, until [`Core::close_members`] or the next call.
+    /// Loads active (joined and invited) members by default; call
+    /// [`Core::open_all_members`] when historic left/kicked/banned members are
+    /// requested.
     pub fn open_members(&self, room_id: String) {
+        self.open_members_with(room_id, false);
+    }
+
+    /// Like [`Core::open_members`], also loading historic left, kicked and
+    /// banned members.
+    pub fn open_all_members(&self, room_id: String) {
+        self.open_members_with(room_id, true);
+    }
+
+    fn open_members_with(&self, room_id: String, include_historic: bool) {
         // Not inside a spawned task, so a following `close_members` cannot
         // overtake it.
         let mut current = self.inner.members.lock();
-        if let Some((_, task)) = current.take() {
+        if let Some((_, _, task)) = current.take() {
             task.abort();
         }
-        let task = self.spawn(self.clone().watch_members(room_id.clone()));
-        *current = Some((room_id, task));
+        let task = self.spawn(
+            self.clone()
+                .watch_members(room_id.clone(), include_historic),
+        );
+        *current = Some((room_id, include_historic, task));
     }
 
     /// The joined and invited members once, for autocomplete and for labelling
@@ -88,7 +113,7 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let tags = role_tags(&room).await;
+            let tags = role_tags(&core.inner.role_tags, &room).await;
             load_members(&room, true, &tags).await
         })
     }
@@ -101,12 +126,12 @@ impl Core {
 
     /// Reads the list again after a change of our own, ahead of sync.
     pub(super) fn reload_members(&self, room_id: &str) {
-        if self.inner.members.is_watching(room_id) {
-            self.open_members(room_id.to_owned());
+        if let Some(include_historic) = self.inner.members.watching_mode(room_id) {
+            self.open_members_with(room_id.to_owned(), include_historic);
         }
     }
 
-    async fn watch_members(self, room_id: String) {
+    async fn watch_members(self, room_id: String, include_historic: bool) {
         let room = async {
             let client = self.client().await?;
             let id = RoomId::parse(&room_id)?;
@@ -124,13 +149,15 @@ impl Core {
                 return;
             }
         };
-        let mut updates = MemberUpdates::new(&room).await;
+        let mut updates = MemberUpdates::new(&room, &self.inner.role_tags).await;
         loop {
             let tags = updates.tags();
-            let result = load_members(&room, true, &tags).await.map_err(|err| {
-                warn!("loading the members failed: {err:#}");
-                format!("Could not load the members: {err}")
-            });
+            let result = load_members(&room, include_historic, &tags)
+                .await
+                .map_err(|err| {
+                    warn!("loading the members failed: {err:#}");
+                    format!("Could not load the members: {err}")
+                });
             self.emit(CoreEvent::Members {
                 room_id: room_id.clone(),
                 result,
@@ -150,10 +177,10 @@ pub(super) struct MemberUpdates {
 }
 
 impl MemberUpdates {
-    pub(super) async fn new(room: &Room) -> Self {
+    pub(super) async fn new(room: &Room, role_tags: &RoleTagCache) -> Self {
         Self {
             room: room.client().subscribe_to_room_updates(room.room_id()),
-            roles: watch_role_tags(room).await,
+            roles: watch_role_tags(role_tags, room).await,
         }
     }
 
@@ -190,21 +217,28 @@ async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMember
         RoomMemberships::ACTIVE
     };
     // The first form asks the server, because sync only sends the members
-    // needed to show recent messages.
-    let (members, incomplete) = match room.members(memberships).await {
-        Ok(members) => (members, false),
-        Err(err) => {
-            warn!("fetching the members failed: {err:#}");
-            (room.members_no_sync(memberships).await?, true)
+    // needed to show recent messages. Read power levels and bot announcements
+    // alongside the member query instead of serially.
+    let members_fut = async {
+        match room.members(memberships).await {
+            Ok(members) => Ok((members, false)),
+            Err(err) => {
+                warn!("fetching the members failed: {err:#}");
+                Ok::<_, anyhow::Error>((room.members_no_sync(memberships).await?, true))
+            }
         }
     };
-    let can_invite = room
-        .power_levels_or_default()
-        .await
-        .user_can_invite(room.own_user_id());
+    let (members_result, levels, bot_events, bot_command_events) = tokio::join!(
+        members_fut,
+        room.power_levels_or_default(),
+        state_values(room, BOT_EVENT),
+        state_values(room, BOT_COMMANDS_EVENT),
+    );
+    let (members, incomplete) = members_result?;
+    let can_invite = levels.user_can_invite(room.own_user_id());
     let bots = bots(
-        &announcements(&state_values(room, BOT_EVENT).await),
-        &announcements(&state_values(room, BOT_COMMANDS_EVENT).await),
+        &announcements(&bot_events),
+        &announcements(&bot_command_events),
     );
     let power_tags = parse_tags(tags);
     let members = members

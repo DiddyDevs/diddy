@@ -112,7 +112,14 @@ impl Core {
                 bail!("This connection does not exist (any more).");
             }
             let file = core.inner.paths.accounts_file();
-            if accounts::load(&file).get(&id).is_none() {
+            let check_file = file.clone();
+            let check_id = id.clone();
+            let exists = tokio::task::spawn_blocking(move || {
+                accounts::load(&check_file).get(&check_id).is_some()
+            })
+            .await
+            .context("reading the connection list was interrupted")?;
+            if !exists {
                 bail!("This connection does not exist (any more).");
             }
             info!(from = current, to = id, keep_running, "switching account");
@@ -126,39 +133,49 @@ impl Core {
             // The account leaves the screen: it shows as offline from now on
             // (also when its session stops, so that it does not stay online
             // until the server times it out).
-            if let Err(err) = core.apply_on_screen(false).await {
-                warn!("setting the presence of the account left failed: {err:#}");
-            }
             let was_active = if left_running {
+                core.show_on_screen(false);
                 core.enter_background().await;
                 false
             } else {
+                // While there is still a session to tell it with.
+                if let Err(err) = core.apply_on_screen(false).await {
+                    warn!("setting the presence of the account left failed: {err:#}");
+                }
                 core.stop_session().await.is_some()
             };
 
-            let has_session = core.inner.paths.session_file().exists();
-            let switched = accounts::update(&file, |registry| {
-                registry.set_active(&id)?;
-                let abandoned = registry
-                    .get(&current)
-                    .is_some_and(|entry| accounts::is_abandoned(entry, has_session));
-                if abandoned {
-                    registry.remove(&current)?;
-                }
-                let profile = registry
-                    .get(&id)
-                    .context("account vanished")?
-                    .profile(&id, false);
-                Ok((profile, abandoned))
+            let paths = core.inner.paths.clone();
+            let update_id = id.clone();
+            let update_current = current.clone();
+            let updated = tokio::task::spawn_blocking(move || {
+                let has_session = paths.session_file().exists();
+                let (profile, abandoned) = accounts::update(&file, |registry| {
+                    registry.set_active(&update_id)?;
+                    let abandoned = registry
+                        .get(&update_current)
+                        .is_some_and(|entry| accounts::is_abandoned(entry, has_session));
+                    if abandoned {
+                        registry.remove(&update_current)?;
+                    }
+                    let profile = registry
+                        .get(&update_id)
+                        .context("account vanished")?
+                        .profile(&update_id, false);
+                    Ok((profile, abandoned))
+                })?;
+                let next_paths = paths.for_account(&update_id);
+                let signed_in = next_paths.session_file().exists();
+                anyhow::Ok((profile, abandoned, next_paths, signed_in))
             })
-            .map(|(profile, abandoned)| {
-                let paths = core.inner.paths.for_account(&id);
-                let signed_in = paths.session_file().exists();
+            .await
+            .context("updating the account registry was interrupted")?;
+            let switched = updated.map(|(profile, abandoned, next_paths, signed_in)| {
                 let (new_core, events) = match running {
                     Some(running) => (running, None),
                     None => {
                         let (new_core, events) =
-                            Core::with_shared_runtime(paths, core.inner.runtime.clone(), true);
+                            Core::with_shared_runtime(next_paths, core.inner.runtime.clone(), true);
                         (new_core, Some(events))
                     }
                 };
@@ -189,9 +206,7 @@ impl Core {
                     }
                     // The account now on screen shows its status again; a core
                     // that ran in the background used its idle state meanwhile.
-                    if let Err(err) = switched.core.apply_on_screen(true).await {
-                        warn!("setting the presence of the account opened failed: {err:#}");
-                    }
+                    switched.core.show_on_screen(true);
                     Ok(switched)
                 }
                 Err(err) => {

@@ -97,98 +97,170 @@ fn sample_row_pair(row0: &[u8], row1: &[u8], tap: Tap, inv_fy: i32, fy: i32) -> 
     (top * inv_fy + bottom * fy + 32_768) >> 16
 }
 
-/// Fast 1:1 fixed-point YUV 4:2:0 to BGRA conversion: direct luma reads with
-/// exact precomputed bilinear chroma reconstruction.
-fn yuv_to_bgra_1to1(planes: &YuvPlanes<'_>, matrix: Matrix) -> Vec<u8> {
-    let (width, height) = planes.size;
-    let chroma = (width.div_ceil(2), height.div_ceil(2));
-    let (rv, gu, gv, bu) = matrix.fixed_coefficients();
-    let c_x_taps = build_taps(width, width, chroma.0, true);
-    let c_y_taps = build_taps(height, height, chroma.1, true);
-    let mut out = vec![0u8; width * height * 4];
-    for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
-        let y_start = row * planes.strides.0;
-        let y_row = &planes.y[y_start..y_start + width];
-        let ct = c_y_taps[row];
-        let u_row0 = &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
-        let u_row1 = &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
-        let v_row0 = &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
-        let v_row1 = &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
-        let inv_cfy = 256 - ct.weight;
+/// Reusable YUV 4:2:0 to BGRA converter that caches bilinear `Tap` tables
+/// across frames of the same `(source, target)` dimensions and writes into
+/// caller-supplied buffers.
+#[derive(Default)]
+pub(crate) struct Converter {
+    dims: Option<(usize, usize, usize, usize)>,
+    y_x_taps: Vec<Tap>,
+    c_x_taps: Vec<Tap>,
+    y_y_taps: Vec<Tap>,
+    c_y_taps: Vec<Tap>,
+}
 
-        for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let luma = i32::from(y_row[column]);
-            let u = sample_row_pair(u_row0, u_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
-            let v = sample_row_pair(v_row0, v_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
-            let y = 298 * (luma - 16);
-            pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
-            pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
-            pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
-            pixel[3] = 255;
+impl Converter {
+    fn ensure_taps(&mut self, src_w: usize, src_h: usize, width: usize, height: usize) {
+        let key = (src_w, src_h, width, height);
+        if self.dims == Some(key) {
+            return;
+        }
+        let chroma = (src_w.div_ceil(2), src_h.div_ceil(2));
+        self.c_x_taps = build_taps(width, src_w, chroma.0, true);
+        self.c_y_taps = build_taps(height, src_h, chroma.1, true);
+        if width == src_w && height == src_h {
+            self.y_x_taps.clear();
+            self.y_y_taps.clear();
+        } else {
+            self.y_x_taps = build_taps(width, src_w, src_w, false);
+            self.y_y_taps = build_taps(height, src_h, src_h, false);
+        }
+        self.dims = Some(key);
+    }
+
+    /// Converts `planes` to BGRA at `target` size (opaque alpha), writing into
+    /// `out` and reusing its existing capacity when possible.
+    pub(crate) fn convert_into(
+        &mut self,
+        planes: &YuvPlanes<'_>,
+        target: (u32, u32),
+        matrix: Matrix,
+        out: &mut Vec<u8>,
+    ) {
+        let (width, height) = (target.0 as usize, target.1 as usize);
+        let (src_w, src_h) = planes.size;
+        let len = width * height * 4;
+        if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
+            out.clear();
+            out.resize(len, 0);
+            return;
+        }
+        let chroma = (src_w.div_ceil(2), src_h.div_ceil(2));
+        let planes_valid = planes.strides.0 >= src_w
+            && planes.strides.1 >= chroma.0
+            && planes.strides.2 >= chroma.0
+            && planes.y.len() >= planes.strides.0 * (src_h - 1) + src_w
+            && planes.u.len() >= planes.strides.1 * (chroma.1 - 1) + chroma.0
+            && planes.v.len() >= planes.strides.2 * (chroma.1 - 1) + chroma.0;
+
+        if !planes_valid {
+            out.clear();
+            out.resize(len, 0);
+            return;
+        }
+
+        out.resize(len, 0);
+        self.ensure_taps(src_w, src_h, width, height);
+        let (rv, gu, gv, bu) = matrix.fixed_coefficients();
+
+        if width == src_w && height == src_h {
+            for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
+                let y_start = row * planes.strides.0;
+                let y_row = &planes.y[y_start..y_start + width];
+                let ct = self.c_y_taps[row];
+                let u_row0 =
+                    &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
+                let u_row1 =
+                    &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
+                let v_row0 =
+                    &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
+                let v_row1 =
+                    &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
+                let inv_cfy = 256 - ct.weight;
+
+                for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let luma = i32::from(y_row[column]);
+                    let u =
+                        sample_row_pair(u_row0, u_row1, self.c_x_taps[column], inv_cfy, ct.weight)
+                            - 128;
+                    let v =
+                        sample_row_pair(v_row0, v_row1, self.c_x_taps[column], inv_cfy, ct.weight)
+                            - 128;
+                    let y = 298 * (luma - 16);
+                    pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
+                    pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
+                    pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
+                    pixel[3] = 255;
+                }
+            }
+            return;
+        }
+
+        for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
+            let yt = self.y_y_taps[row];
+            let ct = self.c_y_taps[row];
+            let y_row0 = &planes.y[yt.i0 * planes.strides.0..yt.i0 * planes.strides.0 + src_w];
+            let y_row1 = &planes.y[yt.i1 * planes.strides.0..yt.i1 * planes.strides.0 + src_w];
+            let u_row0 = &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
+            let u_row1 = &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
+            let v_row0 = &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
+            let v_row1 = &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
+            let inv_yfy = 256 - yt.weight;
+            let inv_cfy = 256 - ct.weight;
+
+            for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let luma =
+                    sample_row_pair(y_row0, y_row1, self.y_x_taps[column], inv_yfy, yt.weight);
+                let u = sample_row_pair(u_row0, u_row1, self.c_x_taps[column], inv_cfy, ct.weight)
+                    - 128;
+                let v = sample_row_pair(v_row0, v_row1, self.c_x_taps[column], inv_cfy, ct.weight)
+                    - 128;
+                let y = 298 * (luma - 16);
+                pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
+                pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
+                pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
+                pixel[3] = 255;
+            }
         }
     }
-    out
 }
 
 /// Converts `planes` to BGRA at `target` size (opaque alpha).
+#[cfg(test)]
 pub(crate) fn yuv_to_bgra(planes: &YuvPlanes<'_>, target: (u32, u32), matrix: Matrix) -> Vec<u8> {
-    let (width, height) = (target.0 as usize, target.1 as usize);
-    let (src_w, src_h) = planes.size;
-    if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
-        return vec![0u8; width * height * 4];
-    }
-    let chroma = (src_w.div_ceil(2), src_h.div_ceil(2));
-    let planes_valid = planes.strides.0 >= src_w
-        && planes.strides.1 >= chroma.0
-        && planes.strides.2 >= chroma.0
-        && planes.y.len() >= planes.strides.0 * (src_h - 1) + src_w
-        && planes.u.len() >= planes.strides.1 * (chroma.1 - 1) + chroma.0
-        && planes.v.len() >= planes.strides.2 * (chroma.1 - 1) + chroma.0;
-
-    if planes_valid && width == src_w && height == src_h {
-        return yuv_to_bgra_1to1(planes, matrix);
-    }
-
-    let (rv, gu, gv, bu) = matrix.fixed_coefficients();
-    let mut out = vec![0u8; width * height * 4];
-    if !planes_valid {
-        return out;
-    }
-
-    let y_x_taps = build_taps(width, src_w, src_w, false);
-    let c_x_taps = build_taps(width, src_w, chroma.0, true);
-    let y_y_taps = build_taps(height, src_h, src_h, false);
-    let c_y_taps = build_taps(height, src_h, chroma.1, true);
-
-    for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
-        let yt = y_y_taps[row];
-        let ct = c_y_taps[row];
-        let y_row0 = &planes.y[yt.i0 * planes.strides.0..yt.i0 * planes.strides.0 + src_w];
-        let y_row1 = &planes.y[yt.i1 * planes.strides.0..yt.i1 * planes.strides.0 + src_w];
-        let u_row0 = &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
-        let u_row1 = &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
-        let v_row0 = &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
-        let v_row1 = &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
-        let inv_yfy = 256 - yt.weight;
-        let inv_cfy = 256 - ct.weight;
-
-        for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let luma = sample_row_pair(y_row0, y_row1, y_x_taps[column], inv_yfy, yt.weight);
-            let u = sample_row_pair(u_row0, u_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
-            let v = sample_row_pair(v_row0, v_row1, c_x_taps[column], inv_cfy, ct.weight) - 128;
-            let y = 298 * (luma - 16);
-            pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
-            pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
-            pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
-            pixel[3] = 255;
-        }
-    }
+    let mut out = Vec::new();
+    Converter::default().convert_into(planes, target, matrix, &mut out);
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converter_reuses_taps_and_buffer_across_frames_and_resizes() {
+        let size = (4, 4);
+        let (py, pu, pv) = flat(81, 90, 240, size);
+        let planes = YuvPlanes {
+            y: &py,
+            u: &pu,
+            v: &pv,
+            strides: (4, 2, 2),
+            size,
+        };
+        let mut converter = Converter::default();
+        let mut buf = vec![0xAA; 64];
+        converter.convert_into(&planes, (4, 4), Matrix::Bt601, &mut buf);
+        assert_eq!(buf, yuv_to_bgra(&planes, (4, 4), Matrix::Bt601));
+        // Second call at same size reuses cached taps and existing buffer capacity.
+        let ptr = buf.as_ptr();
+        converter.convert_into(&planes, (4, 4), Matrix::Bt601, &mut buf);
+        assert_eq!(buf.as_ptr(), ptr);
+        assert_eq!(buf, yuv_to_bgra(&planes, (4, 4), Matrix::Bt601));
+        // Resize updates taps and matches stateless conversion.
+        converter.convert_into(&planes, (2, 2), Matrix::Bt601, &mut buf);
+        assert_eq!(buf, yuv_to_bgra(&planes, (2, 2), Matrix::Bt601));
+    }
 
     #[test]
     fn frames_fit_without_growing_and_stay_even() {

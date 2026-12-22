@@ -3,7 +3,7 @@ use gpui::{BoxShadow, Context, Entity, FontWeight, MouseButton, Window, div, hsl
 
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::ActiveTheme as _;
 use crate::toast_model::{self, TOAST_BODY_LINES, TOAST_HEIGHT, TOAST_WIDTH};
 
@@ -14,8 +14,12 @@ pub struct ToastHost {
 impl ToastHost {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        // The rooms' pictures come with the room list.
         cx.observe_in(&state, window, |_, _, _, cx| cx.notify())
             .detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Toasts)
+        });
         Self { state }
     }
 }

@@ -1,8 +1,3 @@
-use std::io::Cursor;
-
-use image::codecs::png::PngDecoder;
-use image::{AnimationDecoder as _, Frame};
-
 /// The most memory the frames of one animated picture may take once decoded
 /// (4 bytes a pixel); a bigger one is shown still.
 pub const MAX_FRAME_BYTES: usize = 96 * 1024 * 1024;
@@ -31,45 +26,10 @@ pub fn is_apng(bytes: &[u8]) -> bool {
     false
 }
 
-/// The frames of an animated PNG in GPUI's BGRA order, or `None` when
-/// `bytes` are not one, cannot be decoded, have a single frame, or their
-/// frames together would take more than `max_bytes`. That is measured from
-/// the headers before anything is decoded.
-pub fn frames(bytes: &[u8], max_bytes: usize) -> Option<Vec<Frame>> {
-    if !is_apng(bytes) || !fits(bytes, max_bytes) {
-        return None;
-    }
-    let decoder = PngDecoder::with_limits(Cursor::new(bytes), diddy_core::image_limits::limits())
-        .ok()?
-        .apng()
-        .ok()?;
-    let mut frames = Vec::new();
-    let mut total = 0usize;
-    for frame in decoder.into_frames() {
-        let mut frame = frame.ok()?;
-        total = total.saturating_add(frame.buffer().as_raw().len());
-        if total > max_bytes {
-            return None;
-        }
-        // GPUI paints BGRA.
-        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        frames.push(frame);
-    }
-    (frames.len() > 1).then_some(frames)
-}
-
-/// Whether all frames of the picture in `bytes`, at canvas size, take at
-/// most `max_bytes`, read from its headers.
-pub(crate) fn fits(bytes: &[u8], max_bytes: usize) -> bool {
-    let budget = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    diddy_core::image_limits::fits(bytes, budget)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animations::decode_frames;
 
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = 0xffff_ffff_u32;
@@ -177,7 +137,7 @@ mod tests {
 
     #[test]
     fn every_frame_of_an_apng_is_decoded_in_bgra() {
-        let frames = frames(&png(&[RED, GREEN], true), MAX_FRAME_BYTES).unwrap();
+        let frames = decode_frames(&png(&[RED, GREEN], true), MAX_FRAME_BYTES).unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].buffer().as_raw(), &vec![0, 0, 255, 255]);
         assert_eq!(frames[1].buffer().as_raw(), &vec![0, 255, 0, 255]);
@@ -187,10 +147,13 @@ mod tests {
 
     #[test]
     fn still_broken_or_too_big_pictures_have_no_frames() {
-        assert!(frames(&png(&[RED], false), MAX_FRAME_BYTES).is_none());
-        assert!(frames(b"\x89PNG\r\n\x1a\nnonsense", MAX_FRAME_BYTES).is_none());
+        assert!(decode_frames(&png(&[RED], false), MAX_FRAME_BYTES).is_none());
+        assert!(decode_frames(b"\x89PNG\r\n\x1a\nnonsense", MAX_FRAME_BYTES).is_none());
         // Two 1×1 frames take 8 bytes.
-        assert!(frames(&png(&[RED, GREEN], true), 7).is_none());
-        assert!(frames(&png(&[RED, GREEN], true), 8).is_some());
+        assert!(!diddy_core::image_limits::fits(
+            &png(&[RED, GREEN], true),
+            7
+        ));
+        assert!(diddy_core::image_limits::fits(&png(&[RED, GREEN], true), 8));
     }
 }

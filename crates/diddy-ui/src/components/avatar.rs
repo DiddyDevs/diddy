@@ -2,8 +2,8 @@ use crate::theme::img;
 use diddy_core::Presence;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, Hsla, ImageSource, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled, Window, div, px, rgb, svg,
+    AnyElement, App, FontWeight, Hsla, ImageSource, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window, div, px, rgb, svg,
 };
 
 use crate::assets;
@@ -172,20 +172,13 @@ impl RenderOnce for Avatar {
                 crate::images::thumbnail(uri, size, view, cx)
             }
         });
-        let image_missing = image.is_none();
         let radius = self.radius;
         let size = self.size;
         let rounding = picture_rounding(radius);
-        // Decode on GPUI's asset task (the same one `img` uses), then let
-        // `positioned_image` paint the frames at their own pace: an `img`
-        // without an id keeps GPUI on the first frame.
-        let frame = if animate {
-            image
-                .as_ref()
-                .and_then(|image| image.clone().use_render_image(window, cx))
-        } else {
-            None
-        };
+        // Decoded on GPUI's asset task (the same one `img` uses). Until that
+        // is done the initials stay, instead of an empty circle.
+        let decoded = image.and_then(|image| image.use_render_image(window, cx));
+        let image_missing = decoded.is_none();
         let theme = cx.theme();
         let ring = self.presence_ring.unwrap_or(theme.sidebar);
         let seed = self.seed.as_ref().unwrap_or(&self.name);
@@ -204,25 +197,16 @@ impl RenderOnce for Avatar {
             Some(radius) => el.rounded(radius),
             None => el.rounded_full(),
         };
-        let picture: Option<AnyElement> = image.and_then(|image| {
+        let picture: Option<AnyElement> = decoded.map(|decoded| {
+            let source = ImageSource::Render(decoded);
             if animate {
-                frame.map(|frame| {
-                    let id = ElementId::Name(
-                        format!(
-                            "avatar-{}:{}:{}",
-                            place.map_or("", |place| place.id()),
-                            seed,
-                            f32::from(size)
-                        )
-                        .into(),
-                    );
-                    positioned_image(id, ImageSource::Render(frame), None, rounding, cx)
-                })
-            } else {
-                Some(match radius {
-                    Some(radius) => img(image).size(size).rounded(radius).into_any_element(),
-                    None => img(image).size(size).rounded_full().into_any_element(),
-                })
+                // Paints the frames at their own pace: an `img` without an id
+                // keeps GPUI on the first frame.
+                return positioned_image(source, None, rounding).into_any_element();
+            }
+            match radius {
+                Some(radius) => img(source).size(size).rounded(radius).into_any_element(),
+                None => img(source).size(size).rounded_full().into_any_element(),
             }
         });
         div()

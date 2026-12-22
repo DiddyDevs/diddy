@@ -63,7 +63,7 @@ impl DeviceMenu {
 
     fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let kind = self.kind;
-        if self.switching || prefs::current(cx).call_devices.device(kind) == id.as_deref() {
+        if self.switching || prefs::get(cx).call_devices.device(kind) == id.as_deref() {
             return;
         }
         let switching = AppState::global(cx)
@@ -102,7 +102,7 @@ impl DeviceMenu {
 impl Render for DeviceMenu {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let selected = prefs::current(cx)
+        let selected = prefs::get(cx)
             .call_devices
             .device(self.kind)
             .map(str::to_owned);

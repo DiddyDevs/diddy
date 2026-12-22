@@ -109,7 +109,7 @@ impl DevicePicker {
 
     fn select(&mut self, kind: CallDeviceKind, id: Option<String>, cx: &mut Context<Self>) {
         self.expanded = None;
-        if self.switching || prefs::current(cx).call_devices.device(kind) == id.as_deref() {
+        if self.switching || prefs::get(cx).call_devices.device(kind) == id.as_deref() {
             cx.notify();
             return;
         }
@@ -254,12 +254,7 @@ impl DevicePicker {
 impl DevicePicker {
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected_of = |kind| {
-            prefs::current(cx)
-                .call_devices
-                .device(kind)
-                .map(str::to_owned)
-        };
+        let selected_of = |kind| prefs::get(cx).call_devices.device(kind).map(str::to_owned);
         let blocks = KINDS.into_iter().enumerate().map(|(group, (kind, title, default))| {
             let selected = selected_of(kind);
             let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
@@ -386,10 +381,7 @@ impl DevicePicker {
             .copied()
             .unwrap_or(&[]);
         let options = device_options(available, default);
-        let saved = prefs::current(cx)
-            .call_devices
-            .device(kind)
-            .map(str::to_owned);
+        let saved = prefs::get(cx).call_devices.device(kind).map(str::to_owned);
         // A saved device that is not plugged in behaves like the default.
         let effective = saved.filter(|id| available.iter().any(|device| &device.id == id));
         let status = if self.loading {

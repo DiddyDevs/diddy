@@ -200,7 +200,7 @@ impl Workspace {
             }),
             _ => None,
         };
-        let markdown = crate::settings::current(cx).markdown_formatting;
+        let markdown = crate::settings::get(cx).markdown_formatting;
         let request = self
             .state
             .read(cx)

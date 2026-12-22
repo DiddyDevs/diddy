@@ -9,8 +9,11 @@
 
 use std::time::Duration;
 
-/// How often a running video looks for the frame that is due.
-pub const TICK: Duration = Duration::from_millis(16);
+/// How often a running video looks for the frame that is due. Every look that
+/// finds one redraws the rows' whole list, and frames are [`FRAME_INTERVAL`]
+/// apart, so looking twice per frame is enough: several videos then share
+/// the same redraws instead of each asking for its own.
+pub const TICK: Duration = Duration::from_millis(33);
 /// How often the player looks while no video runs, to notice rows that
 /// came into view.
 pub const IDLE_TICK: Duration = Duration::from_millis(250);

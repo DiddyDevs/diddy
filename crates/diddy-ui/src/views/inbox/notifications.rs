@@ -17,7 +17,7 @@ use crate::inbox_model::{
 };
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::profile_model::name_color;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size};
 use crate::timeline_model::local_message_time_label;
 use crate::views::page_kit::{
@@ -37,6 +37,9 @@ impl NotificationsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
         let mut view = Self {
             state,
             list: NotificationList::default(),

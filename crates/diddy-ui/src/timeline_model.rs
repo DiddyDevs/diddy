@@ -1,13 +1,15 @@
 //! View-model logic for the timeline: pure functions and small state machines,
 //! kept apart from GPUI so they can be unit-tested.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{
-    EventContent, EventItem, ItemKind, TimelineDiff, TimelineFilter, TimelineItem, UserRef,
+    EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter, TimelineItem,
+    UserRef,
 };
 
 /// Messages of one sender closer together than this share a header.
@@ -160,16 +162,84 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
     }
 }
 
-/// The row whose hover-only parts (the action toolbar, a follow-up message's
-/// time) are built, after row `ix` reports whether the pointer is on it. The
-/// timeline builds them for this row alone instead of hiding them on every
-/// row (#578). A row that is left clears the choice only if it held it: the
-/// next row may have reported first.
-pub fn hovered_row_after(current: Option<usize>, ix: usize, hovered: bool) -> Option<usize> {
-    match (hovered, current) {
-        (true, _) => Some(ix),
-        (false, Some(held)) if held == ix => None,
-        (false, current) => current,
+/// Lookups over a timeline's items, kept in sync with [`apply_diff`] and
+/// snapshots so rendering never scans all rows per message.
+#[derive(Debug, Default)]
+pub struct TimelineIndex {
+    event_index: HashMap<String, usize>,
+    sender_names: HashMap<String, String>,
+    reply_senders: HashSet<String>,
+    marker_index: Option<usize>,
+}
+
+impl TimelineIndex {
+    pub fn clear(&mut self) {
+        self.event_index.clear();
+        self.sender_names.clear();
+        self.reply_senders.clear();
+        self.marker_index = None;
+    }
+
+    pub fn rebuild(&mut self, items: &[TimelineItem]) {
+        self.clear();
+        self.index_range(items, 0);
+    }
+
+    /// Keeps the index aligned with `items` after `change` was applied.
+    /// Pure tail appends update incrementally; splices or in-place updates
+    /// rebuild in one pass.
+    pub fn on_change(&mut self, items: &[TimelineItem], change: &RowChange) {
+        match change {
+            RowChange::Splice { range, count }
+                if range.start == range.end && range.start + *count == items.len() =>
+            {
+                self.index_range(items, range.start);
+            }
+            _ => self.rebuild(items),
+        }
+    }
+
+    fn index_range(&mut self, items: &[TimelineItem], start: usize) {
+        for (ix, item) in items.iter().enumerate().skip(start) {
+            match &item.kind {
+                ItemKind::Event(event) => {
+                    if let Some(id) = &event.event_id {
+                        self.event_index.insert(id.clone(), ix);
+                    }
+                    self.sender_names
+                        .insert(event.sender.id.clone(), event.sender.name.clone());
+                    if let Some(reply) = &event.relations.in_reply_to
+                        && let ReplyState::Ready { sender_id, .. } = &reply.state
+                    {
+                        self.reply_senders.insert(sender_id.clone());
+                    }
+                }
+                ItemKind::ReadMarker => {
+                    self.marker_index = Some(ix);
+                }
+                ItemKind::DateDivider { .. } | ItemKind::TimelineStart => {}
+            }
+        }
+    }
+
+    pub fn event_at(&self, event_id: &str) -> Option<usize> {
+        self.event_index.get(event_id).copied()
+    }
+
+    /// The name `user_id` goes by in the loaded timeline: that of their newest
+    /// message.
+    pub fn sender_name(&self, user_id: &str) -> Option<&str> {
+        self.sender_names.get(user_id).map(String::as_str)
+    }
+
+    /// Whether a row shows `user_id` as the sender of its message or of the
+    /// one it replies to.
+    pub fn shows_sender(&self, user_id: &str) -> bool {
+        self.sender_names.contains_key(user_id) || self.reply_senders.contains(user_id)
+    }
+
+    pub fn marker_index(&self) -> Option<usize> {
+        self.marker_index
     }
 }
 
@@ -667,6 +737,85 @@ pub fn local_full_time_label(timestamp_ms: u64) -> String {
     })
 }
 
+/// Clock, date and language settings snapshotted once per render pass so row rendering
+/// does not call `Local::now()` or lock `DATE_FORMAT` for every message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeContext {
+    today: NaiveDate,
+    hour24: bool,
+    date_format: String,
+    /// "Today" and the month names are in this language.
+    language: String,
+}
+
+impl TimeContext {
+    pub fn now() -> Self {
+        Self {
+            today: Local::now().date_naive(),
+            hour24: HOUR24.load(std::sync::atomic::Ordering::Relaxed),
+            date_format: date_format(),
+            language: diddy_i18n::active_language(),
+        }
+    }
+
+    pub fn header_time_label(&self, timestamp_ms: u64) -> String {
+        local_time(timestamp_ms).map_or_else(String::new, |time| {
+            header_time_label(&time, self.today, self.hour24, &self.date_format)
+        })
+    }
+
+    pub fn day_label(&self, timestamp_ms: u64) -> String {
+        local_time(timestamp_ms)
+            .map_or_else(String::new, |time| day_label(time.date_naive(), self.today))
+    }
+}
+
+/// Formatted timestamp labels for a view, cleared automatically when the date,
+/// clock mode, date format or language changes.
+#[derive(Debug, Default)]
+pub struct TimeLabelCache<S> {
+    context: Option<TimeContext>,
+    headers: HashMap<u64, S>,
+    days: HashMap<u64, S>,
+}
+
+impl<S: Clone + From<String>> TimeLabelCache<S> {
+    pub fn clear(&mut self) {
+        self.headers.clear();
+        self.days.clear();
+    }
+
+    /// Snapshots today's date and the clock, date and language settings once for a frame,
+    /// discarding cached labels if any of them changed.
+    pub fn sync(&mut self, context: TimeContext) {
+        if self.context.as_ref() != Some(&context) {
+            self.headers.clear();
+            self.days.clear();
+            self.context = Some(context);
+        }
+    }
+
+    pub fn header_label(&mut self, timestamp_ms: u64) -> S {
+        if let Some(label) = self.headers.get(&timestamp_ms) {
+            return label.clone();
+        }
+        let context = self.context.get_or_insert_with(TimeContext::now);
+        let label = S::from(context.header_time_label(timestamp_ms));
+        self.headers.insert(timestamp_ms, label.clone());
+        label
+    }
+
+    pub fn day_label(&mut self, timestamp_ms: u64) -> S {
+        if let Some(label) = self.days.get(&timestamp_ms) {
+            return label.clone();
+        }
+        let context = self.context.get_or_insert_with(TimeContext::now);
+        let label = S::from(context.day_label(timestamp_ms));
+        self.days.insert(timestamp_ms, label.clone());
+        label
+    }
+}
+
 pub fn local_day_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
         day_label(time.date_naive(), Local::now().date_naive())
@@ -752,17 +901,137 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_hovered_row_is_the_one_under_the_pointer() {
-        assert_eq!(hovered_row_after(None, 4, true), Some(4));
-        assert_eq!(hovered_row_after(Some(3), 4, true), Some(4));
-        assert_eq!(hovered_row_after(Some(4), 4, false), None);
+    fn timeline_index_matches_linear_scans_across_diffs() {
+        let make = |id: &str, sender_id: &str, sender_name: &str, reply_sender: Option<&str>| {
+            let mut event = EventItem {
+                event_id: Some(id.into()),
+                transaction_id: None,
+                sender: UserRef {
+                    id: sender_id.into(),
+                    name: sender_name.into(),
+                    avatar_url: None,
+                },
+                timestamp_ms: 1000,
+                content: EventContent::Message {
+                    style: diddy_core::MessageStyle::Text,
+                    body: id.into(),
+                    formatted_html: None,
+                    edited: false,
+                },
+                is_own: false,
+                mentions_me: false,
+                send_state: diddy_core::SendState::Sent,
+                relations: diddy_core::MessageRelations {
+                    in_reply_to: reply_sender.map(|who| diddy_core::ReplyPreview {
+                        event_id: "$parent".into(),
+                        state: ReplyState::Ready {
+                            sender: "Parent".into(),
+                            sender_id: who.into(),
+                            sender_avatar: None,
+                            snippet: "hi".into(),
+                        },
+                    }),
+                    ..Default::default()
+                },
+                read_receipts: Vec::new(),
+                category: Default::default(),
+                card: None,
+                card_action: false,
+            };
+            let _ = &mut event;
+            TimelineItem {
+                id: id.into(),
+                kind: ItemKind::Event(event),
+            }
+        };
+
+        let mut items = vec![
+            make("$1", "@a:x", "Old Alice", None),
+            TimelineItem {
+                id: "marker".into(),
+                kind: ItemKind::ReadMarker,
+            },
+            make("$2", "@a:x", "New Alice", Some("@c:x")),
+        ];
+        let mut index = TimelineIndex::default();
+        index.rebuild(&items);
+        assert_eq!(index.event_at("$1"), Some(0));
+        assert_eq!(index.event_at("$2"), Some(2));
+        assert_eq!(index.sender_name("@a:x"), Some("New Alice"));
+        assert!(index.shows_sender("@a:x"));
+        assert!(index.shows_sender("@c:x"));
+        assert!(!index.shows_sender("@b:x"));
+        assert_eq!(index.marker_index(), Some(1));
+
+        // Incremental tail append updates sender name and event index.
+        let change = apply_diff(
+            &mut items,
+            TimelineDiff::PushBack(make("$3", "@a:x", "Latest Alice", None)),
+        )
+        .unwrap();
+        index.on_change(&items, &change);
+        assert_eq!(index.event_at("$3"), Some(3));
+        assert_eq!(index.sender_name("@a:x"), Some("Latest Alice"));
+        assert_eq!(index.marker_index(), Some(1));
+
+        // Removal shifts indices and rebuilds cleanly.
+        let change = apply_diff(&mut items, TimelineDiff::Remove { index: 1 }).unwrap();
+        index.on_change(&items, &change);
+        assert_eq!(index.marker_index(), None);
+        assert_eq!(index.event_at("$2"), Some(1));
+        assert_eq!(index.event_at("$3"), Some(2));
     }
 
     #[test]
-    fn leaving_a_row_keeps_the_row_entered_before() {
-        // Moving from row 3 to row 4 can report row 4's enter first.
-        assert_eq!(hovered_row_after(Some(4), 3, false), Some(4));
-        assert_eq!(hovered_row_after(None, 3, false), None);
+    fn time_label_cache_invalidates_when_format_or_day_changes() {
+        let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
+        let day1 = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let day2 = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let ts = 1_700_000_000_000;
+
+        cache.sync(TimeContext {
+            today: day1,
+            hour24: false,
+            date_format: "D MMM YYYY".into(),
+            language: "en".into(),
+        });
+        let label_12h = cache.header_label(ts);
+        assert_eq!(cache.header_label(ts), label_12h);
+
+        cache.sync(TimeContext {
+            today: day1,
+            hour24: true,
+            date_format: "D MMM YYYY".into(),
+            language: "en".into(),
+        });
+        let label_24h = cache.header_label(ts);
+        assert_ne!(label_12h, label_24h);
+
+        cache.sync(TimeContext {
+            today: day2,
+            hour24: true,
+            date_format: "YYYY-MM-DD".into(),
+            language: "en".into(),
+        });
+        assert_ne!(cache.header_label(ts), label_24h);
+    }
+
+    #[test]
+    fn time_label_cache_invalidates_when_the_language_changes() {
+        let context = |language: &str| TimeContext {
+            today: NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+            hour24: true,
+            date_format: "D MMM YYYY".into(),
+            language: language.into(),
+        };
+        let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
+        cache.sync(context("en"));
+        cache.days.insert(1, "Today".into());
+        cache.headers.insert(1, "Today at 12:00".into());
+        cache.sync(context("en"));
+        assert_eq!(cache.day_label(1), "Today");
+        cache.sync(context("de"));
+        assert!(cache.days.is_empty() && cache.headers.is_empty());
     }
 
     #[test]

@@ -419,10 +419,7 @@ impl SettingsView {
         let soundboard = self.soundboard_section(cx);
         let volume = section(
             diddy_i18n::t!("Sounds"),
-            vec![card(
-                cx,
-                vec![volume_row(cx, prefs::current(cx).sound_volume)],
-            )],
+            vec![card(cx, vec![volume_row(cx, prefs::get(cx).sound_volume)])],
         );
         let sounds_messages = sounds(
             self,

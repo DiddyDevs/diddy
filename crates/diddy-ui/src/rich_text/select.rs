@@ -183,9 +183,19 @@ fn gap(low: f32, high: f32, at: f32) -> f32 {
 /// The unit a pointer at `(x, y)` selects in when dragging, also outside of
 /// all units: the one whose rows are the closest, and among those on the same
 /// rows (the cells of a table) the closest sideways. The first wins a tie.
-pub fn nearest_unit(units: &[Option<Rect>], x: f32, y: f32) -> Option<usize> {
+#[cfg(test)]
+fn nearest_unit(units: &[Option<Rect>], x: f32, y: f32) -> Option<usize> {
+    nearest_unit_iter(units.iter().copied(), x, y)
+}
+
+/// Iterator version of [`nearest_unit`] that avoids collecting a scratch `Vec`.
+pub fn nearest_unit_iter(
+    units: impl IntoIterator<Item = Option<Rect>>,
+    x: f32,
+    y: f32,
+) -> Option<usize> {
     units
-        .iter()
+        .into_iter()
         .enumerate()
         .filter_map(|(ix, rect)| rect.map(|rect| (ix, rect)))
         .min_by(|(_, a), (_, b)| {

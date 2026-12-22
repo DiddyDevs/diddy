@@ -93,7 +93,7 @@ impl AboutState {
                 if matches!(event, InputEvent::Change) {
                     let typed = input.read(cx).value().to_string();
                     if let Some(stored) = repository_setting(&typed)
-                        && prefs::current(cx).update_repository != stored
+                        && prefs::get(cx).update_repository != stored
                     {
                         prefs::edit(cx, |s| s.update_repository = stored);
                     }
@@ -154,7 +154,7 @@ impl AboutState {
     }
 
     fn show_saved_repository(&self, window: &mut Window, cx: &mut Context<SettingsView>) {
-        let saved = effective_update_repository(&prefs::current(cx).update_repository);
+        let saved = effective_update_repository(&prefs::get(cx).update_repository);
         self.repository
             .update(cx, |input, cx| input.set_value(saved, window, cx));
     }

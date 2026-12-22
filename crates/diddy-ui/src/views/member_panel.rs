@@ -18,13 +18,14 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::membership_model::{
-    MemberList, MemberQuery, MemberRow, compact_count, filter_title, member_badge,
-    member_result_label, member_rows, member_search_visible, no_members_label, sort_title,
+    MemberList, MemberQuery, MemberRow, MemberSearchIndex, compact_count, filter_title,
+    member_badge, member_result_label, member_rows_indexed, member_search_visible,
+    no_members_label, sort_title,
 };
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
-use crate::state::{AppState, member_online};
+use crate::state::{AppState, StateChange, member_online};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 
 pub(super) const PANEL_WIDTH: Pixels = px(280.);
@@ -69,6 +70,15 @@ pub struct MemberPanel {
     search: Entity<TextInput>,
     /// `None` while loading.
     members: Option<Rc<RoomMembers>>,
+    /// Precomputed lowercase name and user-ID keys for `members`.
+    search_index: MemberSearchIndex,
+    /// Cached joined count from `members`, avoiding a full scan per render.
+    joined_count: Option<u64>,
+    /// Whether historic left/kicked/banned members have been requested for
+    /// this room yet.
+    include_historic: bool,
+    /// Waiting for the upgraded historic member list after switching filter.
+    loading_historic: bool,
     /// Which memberships the list shows; back to "Joined" for every room.
     filter: Membership,
     /// What the list shows, with section headers.
@@ -111,15 +121,20 @@ impl MemberPanel {
             _ => {}
         })
         .detach();
+        cx.observe(&state, |this, _, cx| {
+            this.regroup(cx);
+            cx.notify();
+        })
+        .detach();
         // Presence moves members between their group and "Offline"; badges
         // and names follow presence and profiles.
-        cx.observe(&state, |this, _, cx| {
-            if this.presence_generation != this.state.read(cx).presence_generation
-                && this.refresh_presence(cx)
-            {
-                this.rebuild_rows(cx);
+        cx.subscribe(&state, |this, _, change: &StateChange, cx| match change {
+            StateChange::Presence(_) => {
+                this.regroup(cx);
+                cx.notify();
             }
-            cx.notify();
+            StateChange::Profile(_) => cx.notify(),
+            StateChange::RoomTyping | StateChange::Toasts => {}
         })
         .detach();
         // The sort order is a setting.
@@ -147,6 +162,10 @@ impl MemberPanel {
             room_id,
             search,
             members: None,
+            search_index: MemberSearchIndex::default(),
+            joined_count: None,
+            include_historic: false,
+            loading_historic: false,
             filter: Membership::Joined,
             list: Rc::default(),
             presence: Vec::new(),
@@ -182,13 +201,26 @@ impl MemberPanel {
     /// Asks for the member list again after it failed to load.
     fn retry(&mut self, cx: &mut Context<Self>) {
         self.error = None;
-        self.core.open_members(self.room_id.clone());
+        if self.include_historic {
+            self.core.open_all_members(self.room_id.clone());
+        } else {
+            self.core.open_members(self.room_id.clone());
+        }
         cx.notify();
     }
 
     fn apply(&mut self, result: &Result<RoomMembers, String>, cx: &mut Context<Self>) {
+        self.loading_historic = false;
         match result {
             Ok(members) => {
+                self.search_index = MemberSearchIndex::build(&members.members);
+                self.joined_count = Some(
+                    members
+                        .members
+                        .iter()
+                        .filter(|m| m.membership == Membership::Joined)
+                        .count() as u64,
+                );
                 self.members = Some(Rc::new(members.clone()));
                 self.error = None;
                 self.refresh_presence(cx);
@@ -228,6 +260,15 @@ impl MemberPanel {
         changed
     }
 
+    /// Moves members between the groups after somebody came or went.
+    fn regroup(&mut self, cx: &mut Context<Self>) {
+        if self.presence_generation != self.state.read(cx).presence_generation
+            && self.refresh_presence(cx)
+        {
+            self.rebuild_rows(cx);
+        }
+    }
+
     fn sort(cx: &App) -> MemberSort {
         prefs::store(cx).read(cx).settings().member_sort
     }
@@ -244,8 +285,9 @@ impl MemberPanel {
             own_user_id: state.own_user_id(),
         };
         let present = |user_id: &str| Self::present(state, user_id);
-        self.list = Rc::new(member_rows(
+        self.list = Rc::new(member_rows_indexed(
             &list.members,
+            &self.search_index,
             &list.power_tags,
             &query,
             present,
@@ -255,6 +297,15 @@ impl MemberPanel {
 
     fn set_filter(&mut self, filter: Membership, cx: &mut Context<Self>) {
         self.filter = filter;
+        let needs_historic = matches!(
+            filter,
+            Membership::Left | Membership::Kicked | Membership::Banned
+        );
+        if needs_historic && !self.include_historic {
+            self.include_historic = true;
+            self.loading_historic = true;
+            self.core.open_all_members(self.room_id.clone());
+        }
         self.rebuild_rows(cx);
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
     }
@@ -361,12 +412,8 @@ impl MemberPanel {
     /// Joined members for the header count: the loaded list, or the room's
     /// own count until it arrives.
     fn joined_count(&self, cx: &App) -> u64 {
-        match &self.members {
-            Some(list) => list
-                .members
-                .iter()
-                .filter(|m| m.membership == Membership::Joined)
-                .count() as u64,
+        match self.joined_count {
+            Some(count) => count,
             None => self
                 .state
                 .read(cx)
@@ -514,7 +561,13 @@ fn render_member(
         .hover(move |el| el.bg(if row.selected { active } else { hover }).opacity(1.))
         .when(plate.is_some(), |el| el.relative().overflow_hidden())
         .children(plate.map(|plate| {
-            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::CONTROL, cx)
+            super::profile_decor::nameplate_backdrop(
+                &plate,
+                theme.sidebar,
+                radius::CONTROL,
+                panel.entity_id(),
+                cx,
+            )
         }))
         .child(avatar)
         .child(
@@ -606,6 +659,11 @@ impl Render for MemberPanel {
                 .child(text)
         };
         let body = match &self.members {
+            _ if self.loading_historic && self.error.is_none() => h_flex()
+                .p_4()
+                .justify_center()
+                .child(Spinner::new())
+                .into_any_element(),
             Some(_) if self.list.matched == 0 && query.is_empty() => div()
                 .p(px(12.))
                 .text_center()

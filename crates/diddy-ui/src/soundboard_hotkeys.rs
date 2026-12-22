@@ -172,7 +172,7 @@ fn play(id: ClipId, cx: &mut App) {
     }
     cx.update_global::<SoundboardHotkeys, _>(|hotkeys, _| hotkeys.busy = true);
     let library = cx.global::<Audio>().soundboard.clone();
-    let volume = settings::current(cx).sound_volume;
+    let volume = settings::get(cx).sound_volume;
     let core = AppState::global(cx).read(cx).core().clone();
     let decoded = cx.background_spawn(async move { clip_audio(&library, id, volume) });
     cx.spawn(async move |cx| {

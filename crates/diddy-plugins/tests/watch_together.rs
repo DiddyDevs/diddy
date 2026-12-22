@@ -33,7 +33,7 @@ fn call() -> CallInfo {
 
 fn manager(root: &std::path::Path) -> PluginManager {
     let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
-    PluginManager::with_builtins(root, Limits::default(), vec![builtin]).expect("manager")
+    PluginManager::with_builtins(root, Limits::default(), vec![builtin])
 }
 
 /// The user pressed `id` in the plugin's part of the call view.

@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::ops::Range;
 use std::time::Instant;
 
 use gpui::prelude::*;
@@ -28,7 +30,7 @@ use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::plugins;
 use crate::settings as prefs;
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
 
@@ -73,6 +75,11 @@ pub struct Workspace {
     typing_generation: u64,
     /// Open while the user picks an emoji or sticker for the composer.
     board: Option<Entity<EmojiBoard>>,
+    /// Cached sticker packs for the room they were loaded for, so reopening
+    /// the sticker board does not rescan SQLite across every space.
+    sticker_packs_cache: Option<(String, Vec<diddy_core::StickerPack>)>,
+    /// Whether the currently open board already requested/received its packs.
+    board_stickers_requested: bool,
     call_view: Entity<CallView>,
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
@@ -100,6 +107,12 @@ pub struct Workspace {
     toolbar_open: bool,
     /// The toolbar's menu of the three heading levels is open.
     heading_menu_open: bool,
+    /// Cached active-format flags for the formatting toolbar, keyed by
+    /// `(composer content_version, selection)` so cursor blinks skip rescanning.
+    toolbar_cache: RefCell<Option<(u64, Range<usize>, formatting::ToolbarState)>>,
+    /// Last composer `(content_version, selection, cursor)` seen by
+    /// `observe_in(&composer)` so 500 ms cursor blinks short-circuit immediately.
+    last_composer_state: (u64, Range<usize>, usize),
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
     /// The recording failure last put in `notice`, cleared by a new try.
@@ -184,6 +197,8 @@ impl Workspace {
         if self.settings_open != open {
             self.settings_open = open;
             if !open {
+                // Global or user sticker packs may have been edited in settings.
+                self.sticker_packs_cache = None;
                 self.timeline
                     .update(cx, |timeline, cx| timeline.uncovered(cx));
             }
@@ -210,11 +225,25 @@ impl Workspace {
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
+            if this.room_dialogs(cx).is_some() {
+                // Room sticker packs may be edited while room settings are open.
+                this.sticker_packs_cache = None;
+            }
             this.sync_send_later(cx);
             this.sync_room_bars(cx);
             cx.notify()
         })
         .detach();
+        // The header shows a direct chat's partner; the reply bar and the pins
+        // show their senders.
+        redraw_on(&state, cx, |this: &Self, change, cx| match change {
+            StateChange::Profile(_) => true,
+            StateChange::Presence(user_id) => {
+                let room = this.state.read(cx).selected_room();
+                room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
+            }
+            StateChange::RoomTyping | StateChange::Toasts => false,
+        });
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -234,7 +263,7 @@ impl Workspace {
                     secondary,
                 } => {
                     if this.accept_autocomplete(window, cx) {
-                    } else if crate::settings::current(cx).enter_sends(*secondary) {
+                    } else if crate::settings::get(cx).enter_sends(*secondary) {
                         this.send(window, cx)
                     } else {
                         this.composer
@@ -278,9 +307,22 @@ impl Workspace {
         .detach();
 
         cx.observe_in(&composer, window, |this, _, window, cx| {
+            let (version, selection, cursor) = {
+                let input = this.composer.read(cx);
+                (input.content_version(), input.selection(), input.cursor())
+            };
+            let text_changed = version != this.last_composer_state.0;
+            let selection_changed =
+                selection != this.last_composer_state.1 || cursor != this.last_composer_state.2;
+            if !text_changed && !selection_changed {
+                return;
+            }
+            this.last_composer_state = (version, selection, cursor);
             this.follow_cursor(window, cx);
-            this.sync_draft(cx);
-            this.sync_pills(cx);
+            if text_changed {
+                this.sync_draft(cx);
+                this.sync_pills(cx);
+            }
         })
         .detach();
 
@@ -366,7 +408,9 @@ impl Workspace {
         )
         .detach();
 
-        let drafts = Self::load_drafts(&state.read(cx).core().data_dir().join("drafts.json"));
+        let data_dir = state.read(cx).core().data_dir();
+        emoji::prepare_recents(data_dir.join("emoji-recents.json"), cx);
+        let drafts = Self::load_drafts(&data_dir.join("drafts.json"));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let send_later = send_later::SendLaterUi::new(state.clone(), cx);
@@ -381,6 +425,8 @@ impl Workspace {
             typing: TypingNotifier::default(),
             typing_generation: 0,
             board: None,
+            sticker_packs_cache: None,
+            board_stickers_requested: false,
             call_view,
             call_button,
             message_ui: Default::default(),
@@ -396,6 +442,8 @@ impl Workspace {
             notice: None,
             toolbar_open: false,
             heading_menu_open: false,
+            toolbar_cache: RefCell::new(None),
+            last_composer_state: (0, 0..0, 0),
             voice,
             voice_failure: None,
             pages: Default::default(),
@@ -462,15 +510,16 @@ impl Workspace {
         if let Some(board) = self.board.clone() {
             if board.read(cx).tab() == tab {
                 self.board = None;
+                self.board_stickers_requested = false;
             } else {
                 board.update(cx, |board, cx| board.show(tab, window, cx));
             }
             cx.notify();
             return;
         }
-        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+        if self.state.read(cx).selected_room.is_none() {
             return;
-        };
+        }
         let recents = self
             .state
             .read(cx)
@@ -481,33 +530,75 @@ impl Workspace {
         cx.subscribe_in(
             &board,
             window,
-            |this, _, event: &EmojiBoardEvent, window, cx| {
-                match event {
-                    EmojiBoardEvent::Emoji(emoji) => {
-                        this.composer
-                            .update(cx, |input, cx| input.insert(emoji, window, cx));
-                    }
-                    EmojiBoardEvent::Sticker(sticker) => {
-                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                            let reply_to = this.take_reply_target();
-                            let request = this.state.read(cx).core().send_sticker(
-                                room_id,
-                                sticker.clone(),
-                                reply_to,
-                            );
-                            this.show_notice_on_error(request, cx);
-                            this.timeline
-                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-                        }
-                    }
-                    EmojiBoardEvent::Dismissed => {}
+            |this, _, event: &EmojiBoardEvent, window, cx| match event {
+                EmojiBoardEvent::TabChanged(BoardTab::Sticker) => {
+                    this.ensure_board_stickers(cx);
                 }
-                this.board = None;
-                this.composer.focus_handle(cx).focus(window, cx);
-                cx.notify();
+                EmojiBoardEvent::TabChanged(BoardTab::Emoji) => {}
+                EmojiBoardEvent::Emoji(emoji) => {
+                    this.composer
+                        .update(cx, |input, cx| input.insert(emoji, window, cx));
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                EmojiBoardEvent::Sticker(sticker) => {
+                    if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                        let reply_to = this.take_reply_target();
+                        let request = this.state.read(cx).core().send_sticker(
+                            room_id,
+                            sticker.clone(),
+                            reply_to,
+                        );
+                        this.show_notice_on_error(request, cx);
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                    }
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                EmojiBoardEvent::Dismissed => {
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
             },
         )
         .detach();
+        self.board = Some(board);
+        self.board_stickers_requested = false;
+        if tab == BoardTab::Sticker {
+            self.ensure_board_stickers(cx);
+        }
+        cx.notify();
+    }
+
+    /// Populates the open board's sticker tab, lazily so opening the Emoji tab
+    /// never fetches sticker packs. The packs of the last time show at once;
+    /// they are read again all the same, as others may have changed them.
+    fn ensure_board_stickers(&mut self, cx: &mut Context<Self>) {
+        if self.board_stickers_requested {
+            return;
+        }
+        let Some(board) = self.board.clone() else {
+            return;
+        };
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return;
+        };
+        self.board_stickers_requested = true;
+        let shown = self
+            .sticker_packs_cache
+            .as_ref()
+            .filter(|(cached_room, _)| *cached_room == room_id)
+            .map(|(_, packs)| packs.clone());
+        if let Some(packs) = shown.clone() {
+            board.update(cx, |board, cx| board.set_packs(packs, cx));
+        }
         let request = self
             .state
             .read(cx)
@@ -515,12 +606,19 @@ impl Workspace {
             .sticker_packs(Some(room_id.clone()));
         let weak = board.downgrade();
         cx.spawn(async move |this, cx| match request.await {
+            Ok(packs) if shown.as_ref() == Some(&packs) => {}
             Ok(packs) => {
+                let cached = packs.clone();
+                let _ = this.update(cx, |this, _| {
+                    this.sticker_packs_cache = Some((room_id, cached));
+                });
                 weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
             }
             Err(err) => {
-                weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
-                    .ok();
+                if shown.is_none() {
+                    weak.update(cx, |board, cx| board.set_packs(Vec::new(), cx))
+                        .ok();
+                }
                 this.update(cx, |this, cx| {
                     this.notice = Some(format!("{err:#}").into());
                     cx.notify();
@@ -529,8 +627,6 @@ impl Workspace {
             }
         })
         .detach();
-        self.board = Some(board);
-        cx.notify();
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -577,7 +673,7 @@ impl Workspace {
             self.await_command(command, window, cx);
             return;
         }
-        let markdown = crate::settings::current(cx).markdown_formatting;
+        let markdown = crate::settings::get(cx).markdown_formatting;
         let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
@@ -671,7 +767,8 @@ impl Workspace {
         let count = header::count_label(room.is_direct, room.member_count, participants, presence);
         let members_open = state.show_members;
         let menu_open = self.room_menu_open();
-        let tile = header::room_tile(room, picture.as_deref(), presence, cx).into_any_element();
+        let tile = header::room_tile(room, picture.as_deref(), presence, cx.entity_id(), cx)
+            .into_any_element();
         let topic_room = room.id.clone();
         h_flex()
             .h(px(54.))
@@ -1083,9 +1180,17 @@ impl Workspace {
                 // the workspace, but not the messages unless the timeline
                 // itself changed (#533).
                 .child(
-                    self.timeline
-                        .clone()
-                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            self.timeline
+                                .clone()
+                                .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                        )
+                        .child(self.timeline.read(cx).typing_pill()),
                 )
                 .child(composer),
         );
@@ -1208,7 +1313,7 @@ impl Render for Workspace {
         let notices = sync.into_iter().chain(expired);
         let update_card = super::update_banner::render(&self.state, cx);
         // macOS: the row under the traffic lights that drags the window.
-        let title = prefs::current(cx)
+        let title = prefs::get(cx)
             .dynamic_page_title
             .then(|| crate::desktop::current_window_title(cx));
         let titlebar = super::titlebar::row(title, cx);
@@ -1349,11 +1454,16 @@ impl Render for Workspace {
             .children(self.pdf_viewer.clone())
             .children(self.quick_search_view())
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
-            // Painted last: hides a plugin page's webview when no page area was painted.
+            // Painted last: installs the single window-level text selection
+            // listeners and hides a plugin page's webview when no page area
+            // was painted.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    |_, _, _, cx| crate::plugin_page::end_frame(cx),
+                    |_, _, window, cx| {
+                        crate::rich_text::paint_selection_listeners(window);
+                        crate::plugin_page::end_frame(cx);
+                    },
                 )
                 .absolute()
                 .size_0(),

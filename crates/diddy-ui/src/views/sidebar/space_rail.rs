@@ -31,7 +31,7 @@ const HOVER_PILL: f32 = 10.;
 const SELECTED_PILL: f32 = 28.;
 
 /// What is open on the rail.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct RailTiles {
     /// The "+" popover is open.
     add_open: bool,

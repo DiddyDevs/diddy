@@ -78,7 +78,7 @@ pub fn footer(linux: bool) -> &'static str {
 
 /// The chosen icon.
 pub fn current(cx: &App) -> &'static AppIcon {
-    find(&prefs::current(cx).app_icon)
+    find(&prefs::get(cx).app_icon)
 }
 
 /// Calls `apply` with the chosen icon now and whenever the choice changes.

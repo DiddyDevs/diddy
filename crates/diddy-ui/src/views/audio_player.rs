@@ -16,6 +16,7 @@ use crate::icons::Icon;
 use crate::media_model::audio_badge;
 use crate::theme::{ActiveTheme as _, Theme, font_size};
 use crate::track_player::{self, Playback, Track};
+use crate::watchers::{self, Watched};
 
 /// Width of a voice message capsule, where there is room for it.
 const VOICE_WIDTH: f32 = 300.;
@@ -46,7 +47,8 @@ fn scrub_area(track: &Track) -> AnyElement {
     let media = track.clone();
     canvas(
         |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            watchers::note(Watched::Track, window, cx);
             let down = media.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble

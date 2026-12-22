@@ -127,7 +127,7 @@ impl VoiceRecorderButton {
         self.room_id = Some(room_id);
         cx.emit(VoiceEvent::Started);
         // The microphone picked for calls, so the user sets it up once.
-        let device = prefs::current(cx).call_devices.microphone;
+        let device = prefs::get(cx).call_devices.microphone.clone();
         let opening = cx.background_spawn(async move {
             VoiceRecorder::start(device.as_deref(), Duration::from_millis(VOICE_MAX_MS))
         });

@@ -46,7 +46,7 @@ pub(super) fn observe(cx: &mut Context<SettingsView>) {
 }
 
 fn manager(cx: &App) -> Option<PluginManager> {
-    Plugins::try_global(cx).and_then(|plugins| plugins.read(cx).manager().cloned())
+    Plugins::try_global(cx).map(|plugins| plugins.read(cx).manager().clone())
 }
 
 impl SettingsView {
@@ -154,12 +154,6 @@ impl SettingsView {
                 diddy_i18n::t!("Plugins are unavailable on this system."),
             )];
         };
-        if plugins.read(cx).manager().is_none() {
-            return vec![hint(
-                cx,
-                diddy_i18n::t!("Plugins are unavailable on this system."),
-            )];
-        }
         let installed = plugins.read(cx).summaries().to_vec();
 
         let mut sections = Vec::new();

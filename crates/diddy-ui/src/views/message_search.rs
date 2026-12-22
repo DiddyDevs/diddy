@@ -29,7 +29,7 @@ use crate::search_model::{
 };
 use crate::sender_model::sender_color;
 use crate::settings;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use crate::timeline_model::local_message_time_label;
 
@@ -60,6 +60,9 @@ impl MessageSearchView {
     pub fn new(scope: SearchScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
         let filter = {
             let state = state.read(cx);
             SearchFilter::for_scope(&scope, &state.rail, &state.rooms, &state.spaces)

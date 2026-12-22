@@ -14,5 +14,5 @@ pub use parse::{Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_
 pub use render::{EDITED_NOTE, RichText, rich_text_element, rich_text_element_in};
 pub use selectable::{
     CONTEXT as SELECTION_CONTEXT, ClearSelection, CopySelection, SelectionHandle, active_text,
-    bind_keys, clear_active, copy_active,
+    bind_keys, clear_active, copy_active, paint_selection_listeners,
 };
