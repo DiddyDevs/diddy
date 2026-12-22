@@ -255,6 +255,7 @@ function check() {
   }
   expect("ring goes left first", Table.ring(4, 3)[1].x < 0.5);
   checkPoker(expect);
+  checkRoulette(expect);
   document.title = problems.length ? "failed: " + problems.join(", ") : "passed";
   document.getElementById("app").replaceChildren(UI.h("p", { class: "calm" }, document.title));
 }
@@ -474,6 +475,127 @@ for (const mode of lastCardCases) {
   SCENARIOS.push("last-" + mode);
   show["last-" + mode] = () => dev.post(lastCard(mode));
 }
+// --- Roulette ------------------------------------------------------------------------------------
+const ROULETTE_OPTIONS = { stack: 1000, min_chip: 5, max_bet: 1000, bet_seconds: 30 };
+const punter = (player, stack, bets = [], more = {}) => ({ player, stack, bets, ready: false, can_rebuy: false,
+  ...more });
+const spot = (kind, amount, ...numbers) => [kind, numbers, amount];
+
+function rouletteView(seats, more = {}) {
+  const phase = more.phase ?? "betting";
+  const number = more.number ?? null;
+  return { round: 5, phase, deadline: Date.now() + (phase === "betting" ? 21000 : 6000), options: ROULETTE_OPTIONS,
+    seats, winnings: [], history: [3, 26, 0, 32, 15, 19, 4, 21, 2, 25, 17, 34], ...more,
+    number, color: number === null ? null : RouletteRules.color(number) };
+}
+
+const MINE = [spot("straight", 25, 17), spot("split", 10, 17, 20), spot("red", 50), spot("dozen2", 25),
+  spot("corner", 5, 25, 26, 28, 29), spot("street", 5, 0, 1, 2), spot("line", 10, 31, 32, 33, 34, 35, 36)];
+const tableOfFour = () => [punter(1, 870, MINE), punter(2, 940, [spot("straight", 25, 17), spot("black", 35)],
+  { ready: true }), punter(3, 1190, [spot("split", 5, 0, 2), spot("column3", 100), spot("straight", 5, 0)]),
+  punter(4, 1000, [], { ready: true })];
+// Everybody on the same places, and then some.
+const tableOfTen = () => Array.from({ length: 10 }, (_, i) => punter(i + 1, [870, 15000, 7, 990, 120000, 640, 1000,
+  75, 990, 1000][i], [spot("straight", 5 * (i + 1), 17), spot("red", 10), spot("split", 5, 17, 20),
+  spot("straight", 5, i * 3 + 1)], { ready: i % 3 === 1 }));
+/** What `number` pays the seats, as the host works it out. */
+function settled(seats, number) {
+  const all = RouletteRules.spots();
+  const winnings = [];
+  const after = seats.map((seat) => {
+    const bet = seat.bets.reduce((sum, [, , amount]) => sum + amount, 0);
+    const won = seat.bets.reduce((sum, [kind, numbers, amount]) => {
+      const found = all.find((s) => s.key === RouletteRules.keyOf(kind, numbers));
+      return sum + (found.covers.includes(number) ? amount * (RouletteRules.PAYS[kind] + 1) : 0);
+    }, 0);
+    if (bet) winnings.push({ player: seat.player, bet, won });
+    return { ...seat, ready: false, stack: seat.stack + won };
+  });
+  return { seats: after, winnings };
+}
+function result(seats, number) {
+  const paid = settled(seats, number);
+  return rouletteView(paid.seats, { phase: "result", number, winnings: paid.winnings,
+    history: [26, 0, 32, 15, 19, 4, 21, 2, 25, 17, 34, number] });
+}
+
+// Each is [public view, arguments of snapshot()].
+const ROULETTE = {
+  "roulette-bet": () => [rouletteView(tableOfFour()), { seated: 4 }],
+  "roulette-fresh": () => [rouletteView([punter(1, 1000)], { round: 1, history: [] }), { seated: 1 }],
+  "roulette-ten": () => [rouletteView(tableOfTen()), { seated: 10, long: true }],
+  "roulette-spin": () => [rouletteView(tableOfFour(), { phase: "spinning", number: 17 }), { seated: 4 }],
+  "roulette-midspin": () => [rouletteView(tableOfFour(), { phase: "spinning", number: 17,
+    deadline: Date.now() + 2000 }), { seated: 4 }],
+  "roulette-result": () => [result(tableOfFour(), 17), { seated: 4 }],
+  "roulette-lost": () => [result(tableOfFour(), 8), { seated: 4 }],
+  "roulette-zero": () => [result(tableOfFour(), 0), { seated: 4 }],
+  "roulette-ten-result": () => [result(tableOfTen(), 17), { seated: 10, long: true }],
+  "roulette-watch": () => [rouletteView(tableOfFour()), { seated: 4, me: null, host: false }],
+  "roulette-broke": () => [rouletteView([punter(1, 3, [], { can_rebuy: true }), ...tableOfFour().slice(1)]),
+    { seated: 4 }],
+  "roulette-waiting": () => [rouletteView(tableOfFour().slice(1), { phase: "spinning", number: 8 }), { seated: 4 }],
+};
+
+function rouletteSnapshot(name) {
+  const [shown, { long, ...rest }] = ROULETTE[name]();
+  const made = snapshot({ kind: "roulette", phase: "running", public: shown, ...rest });
+  made.table.options = ROULETTE_OPTIONS;
+  if (long) {
+    made.names = { ...names, [user(1)]: "Bartholomäus von Hohenstein-Lichtenberg",
+      [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  }
+  return made;
+}
+dev.roulette = rouletteSnapshot;
+for (const name of Object.keys(ROULETTE)) {
+  SCENARIOS.push(name);
+  show[name] = () => dev.post(rouletteSnapshot(name));
+}
+
+// The pure rules of the roulette table.
+function checkRoulette(expect) {
+  const R = RouletteRules;
+  const same = (name, a, b) => expect(name, JSON.stringify(a) === JSON.stringify(b));
+  const all = R.spots();
+  const count = (kind) => all.filter((s) => s.kind === kind).length;
+  same("spots", ["straight", "split", "street", "corner", "line"].map(count), [37, 60, 14, 23, 11]);
+  expect("spot keys", all.length === 157 && new Set(all.map((s) => s.key)).size === 157);
+  expect("every spot pays 36 in all", all.every((s) => s.covers.length * (R.PAYS[s.kind] + 1) === 36));
+  expect("wheel", R.WHEEL.length === 37 && new Set(R.WHEEL).size === 37 &&
+    R.WHEEL.every((n, i) => i === 0 || R.color(n) !== R.color(R.WHEEL[i - 1])));
+  same("colors", [R.color(0), R.color(1), R.color(10), R.color(19)], ["green", "red", "black", "red"]);
+  same("options kept", R.options(ROULETTE_OPTIONS), ROULETTE_OPTIONS);
+  same("options from nothing", R.options({}), ROULETTE_OPTIONS);
+  same("options clamped", R.options({ stack: 5, min_chip: 500, max_bet: 1, bet_seconds: 9999 }),
+    { stack: 10, min_chip: 10, max_bet: 10, bet_seconds: 600 });
+  same("chips", [R.chips(5, 1000), R.chips(7, 50), R.chips(1, 1000000)],
+    [[5, 25, 100, 500, 1000], [7, 25], [1, 5, 25, 100, 500]]);
+  same("key", R.keyOf("split", [20, 17]), "split:17-20");
+  const at = (key) => all.find((s) => s.key === key);
+  const go = (key, dx, dy) => R.neighbor(all, at(key), dx, dy)?.key ?? null;
+  same("right of 1", [go("straight:1", 1, 0), go("split:1-4", 1, 0)], ["split:1-4", "straight:4"]);
+  same("up from 1", [go("straight:1", 0, -1), go("split:1-2", 0, -1)], ["split:1-2", "straight:2"]);
+  same("zero", [go("straight:0", 1, 0), go("straight:0", -1, 0)], ["split:0-2", null]);
+  expect("down from 1", go("straight:1", 0, 1) === "street:1-2-3" && go("street:1-2-3", 0, 1) === "dozen1:");
+  // Every spot can be reached with the arrow keys from zero.
+  const seen = new Set(["straight:0"]);
+  for (const key of seen) {
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const next = go(key, dx, dy);
+      if (next) seen.add(next);
+    }
+  }
+  same("keyboard reaches all", all.filter((s) => !seen.has(s.key)).map((s) => s.key), []);
+  // The wheel stands and the ball lies on the number when the spin is over.
+  for (const n of [0, 17, 26]) {
+    const end = R.pose(1, n, 7);
+    expect("lands " + n, end.wheel === 0 && end.out === 0 &&
+      Math.abs(end.ball - (R.WHEEL.indexOf(n) * 360) / 37) < 1e-9);
+  }
+  expect("the ball starts in the track", R.pose(0, 17, 7).out === 1 && R.pose(-1, 17, 7).out === 1);
+}
+
 if (show[scenario]) show[scenario]();
 else {
   document.body.append(UI.h("nav", { class: "index" }, SCENARIOS.flatMap((name) => ["", ",de"].map((suffix) =>
