@@ -320,9 +320,7 @@ fn open(
     // Servers may send a file without its length; the header says how
     // far playing reads.
     let length = download.length();
-    let mut probe = std::io::BufReader::new(download.reader());
-    let end = VideoFile::media_end(&mut probe, length)?;
-    let file = VideoFile::open_stream(download.reader(), length)?;
+    let (file, end) = VideoFile::open_stream_with_end(download.reader(), length)?;
     let readiness = file.readiness();
     let stream = VideoStream::start(file, start, size)?;
     let feed = PcmFeed::decode(download.reader(), Some(end), hint);
