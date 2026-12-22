@@ -2273,6 +2273,7 @@ dependencies = [
 name = "diddy-games"
 version = "0.1.0"
 dependencies = [
+ "diddy-spec",
  "serde",
  "serde_json",
 ]

@@ -26,6 +26,8 @@ pub enum Refusal {
     /// Only a player at the table may do this.
     NotSeated,
     AlreadySeated,
+    /// This device cannot receive an encrypted hand.
+    EncryptionRequired,
     TableFull,
     NotYourTurn,
     /// The rules do not allow this now.

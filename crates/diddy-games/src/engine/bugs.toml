@@ -1,0 +1,69 @@
+[[bug]]
+name = "games-hosts-ignore-the-election"
+file = "engine.rs"
+find = "table.id < old.id"
+plant = "table.id != old.id"
+rule = "one table after delivery"
+
+[[bug]]
+name = "games-plain-hand"
+file = "engine.rs"
+find = """Send::Encrypted {
+                content,
+                to: p.device(),
+            }"""
+plant = "Send::Ordinary { content, to:vec![p.device()] }"
+rule = "private views only encrypted"
+
+[[bug]]
+name = "games-hand-to-wrong-device"
+file = "engine.rs"
+find = """Send::Encrypted {
+                content,
+                to: p.device(),
+            }"""
+plant = "Send::Encrypted {content, to:self.own.clone()}"
+rule = "only the owner's device receives a hand"
+
+[[bug]]
+name = "games-replay-action"
+file = "table.rs"
+find = "number <= *last"
+plant = "number < *last"
+rule = "one action counts at most once"
+
+[[bug]]
+name = "games-keep-previous-hand"
+file = "engine.rs"
+find = "hand.seq == revision"
+plant = "hand.seq <= revision"
+rule = "the hand belongs to this round"
+
+[[bug]]
+name = "games-reopen-on-late-running"
+file = "engine.rs"
+find = """old.phase == Phase::Closed
+                || table.seq < old.seq"""
+plant = "false"
+rule = "a closed table stays closed"
+
+[[bug]]
+name = "games-no-hand-recovery"
+file = "engine.rs"
+find = "self.delivery.sent_hands.remove(&seat.id)"
+plant = "None::<u64>"
+rule = "lost hands heal"
+
+[[bug]]
+name = "games-keep-absent-player"
+file = "engine.rs"
+find = "table.retain(&self.devices, ctx)"
+plant = "()"
+rule = "departed players lose their seats"
+
+[[bug]]
+name = "games-keep-absent-host"
+file = "engine.rs"
+find = "!self.devices.contains(&s.id.host)"
+plant = "false"
+rule = "no game without a host"
