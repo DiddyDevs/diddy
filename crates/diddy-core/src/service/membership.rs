@@ -5,6 +5,7 @@
 //! internals. Each command re-emits the room state itself, so the UI does not
 //! have to wait for the next sync.
 
+use diddy_i18n::t;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -301,7 +302,8 @@ impl Core {
             let mut space_error = None;
             let space = match space {
                 Some(space) if !may_add_children(&space).await => {
-                    space_error = Some("You are not allowed to add rooms to this space.".into());
+                    space_error =
+                        Some(t!("You are not allowed to add rooms to this space.").into());
                     None
                 }
                 space => space,

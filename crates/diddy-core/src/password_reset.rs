@@ -1,3 +1,4 @@
+use diddy_i18n::t;
 use matrix_sdk::ruma::api::client::uiaa::{AuthData, AuthType, UiaaInfo};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{ClientSecret, OwnedClientSecret, OwnedSessionId};
@@ -32,7 +33,7 @@ const RATE_LIMITED: &str = diddy_i18n::t_mark!("Too many attempts. Wait a moment
 pub fn normalize_reset_email(input: &str) -> Result<String, &'static str> {
     let email = input.trim();
     if email.is_empty() {
-        return Err("Enter the email address of your account.");
+        return Err(t!("Enter the email address of your account."));
     }
     match email.split_once('@') {
         Some((local, domain))
@@ -49,10 +50,10 @@ pub fn normalize_reset_email(input: &str) -> Result<String, &'static str> {
 
 pub fn check_new_password(password: &str, confirmation: &str) -> Result<(), &'static str> {
     if password.is_empty() {
-        return Err("Enter a new password.");
+        return Err(t!("Enter a new password."));
     }
     if password != confirmation {
-        return Err("The passwords do not match.");
+        return Err(t!("The passwords do not match."));
     }
     Ok(())
 }
@@ -159,7 +160,7 @@ pub(crate) fn finish_error(
         Some(ErrorKind::LimitExceeded(_)) => diddy_i18n::text(RATE_LIMITED).to_owned(),
         Some(ErrorKind::Unrecognized) => diddy_i18n::text(UNSUPPORTED).to_owned(),
         _ if matches!(status, Some(404 | 405 | 501)) => diddy_i18n::text(UNSUPPORTED).to_owned(),
-        _ => server_message(message, "Could not reset the password. Try again."),
+        _ => server_message(message, t!("Could not reset the password. Try again.")),
     }
 }
 

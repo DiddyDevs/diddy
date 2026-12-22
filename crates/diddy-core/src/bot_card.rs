@@ -1,4 +1,5 @@
 use anyhow::Context as _;
+use diddy_i18n::{t, tn};
 use matrix_sdk::ruma::RoomId;
 use reqwest::Url;
 use serde_json::{Map, Value};
@@ -48,24 +49,20 @@ impl TrackState {
     /// The chip of the classic track card.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Searching => "Searching",
-            Self::Downloading => "Downloading",
-            Self::Playing => "Now playing",
-            Self::Paused => "Paused",
-            Self::Stopped => "Stopped",
-            Self::Error => "Error",
+            Self::Searching => t!("Searching"),
+            Self::Downloading => t!("Downloading"),
+            Self::Playing => t!("Now playing"),
+            Self::Paused => t!("Paused"),
+            Self::Stopped => t!("Stopped"),
+            Self::Error => t!("Error"),
         }
     }
 
     /// The first line of the player card.
     pub fn player_label(self) -> &'static str {
         match self {
-            Self::Searching => "Searching",
-            Self::Downloading => "Loading",
-            Self::Playing => "Now playing",
-            Self::Paused => "Paused",
-            Self::Stopped => "Stopped",
-            Self::Error => "Error",
+            Self::Downloading => t!("Loading"),
+            state => state.label(),
         }
     }
 
@@ -620,12 +617,10 @@ pub fn volume_command(prefix: &str, value: f64, max: f64) -> String {
 
 /// The first line of a player card: "Now playing in Lounge".
 pub fn player_header(card: &TrackCard) -> String {
-    let label = card.state.player_label();
-    match &card.room {
-        Some(room) if matches!(card.state, TrackState::Playing | TrackState::Paused) => {
-            format!("{label} in {room}")
-        }
-        _ => label.to_owned(),
+    match (&card.room, card.state) {
+        (Some(room), TrackState::Playing) => t!("Now playing in {{room}}", room = room),
+        (Some(room), TrackState::Paused) => t!("Paused in {{room}}", room = room),
+        _ => card.state.player_label().to_owned(),
     }
 }
 
@@ -634,7 +629,7 @@ pub fn player_subtitle(card: &TrackCard) -> String {
     let requested = card
         .requested_by
         .as_ref()
-        .map(|by| format!("requested by {by}"));
+        .map(|by| t!("requested by {{name}}", name = by));
     [card.artist.clone(), requested]
         .into_iter()
         .flatten()
@@ -645,7 +640,13 @@ pub fn player_subtitle(card: &TrackCard) -> String {
 /// "… and 3 more" under a queue or list that was cut.
 pub fn more_line(total: f64, shown: usize) -> Option<String> {
     let more = total - shown as f64;
-    (more >= 1.).then(|| format!("… and {} more", more.floor() as u64))
+    (more >= 1.).then(|| {
+        tn!(
+            "… and {{count}} more",
+            "… and {{count}} more",
+            more.floor() as u64
+        )
+    })
 }
 
 /// A chart value without needless decimals: `12` or `3.5`.

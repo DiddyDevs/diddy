@@ -148,7 +148,7 @@ impl SavedView {
             }) => (
                 saved_heading(Some(sender_name), &room_name, is_direct),
                 Some(local_message_time_label(*timestamp_ms)),
-                saved_preview(body),
+                saved_preview(&body.to_plain()),
                 false,
             ),
             Some(MessagePreview::Gone) => (

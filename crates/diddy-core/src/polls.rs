@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context as _, Result};
+use diddy_i18n::{t, tn};
 use matrix_sdk::ruma::events::AnyMessageLikeEventContent;
 use matrix_sdk::ruma::events::poll::end::PollEndEventContent;
 use matrix_sdk::ruma::events::poll::response::PollResponseEventContent;
@@ -154,37 +155,34 @@ pub fn count_label(count: usize, voters: usize) -> String {
 /// The line under the question.
 pub fn hint(poll: &PollContent) -> String {
     if poll.ended {
-        return "Poll ended".to_owned();
+        return t!("Poll ended").to_owned();
     }
-    let mut hint = if poll.multiple() {
-        format!("Select up to {}", poll.max_selections)
-    } else {
-        "Select one answer".to_owned()
-    };
-    if !poll.disclosed {
-        hint.push_str(" · results show after the poll ends");
+    let count = poll.max_selections;
+    match (poll.multiple(), poll.disclosed) {
+        (false, true) => t!("Select one answer").to_owned(),
+        (false, false) => t!("Select one answer · results show after the poll ends").to_owned(),
+        (true, true) => t!("Select up to {{count}}", count = count),
+        (true, false) => t!(
+            "Select up to {{count}} · results show after the poll ends",
+            count = count
+        ),
     }
-    hint
 }
 
 /// The line under the answers: the votes, or that a vote failed.
 pub fn footer(tally: &PollTally, failed: bool) -> String {
     if failed {
-        return "Could not send your vote. Try again.".to_owned();
+        return t!("Could not send your vote. Try again.").to_owned();
     }
-    let votes = if tally.voters == 1 {
-        "1 vote".to_owned()
-    } else {
-        format!("{} votes", tally.voters)
-    };
     if tally.show_results {
-        votes
+        tn!("{{count}} vote", "{{count}} votes", tally.voters)
     } else {
-        format!("{votes} cast")
+        tn!("{{count}} vote cast", "{{count}} votes cast", tally.voters)
     }
 }
 
-/// The text of an end event, which clients without polls show.
+/// The text of an end event, which clients without polls show. It is sent to
+/// the room, so it stays English whatever the sender's language is.
 pub fn end_text(poll: &PollContent, tally: &PollTally) -> String {
     if tally.top.is_empty() {
         return "The poll has ended. No votes were cast.".to_owned();
@@ -394,23 +392,23 @@ pub fn check_draft(
         .map(str::to_owned)
         .collect();
     if question.is_empty() {
-        return Err("Enter a question.");
+        return Err(t!("Enter a question."));
     }
     if question.chars().count() > MAX_TEXT {
-        return Err("The question is too long.");
+        return Err(t!("The question is too long."));
     }
     if answers.len() < MIN_ANSWERS {
-        return Err("Add at least two answers.");
+        return Err(t!("Add at least two answers."));
     }
     if answers.len() > MAX_ANSWERS {
-        return Err("At most 20 answers.");
+        return Err(t!("At most 20 answers."));
     }
     if answers.iter().any(|a| a.chars().count() > MAX_TEXT) {
-        return Err("An answer is too long.");
+        return Err(t!("An answer is too long."));
     }
     let distinct: HashSet<String> = answers.iter().map(|a| a.to_lowercase()).collect();
     if distinct.len() != answers.len() {
-        return Err("Two answers are the same.");
+        return Err(t!("Two answers are the same."));
     }
     Ok(PollDraft {
         question: question.to_owned(),
@@ -421,6 +419,7 @@ pub fn check_draft(
 }
 
 /// What clients without polls show: the question and the numbered answers.
+/// Sent to the room, so it holds no words of the app.
 pub fn fallback_text(draft: &PollDraft) -> String {
     let mut text = draft.question.clone();
     for (i, answer) in draft.answers.iter().enumerate() {

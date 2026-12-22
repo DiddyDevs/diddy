@@ -597,7 +597,7 @@ impl Render for RoomDialogs {
                             .child(if *space {
                                 warning.space_message()
                             } else {
-                                warning.message().to_owned()
+                                warning.message()
                             })
                             .into_any_element(),
                     ),

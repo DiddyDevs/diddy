@@ -1,3 +1,4 @@
+use diddy_i18n::t;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -291,13 +292,10 @@ fn message_preview(event: &AnySyncTimelineEvent) -> Option<&str> {
         )) => Some(message.content.body()),
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
             SyncMessageLikeEvent::Original(_),
-        )) => Some("Encrypted message"),
+        )) => Some(t!("Encrypted message")),
         _ => None,
     }
 }
-
-/// What a message notification says when it is the only thing shown.
-const NEW_MESSAGE: &str = "New message";
 
 /// The title and body of the notification about a message, with as much of it
 /// as `content` allows. The room is left out for a direct message (`None`).
@@ -309,7 +307,7 @@ fn notification_text(
 ) -> (String, String) {
     if content == NotificationContent::Minimal {
         // No name at all: the title is the app's.
-        return ("Diddy".into(), NEW_MESSAGE.into());
+        return ("Diddy".into(), t!("New message").into());
     }
     let sender = single_line(sender, NAME_LIMIT);
     let title = match room.map(|name| single_line(name, NAME_LIMIT)) {
@@ -321,7 +319,7 @@ fn notification_text(
         _ => String::new(),
     };
     let body = if body.is_empty() {
-        NEW_MESSAGE.into()
+        t!("New message").into()
     } else {
         body
     };

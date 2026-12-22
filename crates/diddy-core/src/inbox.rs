@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use diddy_i18n::t;
 use futures_util::stream::{self, StreamExt as _};
 use matrix_sdk::ruma::api::client::push::get_notifications;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, push::Action, serde::Raw};
@@ -9,6 +10,7 @@ use serde_json::Value;
 use crate::message_actions::strip_reply_fallback;
 use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
+use crate::state_text::RoomChange;
 use crate::timeline::{MemberProfile, member_profiles};
 
 const PAGE_SIZE: u32 = 24;
@@ -26,9 +28,9 @@ pub struct InboxNotification {
     pub sender_name: String,
     /// Milliseconds since the epoch (when the event was sent).
     pub timestamp_ms: u64,
-    /// Plain text: the message body without reply fallback, or a short label
-    /// ("Photo: cat.png", "Encrypted message", …) for anything else.
-    pub body: String,
+    /// The message body without reply fallback, or what stands for anything
+    /// else ("Photo: cat.png", "Encrypted message", …).
+    pub body: PreviewText,
     /// The user has a read receipt at or after this event.
     pub is_read: bool,
     /// A mention or keyword hit (the push rule set the highlight tweak).
@@ -254,64 +256,194 @@ fn localpart(user_id: &str) -> &str {
 
 const POLL_START_TYPES: [&str; 2] = ["m.poll.start", "org.matrix.msc3381.poll.start"];
 
-pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> String {
+/// What a line of the inbox, the Saved page or a pin says, without the words:
+/// [`PreviewText::to_plain`] words it in the language on screen, so a change of
+/// language reaches what is already loaded. Events are said without their
+/// sender, whose name is shown right above ("bob" / "Joined the room").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewText {
+    /// The message's own words.
+    Written(String),
+    /// A message without any text.
+    Message,
+    Deleted,
+    Encrypted,
+    Sticker,
+    /// With the question, if it can be read.
+    Poll(Option<String>),
+    /// With the file name, if there is one.
+    Photo(Option<String>),
+    Video,
+    Voice,
+    Audio,
+    File(Option<String>),
+    Location,
+    Joined,
+    Left,
+    Invited(Who),
+    RejectedInvitation,
+    RevokedInvitation(Who),
+    Unbanned(Who),
+    WithdrewRequest,
+    TurnedDownRequest(Who),
+    Kicked(Who),
+    Banned(Who),
+    AskedToJoin,
+    ChangedMembership,
+    UpdatedProfile,
+    ChangedDisplayName(String),
+    RemovedDisplayName,
+    ChangedAvatar,
+    RemovedAvatar,
+    Room(RoomChange),
+    RemovedRoomName,
+    RemovedRoomTopic,
+    RemovedRoomAvatar,
+    StartedCall,
+    /// An event this app has no words for; never its raw type.
+    Unknown,
+}
+
+/// Whom a membership change is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    You,
+    Named(String),
+}
+
+impl PreviewText {
+    pub fn to_plain(&self) -> String {
+        use Who::{Named, You};
+        let text = match self {
+            Self::Written(text) => return text.clone(),
+            Self::Message => t!("Message"),
+            Self::Deleted => t!("This message has been deleted"),
+            Self::Encrypted => t!("Encrypted message"),
+            Self::Sticker => t!("Sticker"),
+            Self::Poll(Some(question)) => return format!("📊 {question}"),
+            Self::Poll(None) => t!("📊 Poll"),
+            Self::Photo(Some(name)) => return t!("Photo: {{name}}", name = name),
+            Self::Photo(None) => t!("Photo"),
+            Self::Video => t!("Video"),
+            Self::Voice => t!("Voice message"),
+            Self::Audio => t!("Audio"),
+            Self::File(Some(name)) => return t!("File: {{name}}", name = name),
+            Self::File(None) => t!("File"),
+            Self::Location => t!("Location"),
+            Self::Joined => t!("Joined the room"),
+            Self::Left => t!("Left the room"),
+            Self::Invited(You) => t!("Invited you"),
+            Self::Invited(Named(name)) => return t!("Invited {{name}}", name = name),
+            Self::RejectedInvitation => t!("Rejected the invitation"),
+            Self::RevokedInvitation(You) => t!("Revoked your invitation"),
+            Self::RevokedInvitation(Named(name)) => {
+                return t!("Revoked {{name}}'s invitation", name = name);
+            }
+            Self::Unbanned(You) => t!("Unbanned you"),
+            Self::Unbanned(Named(name)) => return t!("Unbanned {{name}}", name = name),
+            Self::WithdrewRequest => t!("Withdrew the request to join"),
+            Self::TurnedDownRequest(You) => t!("Turned down your request to join"),
+            Self::TurnedDownRequest(Named(name)) => {
+                return t!("Turned down {{name}}'s request to join", name = name);
+            }
+            Self::Kicked(You) => t!("Kicked you"),
+            Self::Kicked(Named(name)) => return t!("Kicked {{name}}", name = name),
+            Self::Banned(You) => t!("Banned you"),
+            Self::Banned(Named(name)) => return t!("Banned {{name}}", name = name),
+            Self::AskedToJoin => t!("Asked to join the room"),
+            Self::ChangedMembership => t!("Changed a membership"),
+            Self::UpdatedProfile => t!("Updated their profile"),
+            Self::ChangedDisplayName(name) => {
+                return t!("Changed their display name to {{name}}", name = name);
+            }
+            Self::RemovedDisplayName => t!("Removed their display name"),
+            Self::ChangedAvatar => t!("Changed their avatar"),
+            Self::RemovedAvatar => t!("Removed their avatar"),
+            Self::Room(change) => room_change_line(*change),
+            Self::RemovedRoomName => t!("Removed the room name"),
+            Self::RemovedRoomTopic => t!("Removed the room topic"),
+            Self::RemovedRoomAvatar => t!("Removed the room avatar"),
+            Self::StartedCall => t!("Started a call"),
+            Self::Unknown => t!("Sent something this app cannot show"),
+        };
+        text.to_owned()
+    }
+}
+
+/// [`RoomChange`] without the sender.
+fn room_change_line(change: RoomChange) -> &'static str {
+    use RoomChange as C;
+    match change {
+        C::Name => t!("Changed the room name"),
+        C::Topic => t!("Changed the room topic"),
+        C::Avatar => t!("Changed the room avatar"),
+        C::Created => t!("Created the room"),
+        C::Encrypted => t!("Turned on end-to-end encryption"),
+        C::Address => t!("Changed the room address"),
+        C::HistoryVisibility => t!("Changed who can read the history"),
+        C::JoinRules => t!("Changed who can join the room"),
+        C::GuestAccess => t!("Changed guest access"),
+        C::Permissions => t!("Changed the permissions"),
+        C::PinnedMessages => t!("Changed the pinned messages"),
+        C::Upgraded => t!("Upgraded the room"),
+        C::SpaceStructure | C::Settings => t!("Changed the room settings"),
+    }
+}
+
+pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> PreviewText {
+    use PreviewText as P;
     let kind = event_type(event);
     let redacted = event
         .get("unsigned")
         .and_then(|unsigned| unsigned.get("redacted_because"))
         .is_some();
     if redacted {
-        return "This message has been deleted".into();
+        return P::Deleted;
     }
     let content = event.get("content");
     if kind == "m.room.encrypted" {
-        return "Encrypted message".into();
+        return P::Encrypted;
     }
     if kind == "m.sticker" {
-        return "Sticker".into();
+        return P::Sticker;
     }
     if POLL_START_TYPES.contains(&kind) {
-        return match content.and_then(poll_question) {
-            Some(question) => format!("📊 {question}"),
-            None => "📊 Poll".into(),
-        };
+        return P::Poll(content.and_then(poll_question));
     }
     if kind != "m.room.message" {
         return state_event_text(event, own_user_id);
     }
     let Some(content) = content else {
-        return "Message".into();
+        return P::Message;
     };
     let text = |key: &str| content.get(key).and_then(Value::as_str).unwrap_or_default();
     let body = text("body");
     let filename = text("filename");
     let name = if filename.is_empty() { body } else { filename };
+    let name = (!name.is_empty()).then(|| name.to_owned());
     match text("msgtype") {
-        "m.image" if !name.is_empty() => format!("Photo: {name}"),
-        "m.image" => "Photo".into(),
-        "m.video" => "Video".into(),
-        "m.audio" if content.get("org.matrix.msc3245.voice").is_some() => "Voice message".into(),
-        "m.audio" => "Audio".into(),
-        "m.file" if !name.is_empty() => format!("File: {name}"),
-        "m.file" => "File".into(),
-        "m.location" => "Location".into(),
+        "m.image" => P::Photo(name),
+        "m.video" => P::Video,
+        "m.audio" if content.get("org.matrix.msc3245.voice").is_some() => P::Voice,
+        "m.audio" => P::Audio,
+        "m.file" => P::File(name),
+        "m.location" => P::Location,
         _ => {
             let text = unwrap_matrix_to_links(strip_reply_fallback(body));
             let text = text.trim();
             if text.is_empty() {
-                "Message".into()
+                P::Message
             } else {
-                text.to_owned()
+                P::Written(text.to_owned())
             }
         }
     }
 }
 
-/// What a state event (or a call invite) did, said without its sender: the
-/// inbox shows the sender's name right above it ("bob" / "Joined the room").
-/// Types without wording of their own get a plain sentence, never the raw
-/// event type.
-fn state_event_text(event: &Value, own_user_id: Option<&str>) -> String {
+/// What a state event (or a call invite) did.
+fn state_event_text(event: &Value, own_user_id: Option<&str>) -> PreviewText {
+    use PreviewText as P;
+    use RoomChange as C;
     let content = event.get("content");
     let has = |key: &str| {
         content
@@ -319,33 +451,34 @@ fn state_event_text(event: &Value, own_user_id: Option<&str>) -> String {
             .and_then(Value::as_str)
             .is_some_and(|text| !text.trim().is_empty())
     };
-    let text = match event_type(event) {
+    let change = match event_type(event) {
         "m.room.member" => return member_text(event, own_user_id),
-        "m.room.name" if has("name") => "Changed the room name",
-        "m.room.name" => "Removed the room name",
-        "m.room.topic" if has("topic") => "Changed the room topic",
-        "m.room.topic" => "Removed the room topic",
-        "m.room.avatar" if has("url") => "Changed the room avatar",
-        "m.room.avatar" => "Removed the room avatar",
-        "m.room.create" => "Created the room",
-        "m.room.encryption" => "Turned on end-to-end encryption",
-        "m.room.canonical_alias" => "Changed the room address",
-        "m.room.history_visibility" => "Changed who can read the history",
-        "m.room.join_rules" => "Changed who can join the room",
-        "m.room.guest_access" => "Changed guest access",
-        "m.room.power_levels" => "Changed the permissions",
-        "m.room.pinned_events" => "Changed the pinned messages",
-        "m.room.tombstone" => "Upgraded the room",
-        "m.call.invite" => "Started a call",
-        _ if event.get("state_key").is_some() => "Changed the room settings",
-        _ => "Sent something this app cannot show",
+        "m.room.name" if has("name") => C::Name,
+        "m.room.name" => return P::RemovedRoomName,
+        "m.room.topic" if has("topic") => C::Topic,
+        "m.room.topic" => return P::RemovedRoomTopic,
+        "m.room.avatar" if has("url") => C::Avatar,
+        "m.room.avatar" => return P::RemovedRoomAvatar,
+        "m.room.create" => C::Created,
+        "m.room.encryption" => C::Encrypted,
+        "m.room.canonical_alias" => C::Address,
+        "m.room.history_visibility" => C::HistoryVisibility,
+        "m.room.join_rules" => C::JoinRules,
+        "m.room.guest_access" => C::GuestAccess,
+        "m.room.power_levels" => C::Permissions,
+        "m.room.pinned_events" => C::PinnedMessages,
+        "m.room.tombstone" => C::Upgraded,
+        "m.call.invite" => return P::StartedCall,
+        _ if event.get("state_key").is_some() => C::Settings,
+        _ => return P::Unknown,
     };
-    text.into()
+    P::Room(change)
 }
 
-/// An `m.room.member` event in words, from what it changed: the previous
-/// membership comes from `unsigned.prev_content`, as the server sends it.
-fn member_text(event: &Value, own_user_id: Option<&str>) -> String {
+/// An `m.room.member` event, from what it changed: the previous membership
+/// comes from `unsigned.prev_content`, as the server sends it.
+fn member_text(event: &Value, own_user_id: Option<&str>) -> PreviewText {
+    use PreviewText as P;
     let content = event.get("content");
     let previous = event
         .get("unsigned")
@@ -359,17 +492,14 @@ fn member_text(event: &Value, own_user_id: Option<&str>) -> String {
         .unwrap_or_default();
     let is_you = !target_id.is_empty() && own_user_id == Some(target_id);
     let target = if is_you {
-        "you".to_owned()
+        Who::You
     } else {
-        field(content, "displayname")
-            .or(field(previous, "displayname"))
-            .unwrap_or_else(|| localpart(target_id))
-            .to_owned()
-    };
-    let targets = if is_you {
-        "your".to_owned()
-    } else {
-        format!("{target}'s")
+        Who::Named(
+            field(content, "displayname")
+                .or(field(previous, "displayname"))
+                .unwrap_or_else(|| localpart(target_id))
+                .to_owned(),
+        )
     };
     let by_self = sender == Some(target_id);
     match (membership, before) {
@@ -381,27 +511,27 @@ fn member_text(event: &Value, own_user_id: Option<&str>) -> String {
             let (avatar, old_avatar) =
                 (field(content, "avatar_url"), field(previous, "avatar_url"));
             match name {
-                _ if name == old_name && avatar == old_avatar => "Updated their profile".into(),
+                _ if name == old_name && avatar == old_avatar => P::UpdatedProfile,
                 Some(name) if name != old_name.unwrap_or_default() => {
-                    format!("Changed their display name to {name}")
+                    P::ChangedDisplayName(name.to_owned())
                 }
-                None if old_name.is_some() => "Removed their display name".into(),
-                _ if avatar.is_some() => "Changed their avatar".into(),
-                _ => "Removed their avatar".into(),
+                None if old_name.is_some() => P::RemovedDisplayName,
+                _ if avatar.is_some() => P::ChangedAvatar,
+                _ => P::RemovedAvatar,
             }
         }
-        ("join", _) => "Joined the room".into(),
-        ("invite", _) => format!("Invited {target}"),
-        ("leave", "invite") if by_self => "Rejected the invitation".into(),
-        ("leave", "invite") => format!("Revoked {targets} invitation"),
-        ("leave", "ban") => format!("Unbanned {target}"),
-        ("leave", "knock") if by_self => "Withdrew the request to join".into(),
-        ("leave", "knock") => format!("Turned down {targets} request to join"),
-        ("leave", _) if by_self => "Left the room".into(),
-        ("leave", _) => format!("Kicked {target}"),
-        ("ban", _) => format!("Banned {target}"),
-        ("knock", _) => "Asked to join the room".into(),
-        _ => "Changed a membership".into(),
+        ("join", _) => P::Joined,
+        ("invite", _) => P::Invited(target),
+        ("leave", "invite") if by_self => P::RejectedInvitation,
+        ("leave", "invite") => P::RevokedInvitation(target),
+        ("leave", "ban") => P::Unbanned(target),
+        ("leave", "knock") if by_self => P::WithdrewRequest,
+        ("leave", "knock") => P::TurnedDownRequest(target),
+        ("leave", _) if by_self => P::Left,
+        ("leave", _) => P::Kicked(target),
+        ("ban", _) => P::Banned(target),
+        ("knock", _) => P::AskedToJoin,
+        _ => P::ChangedMembership,
     }
 }
 
@@ -496,7 +626,7 @@ mod tests {
     }
 
     fn event_text_plain(event: &Value) -> String {
-        event_text(event, None)
+        event_text(event, None).to_plain()
     }
 
     fn parts(event: &Value) -> NotificationParts<'_> {
@@ -563,7 +693,7 @@ mod tests {
                 sender_id: "@alice:example.org".into(),
                 sender_name: "Alice".into(),
                 timestamp_ms: 1_700_000_000_000,
-                body: "hi @bob".into(),
+                body: PreviewText::Written("hi @bob".into()),
                 is_read: false,
                 is_highlight: true,
             }
@@ -665,7 +795,7 @@ mod tests {
     #[test]
     fn membership_changes_are_worded() {
         let me = Some("@me:x");
-        let text = |event: &Value| event_text(event, me);
+        let text = |event: &Value| event_text(event, me).to_plain();
         let join = json!({ "membership": "join" });
         let invite = json!({ "membership": "invite" });
         let leave = json!({ "membership": "leave" });
@@ -834,7 +964,7 @@ mod tests {
             "content": { "membership": "invite", "displayname": "Bob" },
         });
         let item = build_notification(parts(&event)).expect("valid event");
-        assert_eq!(item.body, "Invited you");
+        assert_eq!(item.body, PreviewText::Invited(Who::You));
     }
 
     #[test]

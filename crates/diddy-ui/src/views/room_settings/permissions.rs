@@ -131,10 +131,13 @@ impl RoomSettingsDialog {
             let mut rows = Vec::new();
             for (index, item) in group.items.iter().enumerate() {
                 let id = format!("room-permission-{group_index}-{index}");
-                let row = PickerRow::Action(item.name, item.permission);
+                let row = PickerRow::Action(diddy_i18n::text(item.name), item.permission);
                 rows.push(self.permission_row(settings, row, id.into(), window, cx));
             }
-            sections.push(kit::section(group.name, vec![kit::card(cx, rows)]));
+            sections.push(kit::section(
+                diddy_i18n::text(group.name),
+                vec![kit::card(cx, rows)],
+            ));
         }
         // The pickers open downwards, so the last rows need room below to
         // scroll their menus into the window.

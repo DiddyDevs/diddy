@@ -7,6 +7,7 @@
 //! their defaults, and unknown enum values fall back to the default variant, so
 //! a file written by a newer version still loads in an older one.
 
+use diddy_i18n::{t, tc};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -84,9 +85,9 @@ impl MessageLayout {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Modern => "Modern",
-            Self::Compact => "Compact",
-            Self::Bubble => "Bubble",
+            Self::Modern => tc!("message layout", "Modern"),
+            Self::Compact => tc!("message layout", "Compact"),
+            Self::Bubble => tc!("message layout", "Bubble"),
         }
     }
 }
@@ -117,12 +118,12 @@ impl MessageSpacing {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "None",
-            Self::UltraSmall => "Ultra Small",
-            Self::ExtraSmall => "Extra Small",
-            Self::Small => "Small",
-            Self::Normal => "Normal",
-            Self::Large => "Large",
+            Self::None => tc!("message spacing", "None"),
+            Self::UltraSmall => tc!("message spacing", "Ultra Small"),
+            Self::ExtraSmall => tc!("message spacing", "Extra Small"),
+            Self::Small => tc!("message spacing", "Small"),
+            Self::Normal => tc!("message spacing", "Normal"),
+            Self::Large => tc!("message spacing", "Large"),
         }
     }
 
@@ -159,17 +160,17 @@ impl NotificationContent {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Full => "Full preview",
-            Self::SenderAndRoom => "Sender and room",
-            Self::Minimal => "\"New message\" only",
+            Self::Full => t!("Full preview"),
+            Self::SenderAndRoom => t!("Sender and room"),
+            Self::Minimal => t!("\"New message\" only"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Full => "Sender, room and the start of the message.",
-            Self::SenderAndRoom => "Who wrote and where, but not the message.",
-            Self::Minimal => "Nothing but \"New message\": no sender, room or account name.",
+            Self::Full => t!("Sender, room and the start of the message."),
+            Self::SenderAndRoom => t!("Who wrote and where, but not the message."),
+            Self::Minimal => t!("Nothing but \"New message\": no sender, room or account name."),
         }
     }
 }

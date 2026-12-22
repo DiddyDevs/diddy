@@ -217,7 +217,7 @@ impl NotificationsView {
                 div()
                     .pl(px(40.))
                     .text_size(px(font_size::BODY))
-                    .child(item.body.clone()),
+                    .child(item.body.to_plain()),
             )
             .into_any_element()
     }

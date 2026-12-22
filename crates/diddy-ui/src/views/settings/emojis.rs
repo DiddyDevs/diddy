@@ -190,7 +190,7 @@ impl SettingsView {
         let usage = kit::segmented(
             cx,
             "personal-pack-usage",
-            &PackUsage::LABELS,
+            &PackUsage::LABELS.map(diddy_i18n::text),
             self.emojis.usage.index(),
             on_usage,
         );
@@ -251,7 +251,7 @@ impl SettingsView {
                         cx,
                         Some(before),
                         format!(":{}:", image.shortcode),
-                        Some(PackUsage::LABELS[image.usage.index()].into()),
+                        Some(diddy_i18n::text(PackUsage::LABELS[image.usage.index()]).into()),
                         Some(remove.into_any_element()),
                     ));
                 }

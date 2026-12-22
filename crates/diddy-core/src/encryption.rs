@@ -2,6 +2,7 @@
 //! it. The UI sees only these types; [`crate::encryption_service`] fills them
 //! from matrix-sdk.
 
+use diddy_i18n::t;
 use matrix_sdk::encryption::{
     BackupDownloadStrategy, EncryptionSettings, VerificationState,
     backups::BackupState,
@@ -382,23 +383,18 @@ pub fn is_request_fresh(sent_ms: u64, now_ms: u64) -> bool {
 /// reason the SDK or the other side gave, used for unusual codes.
 pub fn cancel_message(kind: CancelKind, by_us: bool, fallback: &str) -> String {
     match kind {
-        CancelKind::User if by_us => "You cancelled the verification.".to_owned(),
-        CancelKind::User => "The verification was cancelled on the other device.".to_owned(),
-        CancelKind::Timeout => "Nobody answered in time. Make sure the other device is online \
-                                and has Diddy or Element open, then try again."
-            .to_owned(),
-        CancelKind::Mismatch => "This session stays unverified. If the emojis really were \
-                                 different, someone may be trying to intercept your messages: \
-                                 only try again if you are sure both devices are yours."
-            .to_owned(),
-        CancelKind::KeyMismatch => "The devices could not confirm each other's keys, so the \
-                                    verification was stopped. This session stays unverified."
-            .to_owned(),
+        CancelKind::User if by_us => t!("You cancelled the verification.").to_owned(),
+        CancelKind::User => t!("The verification was cancelled on the other device.").to_owned(),
+        CancelKind::Timeout => t!("Nobody answered in time. Make sure the other device is online and has Diddy or Element open, then try again.").to_owned(),
+        CancelKind::Mismatch => t!("This session stays unverified. If the emojis really were different, someone may be trying to intercept your messages: only try again if you are sure both devices are yours.").to_owned(),
+        CancelKind::KeyMismatch => t!("The devices could not confirm each other's keys, so the verification was stopped. This session stays unverified.").to_owned(),
         CancelKind::AcceptedElsewhere => {
-            "Another session already accepted this request.".to_owned()
+            t!("Another session already accepted this request.").to_owned()
         }
-        CancelKind::Other if fallback.is_empty() => "The verification was cancelled.".to_owned(),
-        CancelKind::Other => format!("The verification failed: {fallback}."),
+        CancelKind::Other if fallback.is_empty() => {
+            t!("The verification was cancelled.").to_owned()
+        }
+        CancelKind::Other => t!("The verification failed: {{reason}}.", reason = fallback),
     }
 }
 

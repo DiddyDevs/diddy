@@ -180,34 +180,13 @@ pub fn lifetime_label(ms: u64) -> String {
         .into_iter()
         .find(|unit| ms.is_multiple_of(*unit))
         .unwrap_or(1);
-    let number = ms / unit;
-    // `{{number}}`, as `/delete` has "{{count}} days" as a text of its own.
+    let count = ms / unit;
     match unit {
-        DAY_MS => tn!("{{number}} day", "{{number}} days", number, number = number),
-        HOUR_MS => tn!(
-            "{{number}} hour",
-            "{{number}} hours",
-            number,
-            number = number
-        ),
-        MINUTE_MS => tn!(
-            "{{number}} minute",
-            "{{number}} minutes",
-            number,
-            number = number
-        ),
-        SECOND_MS => tn!(
-            "{{number}} second",
-            "{{number}} seconds",
-            number,
-            number = number
-        ),
-        _ => tn!(
-            "{{number}} millisecond",
-            "{{number}} milliseconds",
-            number,
-            number = number
-        ),
+        DAY_MS => tn!("{{count}} day", "{{count}} days", count),
+        HOUR_MS => tn!("{{count}} hour", "{{count}} hours", count),
+        MINUTE_MS => tn!("{{count}} minute", "{{count}} minutes", count),
+        SECOND_MS => tn!("{{count}} second", "{{count}} seconds", count),
+        _ => tn!("{{count}} millisecond", "{{count}} milliseconds", count),
     }
 }
 

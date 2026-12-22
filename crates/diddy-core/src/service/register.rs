@@ -1,5 +1,6 @@
 use super::oauth::LoginStore;
 use anyhow::{Context, Result, bail};
+use diddy_i18n::t;
 use matrix_sdk::{
     Client,
     reqwest::Url,
@@ -130,8 +131,8 @@ impl EmailField {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Required => "Email",
-            Self::None | Self::Optional => "Email (Optional)",
+            Self::Required => t!("Email"),
+            Self::None | Self::Optional => t!("Email (Optional)"),
         }
     }
 }
@@ -274,7 +275,7 @@ impl Core {
             step: RegistrationStep::Done,
             error: result.err().map(|err| {
                 warn!("starting the registered session failed: {err:#}");
-                "Your account was created. Sign in to continue."
+                t!("Your account was created. Sign in to continue.")
             }),
         }
     }
@@ -388,9 +389,10 @@ impl PendingRegistration {
                     }
                     bail!(diddy_i18n::t!("Registration is disabled on this server."));
                 }
-                let message = kind.map_or("Could not complete registration. Try again.", |kind| {
-                    registration_error(Some(kind), submitted.as_ref())
-                });
+                let message = kind
+                    .map_or(t!("Could not complete registration. Try again."), |kind| {
+                        registration_error(Some(kind), submitted.as_ref())
+                    });
                 bail!("{message}");
             };
 
