@@ -11,7 +11,6 @@ pub mod issue {
     pub const CALL_REACTIONS: u32 = 87;
     /// Voices are in (the call menu sets them); screen shares have no sound yet.
     pub const CALL_VOLUMES: u32 = 88;
-    pub const CALL_COMPANION: u32 = 90;
     /// Settings that are stored but not applied yet.
     pub const STORED_SETTINGS: u32 = 112;
 }
@@ -43,14 +42,6 @@ impl Core {
     /// Sends an emoji reaction in the call (#87).
     pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
         planned("Call reactions", issue::CALL_REACTIONS)
-    }
-
-    /// Connects a phone as camera and microphone of the call (#90).
-    pub fn start_call_companion(&self) -> CoreFuture<()> {
-        planned(
-            "Using the phone as camera and microphone",
-            issue::CALL_COMPANION,
-        )
     }
 }
 

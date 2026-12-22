@@ -9,16 +9,18 @@ use diddy_core::{
     VideoStream,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, SharedString, Window, div};
+use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, Window, div};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::call_state::{self, CallPrefs, CallUiState};
 use crate::call_volume_model::{MemberVolume, Sound};
+use crate::companion_model::press_phone_microphone;
 use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
+mod companion_dialog;
 mod controls;
 mod devices;
 mod header;
@@ -91,7 +93,36 @@ pub(super) fn run_command(
 
 /// The microphone button of the call we are in.
 pub(crate) fn press_microphone(state: &Entity<AppState>, cx: &mut App) {
+    let calls = &state.read(cx).calls;
+    if let Some((on, now)) = calls.phone_microphone().zip(calls.shown_audio()) {
+        press_phone(state, on, now, cx);
+        return;
+    }
     press_audio(state, cx, CallUiState::press_microphone);
+}
+
+/// The microphone button while it works the phone (#90).
+fn press_phone(state: &Entity<AppState>, on: bool, now: CallAudio, cx: &mut App) {
+    let (on, undeafen) = press_phone_microphone(on, now.deafened);
+    let next = CallAudio {
+        muted: !on,
+        deafened: now.deafened && !undeafen,
+    };
+    play_switch(now, next, cx);
+    if undeafen {
+        run_command(state, cx, |core| core.set_call_deafened(false));
+    }
+    state.read(cx).core().switch_companion(Some(on), None);
+}
+
+/// The camera button of the call we are in.
+pub(super) fn set_camera(state: &Entity<AppState>, on: bool, cx: &mut App) {
+    let app = state.read(cx);
+    if app.calls.phone_camera().is_some() {
+        app.core().switch_companion(None, Some(on));
+    } else {
+        run_command(state, cx, |core| core.set_call_camera(on));
+    }
 }
 
 /// The sound button of the call we are in.
@@ -110,16 +141,20 @@ fn press_audio(
     }) else {
         return;
     };
-    if let Some(audio) = cx.try_global::<Audio>()
-        && let Some(sound) = call_state::switch_sound(now, next)
-    {
-        audio.player.play(sound);
-    }
+    play_switch(now, next, cx);
     if next.muted != now.muted {
         run_command(state, cx, |core| core.set_call_muted(next.muted));
     }
     if next.deafened != now.deafened {
         run_command(state, cx, |core| core.set_call_deafened(next.deafened));
+    }
+}
+
+fn play_switch(now: CallAudio, next: CallAudio, cx: &App) {
+    if let Some(audio) = cx.try_global::<Audio>()
+        && let Some(sound) = call_state::switch_sound(now, next)
+    {
+        audio.player.play(sound);
     }
 }
 
@@ -213,11 +248,11 @@ pub struct CallView {
     stream: stream_view::StreamView,
     /// The prescreen lists all participants, not only the first four.
     pub(super) all_members: bool,
-    /// The last message of a planned feature, above the bar.
-    pub(super) notice: Option<SharedString>,
     /// The dialog of the plugin's button, while open (for watch together: "Paste a YouTube
     /// link").
     pub(super) plugin_dialog: Option<Entity<plugin_dialog::PluginDialog>>,
+    /// "Phone as camera & mic", while open.
+    pub(super) companion_dialog: Option<Entity<companion_dialog::CompanionDialog>>,
     /// The microphone problem the user has said "OK" to.
     pub(super) dismissed_mic_problem: Option<MicProblem>,
     /// The user said "OK" to the hint that this device is not verified.
@@ -285,8 +320,8 @@ impl CallView {
             focus: None,
             stream: stream_view::StreamView::new(cx.focus_handle()),
             all_members: false,
-            notice: None,
             plugin_dialog: None,
+            companion_dialog: None,
             dismissed_mic_problem: None,
             dismissed_unverified_hint: false,
             preview_hidden: false,
@@ -488,6 +523,7 @@ impl Render for CallView {
             // The player is part of the stage.
             crate::plugin_page::hide_player(cx);
             self.plugin_dialog = None;
+            self.companion_dialog = None;
             self.leave_stream_full_screen(window);
             self.stream.show(None);
         }
@@ -506,6 +542,7 @@ impl Render for CallView {
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
             .children(self.plugin_dialog.clone())
+            .children(self.companion_dialog.clone())
             .children(self.participant_menu(cx))
     }
 }

@@ -5,12 +5,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use diddy_core::companion::CompanionView;
 use diddy_core::{
     CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
     IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
 };
 
 use crate::audio::AppSound;
+use crate::companion_model::{phone_camera, phone_microphone};
 
 /// What the prescreen switches mean for the next join, as the previous
 /// client's call preferences: microphone, camera and sound start on or off.
@@ -51,7 +53,7 @@ impl CallPrefs {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct CallUiState {
     /// Switches of the prescreen and the header's "Start call" menu.
     pub prefs: CallPrefs,
@@ -70,11 +72,14 @@ pub struct CallUiState {
     joining: Option<String>,
     /// The microphone was on when we deafened, so undeafening restores it.
     mic_before_deafen: bool,
+    /// The phone that is camera and microphone of our call (#90).
+    pub companion: Option<CompanionView>,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }
 
 /// A problem with the call of one room, shown in that room's call view.
+#[derive(Clone, Debug)]
 struct CallError {
     room_id: String,
     message: String,
@@ -140,6 +145,27 @@ impl CallUiState {
                 muted: s.muted,
                 deafened: s.deafened,
             })
+    }
+
+    /// Whether our phone's microphone is on, while the microphone button
+    /// works the phone.
+    pub fn phone_microphone(&self) -> Option<bool> {
+        phone_microphone(self.companion.as_ref())
+    }
+
+    /// The same for the camera button.
+    pub fn phone_camera(&self) -> Option<bool> {
+        phone_camera(self.companion.as_ref())
+    }
+
+    /// [`Self::live_audio`] as the buttons show it: with the phone's
+    /// microphone while they work the phone.
+    pub fn shown_audio(&self) -> Option<CallAudio> {
+        let audio = self.live_audio()?;
+        Some(CallAudio {
+            muted: self.phone_microphone().map_or(audio.muted, |on| !on),
+            ..audio
+        })
     }
 
     /// The switches after the microphone button in a call: unmuting while

@@ -12,6 +12,8 @@ mod call;
 mod call_permissions;
 pub mod child_order;
 pub mod closed_dms;
+pub mod companion;
+mod companion_service;
 pub mod contact_info;
 pub mod create_options;
 pub mod create_space;

@@ -1165,7 +1165,7 @@ impl Sidebar {
                 .child(icon(glyph, px(16.)))
         };
         let call_panel = super::call_panel(&self.state, cx);
-        let audio = state.calls.live_audio();
+        let audio = state.calls.shown_audio();
         // Mute and deafen act on the call we are in; outside one they are
         // shown at the disabled opacity and only explain themselves.
         let audio_button =

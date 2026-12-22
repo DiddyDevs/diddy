@@ -1,16 +1,19 @@
+use diddy_core::companion::{CompanionPhase, CompanionView};
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{CallSessionView, MicProblem};
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{Anchor, AnyElement, ClickEvent, Div, FontWeight, Stateful, div, px};
 
+use super::companion_dialog::{CompanionDialog, CompanionDialogClosed};
 use super::devices::DeviceMenu;
 use super::soundboard::SoundboardMenu;
 use super::widgets::{
     Tone, chevron, control_button, control_card, divider, menu_row, popover, shadow, split,
 };
-use super::{BarMenu, CallView, press_microphone, press_sound, run_command};
+use super::{BarMenu, CallView, press_microphone, press_sound, run_command, set_camera};
 use crate::call_state;
+use crate::companion_model::{LineButton, bar_line, button_label};
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::planned_ui::SHOW_PLANNED_FEATURES;
@@ -133,30 +136,39 @@ impl CallView {
         }))
     }
 
-    /// A button of the bar that is not built yet: shows the message of its
-    /// planned command above the bar.
-    fn stub_button(
+    /// Opens "Phone as camera & mic" (#90); lit while a phone is connected
+    /// or asked.
+    fn phone_button(
         &self,
-        id: &'static str,
-        glyph: Icon,
-        tip: &'static str,
+        companion: Option<&CompanionView>,
         cx: &mut Context<Self>,
-        command: impl Fn(&diddy_core::Core) -> diddy_core::CoreFuture<()> + 'static,
     ) -> impl IntoElement {
-        control_button(id, glyph, false, Tone::Neutral, tip, cx).on_click(cx.listener(
-            move |this, _, _, cx| {
-                let request = command(this.state.read(cx).core());
-                cx.spawn(async move |this, cx| {
-                    if let Err(error) = request.await {
-                        let _ = this.update(cx, |this, cx| {
-                            this.notice = Some(format!("{error:#}").into());
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            },
-        ))
+        let busy = companion.is_some_and(|view| {
+            matches!(
+                view.phase,
+                CompanionPhase::Waiting | CompanionPhase::Connected
+            )
+        });
+        control_button(
+            "bar-phone",
+            Icon::Phone,
+            busy,
+            if busy { Tone::Primary } else { Tone::Neutral },
+            button_label(companion),
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.close_menu(cx);
+            let state = this.state.clone();
+            let dialog = cx.new(|cx| CompanionDialog::new(state, cx));
+            cx.subscribe(&dialog, |this, _, _: &CompanionDialogClosed, cx| {
+                this.companion_dialog = None;
+                cx.notify();
+            })
+            .detach();
+            this.companion_dialog = Some(dialog);
+            cx.notify();
+        }))
     }
 
     pub(super) fn controls(
@@ -169,12 +181,14 @@ impl CallView {
         let state = self.state.clone();
         let compact = width < COMPACT_WIDTH;
         let chat_open = state.read(cx).calls.chat_open;
-        let (muted, deafened, camera, sharing) = (
-            session.muted,
-            session.deafened,
-            session.camera_on,
-            session.screen_sharing,
-        );
+        // While our phone sends them, the buttons show and work the phone's
+        // microphone and camera (#90).
+        let calls = &state.read(cx).calls;
+        let companion = calls.companion.clone();
+        let phone_camera = calls.phone_camera();
+        let muted = calls.phone_microphone().map_or(session.muted, |on| !on);
+        let camera = phone_camera.unwrap_or(session.camera_on);
+        let (deafened, sharing) = (session.deafened, session.screen_sharing);
         let leave_label = call_state::leave_label(&session.status);
 
         let mic = split(
@@ -261,8 +275,8 @@ impl CallView {
                 let state = state.clone();
                 let room_id = session.room_id.clone();
                 move |_, _, cx| {
-                    if diddy_core::CAMERA_CAPTURE_AVAILABLE {
-                        run_command(&state, cx, |core| core.set_call_camera(!camera));
+                    if diddy_core::CAMERA_CAPTURE_AVAILABLE || phone_camera.is_some() {
+                        set_camera(&state, !camera, cx);
                     } else {
                         state.update(cx, |state, cx| {
                             state.calls.fail(
@@ -453,21 +467,34 @@ impl CallView {
                         .into_any_element()
                 },
             );
+        let phone_line = companion.as_ref().map(|view| {
+            let (text, warning, button) = bar_line(view);
+            toast(text.into(), warning)
+                .child(
+                    div()
+                        .id("phone-line-button")
+                        .flex_none()
+                        .px(px(8.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(|el| el.bg(theme.list_hover))
+                        .child(LineButton::label(button))
+                        // Cancelling, disconnecting and "OK" all let go of it.
+                        .on_click({
+                            let state = state.clone();
+                            move |_, _, cx| state.read(cx).core().end_companion()
+                        }),
+                )
+                .into_any_element()
+        });
         let toasts = [
             mic_hint,
+            phone_line,
             unverified_hint,
             call_state::system_sound_line(&session.system_sound)
                 .map(|(line, warning)| toast(line.into(), warning).into_any_element()),
-            self.notice.clone().map(|notice| {
-                toast(notice, true)
-                    .id("call-notice")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.notice = None;
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            }),
             state
                 .read(cx)
                 .calls
@@ -507,15 +534,7 @@ impl CallView {
                     .child(sound)
                     .child(video)
                     .child(share)
-                    .when(SHOW_PLANNED_FEATURES, |el| {
-                        el.child(self.stub_button(
-                            "bar-phone",
-                            Icon::Phone,
-                            diddy_i18n::t!("Use Phone as Camera & Mic"),
-                            cx,
-                            |core| core.start_call_companion(),
-                        ))
-                    })
+                    .child(self.phone_button(companion.as_ref(), cx))
                     .when(!compact, |el| el.child(divider(&theme)))
                     .child(self.reactions_button(call_state::own_hand_raised(session), cx))
                     .child(self.soundboard_button(cx))

@@ -1260,6 +1260,7 @@ impl Core {
     /// switching to another account, which keeps the session.
     async fn stop_session(&self) -> Option<Active> {
         self.leave_call_inner().await;
+        self.stop_companion_worker();
         let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();
