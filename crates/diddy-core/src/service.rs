@@ -269,13 +269,20 @@ struct Active {
 
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
+/// Connections per SQLite database, one of them for writing. An account has
+/// four databases and a connection, once opened, keeps its page cache and
+/// buffers for the session. The SDK would allow one per CPU core.
+const STORE_CONNECTIONS: usize = 4;
+
 /// The store configuration every client of this process opens (#594): the
-/// SDK's low-memory defaults — a smaller connection pool, a
+/// SDK's low-memory defaults with an even smaller connection pool — a
 /// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
 /// would take the machine-wide defaults. The path, the passphrase and the
 /// encryption settings stay as they were.
 pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
-    matrix_sdk::SqliteStoreConfig::with_low_memory_config(path).passphrase(Some(passphrase))
+    matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
+        .pool_max_size(STORE_CONNECTIONS)
+        .passphrase(Some(passphrase))
 }
 
 /// Opens the stores of a session as the SDK's builder does, but all at the same
