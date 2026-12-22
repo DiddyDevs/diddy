@@ -690,7 +690,7 @@ pub fn load(path: &Path) -> Result<Settings> {
 /// light or dark mode without a theme becomes that theme, the "compact
 /// messages" switch becomes the compact message layout and the "include
 /// nightly builds" switch becomes the update channel.
-fn parse(data: &[u8]) -> Result<Settings> {
+pub(crate) fn parse(data: &[u8]) -> Result<Settings> {
     let mut value: serde_json::Value = serde_json::from_slice(data)?;
     if let Some(object) = value.as_object_mut() {
         if !object.contains_key("theme") {

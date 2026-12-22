@@ -464,6 +464,7 @@ impl Render for DiddyRoot {
             })
             .children(self.myinstants.clone())
             .children(self.intro.clone())
+            .children(super::settings_notice::render(cx))
             .child(self.toasts.clone())
             .when_some(startup_stats::shown_text(cx), |el, text| {
                 el.child(

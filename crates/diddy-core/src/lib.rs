@@ -81,6 +81,7 @@ pub mod server_acl;
 mod service;
 mod session;
 pub mod settings;
+pub mod settings_file;
 pub mod settings_sync;
 mod shared_rooms;
 pub mod slash_commands;

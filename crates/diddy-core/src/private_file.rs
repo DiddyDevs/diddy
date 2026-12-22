@@ -85,28 +85,65 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     Ok(())
 }
 
+/// `<name>.unreadable`, then `<name>.unreadable-2` and so on.
+fn unreadable_names(path: &Path) -> impl Iterator<Item = PathBuf> {
+    (1..).map(move |number| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".unreadable");
+        if number > 1 {
+            name.push(format!("-{number}"));
+        }
+        PathBuf::from(name)
+    })
+}
+
 /// Renames a file whose contents cannot be used to `<name>.unreadable`
 /// (`.unreadable-2` and so on when that is taken), so that the next write
 /// does not replace it. Returns where it went.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let named = |suffix: String| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    let mut target = named(".unreadable".to_owned());
-    let mut number = 1;
-    while target.try_exists()? {
-        number += 1;
-        target = named(format!(".unreadable-{number}"));
+    for target in unreadable_names(path) {
+        if !target.try_exists()? {
+            std::fs::rename(path, &target)?;
+            return Ok(target);
+        }
     }
-    std::fs::rename(path, &target)?;
-    Ok(target)
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Like [`set_aside`], but `path` stays: `contents`, what it holds, are
+/// written next to it. A copy with the same contents is not made twice.
+/// Returns where the copy is.
+pub fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
+    for target in unreadable_names(path) {
+        match std::fs::read(&target) {
+            Ok(there) if there == contents => return Ok(target),
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                write(&target, contents)?;
+                return Ok(target);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_made_once_per_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        write(&path, "one").unwrap();
+        let first = keep_copy(&path, b"one").unwrap();
+        assert_eq!(keep_copy(&path, b"one").unwrap(), first);
+        let second = keep_copy(&path, b"two").unwrap();
+        assert_eq!(second, dir.path().join("settings.json.unreadable-2"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
+    }
 
     #[test]
     fn a_file_set_aside_does_not_replace_an_earlier_one() {
