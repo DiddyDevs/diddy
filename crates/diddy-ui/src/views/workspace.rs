@@ -1094,9 +1094,17 @@ impl Workspace {
                 // the workspace, but not the messages unless the timeline
                 // itself changed (#533).
                 .child(
-                    self.timeline
-                        .clone()
-                        .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(
+                            self.timeline
+                                .clone()
+                                .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                        )
+                        .child(self.timeline.read(cx).typing_pill()),
                 )
                 .child(composer),
         );

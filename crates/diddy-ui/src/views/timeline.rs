@@ -35,7 +35,7 @@ use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, index_of_event,
-    is_for_me, last_editable, message_text, outgoing_text, thread_root_quote,
+    is_for_me, last_editable, message_text, outgoing_text, shows_sender, thread_root_quote,
 };
 
 use super::message_body::{Bodies, mention_context, message_body};
@@ -45,15 +45,20 @@ use crate::components::{
 use crate::emoji;
 use crate::icons::Icon;
 use crate::rich_text::{MentionContext, RichText};
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, apply_diff, is_group_start, jump_offset, neighbours,
-    typing_parts, typing_visible, unread_chips_visible, wants_newer_page,
+    unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
+mod left_rooms;
 mod state_rows;
+mod typing;
+
+use left_rooms::LeftRooms;
+pub use typing::TypingPill;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
@@ -88,6 +93,11 @@ pub struct TimelineView {
     list: ListState,
     /// The snapshot of the current room arrived.
     loaded: bool,
+    /// The room shows as it was left or covered; the core's snapshot is yet
+    /// to come.
+    awaits_snapshot: bool,
+    /// The rooms left last, to show at once when they are opened again.
+    left_rooms: LeftRooms,
     paginating: bool,
     reached_start: bool,
     /// Showing the messages around an event that was not loaded instead of
@@ -112,10 +122,8 @@ pub struct TimelineView {
     at_bottom: bool,
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
-    typing: Vec<String>,
-    /// The people the typing pill was dismissed for; it stays hidden until
-    /// that set changes.
-    typing_dismissed: Option<Vec<String>>,
+    /// Who is typing, drawn over the messages by the workspace.
+    typing: Entity<TypingPill>,
     /// The first visible row, for the unread chips.
     first_visible: usize,
     /// The row under the pointer: only it builds the hover toolbar and a
@@ -180,6 +188,10 @@ impl TimelineView {
             cx.notify();
         })
         .detach();
+        redraw_on(&state, cx, |this: &Self, change, _| {
+            matches!(change, StateChange::Profile(id)
+                if shows_sender(&this.items, id) || this.rich.mention(id))
+        });
         // The message menu reads whether a message is saved.
         let saved = crate::saved_store::store(cx);
         cx.observe(&saved, |_, _, cx| cx.notify()).detach();
@@ -226,6 +238,8 @@ impl TimelineView {
             items: Vec::new(),
             list,
             loaded: false,
+            awaits_snapshot: false,
+            left_rooms: LeftRooms::default(),
             paginating: false,
             reached_start: false,
             focused: false,
@@ -238,8 +252,7 @@ impl TimelineView {
             load_error: None,
             at_bottom: true,
             last_read_event: None,
-            typing: Vec::new(),
-            typing_dismissed: None,
+            typing: cx.new(|_| TypingPill::default()),
             first_visible: 0,
             hovered_row: None,
             jumping_to_unread: false,
@@ -269,6 +282,11 @@ impl TimelineView {
     /// timeline (the reply chip of the composer).
     pub fn senders(&self) -> &RoomSenders {
         &self.senders
+    }
+
+    /// "Ava is typing…", to draw over the messages.
+    pub fn typing_pill(&self) -> Entity<TypingPill> {
+        self.typing.clone()
     }
 
     /// Who has read our last message, for the "Seen by" row under the composer.
@@ -450,6 +468,7 @@ impl TimelineView {
         let was_focused = self.focused;
         self.focused = true;
         self.loaded = false;
+        self.awaits_snapshot = false;
         self.paginating = false;
         self.paginating_forwards = false;
         self.reached_start = false;
@@ -491,6 +510,7 @@ impl TimelineView {
         self.focused = false;
         self.jump_target = None;
         self.loaded = false;
+        self.awaits_snapshot = false;
         self.paginating = false;
         self.paginating_forwards = false;
         self.reached_start = false;
@@ -508,7 +528,9 @@ impl TimelineView {
             };
             tracing::warn!("opening the room failed: {err:#}");
             this.update(cx, |this, cx| {
-                if this.is_current(&room_id) && !this.loaded {
+                if this.is_current(&room_id) && (!this.loaded || this.awaits_snapshot) {
+                    this.loaded = false;
+                    this.awaits_snapshot = false;
                     this.load_error = Some(format!("{err:#}"));
                     cx.notify();
                 }
@@ -987,17 +1009,24 @@ impl TimelineView {
         if selected == self.room_id {
             return;
         }
-        let core = self.state.read(cx).core().clone();
+        let state = self.state.read(cx);
+        let core = state.core().clone();
+        let account = state.own_user_id().map(str::to_owned);
         if let Some(old) = self.room_id.take() {
+            if self.left_rooms.are_of(account.as_deref()) {
+                self.keep_left_room(old.clone());
+            }
             crate::media_budget::leave_room(cx);
             detach_logged(cx, core.close_room(old), "closing the room");
         }
+        self.left_rooms.belong_to(account.as_deref());
         self.items.clear();
         self.rich.clear();
         self.list.reset(0);
         self.hovered_row = None;
         self.list.set_follow_mode(FollowMode::Tail);
         self.loaded = false;
+        self.awaits_snapshot = false;
         self.paginating = false;
         self.reached_start = false;
         self.focused = false;
@@ -1008,8 +1037,7 @@ impl TimelineView {
         self.load_error = None;
         self.at_bottom = true;
         self.last_read_event = None;
-        self.typing.clear();
-        self.typing_dismissed = None;
+        self.typing.update(cx, |typing, cx| typing.clear(cx));
         self.first_visible = 0;
         self.jumping_to_unread = false;
         self.menu = None;
@@ -1039,7 +1067,10 @@ impl TimelineView {
                     self.handled_target = target.seq;
                     self.load_around(target.event_id, cx);
                 }
-                None => self.open_live(new.clone(), cx),
+                None => {
+                    self.show_left_room(&new);
+                    self.open_live(new.clone(), cx)
+                }
             }
             self.load_permissions(new, cx);
         }
@@ -1058,11 +1089,8 @@ impl TimelineView {
                 cx.notify();
             }
             CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
-                self.typing = users.clone();
-                if self.typing_dismissed.as_deref() != Some(users.as_slice()) {
-                    self.typing_dismissed = None;
-                }
-                cx.notify();
+                self.typing
+                    .update(cx, |typing, cx| typing.set(users.clone(), cx));
             }
             _ => {}
         }
@@ -1075,6 +1103,9 @@ impl TimelineView {
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
         let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot(_));
         match update {
+            TimelineUpdate::Snapshot(items) if self.awaits_snapshot => self.take_over(items, cx),
+            // Of the stream that ended when the room was left.
+            TimelineUpdate::Diffs(_) if self.awaits_snapshot => return,
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
                 self.list.reset(self.items.len());
@@ -1192,7 +1223,12 @@ impl TimelineView {
     }
 
     fn paginate(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded || self.paginating || self.reached_start || self.pagination_failed {
+        if !self.loaded
+            || self.awaits_snapshot
+            || self.paginating
+            || self.reached_start
+            || self.pagination_failed
+        {
             return;
         }
         let Some(room_id) = self.room_id.clone() else {
@@ -1287,7 +1323,7 @@ impl TimelineView {
         let Some(latest) = model::read_target(
             &self.items,
             self.last_read_event.as_deref(),
-            self.loaded && self.at_bottom && !self.focused,
+            self.loaded && !self.awaits_snapshot && self.at_bottom && !self.focused,
             self.state.read(cx).page.is_some(),
             engaged,
         ) else {
@@ -1545,7 +1581,9 @@ impl TimelineView {
         }
         let context_event = Rc::new(event.clone());
         let handler = self.action_handler(context_event.clone(), cx);
+        // The quote sits above a message that starts a group.
         let quoted = match &event.relations.thread_root {
+            _ if !group_start => None,
             Some(root) => Some((
                 thread_root_quote(&self.items, root, event.relations.in_reply_to.as_ref()),
                 actions::QuoteKind::Thread,
@@ -1556,7 +1594,7 @@ impl TimelineView {
                 .clone()
                 .map(|reply| (reply, actions::QuoteKind::Reply)),
         };
-        let quote = quoted.filter(|_| group_start).map(|(reply, kind)| {
+        let quote = quoted.map(|(reply, kind)| {
             let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
             let avatar = if shape.avatar_column {
                 AVATAR_SIZE
@@ -1869,24 +1907,6 @@ impl Render for TimelineView {
                 cx,
             )
         });
-        let typing = typing_visible(&self.typing, self.typing_dismissed.as_deref())
-            .then(|| typing_parts(&self.typing))
-            .flatten()
-            .map(|parts| {
-                let view = cx.weak_entity();
-                let people = self.typing.clone();
-                floats::typing_pill(
-                    parts,
-                    move |_, cx| {
-                        view.update(cx, |this, cx| {
-                            this.typing_dismissed = Some(people.clone());
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                    &theme,
-                )
-            });
         let unread_chips = self.loaded
             && unread_chips_visible(
                 self.has_unread(cx),
@@ -2050,26 +2070,7 @@ impl Render for TimelineView {
                                     &theme,
                                 )),
                         )
-                    })
-                    // The typing pill hangs over the bottom edge of the list and
-                    // takes no room of its own. It sits in the composer's column
-                    // (centred, at most 900 px, 16 px inside) so that it starts
-                    // where the composer starts.
-                    .children(typing.map(|pill| {
-                        h_flex()
-                            .absolute()
-                            .bottom(px(4.))
-                            .left_0()
-                            .right_0()
-                            .justify_center()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .max_w(px(model::COMPOSER_COLUMN_WIDTH))
-                                    .px(px(16.))
-                                    .child(pill),
-                            )
-                    })),
+                    }),
             )
             .children(menu)
             .children(picker)

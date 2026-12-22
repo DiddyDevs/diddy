@@ -93,6 +93,10 @@ pub struct Sidebar {
     list_stale: bool,
 }
 
+/// How long the pointer has to rest on a room before it is prepared: longer
+/// than it takes to pass a row, shorter than it takes to click it.
+const PREPARE_AFTER_HOVER: std::time::Duration = std::time::Duration::from_millis(60);
+
 /// How far past the edges of the room list rows are built ahead.
 const LIST_OVERDRAW: Pixels = px(300.);
 
@@ -953,6 +957,30 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// Prepares the room the pointer rests on, so that a click shows its
+    /// messages at once. Not the rooms it only passes.
+    fn prepare_hovered_room(&self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.hovered_room.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREPARE_AFTER_HOVER).await;
+            let request = this
+                .update(cx, |this, cx| {
+                    let rests = this.hovered_room.as_ref() == Some(&room_id);
+                    rests.then(|| this.state.read(cx).core().prepare_room(room_id))
+                })
+                .ok()
+                .flatten();
+            if let Some(request) = request
+                && let Err(err) = request.await
+            {
+                tracing::debug!("preparing a room failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
     /// `in_call`: how many people are in the room's call, for its badge.
     fn render_room_row(
         &self,
@@ -1085,6 +1113,7 @@ impl Sidebar {
                         false
                     } else {
                         this.hovered_room = Some(hovered_id.clone());
+                        this.prepare_hovered_room(cx);
                         true
                     }
                 } else if this.hovered_room.as_ref() == Some(&hovered_id) {
