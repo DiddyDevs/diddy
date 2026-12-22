@@ -1,5 +1,6 @@
 //! The small "Started in 412 ms · 187 MB RAM" line in the bottom-right corner
-//! of the main window (#484), switched in Settings → Appearance.
+//! of the main window (#484), switched in Settings → Developer Tools.
+//! `diddy --debug-line` shows it for one run, whatever the settings say.
 //!
 //! The startup time runs from [`record_process_start`], the first line of
 //! `main()`, to the first frame the main window has rendered; it is taken
@@ -9,6 +10,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use diddy_core::settings::Settings;
 use gpui::{App, AppContext as _, Entity, Global, SharedString};
 
 use crate::settings as prefs;
@@ -22,6 +24,24 @@ const SECONDS_FROM: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024 * 1024;
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// What the command line says about the line, if anything.
+static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+
+/// Takes `--debug-line` from the arguments the app was started with.
+pub fn read_arguments(args: &[String]) {
+    FORCED.get_or_init(|| debug_line_argument(args));
+}
+
+/// `--debug-line` and `--debug-line=true` show the line, `--debug-line=false`
+/// hides it; the last one counts. Anything else leaves it to the settings.
+fn debug_line_argument(args: &[String]) -> Option<bool> {
+    args.iter().rev().find_map(|arg| match arg.as_str() {
+        "--debug-line" | "--debug-line=true" => Some(true),
+        "--debug-line=false" => Some(false),
+        _ => None,
+    })
+}
 
 /// Call first thing in `main()`: the startup time is measured from here.
 pub fn record_process_start() {
@@ -38,6 +58,18 @@ pub struct StartupStats {
 struct GlobalStartupStats(Entity<StartupStats>);
 
 impl Global for GlobalStartupStats {}
+
+/// Whether the line is on. Its switch is one of the developer tools, so it goes
+/// with them, whatever was stored for it when it was on by default; the command
+/// line (`forced`) goes before both.
+fn switched_on(settings: &Settings, forced: Option<bool>) -> bool {
+    forced.unwrap_or(settings.developer_tools && settings.show_startup_stats)
+}
+
+/// [`switched_on`] for this run.
+fn is_on(cx: &App) -> bool {
+    switched_on(prefs::get(cx), FORCED.get().copied().flatten())
+}
 
 /// The indicator's text, or `None` while there is nothing to show yet: the
 /// line appears with the first frame.
@@ -77,7 +109,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalStartupStats(stats.clone()));
     cx.spawn(async move |cx| {
         loop {
-            if cx.update(|cx| prefs::get(cx).show_startup_stats) {
+            if cx.update(|cx| is_on(cx)) {
                 let bytes = cx
                     .background_executor()
                     .spawn(async { resident_memory() })
@@ -134,7 +166,7 @@ impl Global for ShownText {}
 
 /// The indicator's text while it is switched on and has something to show.
 pub fn shown_text(cx: &mut App) -> Option<SharedString> {
-    if !prefs::get(cx).show_startup_stats {
+    if !is_on(cx) {
         return None;
     }
     let stats = *store(cx)?.read(cx);
@@ -172,6 +204,41 @@ mod tests {
             started_in: ms.map(Duration::from_millis),
             resident_bytes: bytes,
         }
+    }
+
+    #[test]
+    fn on_only_with_the_developer_tools() {
+        assert!(!switched_on(&Settings::default(), None));
+        for (developer_tools, show_startup_stats, on) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let settings = Settings {
+                developer_tools,
+                show_startup_stats,
+                ..Settings::default()
+            };
+            assert_eq!(switched_on(&settings, None), on);
+            // The command line goes before the settings, both ways.
+            assert!(switched_on(&settings, Some(true)));
+            assert!(!switched_on(&settings, Some(false)));
+        }
+    }
+
+    #[test]
+    fn the_debug_line_argument() {
+        let read = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            debug_line_argument(&args)
+        };
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(&["--debug-line"]), Some(true));
+        assert_eq!(read(&["--debug-line=true"]), Some(true));
+        assert_eq!(read(&["--debug-line=false"]), Some(false));
+        assert_eq!(read(&["--debug-line=maybe", "--agent-voice"]), None);
+        assert_eq!(read(&["--debug-line", "--debug-line=false"]), Some(false));
     }
 
     #[test]

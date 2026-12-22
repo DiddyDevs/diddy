@@ -242,16 +242,6 @@ impl SettingsView {
                     settings.direct_messages_in_spaces,
                     |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
                 ),
-                switch_row(
-                    cx,
-                    "startup-stats",
-                    diddy_i18n::t!("Startup Time & Memory"),
-                    Some(diddy_i18n::t!(
-                        "Show how fast Diddy started and how much memory it uses in the bottom-right corner."
-                    )),
-                    settings.show_startup_stats,
-                    |value, _, cx| prefs::edit(cx, |s| s.show_startup_stats = value),
-                ),
                 row(
                     cx,
                     diddy_i18n::t!("Page Zoom"),

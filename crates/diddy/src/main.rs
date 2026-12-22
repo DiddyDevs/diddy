@@ -26,8 +26,9 @@ fn main() -> Result<()> {
         Some(dir) => AppPaths::in_dir(dir),
         None => AppPaths::from_system()?,
     };
-    // A second start on the same profile shows the running Diddy instead.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    diddy_ui::startup_stats::read_arguments(&args);
+    // A second start on the same profile shows the running Diddy instead.
     let instance = match single_instance::claim(root.root_dir(), &args) {
         Ok(single_instance::Start::Handed) => {
             tracing::info!("Forwarded launch to the running Diddy instance");

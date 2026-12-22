@@ -3,8 +3,6 @@
 Matrix client in Rust with a GPUI front end, for Linux, macOS and Windows.
 The previous client, https://github.com/Lndr2501/diddy (Tauri/Electron + Cinny), is the reference for features and behaviour, not for code.
 
-0.1.0, the first stable release, should look very similar to the previous client (screenshots in docs/reference/old-client), not 1:1: the design gets reworked after it.
-0.1.0 includes calls, background sync for all accounts (#67), profiles (#11) and the soundboard (#7). Plugins (#8), watch together (#83, #89) and the phone companion (#90) come later.
 No code signing or notarisation for macOS and Windows for the foreseeable future; do not add it back.
 
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.

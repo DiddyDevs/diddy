@@ -31,6 +31,8 @@ System packages:
 | `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory |
 | `DIDDY_NO_UPDATE_CHECK` | `1` disables the check for new releases |
 
+`diddy --debug-line` (with cargo: `cargo run --release -- --debug-line`) shows the startup time and memory in the bottom-right corner for this run, without changing the settings.
+
 ## Installers
 
 Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
