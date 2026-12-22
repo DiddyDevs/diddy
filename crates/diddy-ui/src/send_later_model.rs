@@ -129,8 +129,12 @@ where
         0 => diddy_i18n::t!("Today").to_owned(),
         1 => diddy_i18n::t!("Tomorrow").to_owned(),
         -1 => diddy_i18n::t!("Yesterday").to_owned(),
-        _ if when.year() != today.year() => when.format("%a %-d %b %Y").to_string(),
-        _ => when.format("%a %-d %b").to_string(),
+        _ => diddy_core::dates::weekday_date(
+            when.weekday().num_days_from_sunday(),
+            when.day(),
+            when.month(),
+            (when.year() != today.year()).then(|| when.year()),
+        ),
     };
     (label, clock)
 }

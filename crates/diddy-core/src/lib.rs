@@ -18,6 +18,7 @@ mod companion_service;
 pub mod contact_info;
 pub mod create_options;
 pub mod create_space;
+pub mod dates;
 pub mod diddy_rooms;
 pub mod direct;
 pub mod directory;

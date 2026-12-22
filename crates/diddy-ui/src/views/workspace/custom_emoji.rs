@@ -41,7 +41,7 @@ pub(super) fn flatten(packs: &[StickerPack]) -> Vec<CustomEmoji> {
             found.push(CustomEmoji {
                 shortcode: image.shortcode.clone(),
                 mxc_uri: image.mxc_uri.clone(),
-                pack: pack.name.clone(),
+                pack: pack.label().to_owned(),
             });
         }
     }

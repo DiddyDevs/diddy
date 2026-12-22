@@ -145,7 +145,7 @@ impl Render for StickerPicker {
                 let picture = pack
                     .avatar_for_stickers()
                     .and_then(|uri| crate::images::thumbnail(uri, PACK_ICON as u32, view, cx));
-                let name = pack.name.clone();
+                let name = pack.label().to_owned();
                 div()
                     .id(("sticker-pack", index))
                     .size(px(PACK_ICON + 8.))
@@ -175,7 +175,7 @@ impl Render for StickerPicker {
             .collect::<Vec<_>>();
 
         let pack = self.packs[selected].clone();
-        let pack_name = pack.name.clone();
+        let pack_name = pack.label().to_owned();
         let row_count = pack.stickers.len().div_ceil(COLUMNS);
         let owner_for_rows = owner.clone();
         let list_hover = theme.list_hover;

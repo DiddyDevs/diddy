@@ -23,11 +23,6 @@ pub const EMOTE_ROOMS: &str = "im.ponies.emote_rooms";
 /// State event of a room pack; the state key names the pack.
 pub const ROOM_EMOTES: &str = "im.ponies.room_emotes";
 
-/// Pack name when neither the pack nor its room has one (Cinny: "Unknown").
-const UNKNOWN_PACK: &str = "Unknown";
-/// Name of the user's pack without a `display_name` (Cinny: "Personal Pack").
-pub const PERSONAL_PACK: &str = "Personal Pack";
-
 /// A sticker pack: the user's own, a room's or a global one.
 ///
 /// Despite the name it carries both kinds of images: `stickers` for the
@@ -37,6 +32,8 @@ pub const PERSONAL_PACK: &str = "Personal Pack";
 pub struct StickerPack {
     /// The user id for the user's pack; `room_id/state_key` for room packs.
     pub id: String,
+    /// The pack's or its room's name, empty when neither has one; show
+    /// [`StickerPack::label`].
     pub name: String,
     /// Images usable as stickers, sorted by shortcode.
     pub stickers: Vec<StickerRef>,
@@ -54,6 +51,18 @@ pub struct StickerPack {
 }
 
 impl StickerPack {
+    /// The name to show. A pack without one is "Personal Pack" when it is the
+    /// user's, else "Unknown" (as Cinny names them).
+    pub fn label(&self) -> &str {
+        if !self.name.trim().is_empty() {
+            &self.name
+        } else if self.room_id.is_none() {
+            diddy_i18n::t!("Personal Pack")
+        } else {
+            diddy_i18n::t!("Unknown")
+        }
+    }
+
     /// The icon of the pack on the sticker board: its avatar or first sticker.
     pub fn avatar_for_stickers(&self) -> Option<&str> {
         self.avatar_url
@@ -311,7 +320,7 @@ fn room_pack(event: &RoomPackEvent, global: bool) -> Option<StickerPack> {
         name: parsed
             .display_name
             .or_else(|| event.room_name.clone())
-            .unwrap_or_else(|| UNKNOWN_PACK.to_owned()),
+            .unwrap_or_default(),
         stickers: parsed.stickers,
         emoticons: parsed.emoticons,
         avatar_url: parsed.avatar_url,
@@ -331,9 +340,7 @@ pub(crate) fn merge_packs(sources: &PackSources) -> Vec<StickerPack> {
         if !parsed.is_empty() {
             packs.push(StickerPack {
                 id: sources.user_id.clone(),
-                name: parsed
-                    .display_name
-                    .unwrap_or_else(|| PERSONAL_PACK.to_owned()),
+                name: parsed.display_name.unwrap_or_default(),
                 stickers: parsed.stickers,
                 emoticons: parsed.emoticons,
                 avatar_url: parsed.avatar_url,
@@ -776,7 +783,7 @@ mod tests {
         let packs = merge_packs(&sources);
         let ids: Vec<_> = packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["@me:s", "!g/", "!room/a"]);
-        assert_eq!(packs[0].name, "Personal Pack");
+        assert_eq!(packs[0].label(), "Personal Pack");
         assert_eq!(packs[0].room_id, None);
         assert!(packs[1].global);
         assert!(!packs[2].global);
@@ -801,7 +808,8 @@ mod tests {
             rooms: vec![unnamed, named],
             ..PackSources::default()
         };
-        let names: Vec<_> = merge_packs(&sources).into_iter().map(|p| p.name).collect();
+        let packs = merge_packs(&sources);
+        let names: Vec<_> = packs.iter().map(StickerPack::label).collect();
         assert_eq!(names, ["Unknown", "Named"]);
     }
 

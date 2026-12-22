@@ -587,7 +587,7 @@ impl Core {
             core.client()
                 .await?
                 .access_token()
-                .context("The session has no access token.")
+                .context(diddy_i18n::t!("The session has no access token."))
         })
     }
 

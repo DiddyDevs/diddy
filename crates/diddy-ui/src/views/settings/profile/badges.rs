@@ -60,8 +60,8 @@ impl BadgeEditor {
 
 fn label(badge: &Badge) -> String {
     match &badge.emoji {
-        Some(emoji) => format!("{emoji} {}", badge.name),
-        None => badge.name.clone(),
+        Some(emoji) => format!("{emoji} {}", badge.label()),
+        None => badge.label().to_owned(),
     }
 }
 

@@ -381,7 +381,7 @@ impl SettingsView {
                             div()
                                 .text_size(fs(12.))
                                 .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                .child(icon.label),
+                                .child(diddy_i18n::text(icon.label)),
                         )
                         .on_click(move |_, _, cx| {
                             prefs::edit(cx, |s| s.app_icon = id.to_owned());

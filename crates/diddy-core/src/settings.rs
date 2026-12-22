@@ -7,6 +7,7 @@
 //! their defaults, and unknown enum values fall back to the default variant, so
 //! a file written by a newer version still loads in an older one.
 
+use crate::dates;
 use diddy_i18n::{t, tc};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -730,32 +731,13 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+/// `pattern` with the tokens of the previous client filled in; the names of
+/// months and weekdays are those of the interface language. The default, which
+/// nobody chose for its punctuation, is written as the language writes it.
 pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    const DAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
-    let month_name = MONTHS[(month.clamp(1, 12) - 1) as usize];
-    let day_name = DAYS[(weekday % 7) as usize];
+    if pattern == DATE_FORMAT_DEFAULT {
+        return dates::short_date(year, month, day);
+    }
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -775,14 +757,14 @@ pub fn format_date(pattern: &str, year: i32, month: u32, day: u32, weekday: u32)
                 ('Y', 4) => Some(format!("{year:04}")),
                 ('M', 1) => Some(month.to_string()),
                 ('M', 2) => Some(format!("{month:02}")),
-                ('M', 3) => Some(month_name[..3].to_owned()),
-                ('M', 4) => Some(month_name.to_owned()),
+                ('M', 3) => Some(dates::short_month_name(month).to_owned()),
+                ('M', 4) => Some(dates::month_name(month).to_owned()),
                 ('D', 1) => Some(day.to_string()),
                 ('D', 2) => Some(format!("{day:02}")),
                 ('d', 1) => Some((weekday % 7).to_string()),
-                ('d', 2) => Some(day_name[..2].to_owned()),
-                ('d', 3) => Some(day_name[..3].to_owned()),
-                ('d', 4) => Some(day_name.to_owned()),
+                ('d', 2) => Some(dates::two_letter_weekday_name(weekday).to_owned()),
+                ('d', 3) => Some(dates::short_weekday_name(weekday).to_owned()),
+                ('d', 4) => Some(dates::weekday_name(weekday).to_owned()),
                 _ => None,
             };
             match text {

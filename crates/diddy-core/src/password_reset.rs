@@ -153,7 +153,7 @@ pub(crate) fn finish_error(
         }
         Some(ErrorKind::WeakPassword) => match message.map(str::trim) {
             Some(message) if !message.is_empty() => {
-                format!("Choose a stronger password: {message}")
+                diddy_i18n::t!("Choose a stronger password: {{reason}}", reason = message)
             }
             _ => diddy_i18n::t!("Choose a stronger password.").to_owned(),
         },

@@ -49,7 +49,7 @@ pub fn check_space_request(
 ) -> Result<ValidSpace, String> {
     let name = request.name.trim();
     if name.is_empty() {
-        return Err("Give the space a name.".into());
+        return Err(diddy_i18n::t!("Give the space a name.").into());
     }
     let topic = request
         .topic

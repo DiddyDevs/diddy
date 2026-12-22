@@ -260,7 +260,9 @@ impl SearchFailure {
             Self::Forbidden => {
                 diddy_i18n::t!("You cannot search this room. You may have left it.").into()
             }
-            Self::Other(description) => format!("Message search failed: {description}"),
+            Self::Other(description) => {
+                diddy_i18n::t!("Message search failed: {{error}}", error = description)
+            }
         }
     }
 }

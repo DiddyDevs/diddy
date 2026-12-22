@@ -54,6 +54,20 @@ pub struct RoomMediaItem {
     pub kind: RoomMediaKind,
     /// Name, size, source and thumbnail, as the timeline has them.
     pub media: MediaContent,
+    /// The sender gave no file name: [`MediaContent::filename`] is a
+    /// stand-in for saving, and the list words it itself.
+    pub unnamed: bool,
+}
+
+impl RoomMediaItem {
+    /// The name the list shows.
+    pub fn name(&self) -> &str {
+        if self.unnamed {
+            diddy_i18n::t!("Attachment")
+        } else {
+            &self.media.filename
+        }
+    }
 }
 
 /// One page of a room's media.
@@ -89,7 +103,8 @@ fn media_item(event: &Value) -> Option<RoomMediaItem> {
         return None;
     }
     let name = media.filename.trim();
-    media.filename = if name.is_empty() {
+    let unnamed = name.is_empty();
+    media.filename = if unnamed {
         "Attachment".to_owned()
     } else {
         name.chars().take(MAX_NAME).collect()
@@ -101,6 +116,7 @@ fn media_item(event: &Value) -> Option<RoomMediaItem> {
         timestamp_ms: event["origin_server_ts"].as_u64().unwrap_or(0),
         kind,
         media,
+        unnamed,
     })
 }
 

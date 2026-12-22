@@ -3,20 +3,27 @@
 //! next to the code expect English.
 
 use diddy_core::bot_card::TrackState;
+use diddy_core::dates;
 use diddy_core::encryption::{CancelKind, cancel_message};
 use diddy_core::moderation::{ModerationAction, ModerationReport, redaction_summary};
 use diddy_core::polls::{self, PollAnswer, PollContent};
+use diddy_core::profile::{Badge, global_badge};
 use diddy_core::retention::lifetime_label;
+use diddy_core::room_permissions::RoomRoles;
 use diddy_core::scheduled::{
     Delivery, INTERRUPTED, Route, SendAtCheck, StoredSchedule, count_label, failure_reason,
     format_duration,
 };
-use diddy_core::settings::NotificationContent;
+use diddy_core::senders::{creator_tag, parse_tags, power_tag};
+use diddy_core::settings::{NotificationContent, format_date};
 use diddy_core::state_text::{StateContent, StateKind, StateSentence, StateSpan};
-use diddy_core::{PreviewText, Who};
+use diddy_core::{EmojiEntry, PowerTag, PreviewText, StickerPack, Who};
+use serde_json::{Value, json};
 
 #[test]
 fn state_lines_are_worded_in_the_language_on_screen() {
+    // Read before the switch, as loaded packs, members and badges are.
+    let stored = Stored::read();
     // Built before the language is picked, as rows already loaded are when
     // the user switches in the settings.
     let joined = StateContent {
@@ -60,6 +67,9 @@ fn state_lines_are_worded_in_the_language_on_screen() {
     polls_stay_english_only_where_sent();
     scheduled_messages();
     other_texts();
+    dates();
+    verification_emojis();
+    built_in_names(&stored);
 }
 
 // Called from the one test above: the language is chosen there.
@@ -152,4 +162,103 @@ fn other_texts() {
     assert_eq!(NotificationContent::Full.label(), "Vollständige Vorschau");
     assert_eq!(lifetime_label(86_400_000), "1 Tag");
     assert_eq!(lifetime_label(30 * 86_400_000), "30 Tage");
+}
+
+fn dates() {
+    // The short names are texts of their own: "März" cut at three bytes would
+    // split the "ä".
+    let months: Vec<String> = (1..=12)
+        .map(|month| format_date("MMM", 2026, month, 1, 0))
+        .collect();
+    assert_eq!(
+        months,
+        [
+            "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.",
+            "Dez."
+        ]
+    );
+    // The pattern is the user's; only the names are translated.
+    assert_eq!(
+        format_date("dddd, D MMMM YY", 2026, 3, 5, 4),
+        "Donnerstag, 5 März 26"
+    );
+    assert_eq!(format_date("ddd dd d", 2026, 12, 22, 2), "Di. Di 2");
+    assert_eq!(format_date("YYYY-MM-DD", 2026, 12, 22, 2), "2026-12-22");
+
+    assert_eq!(dates::long_date(2026, 12, 22), "22. Dezember 2026");
+    assert_eq!(dates::month_first_date(2026, 3, 5), "5. März 2026");
+    assert_eq!(dates::weekday_date(2, 22, 12, None), "Di., 22. Dez.");
+    assert_eq!(
+        dates::weekday_date(5, 1, 1, Some(2027)),
+        "Fr., 1. Jan. 2027"
+    );
+}
+
+fn verification_emojis() {
+    let emoji = |name: &str| EmojiEntry {
+        symbol: String::new(),
+        name: name.into(),
+    };
+    for (english, german) in [
+        ("Dog", "Hund"),
+        ("Spanner", "Schraubenschlüssel"),
+        ("Thumbs Up", "Daumen Hoch"),
+        ("Smiley", "Lächeln"),
+        ("Pin", "Stecknadel"),
+        // Not in the specification.
+        ("Dragon", "Dragon"),
+    ] {
+        assert_eq!(emoji(english).label(), german);
+    }
+}
+
+/// Data with Diddy's own names in it, and names people gave that read alike.
+struct Stored {
+    given: PowerTag,
+    roles: RoomRoles,
+    user_pack: StickerPack,
+    room_pack: StickerPack,
+    badge: Badge,
+    own_badge: Badge,
+}
+
+impl Stored {
+    fn read() -> Self {
+        let tags = json!({"100": {"name": "Admin"}});
+        Self {
+            given: power_tag(100, &parse_tags(&tags)),
+            roles: RoomRoles::new(Value::Null, &Value::Null, Vec::new(), "@me:x"),
+            user_pack: StickerPack::default(),
+            room_pack: StickerPack {
+                room_id: Some("!r:x".into()),
+                ..StickerPack::default()
+            },
+            badge: global_badge("g.apple").expect("built in"),
+            own_badge: Badge {
+                id: "c.tag.1".into(),
+                name: "Apple".into(),
+                ..global_badge("g.apple").expect("built in")
+            },
+        }
+    }
+}
+
+fn built_in_names(stored: &Stored) {
+    let none = Default::default();
+    assert_eq!(power_tag(0, &none).label(), "Mitglied");
+    assert_eq!(power_tag(75, &none).label(), "Moderator 75");
+    assert_eq!(power_tag(25, &none).label(), "Mitglied 25");
+    assert_eq!(power_tag(-1, &none).label(), "Stumm");
+    assert_eq!(creator_tag().label(), "Gründer");
+    // The data stays English; a name the room gave is shown as written.
+    assert_eq!(power_tag(0, &none).name, "Member");
+    assert_eq!(stored.given.label(), "Admin");
+    assert_eq!(stored.roles.threshold_label(50), "Moderator und höher");
+    assert_eq!(stored.roles.threshold_label(0), "Mitglied und höher");
+
+    assert_eq!(stored.user_pack.label(), "Persönliches Paket");
+    assert_eq!(stored.room_pack.label(), "Unbekannt");
+
+    assert_eq!(stored.badge.label(), "Apfel");
+    assert_eq!(stored.own_badge.label(), "Apple");
 }
