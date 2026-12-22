@@ -17,6 +17,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::CoreEvent;
 use crate::events::{ReadMark, ReadThread};
+use crate::retention::is_expired;
+use crate::service::known_cutoff;
 use crate::settings::NotificationContent;
 
 const RECENT_EVENTS: usize = 512;
@@ -131,8 +133,18 @@ impl Notifications {
                         return;
                     }
 
-                    // Both lookups use the local store so sync doesn't wait on
+                    // All lookups use the local store so sync doesn't wait on
                     // a request for a profile or extra room state.
+                    // A message that arrives late may be past the room's
+                    // retention time already.
+                    if matches!(event, AnySyncTimelineEvent::MessageLike(_))
+                        && is_expired(
+                            event.origin_server_ts().get().into(),
+                            known_cutoff(&room).await,
+                        )
+                    {
+                        return;
+                    }
                     let display_name = crate::room_state::member_display_name(&room, sender).await;
                     let name = display_name
                         .as_deref()

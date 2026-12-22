@@ -12,8 +12,8 @@ use gpui::{AnyElement, ElementId, Entity, FontWeight, Window, div, px};
 use crate::components::{Button, Spinner, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
-    SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_GONE, SAVED_LOADING, SAVED_NOT_JOINED,
-    saved_heading, saved_preview,
+    SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_EXPIRED, SAVED_GONE, SAVED_LOADING,
+    SAVED_NOT_JOINED, saved_heading, saved_preview,
 };
 use crate::saved_store::{self, SavedStore};
 use crate::state::AppState;
@@ -155,6 +155,12 @@ impl SavedView {
                 room_name,
                 None,
                 diddy_i18n::text(SAVED_GONE).to_owned(),
+                true,
+            ),
+            Some(MessagePreview::Expired) => (
+                room_name,
+                None,
+                diddy_i18n::text(SAVED_EXPIRED).to_owned(),
                 true,
             ),
             Some(MessagePreview::NotJoined) => (

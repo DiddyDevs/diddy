@@ -8,6 +8,7 @@ use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use serde_json::Value;
 
 use crate::inbox::event_text;
+use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
 
 /// What became of a message that was looked up by id.
@@ -24,6 +25,8 @@ pub enum MessagePreview {
     },
     /// Deleted, or the server will not show it any more.
     Gone,
+    /// Older than the room's retention time.
+    Expired,
     /// The user is not in the room (any more).
     NotJoined,
 }
@@ -68,6 +71,9 @@ impl Core {
             let json: Value = event.raw().deserialize_as_unchecked()?;
             if is_redacted(&json) {
                 return Ok(MessagePreview::Gone);
+            }
+            if event_expired(&json, core.retention_cutoff(&room).await) {
+                return Ok(MessagePreview::Expired);
             }
             let sender_id = json
                 .get("sender")

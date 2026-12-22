@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::retention::{all_expired, event_expired};
 use anyhow::{Context, Result};
 use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::api::client::filter::{RoomEventFilter, UrlFilter};
@@ -145,6 +146,7 @@ async fn load_page(
     room: &Room,
     kind: Option<RoomMediaKind>,
     mut from: Option<String>,
+    cutoff: Option<u64>,
 ) -> Result<RoomMediaPage> {
     let encrypted = room
         .latest_encryption_state()
@@ -161,13 +163,23 @@ async fn load_page(
             .messages(options)
             .await
             .context("Could not load older messages.")?;
-        let found = chunk
+        let events: Vec<Value> = chunk
             .iter()
-            .filter_map(|event| serde_json::from_str::<Value>(event.raw().json().get()).ok())
-            .filter_map(|event| media_item(&event))
+            .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
+            .collect();
+        let found = events
+            .iter()
+            .filter(|event| !event_expired(event, cutoff))
+            .filter_map(media_item)
             .filter(|item| kind.is_none_or(|kind| item.kind == kind));
         merge_media(&mut items, found.collect());
         from = next_token(from.as_deref(), end);
+        let times = events
+            .iter()
+            .filter_map(|event| event["origin_server_ts"].as_u64());
+        if all_expired(times, cutoff) {
+            from = None;
+        }
         if !items.is_empty() || from.is_none() {
             break;
         }
@@ -192,7 +204,8 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .filter(|room| room.state() == RoomState::Joined)
                 .context("You are not in this room.")?;
-            load_page(&room, kind, from).await
+            let cutoff = core.retention_cutoff(&room).await;
+            load_page(&room, kind, from, cutoff).await
         })
     }
 }

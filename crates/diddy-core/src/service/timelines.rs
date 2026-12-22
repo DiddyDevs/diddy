@@ -634,25 +634,46 @@ impl Core {
 
     async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
         let (mut items, stream) = timeline.subscribe().await;
+        let mut retention = self.watch_retention(room.clone()).await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
         let room = room_id.to_string();
-        self.emit(CoreEvent::Timeline {
-            room_id: room.clone(),
-            update: TimelineUpdate::Snapshot(snapshot),
-        });
-        let mut stream = Box::pin(stream);
-        while let Some(diffs) = stream.next().await {
-            for diff in &diffs {
-                diff.clone().apply(&mut items);
-            }
-            let mut diffs = names.map_diffs(diffs).await;
-            diffs.extend(names.refresh_stable_polls(&items));
-            self.fetch_reply_details(&timeline, &mut names);
+        let hide_after = *retention.borrow_and_update();
+        for update in [
+            TimelineUpdate::Retention(hide_after),
+            TimelineUpdate::Snapshot(snapshot),
+        ] {
             self.emit(CoreEvent::Timeline {
                 room_id: room.clone(),
-                update: TimelineUpdate::Diffs(diffs),
+                update,
+            });
+        }
+        let mut stream = Box::pin(stream);
+        let mut watching = true;
+        loop {
+            let update = tokio::select! {
+                diffs = stream.next() => {
+                    let Some(diffs) = diffs else { break };
+                    for diff in &diffs {
+                        diff.clone().apply(&mut items);
+                    }
+                    let mut diffs = names.map_diffs(diffs).await;
+                    diffs.extend(names.refresh_stable_polls(&items));
+                    self.fetch_reply_details(&timeline, &mut names);
+                    TimelineUpdate::Diffs(diffs)
+                }
+                changed = retention.changed(), if watching => {
+                    if changed.is_err() {
+                        watching = false;
+                        continue;
+                    }
+                    TimelineUpdate::Retention(*retention.borrow_and_update())
+                }
+            };
+            self.emit(CoreEvent::Timeline {
+                room_id: room.clone(),
+                update,
             });
         }
         debug!(%room, "timeline stream ended");

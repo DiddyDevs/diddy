@@ -4,15 +4,16 @@
 
 use std::rc::Rc;
 
+use diddy_core::retention::now_ms;
 use diddy_core::{
     Core, CoreEvent, EventContent, EventItem, ItemKind, Outgoing, RoomPermissions, RoomSenders,
-    SendState, TimelineItem, TimelineUpdate,
+    SendState, TimelineFilter, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
     ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    StyleRefinement, Window, div, list, px,
+    StyleRefinement, Task, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -35,12 +36,13 @@ use crate::message_model::{
     last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
     thread_reply_count_label,
 };
+use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
-    is_group_start, neighbours,
+    is_group_start, is_shown, neighbours,
 };
 
 const OVERDRAW: Pixels = px(400.);
@@ -98,6 +100,12 @@ pub struct ThreadPanel {
     failed_votes: std::collections::HashSet<String>,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
+    /// Draws everything but what is past the room's retention time.
+    filter: TimelineFilter,
+    /// The age at which the room's messages are hidden.
+    hide_after: Option<u64>,
+    /// Wakes when the next message is that old.
+    expiry_timer: Option<Task<()>>,
 }
 
 impl EventEmitter<ThreadPanelEvent> for ThreadPanel {}
@@ -148,6 +156,8 @@ impl ThreadPanel {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            // The computer may have slept.
+            this.expire(cx);
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
@@ -231,6 +241,9 @@ impl ThreadPanel {
             rich: Bodies::default(),
             failed_votes: Default::default(),
             spacing: crate::settings::get(cx).message_spacing,
+            filter: TimelineFilter::SHOW_ALL,
+            hide_after: None,
+            expiry_timer: None,
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
             let spacing = crate::settings::get(cx).message_spacing;
@@ -339,6 +352,7 @@ impl ThreadPanel {
 
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
         match update {
+            TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
@@ -372,7 +386,29 @@ impl ThreadPanel {
         ) {
             self.reached_start = true;
         }
+        self.expire(cx);
         self.fill(cx);
+        cx.notify();
+    }
+
+    /// Reads the clock: messages past the room's retention time go, and the
+    /// timer is set for the next one.
+    fn expire(&mut self, cx: &mut Context<Self>) {
+        let seen = look(&self.items, &mut self.filter, self.hide_after, now_ms());
+        self.expiry_timer = seen.next.map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |this, cx| this.expire(cx)).ok();
+            })
+        });
+        if seen.changed.is_empty() {
+            return;
+        }
+        for ix in seen.changed {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        let cutoff = self.filter.expired_before_ms;
+        self.menu.take_if(|(_, event)| event.expired(cutoff));
         cx.notify();
     }
 
@@ -535,7 +571,7 @@ impl ThreadPanel {
         if !self.mode.is_send() || !self.composer.read(cx).value().is_empty() {
             return;
         }
-        if let Some(event) = last_editable(&self.items).cloned() {
+        if let Some(event) = last_editable(&self.items, self.filter.expired_before_ms).cloned() {
             self.begin_edit(&event, window, cx);
         }
     }
@@ -764,13 +800,14 @@ impl ThreadPanel {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
         };
+        // Card commands, expired messages and the dividers that only had those.
+        if !is_shown(&self.items, ix, &self.filter) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         match &item.kind {
-            // A command a card's button typed for you; the card shows its effect.
-            ItemKind::Event(event) if event.card_action => div().into_any_element(),
             ItemKind::Event(_) => {
-                let group_start =
-                    is_group_start(&self.items, ix, &diddy_core::TimelineFilter::SHOW_ALL);
+                let group_start = is_group_start(&self.items, ix, &self.filter);
                 let Some(event) = self.event_rc(ix) else {
                     return div().into_any_element();
                 };
@@ -886,9 +923,10 @@ impl ThreadPanel {
             .as_ref()
             .filter(|_| group_start)
             .map(|reply| {
+                let reply = reply.clone().without_expired(self.filter.expired_before_ms);
                 actions::reply_quote(
                     ix,
-                    reply,
+                    &reply,
                     actions::QuoteKind::Reply,
                     px(36.),
                     AVATAR_SIZE,

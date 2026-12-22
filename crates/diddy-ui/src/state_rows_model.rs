@@ -329,6 +329,7 @@ mod tests {
             read_receipts: Vec::new(),
             content,
             category: Default::default(),
+            is_state: false,
             mentions_me: false,
             card: None,
             card_action: false,

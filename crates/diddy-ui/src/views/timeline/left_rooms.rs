@@ -28,6 +28,7 @@ pub(super) struct LeftRoom {
     pub pinned: Vec<String>,
     pub intro: Option<RoomIntroInfo>,
     pub reached_start: bool,
+    pub hide_after: Option<u64>,
 }
 
 /// The rooms left last, by room id, the latest at the back. All of them belong
@@ -96,6 +97,7 @@ impl TimelineView {
                 pinned: std::mem::take(&mut self.pinned),
                 intro: self.intro.take(),
                 reached_start: self.reached_start,
+                hide_after: self.hide_after,
             },
         );
     }
@@ -119,6 +121,7 @@ impl TimelineView {
         self.pinned = room.pinned;
         self.intro = room.intro;
         self.reached_start = room.reached_start;
+        self.hide_after = room.hide_after;
         self.list.reset(self.items.len());
         self.refresh_runs();
         self.loaded = true;

@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "retention-longer-limit-keeps-messages-hidden"
+file = "retention_model.rs"
+find = "cutoff(now_ms, hide_after)"
+plant = "cutoff(now_ms, hide_after).max(before.expired_before_ms)"
+rule = "a message that has not expired is drawn"
+
+[[bug]]
+name = "retention-timer-not-set-for-the-message"
+file = "retention_model.rs"
+find = "Duration::from_millis(wait).min(MAX_SLEEP)"
+plant = "MAX_SLEEP"
+rule = "in the end exactly the expired messages are gone"
+
+[[bug]]
+name = "retention-row-not-measured-again"
+file = "retention_model.rs"
+find = "is_shown(items, ix, before) != is_shown(items, ix, after)"
+plant = "false"
+rule = "every row is measured as the filter has it"

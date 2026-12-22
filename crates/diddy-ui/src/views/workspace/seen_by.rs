@@ -322,6 +322,7 @@ mod tests {
                 category: Default::default(),
                 card: None,
                 card_action: false,
+                is_state: false,
                 mentions_me: false,
             }),
         }

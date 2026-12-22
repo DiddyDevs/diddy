@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::anyhow;
 use futures_util::StreamExt as _;
@@ -11,6 +11,7 @@ use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt, UserId};
 use serde::Deserialize;
 
 use crate::message_actions::strip_reply_fallback;
+use crate::retention::is_expired;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{distinct_users, member_profiles};
 
@@ -193,8 +194,18 @@ impl Core {
                 }
             }
 
+            let mut hits = resolve_hits(raw_hits, room_id.as_deref(), &events.highlights, &term);
+            // An edit is found under its own, later, time; that goes unnoticed.
+            let found: BTreeSet<&str> = hits.iter().map(|hit| hit.room_id.as_str()).collect();
+            let found = found
+                .into_iter()
+                .filter_map(|id| client.get_room(&RoomId::parse(id).ok()?))
+                .collect();
+            let cutoffs = core.retention_cutoffs(found).await;
+            hits.retain(|hit| !is_expired(hit.timestamp_ms, cutoffs.get(&hit.room_id).copied()));
+
             Ok(SearchResults {
-                hits: resolve_hits(raw_hits, room_id.as_deref(), &events.highlights, &term),
+                hits,
                 next_batch: events.next_batch.filter(|token| !token.is_empty()),
                 highlights: events.highlights,
             })

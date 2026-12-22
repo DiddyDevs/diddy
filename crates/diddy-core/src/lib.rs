@@ -65,6 +65,7 @@ pub mod private_file;
 pub mod profile;
 pub mod profile_decor;
 pub mod profile_layout;
+pub mod retention;
 pub mod room_access;
 pub mod room_address;
 pub mod room_intro;
@@ -164,6 +165,7 @@ pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
     SaveOutcome, UserProfile,
 };
+pub use retention::Retention;
 pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 pub use room_address::{
     AddressChange, AddressError, PublishedAddresses, RoomAddress, local_address, parse_room_address,
