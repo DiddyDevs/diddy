@@ -241,7 +241,7 @@ impl ProfileCard {
                         el.child(color_dot(tag.color.as_deref(), &theme))
                     }
                 })
-                .child(div().truncate().child(tag.name))
+                .child(div().truncate().child(tag.label()))
                 .when(!creator, |el| {
                     el.on_click(cx.listener(|this, event, _, cx| {
                         this.toggle_menu(CardMenu::Power, event, cx)
@@ -441,7 +441,7 @@ impl ProfileCard {
                 theme,
             )
             .child(color_dot(tag.color.as_deref(), theme))
-            .child(div().flex_1().truncate().child(tag.name.clone()))
+            .child(div().flex_1().truncate().child(tag.label()))
             .when(selected, |el| {
                 el.text_color(theme.primary)
                     .child(icon(Icon::Check, px(14.)))

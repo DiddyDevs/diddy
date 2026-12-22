@@ -2,6 +2,7 @@
 //! picture is, how the accent colour is read.
 
 use crate::membership_model::compact_count;
+use chrono::Datelike;
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
     EventContent, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent, XPostMedia,
@@ -65,7 +66,8 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let time = tz.timestamp_opt(seconds, 0).single()?;
-    Some(time.format("%-I:%M %p · %b %-d, %Y").to_string())
+    let date = diddy_core::dates::month_first_date(time.year(), time.month(), time.day());
+    Some(format!("{} · {date}", time.format("%-I:%M %p")))
 }
 
 /// The counts under a post ("1.3K replies", "1 repost"), in the order of X's

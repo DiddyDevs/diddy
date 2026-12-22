@@ -158,16 +158,16 @@ fn with_global_pack(current: &Value, room: &str, key: &str, enabled: bool) -> Re
     }
     let rooms = next
         .as_object_mut()
-        .context("Invalid favourite packs.")?
+        .context(diddy_i18n::t!("Invalid favourite packs."))?
         .entry("rooms")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .context("Invalid favourite rooms.")?;
+        .context(diddy_i18n::t!("Invalid favourite rooms."))?;
     let keys = rooms
         .entry(room)
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .context("Invalid room packs.")?;
+        .context(diddy_i18n::t!("Invalid room packs."))?;
     if enabled {
         if !crate::stickers::is_truthy(&keys.get(key).cloned().unwrap_or_default()) {
             keys.insert(key.to_owned(), json!({}));

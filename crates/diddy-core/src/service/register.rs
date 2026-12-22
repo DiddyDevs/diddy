@@ -736,12 +736,12 @@ impl Flow {
                 let session = self
                     .session
                     .as_deref()
-                    .context("Missing registration session.")?;
+                    .context(diddy_i18n::t!("Missing registration session."))?;
                 let mut url = homeserver.clone();
                 url.set_query(None);
                 url.set_fragment(None);
                 url.path_segments_mut()
-                    .map_err(|()| anyhow::anyhow!("Invalid homeserver URL."))?
+                    .map_err(|()| anyhow::anyhow!(diddy_i18n::t!("Invalid homeserver URL.")))?
                     .pop_if_empty()
                     .extend([
                         "_matrix",
@@ -813,7 +813,7 @@ impl Flow {
                 let session = self
                     .session
                     .clone()
-                    .context("Missing registration session.")?;
+                    .context(diddy_i18n::t!("Missing registration session."))?;
                 Ok(AuthData::FallbackAcknowledgement(
                     FallbackAcknowledgement::new(session),
                 ))

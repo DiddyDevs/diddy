@@ -116,7 +116,7 @@ pub(crate) fn prepare(edit: BadgeEdit, sender: &str, now: u64, nonce: u64) -> Re
     };
     let key = award_key(&id, &recipient);
     if id.is_empty() || id.len() > 64 || id.contains('|') || key.len() > MAX_KEY_LENGTH {
-        bail!("Invalid badge or recipient ID.");
+        bail!(diddy_i18n::t!("Invalid badge or recipient ID."));
     }
     Ok(BadgeWrite {
         id,

@@ -28,39 +28,6 @@ fn sort_label(sort: MemberSort) -> &'static str {
     }
 }
 
-fn tag_label(name: &str) -> String {
-    let known = match name {
-        "Manager" => diddy_i18n::t!("Manager"),
-        "Founder" => diddy_i18n::t!("Founder"),
-        "Admin" => diddy_i18n::t!("Admin"),
-        "Moderator" => diddy_i18n::t!("Moderator"),
-        "Member" => diddy_i18n::t!("Member"),
-        _ => {
-            if let Some((base, power)) = name.rsplit_once(' ')
-                && let Ok(power) = power.parse::<u64>()
-            {
-                let base = match base {
-                    "Manager" => diddy_i18n::t!("Manager"),
-                    "Founder" => diddy_i18n::t!("Founder"),
-                    "Admin" => diddy_i18n::t!("Admin"),
-                    "Moderator" => diddy_i18n::t!("Moderator"),
-                    "Member" => diddy_i18n::t!("Member"),
-                    other => {
-                        if other == "Team" {
-                            diddy_i18n::t!("Team")
-                        } else {
-                            return name.to_owned();
-                        }
-                    }
-                };
-                return diddy_i18n::t!("{{base}} {{power}}", base = base, power = power);
-            }
-            return name.to_owned();
-        }
-    };
-    diddy_i18n::t!("{{label}}", label = known).to_owned()
-}
-
 /// Tooltip of the filter button.
 pub fn filter_title(filter: Membership) -> String {
     diddy_i18n::t!("Show: {{filter}}", filter = filter_label(filter))
@@ -241,7 +208,7 @@ pub fn member_rows_indexed(
     };
     for group in online.chunk_by(|&a, &b| members[a].power_level == members[b].power_level) {
         let tag = member_tag(members[group[0]].power_level, tags);
-        push_group(tag_label(&tag.name), group, false);
+        push_group(tag.label(), group, false);
     }
     push_group(diddy_i18n::t!("Bots").to_owned(), &bots, false);
     push_group(diddy_i18n::t!("Offline").to_owned(), &offline, true);

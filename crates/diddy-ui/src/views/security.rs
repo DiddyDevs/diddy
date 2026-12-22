@@ -1591,7 +1591,7 @@ fn emoji_grid(emojis: &[diddy_core::EmojiEntry], theme: &Theme) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(emoji.name.clone()),
+                        .child(emoji.label().to_owned()),
                 )
         }))
         .into_any_element()

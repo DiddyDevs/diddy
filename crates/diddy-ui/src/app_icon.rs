@@ -23,7 +23,7 @@ pub struct AppIcon {
 }
 
 macro_rules! icon {
-    ($id:literal, $label:literal, $group:ident) => {
+    ($id:literal, $label:expr, $group:ident) => {
         AppIcon {
             id: $id,
             label: $label,
@@ -36,16 +36,16 @@ macro_rules! icon {
 
 /// In the order of the picker: the colours, then the occasions.
 pub const ALL: [AppIcon; 10] = [
-    icon!("pink", "Pink", Colour),
-    icon!("blue", "Blue", Colour),
-    icon!("purple", "Purple", Colour),
-    icon!("black", "Black", Colour),
-    icon!("magenta", "Magenta", Colour),
-    icon!("valentine", "Valentine", Occasion),
-    icon!("easter", "Easter", Occasion),
-    icon!("halloween", "Halloween", Occasion),
-    icon!("christmas", "Christmas", Occasion),
-    icon!("newyear", "New Year", Occasion),
+    icon!("pink", diddy_i18n::t_mark!("Pink"), Colour),
+    icon!("blue", diddy_i18n::t_mark!("Blue"), Colour),
+    icon!("purple", diddy_i18n::t_mark!("Purple"), Colour),
+    icon!("black", diddy_i18n::t_mark!("Black"), Colour),
+    icon!("magenta", diddy_i18n::t_mark!("Magenta"), Colour),
+    icon!("valentine", diddy_i18n::t_mark!("Valentine"), Occasion),
+    icon!("easter", diddy_i18n::t_mark!("Easter"), Occasion),
+    icon!("halloween", diddy_i18n::t_mark!("Halloween"), Occasion),
+    icon!("christmas", diddy_i18n::t_mark!("Christmas"), Occasion),
+    icon!("newyear", diddy_i18n::t_mark!("New Year"), Occasion),
 ];
 
 /// The icon for a stored id; an unknown one (a settings file from another

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use diddy_i18n::t_mark;
 use serde_json::Value;
 
 /// The room state event that names power levels (`in.cinny.room.power_level_tags`).
@@ -18,25 +19,56 @@ pub struct PowerTag {
     pub color: Option<String>,
     /// An emoji, or an `mxc://` URL of an image.
     pub icon: Option<String>,
+    /// Set for the names Diddy gives itself, which are worded when shown;
+    /// `None` for a name the room gave.
+    pub built_in: Option<BuiltInName>,
 }
 
-fn tag(name: &str, color: &str) -> PowerTag {
+/// A name Diddy gives a power level. [`PowerTag::name`] keeps it in English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltInName {
+    word: &'static str,
+    /// The level in a name like "Moderator 75".
+    power: Option<i64>,
+}
+
+impl PowerTag {
+    /// The name to show: the room's own as written, a built-in one in the
+    /// interface language.
+    pub fn label(&self) -> String {
+        match self.built_in {
+            None => self.name.clone(),
+            Some(BuiltInName { word, power: None }) => diddy_i18n::text(word).to_owned(),
+            Some(BuiltInName {
+                word,
+                power: Some(power),
+            }) => diddy_i18n::t!(
+                "{{base}} {{power}}",
+                base = diddy_i18n::text(word),
+                power = power
+            ),
+        }
+    }
+}
+
+fn tag(word: &'static str, color: &str) -> PowerTag {
     PowerTag {
-        name: name.to_owned(),
+        name: word.to_owned(),
         color: Some(color.to_owned()),
         icon: None,
+        built_in: Some(BuiltInName { word, power: None }),
     }
 }
 
 fn default_tag(power: i64) -> Option<PowerTag> {
     Some(match power {
         9001 => tag("Goku", "#ff6a00"),
-        150 => tag("Manager", "#ff6a7f"),
-        101 => tag("Founder", "#5b5fe0"),
-        100 => tag("Admin", "#0088ff"),
-        50 => tag("Moderator", "#2fb556"),
-        0 => tag("Member", "#91cfdf"),
-        -1 => tag("Muted", "#888888"),
+        150 => tag(t_mark!("Manager"), "#ff6a7f"),
+        101 => tag(t_mark!("Founder"), "#5b5fe0"),
+        100 => tag(t_mark!("Admin"), "#0088ff"),
+        50 => tag(t_mark!("Moderator"), "#2fb556"),
+        0 => tag(t_mark!("Member"), "#91cfdf"),
+        -1 => tag(t_mark!("Muted"), "#888888"),
         _ => return None,
     })
 }
@@ -45,21 +77,25 @@ const DEFAULT_POWERS: [i64; 7] = [9001, 150, 101, 100, 50, 0, -1];
 
 /// The tag of a room creator (room version 12 on).
 pub fn creator_tag() -> PowerTag {
-    tag("Founder", "#5b5fe0")
+    tag(t_mark!("Founder"), "#5b5fe0")
 }
 
 /// A name for a power level nobody named: "Moderator 75" after the next lower
 /// default tag, or "Team 75".
 fn fallback_tag(power: i64) -> PowerTag {
     let below = DEFAULT_POWERS.iter().find(|p| **p < power);
-    let name = match below.and_then(|p| default_tag(*p)) {
-        Some(tag) => format!("{} {power}", tag.name),
-        None => format!("Team {power}"),
-    };
+    let word = below
+        .and_then(|p| default_tag(*p))
+        .and_then(|tag| tag.built_in)
+        .map_or(t_mark!("Team"), |name| name.word);
     PowerTag {
-        name,
+        name: format!("{word} {power}"),
         color: None,
         icon: None,
+        built_in: Some(BuiltInName {
+            word,
+            power: Some(power),
+        }),
     }
 }
 
@@ -101,6 +137,7 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
                     name: name.trim().to_owned(),
                     color,
                     icon,
+                    built_in: None,
                 },
             ))
         })

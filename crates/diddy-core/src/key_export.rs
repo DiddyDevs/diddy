@@ -42,7 +42,7 @@ fn staging_dir(target: &Path) -> anyhow::Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(".diddy-keys-")
         .tempdir_in(parent)
-        .with_context(|| format!("Could not write to {}", parent.display()))
+        .with_context(|| diddy_i18n::t!("Could not write to {{path}}", path = parent.display()))
 }
 
 /// Narrows the exported file to the user and moves it onto `target`.
@@ -51,7 +51,8 @@ fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
     let file = crate::private_file::open(staged, std::fs::OpenOptions::new().write(true))?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(staged, target).with_context(|| format!("Could not write {}", target.display()))
+    std::fs::rename(staged, target)
+        .with_context(|| diddy_i18n::t!("Could not write {{path}}", path = target.display()))
 }
 
 impl Core {

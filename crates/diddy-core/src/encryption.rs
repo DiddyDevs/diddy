@@ -2,7 +2,7 @@
 //! it. The UI sees only these types; [`crate::encryption_service`] fills them
 //! from matrix-sdk.
 
-use diddy_i18n::t;
+use diddy_i18n::{t, tc};
 use matrix_sdk::encryption::{
     BackupDownloadStrategy, EncryptionSettings, VerificationState,
     backups::BackupState,
@@ -333,6 +333,81 @@ pub fn describe_device(display_name: Option<&str>, device_id: &str) -> String {
     }
 }
 
+impl EmojiEntry {
+    /// The name in the interface language, with the wording of the Matrix
+    /// specification: the user compares it with the other device's. A name
+    /// the specification does not have is shown as it is.
+    pub fn label(&self) -> &str {
+        match self.name.as_str() {
+            "Dog" => tc!("verification emoji", "Dog"),
+            "Cat" => tc!("verification emoji", "Cat"),
+            "Lion" => tc!("verification emoji", "Lion"),
+            "Horse" => tc!("verification emoji", "Horse"),
+            "Unicorn" => tc!("verification emoji", "Unicorn"),
+            "Pig" => tc!("verification emoji", "Pig"),
+            "Elephant" => tc!("verification emoji", "Elephant"),
+            "Rabbit" => tc!("verification emoji", "Rabbit"),
+            "Panda" => tc!("verification emoji", "Panda"),
+            "Rooster" => tc!("verification emoji", "Rooster"),
+            "Penguin" => tc!("verification emoji", "Penguin"),
+            "Turtle" => tc!("verification emoji", "Turtle"),
+            "Fish" => tc!("verification emoji", "Fish"),
+            "Octopus" => tc!("verification emoji", "Octopus"),
+            "Butterfly" => tc!("verification emoji", "Butterfly"),
+            "Flower" => tc!("verification emoji", "Flower"),
+            "Tree" => tc!("verification emoji", "Tree"),
+            "Cactus" => tc!("verification emoji", "Cactus"),
+            "Mushroom" => tc!("verification emoji", "Mushroom"),
+            "Globe" => tc!("verification emoji", "Globe"),
+            "Moon" => tc!("verification emoji", "Moon"),
+            "Cloud" => tc!("verification emoji", "Cloud"),
+            "Fire" => tc!("verification emoji", "Fire"),
+            "Banana" => tc!("verification emoji", "Banana"),
+            "Apple" => tc!("verification emoji", "Apple"),
+            "Strawberry" => tc!("verification emoji", "Strawberry"),
+            "Corn" => tc!("verification emoji", "Corn"),
+            "Pizza" => tc!("verification emoji", "Pizza"),
+            "Cake" => tc!("verification emoji", "Cake"),
+            "Heart" => tc!("verification emoji", "Heart"),
+            "Smiley" => tc!("verification emoji", "Smiley"),
+            "Robot" => tc!("verification emoji", "Robot"),
+            "Hat" => tc!("verification emoji", "Hat"),
+            "Glasses" => tc!("verification emoji", "Glasses"),
+            "Spanner" => tc!("verification emoji", "Spanner"),
+            "Santa" => tc!("verification emoji", "Santa"),
+            "Thumbs Up" => tc!("verification emoji", "Thumbs Up"),
+            "Umbrella" => tc!("verification emoji", "Umbrella"),
+            "Hourglass" => tc!("verification emoji", "Hourglass"),
+            "Clock" => tc!("verification emoji", "Clock"),
+            "Gift" => tc!("verification emoji", "Gift"),
+            "Light Bulb" => tc!("verification emoji", "Light Bulb"),
+            "Book" => tc!("verification emoji", "Book"),
+            "Pencil" => tc!("verification emoji", "Pencil"),
+            "Paperclip" => tc!("verification emoji", "Paperclip"),
+            "Scissors" => tc!("verification emoji", "Scissors"),
+            "Lock" => tc!("verification emoji", "Lock"),
+            "Key" => tc!("verification emoji", "Key"),
+            "Hammer" => tc!("verification emoji", "Hammer"),
+            "Telephone" => tc!("verification emoji", "Telephone"),
+            "Flag" => tc!("verification emoji", "Flag"),
+            "Train" => tc!("verification emoji", "Train"),
+            "Bicycle" => tc!("verification emoji", "Bicycle"),
+            "Aeroplane" => tc!("verification emoji", "Aeroplane"),
+            "Rocket" => tc!("verification emoji", "Rocket"),
+            "Trophy" => tc!("verification emoji", "Trophy"),
+            "Ball" => tc!("verification emoji", "Ball"),
+            "Guitar" => tc!("verification emoji", "Guitar"),
+            "Trumpet" => tc!("verification emoji", "Trumpet"),
+            "Bell" => tc!("verification emoji", "Bell"),
+            "Anchor" => tc!("verification emoji", "Anchor"),
+            "Headphones" => tc!("verification emoji", "Headphones"),
+            "Folder" => tc!("verification emoji", "Folder"),
+            "Pin" => tc!("verification emoji", "Pin"),
+            other => other,
+        }
+    }
+}
+
 /// The seven emojis in display order.
 pub fn emoji_entries(emojis: &[Emoji; 7]) -> Vec<EmojiEntry> {
     emojis
@@ -602,6 +677,18 @@ mod tests {
         assert!(!check(true, true));
         assert!(!check(false, false));
         assert!(!check(false, true));
+    }
+
+    #[test]
+    fn every_emoji_of_the_specification_has_a_label() {
+        // One arm per emoji: in English each name is its own label.
+        let source = include_str!("encryption.rs");
+        assert_eq!(
+            source
+                .matches(concat!("=> tc!(\"verification ", "emoji\", "))
+                .count(),
+            64
+        );
     }
 
     #[test]

@@ -95,6 +95,7 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
     let theme = cx.theme().clone();
     let color = name_colour(&sender.id, senders, cx, &theme);
     let tag = senders.tag_of(&sender.id);
+    let tag_name = tag.label();
     let icon_id = ElementId::from((id.clone(), "power-tag"));
     let name = sender_link(id, sender, cx)
         .min_w_0()
@@ -116,7 +117,7 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
             row.child(tag_icon_element(
                 icon_id,
                 &key,
-                tag.name.clone(),
+                tag_name,
                 Some(cx.entity_id()),
                 cx,
             ))

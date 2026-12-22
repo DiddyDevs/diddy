@@ -1,4 +1,4 @@
-use chrono::{Days, NaiveTime, TimeZone};
+use chrono::{Datelike, Days, NaiveTime, TimeZone};
 
 use crate::send_later_model::{datetime_of, local, to_ms};
 use crate::timeline_model::clock_label_with;
@@ -59,7 +59,9 @@ pub fn date_label<Tz: TimeZone>(at: u64, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    datetime_of(at, tz).map_or_else(String::new, |time| time.format("%-d %B %Y").to_string())
+    datetime_of(at, tz).map_or_else(String::new, |time| {
+        diddy_core::dates::long_date(time.year(), time.month(), time.day())
+    })
 }
 
 /// The time chip's wording: "18:05" or "6:05 PM".
