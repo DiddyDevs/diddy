@@ -1086,7 +1086,7 @@ impl Core {
                 update = updates.recv() => match update {
                     Ok(update) => {
                         let mut reads = self.inner.room_reads.lock().await;
-                        forget_rooms(&mut reads, update.iter_all_room_ids());
+                        forget_rooms(&mut reads, &update);
                     }
                     Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
                     Err(RecvError::Closed) => break,
@@ -1095,7 +1095,9 @@ impl Core {
                     Ok(info) => {
                         // Loading the member list sends no room update, only
                         // this; the room's members may have changed.
-                        self.inner.room_reads.lock().await.forget(&info.room_id);
+                        if room_state::members_may_have_changed(info.reasons) {
+                            self.inner.room_reads.lock().await.forget(&info.room_id);
+                        }
                         if !room_state::counts_may_have_changed(info.reasons) {
                             continue;
                         }
@@ -1112,14 +1114,17 @@ impl Core {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
-                        Ok(update) => forget_rooms(&mut reads, update.iter_all_room_ids()),
+                        Ok(update) => forget_rooms(&mut reads, &update),
                         Err(TryRecvError::Lagged(_)) => reads.clear(),
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
                 loop {
                     match infos.try_recv() {
-                        Ok(info) => reads.forget(&info.room_id),
+                        Ok(info) if room_state::members_may_have_changed(info.reasons) => {
+                            reads.forget(&info.room_id)
+                        }
+                        Ok(_) => {}
                         Err(TryRecvError::Lagged(_)) => reads.clear(),
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
@@ -1377,13 +1382,17 @@ fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
     user_ids.iter().any(|user| Some(user.as_ref()) != own)
 }
 
-/// Makes `reads` read the `rooms` of a sync room update again.
-fn forget_rooms<'a>(
-    reads: &mut room_state::RoomReads,
-    rooms: impl IntoIterator<Item = &'a matrix_sdk::ruma::OwnedRoomId>,
-) {
-    for room_id in rooms {
-        reads.forget(room_id);
+/// Makes `reads` read the rooms again whose state a sync response may have
+/// changed.
+fn forget_rooms(reads: &mut room_state::RoomReads, update: &matrix_sdk::sync::RoomUpdates) {
+    for room_id in update.iter_all_room_ids() {
+        let unchanged = update
+            .joined
+            .get(room_id)
+            .is_some_and(|joined| !room_state::state_may_have_changed(joined));
+        if !unchanged {
+            reads.forget(room_id);
+        }
     }
 }
 

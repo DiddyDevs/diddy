@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt as _;
 use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::{
     OwnedUserId, UInt, UserId,
@@ -197,12 +198,38 @@ impl Core {
         })
     }
 
+    /// [`Self::request_presence`] of several people, a few at a time: with
+    /// hundreds of direct chats, asking for all at once would hold up every
+    /// other request of the start.
+    pub fn request_presences(&self, user_ids: Vec<String>) -> CoreFuture<()> {
+        const AT_ONCE: usize = 4;
+        let core = self.clone();
+        self.run(async move {
+            futures_util::stream::iter(user_ids)
+                .for_each_concurrent(AT_ONCE, |user_id| {
+                    let request = core.fetch_presence(user_id);
+                    async move {
+                        // Common: many servers do not share presence.
+                        if let Err(err) = request.await {
+                            tracing::debug!("no presence: {err:#}");
+                        }
+                    }
+                })
+                .await;
+            Ok(())
+        })
+    }
+
     /// Asks for another user's presence and sends it as
     /// [`CoreEvent::Presence`]; sliding sync does not deliver presence. Many
     /// servers have it disabled or hide it, then this fails.
     pub fn request_presence(&self, user_id: String) -> CoreFuture<()> {
+        self.run(self.fetch_presence(user_id))
+    }
+
+    fn fetch_presence(&self, user_id: String) -> impl Future<Output = Result<()>> + Send + use<> {
         let core = self.clone();
-        self.run(async move {
+        async move {
             let client = core.client().await?;
             let user = UserId::parse(&user_id).context("not a Matrix ID")?;
             let response = client.send(get_presence::v3::Request::new(user)).await?;
@@ -213,7 +240,7 @@ impl Core {
                 last_active_ago: response.last_active_ago.map(|ago| ago.as_millis() as u64),
             }));
             Ok(())
-        })
+        }
     }
 
     /// Forgets a cached profile, e.g. when something shows it changed.
