@@ -210,8 +210,7 @@ fn is_page_plugin(plugin_id: &str, cx: &App) -> bool {
 }
 
 fn page_plugin(cx: &App) -> Option<String> {
-    plugins::Plugins::try_global(cx)
-        .and_then(|plugins| plugins.read(cx).manager().and_then(|m| m.page_plugin()))
+    plugins::Plugins::try_global(cx).and_then(|plugins| plugins.read(cx).manager().page_plugin())
 }
 
 /// The plugins changed: when the one whose page the call shows is gone (switched off,

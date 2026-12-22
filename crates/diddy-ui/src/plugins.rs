@@ -53,8 +53,7 @@ struct GlobalPlugins(Entity<Plugins>);
 impl Global for GlobalPlugins {}
 
 pub(crate) struct Plugins {
-    /// `None` if the WebAssembly engine could not start.
-    manager: Option<PluginManager>,
+    manager: PluginManager,
     /// What the settings view shows.
     summaries: Vec<PluginSummary>,
     feed: MessageFeed,
@@ -71,10 +70,7 @@ impl Plugins {
     fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
-            let Some(manager) = &this.manager else {
-                return;
-            };
-            manager.set_user_id(match &state.read(cx).session {
+            this.manager.set_user_id(match &state.read(cx).session {
                 SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
                 _ => None,
             });
@@ -87,40 +83,34 @@ impl Plugins {
         })
         .detach();
 
-        let manager = PluginManager::with_builtins(root, Limits::default(), builtins())
-            .inspect_err(|err| tracing::warn!("plugins are unavailable: {err:#}"))
-            .ok();
+        let manager = PluginManager::with_builtins(root, Limits::default(), builtins());
         let (queue, messages) = async_channel::bounded::<MessageEvent>(QUEUE_LENGTH);
-        if let Some(manager) = manager.clone() {
-            cx.spawn(async move |this, cx| {
-                let loading = manager.clone();
-                cx.background_spawn(async move { loading.activate() }).await;
-                if this.update(cx, |this, cx| this.reload(cx)).is_err() {
-                    return;
+        let running = manager.clone();
+        cx.spawn(async move |this, cx| {
+            let loading = running.clone();
+            cx.background_spawn(async move { loading.activate() }).await;
+            if this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                return;
+            }
+            while let Ok(message) = messages.recv().await {
+                let manager = running.clone();
+                let room_id = message.room_id.clone();
+                let actions = cx
+                    .background_spawn(async move { manager.dispatch_message(&message) })
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    perform(&room_id, actions, cx);
+                    this.reload(cx);
+                });
+                if alive.is_err() {
+                    break;
                 }
-                while let Ok(message) = messages.recv().await {
-                    let manager = manager.clone();
-                    let room_id = message.room_id.clone();
-                    let actions = cx
-                        .background_spawn(async move { manager.dispatch_message(&message) })
-                        .await;
-                    let alive = this.update(cx, |this, cx| {
-                        perform(&room_id, actions, cx);
-                        this.reload(cx);
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
 
         Self {
-            summaries: manager
-                .as_ref()
-                .map(PluginManager::summaries)
-                .unwrap_or_default(),
+            summaries: manager.summaries(),
             manager,
             feed: MessageFeed::new(now_ms()),
             queue,
@@ -137,8 +127,8 @@ impl Plugins {
             .map(|plugins| plugins.0.clone())
     }
 
-    pub(crate) fn manager(&self) -> Option<&PluginManager> {
-        self.manager.as_ref()
+    pub(crate) fn manager(&self) -> &PluginManager {
+        &self.manager
     }
 
     pub(crate) fn summaries(&self) -> &[PluginSummary] {
@@ -147,10 +137,7 @@ impl Plugins {
 
     /// Picks up changes to the plugins, e.g. one that crashed.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(manager) = &self.manager else {
-            return;
-        };
-        let summaries = manager.summaries();
+        let summaries = self.manager.summaries();
         if summaries != self.summaries {
             self.summaries = summaries;
             cx.notify();
@@ -234,7 +221,7 @@ pub(crate) fn run_command(
 ) -> Option<Task<Result<(), String>>> {
     let (name, args) = parse_command(text)?;
     let plugins = Plugins::global(cx);
-    let manager = plugins.read(cx).manager.clone()?;
+    let manager = plugins.read(cx).manager.clone();
     if !manager.has_command(name) {
         return None;
     }

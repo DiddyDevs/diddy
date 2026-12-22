@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -269,7 +269,10 @@ struct Inner {
     store: PluginStore,
     /// Serialises changes to the plugins folder and `state.json`.
     store_lock: Mutex<()>,
-    runtime: Runtime,
+    limits: Limits,
+    /// The WebAssembly engine, started by the first plugin that is loaded: it
+    /// costs threads and time that nobody without a running plugin needs.
+    runtime: OnceLock<Runtime>,
     user_id: Arc<Mutex<Option<String>>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     /// The user's call, shared with every instance's host state.
@@ -284,28 +287,42 @@ pub struct PluginManager {
 impl PluginManager {
     /// Opens the plugins folder at `root` (created on first install). Nothing
     /// is loaded yet; call [`PluginManager::activate`].
-    pub fn new(root: impl AsRef<Path>, limits: Limits) -> Result<Self> {
+    pub fn new(root: impl AsRef<Path>, limits: Limits) -> Self {
         Self::with_builtins(root, limits, Vec::new())
     }
 
     /// As [`PluginManager::new`], with the plugins that ship with Diddy.
-    pub fn with_builtins(
-        root: impl AsRef<Path>,
-        limits: Limits,
-        builtins: Vec<Builtin>,
-    ) -> Result<Self> {
+    pub fn with_builtins(root: impl AsRef<Path>, limits: Limits, builtins: Vec<Builtin>) -> Self {
         let manager = Self {
             inner: Arc::new(Inner {
                 store: PluginStore::with_builtins(root.as_ref(), builtins),
                 store_lock: Mutex::new(()),
-                runtime: Runtime::new(limits)?,
+                limits,
+                runtime: OnceLock::new(),
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
                 call: Arc::new(Mutex::new(None)),
             }),
         };
         manager.refresh();
-        Ok(manager)
+        manager
+    }
+
+    /// The engine, started on first use. A failure is not remembered: the next
+    /// plugin that is loaded tries again.
+    fn runtime(&self) -> Result<&Runtime> {
+        if let Some(runtime) = self.inner.runtime.get() {
+            return Ok(runtime);
+        }
+        // Two plugins loaded at the same time may both start one; the engine
+        // that comes second is dropped before it ran anything.
+        let runtime = Runtime::new(self.inner.limits)?;
+        Ok(self.inner.runtime.get_or_init(|| runtime))
+    }
+
+    /// Whether the WebAssembly engine runs, i.e. a plugin was loaded.
+    pub fn engine_started(&self) -> bool {
+        self.inner.runtime.get().is_some()
     }
 
     /// The Matrix id plugins with the `user-id` permission see.
@@ -360,11 +377,17 @@ impl PluginManager {
         lock(&self.inner.entries).get(id).cloned()
     }
 
-    /// Loads every enabled plugin so their commands are registered. A plugin
-    /// that fails to load is marked crashed; the others are unaffected.
+    /// Loads the enabled plugins that have something to do right away: those
+    /// with slash commands to register or messages to read. Any other is
+    /// loaded by the first event it gets, usually the start of a call. A
+    /// plugin that fails to load is marked crashed; the others are unaffected.
     pub fn activate(&self) {
         for entry in self.entries() {
-            if !entry.info().plugin.state.enabled {
+            let wanted = {
+                let info = entry.info();
+                info.may(Permission::Commands) || info.may(Permission::ReadMessages)
+            };
+            if !wanted {
                 continue;
             }
             let mut instance = lock(&entry.instance);
@@ -876,7 +899,7 @@ impl PluginManager {
             next_request: entry.next_request.clone(),
             settings: entry.settings.clone(),
         };
-        let loaded = self.inner.runtime.load(&wasm, config)?;
+        let loaded = self.runtime()?.load(&wasm, config)?;
         {
             let mut info = entry.info();
             info.commands = loaded.commands().to_vec();

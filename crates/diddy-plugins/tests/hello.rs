@@ -14,7 +14,7 @@ fn the_example_plugin_loads_and_works() {
         return;
     }
     let tmp = tempfile::tempdir().expect("tempdir");
-    let manager = PluginManager::new(tmp.path(), Limits::default()).expect("manager");
+    let manager = PluginManager::new(tmp.path(), Limits::default());
     let candidate = manager.inspect(&built).expect("inspect");
     manager.install(&candidate).expect("install");
     assert_eq!(manager.summaries()[0].status, PluginStatus::Enabled);
