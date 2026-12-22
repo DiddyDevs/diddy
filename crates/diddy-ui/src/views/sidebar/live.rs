@@ -280,6 +280,7 @@ mod tests {
             notice: None,
             mic_problem: None,
             missing_keys: 0,
+            direct: false,
             unverified_device: false,
             ping_ms: None,
         }

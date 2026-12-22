@@ -29,6 +29,8 @@ struct State {
     /// Calls that ended because the friend left, and how often the user was told.
     over: u8,
     told: u8,
+    /// The friend started a call after ours was over and all news of it had arrived.
+    calls_again: bool,
     /// Our last call broke and the user has not closed the message.
     broke: bool,
 }
@@ -64,6 +66,7 @@ impl State {
 fn report(status: Option<CallStatus>) -> CallEvent {
     CallEvent::Session(status.map(|status| {
         let mut view = session(ROOM, status);
+        view.direct = true;
         if view.status == CallStatus::Connected {
             view.participants = vec![person(ME, true)];
         }
@@ -117,6 +120,7 @@ impl Model for Calling {
             Action::Join => {
                 s.me = true;
                 s.broke = false;
+                s.calls_again = false;
                 s.ui.start_join(ROOM);
                 s.reports
                     .extend([Some(CallStatus::Connecting), Some(CallStatus::Connected)]);
@@ -129,10 +133,12 @@ impl Model for Calling {
             }
             Action::FriendJoins => {
                 s.friend = true;
+                s.calls_again = !s.me && s.lists.is_empty() && s.reports.is_empty();
                 s.list();
             }
             Action::FriendLeaves => {
                 s.friend = false;
+                s.calls_again = false;
                 s.list();
                 if s.me {
                     // The call ends by itself and reports it twice: with its last state and
@@ -174,26 +180,32 @@ impl Model for Calling {
     }
 
     /// `view` is the call view in the place of the messages, `friend` the friend in the list the UI
-    /// has, `in` being in the call or getting in.
+    /// has, `in` being in the call or getting in, `again` a call of the friend's after ours.
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
             Rule::step(
                 "the end of a call brings back the messages",
-                "□ (in ∧ ¬in′ ∧ ¬broke′ ∧ ¬friend′ ⇒ ¬view′)",
+                "□ (in ∧ ¬in′ ∧ ¬broke′ ⇒ ¬view′)",
                 |_, before: &State, _, after: &State| {
                     !before.in_call()
                         || after.in_call()
                         || after.broke
-                        || after.friend_listed()
                         || !after.ui.shows_call_view(ROOM)
                 },
             ),
             Rule::settled(
                 "in the end the call view is there only for a call or a failure",
-                "◇□ (view ⇔ friend ∨ in ∨ broke)",
+                "◇□ ((in ∨ broke ⇒ view) ∧ (view ⇒ friend ∨ in ∨ broke))",
                 |_, s: &State| {
-                    s.ui.shows_call_view(ROOM) == (s.friend_listed() || s.in_call() || s.broke)
+                    let ours = s.in_call() || s.broke;
+                    let view = s.ui.shows_call_view(ROOM);
+                    (!ours || view) && (!view || ours || s.friend_listed())
                 },
+            ),
+            Rule::settled(
+                "a friend who calls again is shown",
+                "◇□ (again ⇒ view)",
+                |_, s: &State| !s.calls_again || s.ui.shows_call_view(ROOM),
             ),
             Rule::settled(
                 "the user is told once that a call is over",

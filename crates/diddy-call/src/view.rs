@@ -334,6 +334,8 @@ impl CallEndReason {
 #[derive(Clone, Debug)]
 pub struct CallSessionView {
     pub room_id: String,
+    /// A one-to-one call, which is over as soon as one of the two leaves.
+    pub direct: bool,
     pub status: CallStatus,
     pub muted: bool,
     pub deafened: bool,
