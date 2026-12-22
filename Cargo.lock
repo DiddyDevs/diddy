@@ -2212,6 +2212,7 @@ dependencies = [
  "ctr",
  "diddy-call",
  "diddy-i18n",
+ "diddy-video",
  "directories",
  "futures-util",
  "hex",

@@ -23,7 +23,7 @@ pub fn picker_copy(slot: Slot) -> PickerCopy {
                 "The background other people see behind your name in member lists and direct messages."
             ),
             import_hint: diddy_i18n::t!(
-                "Import a PNG, JPG, WebP or GIF picture, or a ZIP pack with a configuration file. Pictures up to 8 MB."
+                "Import a PNG, JPG, WebP or GIF picture, a short WebM or MP4 loop (max 15 s, muted), or a ZIP pack with one of them. Up to 8 MB."
             ),
             own: diddy_i18n::t!("your own nameplate"),
         },
@@ -77,6 +77,24 @@ pub fn plate_color_change(typed: &str) -> Option<Option<String>> {
 }
 
 pub const PLATE_COLOR_FALLBACK: &str = "#7aa2f7";
+
+/// What to know about an import that worked: Diddy cannot play WebM, so its
+/// owner is told what other people see instead. `decor` is the choice with
+/// the import in it.
+pub fn import_notice(webm: bool, decor: &Decorations) -> Option<&'static str> {
+    let has_still = decor
+        .nameplate()
+        .is_some_and(|plate| plate.image_mxc.is_some());
+    match (webm, has_still) {
+        (false, _) => None,
+        (true, true) => Some(diddy_i18n::t!(
+            "Diddy cannot play WebM videos and shows the still picture instead; only the previous client plays it. Use an MP4 (H.264) to have it move everywhere."
+        )),
+        (true, false) => Some(diddy_i18n::t!(
+            "Diddy cannot play WebM videos, so only the previous client shows this one. Use an MP4 (H.264), or import a picture and then the WebM to show the picture in Diddy."
+        )),
+    }
+}
 
 /// The error line for an import that failed.
 pub fn import_failure(slot: Slot, reason: &str) -> String {
@@ -149,6 +167,27 @@ mod tests {
         assert_eq!(plate_color_change("#7aa"), Some(Some("#77aaaa".into())));
         assert_eq!(plate_color_change("#7a"), None);
         assert_eq!(plate_color_change("blue"), None);
+    }
+
+    #[test]
+    fn a_webm_import_says_what_diddy_shows_instead() {
+        let mut decor = Decorations::default();
+        decor.set_uploaded(Slot::Nameplate, json!({"videoMxc": "mxc://example.org/v"}));
+        assert_eq!(import_notice(false, &decor), None);
+        assert!(
+            import_notice(true, &decor)
+                .unwrap()
+                .contains("only the previous client shows")
+        );
+        decor.set_uploaded(
+            Slot::Nameplate,
+            json!({"videoMxc": "mxc://example.org/v", "imageMxc": "mxc://example.org/a"}),
+        );
+        assert!(
+            import_notice(true, &decor)
+                .unwrap()
+                .contains("shows the still picture")
+        );
     }
 
     #[test]
