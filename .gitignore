@@ -2,3 +2,6 @@
 /dist
 /packaging/windows/diddy.ico
 /THIRD_PARTY_NOTICES.md
+
+# Python, from the tests of .github/scripts
+__pycache__/

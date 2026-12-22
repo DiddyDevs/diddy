@@ -72,6 +72,9 @@ jobs:
         os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # The vendored files the cache was built from (.github/scripts/rust_cache.py).
+      SOURCES: ~/.diddy-vendored-sources
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,21 +91,34 @@ jobs:
       # there (DEV_DRIVE_WORKSPACE) rather than only CARGO_TARGET_DIR: rust-cache joins its target
       # path onto the workspace root, so a target directory on another drive would not be cached.
       # Elsewhere DEV_DRIVE_WORKSPACE is empty and the steps below run in the checkout.
+      # CARGO_HOME goes there as well: rust-cache keeps the crates packed, and unpacking a thousand
+      # of them onto C: took 95 s before the first one compiled. The disk image lies on D:, the
+      # runner's temporary disk: restoring the cache took half as long there as on C:.
       - name: Dev Drive (Windows)
         if: runner.os == 'Windows'
         uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
         with:
           drive-size: 40GB
-          drive-path: C:/dev_drive.vhdx
+          drive-path: D:/dev_drive.vhdx
           trusted-dev-drive: true
           workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
       # After the Dev Drive, so that its post step (the save) runs before the drive is dismounted.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+          # For the vendored crates; .github/scripts/rust_cache.py drops our own ones again.
+          cache-workspace-crates: true
+          cache-directories: ${{ env.SOURCES }}
           # Only main saves (PRs restore main's cache): the repository has 10 GB of cache, and
           # one set of these three caches already takes about half of it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Reuse the vendored crates of the cache
+        shell: bash
+        run: python3 .github/scripts/rust_cache.py restored
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # --locked: a pull request that changes the dependencies must commit the Cargo.lock that goes
       # with them, or the release builds (which are --locked) fail later.
       - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
@@ -114,4 +130,9 @@ jobs:
       - run: cargo build --workspace --all-targets --locked --profile ci
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       - run: cargo test --workspace --locked --profile ci
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+      - name: Leave out of the cache what no later run can use
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' # it saves
+        shell: bash
+        run: python3 .github/scripts/rust_cache.py save
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
