@@ -8,3 +8,67 @@
 .emblem-colours i:nth-child(1) { rotate: -12deg; translate: 0 0.2em; }
 .emblem-colours i:nth-child(2) { z-index: 1; background: #c07a2c; translate: 0 -0.15em; }
 .emblem-colours i:nth-child(3) { background: #8c3f5d; rotate: 12deg; translate: 0 0.2em; }
+
+.game-last_card [data-suit="c"] { color: #ce594e; }
+.game-last_card [data-suit="a"] { color: #c07a2c; }
+.game-last_card [data-suit="t"] { color: #2f7f8c; }
+.game-last_card [data-suit="v"] { color: #8056aa; }
+.game-last_card [data-suit="w"] { color: #29253c; }
+.game-last_card .card-fill { width: 100%; height: 100%; }
+.game-last_card .card-back { border-color: #fff6e3; background: #29253c; }
+.game-last_card .table-center { --card-w: min(5.2em, 14vh, 10vw); }
+.game-last_card .lc-board { display: grid; grid-template-columns: 6em auto auto 6em; align-items: center; gap: 1em; }
+.game-last_card .lc-direction { font: 3em/1 system-ui; color: var(--felt-text); }
+.game-last_card .lc-pile, .game-last_card .lc-top { display: flex; position: relative; }
+.game-last_card .lc-pile { font: inherit; background: none; padding: 0; border: 0; border-radius: .45em;
+  box-shadow: -.12em .12em #494450, -.2em .22em #dddacf, -.31em .33em #494450, -.4em .44em #dddacf; }
+.game-last_card .lc-pile:not([aria-disabled]) { cursor: pointer; }
+.game-last_card .lc-pile:not([aria-disabled]):hover { outline: 2px solid var(--turn); outline-offset: 3px; }
+.game-last_card .lc-pile b { position: absolute; top: 50%; left: 50%; translate: -50% -50%;
+  border-radius: .4em; padding: .12em .38em; background: #fff6e3; color: #29253c; }
+.game-last_card .lc-follow { display: grid; justify-items: center; gap: .12em; }
+.game-last_card .lc-follow span { color: var(--felt-text); font-size: .9em; }
+.game-last_card .lc-follow strong { color: #fff6e3; }
+.game-last_card .lc-follow svg { width: 1.8em; stroke: #fff6e3; stroke-width: 6; }
+.game-last_card:not(.lc-over) .seat-stack::before { content: ""; display: inline-block; width: .56em; height: .8em;
+  border: 1px solid currentColor; border-radius: .12em; box-shadow: -.17em .12em var(--muted); margin: 0 .4em 0 .2em; }
+.game-last_card.lc-over .seat-stack::before { content: "#"; }
+.game-last_card .seat-stack:empty { display: none; }
+.game-last_card .seat-plate:is(.lc-called, .lc-exposed)::before { position: absolute; top: -.35em; left: -.2em;
+  color: #17171b; background: #9fdbbf; border-radius: 50%; width: 1.4em; text-align: center; font-weight: bold; content: "✓"; }
+.game-last_card .seat-plate.lc-exposed::before { content: "!"; background: #ffa58e; }
+.game-last_card .lc-flash { position: absolute; bottom: .1em; background: var(--raised); color: #fff6e3;
+  width: 100%; font-size: .9em; text-align: center; border-radius: .35em; }
+.game-last_card .dock-hand { --card-w: min(5.5em, 12vh); }
+.game-last_card .fan-card:not([aria-disabled]) { translate: 0 -.36em; }
+.game-last_card .fan-card:hover { z-index: 2; }
+.game-last_card:not(.my-turn) .fan-card[aria-disabled] .card-front { filter: brightness(.84); }
+.game-last_card .dock { padding-bottom: .28em; }
+.game-last_card .seat-plate { padding-inline: .25em; }
+.game-last_card .seat-plate.has-ring .seat-name { max-width: calc(100% - 2em); }
+.game-last_card .seat-plate .ring { top: -.32em; right: -.25em; }
+.game-last_card .dock-hand[hidden] + .dock-side { align-items: center; margin-inline: auto; }
+.game-last_card .dock-note, .game-last_card .lc-call { display: flex; align-items: center; gap: .4em; }
+.game-last_card.my-turn .dock-note { color: var(--turn); }
+.game-last_card .lc-call { cursor: pointer; }
+.game-last_card .lc-call input { accent-color: var(--turn); margin: 0; }
+.game-last_card .dock-amount:has([hidden]) { display: none; }
+.game-last_card .lc-choices { display: flex; margin-top: 1em; gap: .4em; }
+.game-last_card .lc-choices button { width: 6em; flex-direction: column; padding: .6em 0; background: #fff6e3; font-weight: bold; }
+.game-last_card .lc-choices svg { width: 3em; }
+.game-last_card .lc-result { display: grid; width: min(19em, 45vw); grid-template-columns: minmax(0, 1fr); justify-items: center; }
+.game-last_card .lc-result strong { font-size: 1.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; min-width: 0; }
+.game-last_card .lc-result b { color: #aff2cd; }
+.game-last_card .lc-match { background: #fff6e3; color: #29253c; border-radius: .6em; padding: .4em 1em; }
+.game-last_card .lc-match b { color: #2f7064; }
+@media (max-height: 360px) {
+  .game-last_card { font-size: 11px; }
+  .game-last_card .dock-side { gap: .15em; }
+  .game-last_card .btn { padding-inline: .5em; }
+  .game-last_card .table-center { --card-w: 3.2em; }
+}
+@media (max-width: 560px) {
+  .game-last_card .lc-board { grid-template-columns: 3em auto auto 5.3em; gap: .55em; }
+  .game-last_card .lc-follow { font-size: .92em; }
+  .game-last_card .lc-choices button { width: 5.4em; }
+}

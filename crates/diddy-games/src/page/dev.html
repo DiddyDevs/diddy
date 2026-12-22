@@ -227,6 +227,39 @@ const show = {
   "check": check,
 };
 dev.snapshot = snapshot;
+const lastCardCases = ["turn", "other", "wild", "drawn", "two", "forgot", "catch", "many", "full",
+  "round", "match", "watch", "waiting", "few"];
+function lastCard(mode) {
+  const over = ["round", "match", "few"].includes(mode);
+  const mine = !over && !["other", "forgot", "watch", "waiting"].includes(mode);
+  const seated = mode === "few" ? 1 : ["full", "many", "match"].includes(mode) ? 8 : mode === "two" ? 2 : 4;
+  const hand = mode === "many" ? "c0 c2 c2 c7 cs cr cd a1 a3 a4 a6 t2 t7 tr td v1 v5 vs w w4"
+    : mode === "two" ? "t2 w" : mode === "forgot" ? "v1" : "c2 cs a5 t2 tr v7 w";
+  const cards = hand.split(" ");
+  const drawn = mode === "drawn";
+  const seats = Array.from({ length: seated }, (_, i) => ({
+    player: i + 1, cards: i === 0 ? cards.length : i === 1 ? over ? 0 : 1 : 7,
+    called: !over && i === 1 && mode !== "catch", points: i === 1 ? (mode === "match" ? 156 : 98) : i * 13,
+    playing: i !== 0 || mode !== "waiting",
+  }));
+  const shown = { phase: over ? "over" : "playing", seats, turn: 17, current: over ? null : mine ? 1 : 2,
+    deadline: mode === "few" ? null : Date.now() + (over ? 6000 : 27000), drawn, direction: mine ? 1 : -1,
+    top: mode === "wild" ? "w" : "t5", colour: "teal", draw_pile: 62, target: 150, seconds: 30,
+    catch: mode === "forgot" ? 1 : mode === "catch" ? 2 : null,
+    result: over ? { winner: mode === "few" ? null : 2, match: mode === "match", points: 84 } : null,
+    last: { seq: 4, event: "dealt", player: 1 } };
+  const view = snapshot({ kind: "last_card", phase: "running", seated, me: mode === "watch" ? null : 0,
+    host: mode !== "watch", public: shown, private: ["watch", "waiting"].includes(mode) ? null : {
+      hand: cards, playable: !mine ? [] : drawn ? ["tr"] : cards.filter(c => c.startsWith("t") || c === "w" ||
+        (c.endsWith("5") && mode !== "wild")), drawn: drawn ? "tr" : null } });
+  view.table.options = { target: shown.target, seconds: shown.seconds };
+  return view;
+}
+dev.lastCard = lastCard;
+for (const mode of lastCardCases) {
+  SCENARIOS.push("last-" + mode);
+  show["last-" + mode] = () => dev.post(lastCard(mode));
+}
 if (show[scenario]) show[scenario]();
 else {
   document.body.append(UI.h("nav", { class: "index" }, SCENARIOS.flatMap((name) => ["", ",de"].map((suffix) =>
