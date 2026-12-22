@@ -409,8 +409,7 @@ fn one_closes_the_video_for_themselves() {
     });
 }
 
-/// The answer to somebody who joins says who answers, not who made the change, so the newcomer
-/// breaks a tie between two changes differently from the others.
+/// The newcomer hears of a change from those who are there, and of another one from its author.
 #[test]
 fn one_joins_later() {
     check(&Call {
@@ -419,7 +418,7 @@ fn one_joins_later() {
         news_first: true,
         changes: 2,
         closes: false,
-        rules: || rules_until("the newcomer decides a tie differently"),
+        rules,
     });
 }
 
@@ -437,7 +436,6 @@ fn a_message_overtakes_the_news_that_its_sender_joined() {
     });
 }
 
-/// Two changes with the same number are told apart by the user, who is the same here.
 #[test]
 fn one_person_with_two_devices() {
     check(&Call {
@@ -446,6 +444,6 @@ fn one_person_with_two_devices() {
         news_first: true,
         changes: 2,
         closes: false,
-        rules: || rules_until("a tie between two devices of a person is never settled"),
+        rules,
     });
 }

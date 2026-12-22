@@ -198,7 +198,10 @@ mod tests {
             rate: 1.0,
             ts: 0,
             seq: 1,
-            sender: "@al:x".into(),
+            author: crate::protocol::CallDevice {
+                user_id: "@al:x".into(),
+                device_id: "A".into(),
+            },
         };
         WatchSnapshot {
             closed_session: closed.then(|| shared.session.clone()),

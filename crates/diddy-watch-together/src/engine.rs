@@ -91,8 +91,7 @@ pub enum Effect {
 #[derive(Clone, Debug)]
 pub struct Engine {
     room: String,
-    own_user: String,
-    own_device: String,
+    own: CallDevice,
     participants: Vec<CallDevice>,
     prefs: WatchPrefs,
     session: WatchSession,
@@ -122,8 +121,10 @@ impl Engine {
     ) -> Self {
         Self {
             room,
-            own_user,
-            own_device,
+            own: CallDevice {
+                user_id: own_user,
+                device_id: own_device,
+            },
             participants,
             prefs,
             session: WatchSession::default(),
@@ -147,7 +148,7 @@ impl Engine {
     }
 
     fn recipients(&self) -> Vec<CallDevice> {
-        recipients(&self.participants, &self.own_user, &self.own_device)
+        recipients(&self.participants, &self.own)
     }
 
     fn broadcast(&self, shared: &SharedWatch, out: &mut Vec<Effect>) {
@@ -210,7 +211,7 @@ impl Engine {
         let shared = self.session.start(
             &video.video_id,
             f64::from(video.start),
-            &self.own_user,
+            &self.own,
             now,
             pick,
         );
@@ -221,7 +222,7 @@ impl Engine {
 
     pub fn stop_for_everyone(&mut self, now: u64) -> Vec<Effect> {
         let mut out = Vec::new();
-        if let Some(shared) = self.session.stop_for_everyone(&self.own_user, now) {
+        if let Some(shared) = self.session.stop_for_everyone(&self.own, now) {
             self.broadcast(&shared, &mut out);
         }
         self.sync(now, &mut out);
@@ -339,7 +340,7 @@ impl Engine {
 
     /// A change you made in the player: shared with everybody.
     fn publish(&mut self, patch: SharedPatch, now: u64, out: &mut Vec<Effect>) -> bool {
-        let Some(shared) = self.session.change(patch, &self.own_user, now) else {
+        let Some(shared) = self.session.change(patch, &self.own, now) else {
             return false;
         };
         self.broadcast(&shared, out);
@@ -526,6 +527,7 @@ mod tests {
                 rate: 1.0,
                 ts,
                 seq,
+                author: None,
             }),
         }
     }
