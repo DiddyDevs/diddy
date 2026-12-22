@@ -1,6 +1,7 @@
-//! Settings → Developer Tools: the switch, and with it on the account data
-//! editor: open an event by type or from the list, edit its JSON and save it
-//! (a new type creates the event).
+//! Settings → Developer Tools: the switch, and with it on the startup time and
+//! memory indicator, the access token and the account data editor: open an
+//! event by type or from the list, edit its JSON and save it (a new type
+//! creates the event).
 
 use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
@@ -230,6 +231,16 @@ impl SettingsView {
             |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
         )];
         if s.developer_tools {
+            options.push(switch_row(
+                cx,
+                "startup-stats",
+                diddy_i18n::t!("Startup Time & Memory"),
+                Some(diddy_i18n::t!(
+                    "Show how fast Diddy started and how much memory it uses in the bottom-right corner."
+                )),
+                s.show_startup_stats,
+                |v, _, cx| prefs::edit(cx, |s| s.show_startup_stats = v),
+            ));
             let copy = kit::pill(
                 cx,
                 "copy-access-token",

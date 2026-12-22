@@ -117,7 +117,6 @@ pub const INDEX: [Entry; 12] = [
             t_mark!("Monochrome Mode"),
             t_mark!("Dynamic Page Title"),
             t_mark!("Direct Messages in Spaces"),
-            t_mark!("Startup Time & Memory"),
             t_mark!("Emoji"),
             t_mark!("App Icon"),
             t_mark!("Animated profile pictures"),
@@ -243,10 +242,11 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Developer,
-        keywords: "debug account data developer token json event editor",
+        keywords: "debug account data developer token json event editor ram performance",
         titles: &[
             t_mark!("Developer Tools"),
             t_mark!("Enable Developer Tools"),
+            t_mark!("Startup Time & Memory"),
             t_mark!("Access Token"),
             t_mark!("Account Data"),
             t_mark!("Account Data Types"),

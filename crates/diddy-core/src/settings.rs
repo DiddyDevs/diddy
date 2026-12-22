@@ -348,7 +348,8 @@ pub struct Settings {
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
     pub direct_messages_in_spaces: bool,
-    /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner.
+    /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner,
+    /// only while `developer_tools` is on.
     pub show_startup_stats: bool,
     pub folded_categories: BTreeMap<String, Vec<String>>,
     /// Where animated profile pictures play: `profile-card`, `chat`,
@@ -506,7 +507,7 @@ impl Default for Settings {
             panel_opacity: PANEL_OPACITY_DEFAULT,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
-            show_startup_stats: true,
+            show_startup_stats: false,
             folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
                 .iter()
@@ -992,7 +993,7 @@ mod tests {
         assert!(settings.send_read_receipts);
         assert!(settings.show_notifications);
         assert_eq!(settings.notification_content, NotificationContent::Full);
-        assert!(settings.show_startup_stats);
+        assert!(!settings.show_startup_stats);
         assert_eq!(settings.app_icon, APP_ICON_DEFAULT);
     }
 
