@@ -63,9 +63,8 @@ impl AudioPlayer {
     /// for the position.
     pub fn play_track(&self, pcm: TrackPcm, start: Duration, speed: f32) -> TrackHandle {
         let handle = TrackHandle::default();
-        let _ = self
-            .0
-            .send(Command::PlayTrack(handle.clone(), pcm, start, speed));
+        handle.set_speed(speed);
+        let _ = self.0.send(Command::PlayTrack(handle.clone(), pcm, start));
         handle
     }
 
@@ -73,9 +72,8 @@ impl AudioPlayer {
     /// like [`Self::play_track`]. The feed must know its format.
     pub fn play_feed(&self, feed: PcmFeed, start: Duration, speed: f32) -> TrackHandle {
         let handle = TrackHandle::default();
-        let _ = self
-            .0
-            .send(Command::PlayFeed(handle.clone(), feed, start, speed));
+        handle.set_speed(speed);
+        let _ = self.0.send(Command::PlayFeed(handle.clone(), feed, start));
         handle
     }
 
@@ -83,9 +81,10 @@ impl AudioPlayer {
     /// previews. The view owns the handle, so closing it stops the sound.
     pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
         let handle = TrackHandle::default();
+        handle.set_volume(volume);
         let _ = self
             .0
-            .send(Command::PlayBackground(handle.clone(), pcm, start, volume));
+            .send(Command::PlayBackground(handle.clone(), pcm, start));
         handle
     }
 
@@ -111,10 +110,10 @@ enum Command {
     PlayClip(Soundboard, ClipId),
     CustomSounds(CustomSounds),
     Reload(AppSound),
-    PlayTrack(TrackHandle, TrackPcm, Duration, f32),
-    PlayFeed(TrackHandle, PcmFeed, Duration, f32),
+    PlayTrack(TrackHandle, TrackPcm, Duration),
+    PlayFeed(TrackHandle, PcmFeed, Duration),
     PlayPreview(TrackHandle, TrackPcm),
-    PlayBackground(TrackHandle, TrackPcm, Duration, f32),
+    PlayBackground(TrackHandle, TrackPcm, Duration),
 }
 
 struct Output {
@@ -316,7 +315,7 @@ fn run(commands: Receiver<Command>) {
             Command::Reload(sound) => {
                 sounds.remove(&sound);
             }
-            Command::PlayTrack(handle, pcm, start, speed) => {
+            Command::PlayTrack(handle, pcm, start) => {
                 if let Some(old) = track.take() {
                     old.stop();
                 }
@@ -324,13 +323,10 @@ fn run(commands: Receiver<Command>) {
                     handle.fail();
                     continue;
                 };
-                let sink = output.sink(1.0);
-                sink.set_speed(speed.clamp(0.25, 4.0));
-                sink.append(TrackSource::new(pcm, start));
-                handle.attach(sink);
+                handle.attach(output.sink(1.0), TrackSource::new(pcm, start));
                 track = Some(handle);
             }
-            Command::PlayFeed(handle, feed, start, speed) => {
+            Command::PlayFeed(handle, feed, start) => {
                 if let Some(old) = track.take() {
                     old.stop();
                 }
@@ -339,20 +335,15 @@ fn run(commands: Receiver<Command>) {
                     handle.fail();
                     continue;
                 };
-                let sink = output.sink(1.0);
-                sink.set_speed(speed.clamp(0.25, 4.0));
-                sink.append(source);
-                handle.attach(sink);
+                handle.attach(output.sink(1.0), source);
                 track = Some(handle);
             }
-            Command::PlayBackground(handle, pcm, start, volume) => {
+            Command::PlayBackground(handle, pcm, start) => {
                 let Some(output) = output.get_or_open() else {
                     handle.fail();
                     continue;
                 };
-                let sink = output.sink(volume.clamp(0., 1.));
-                sink.append(TrackSource::new(pcm, start));
-                handle.attach(sink);
+                handle.attach(output.sink(1.0), TrackSource::new(pcm, start));
                 backgrounds.retain(WeakTrack::is_active);
                 backgrounds.push(handle.weak());
             }
@@ -364,9 +355,10 @@ fn run(commands: Receiver<Command>) {
                     handle.fail();
                     continue;
                 };
-                let sink = output.sink(gain(config.volume));
-                sink.append(TrackSource::new(pcm, Duration::ZERO));
-                handle.attach(sink);
+                handle.attach(
+                    output.sink(gain(config.volume)),
+                    TrackSource::new(pcm, Duration::ZERO),
+                );
                 listening = Some(handle);
             }
         }

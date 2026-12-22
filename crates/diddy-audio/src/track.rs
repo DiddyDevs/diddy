@@ -7,7 +7,7 @@
 
 use std::io::{Cursor, ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -274,9 +274,23 @@ impl rodio::Source for TrackSource {
     }
 }
 
+/// What was asked of a track. It is kept here, not only in the sink, so that
+/// nothing asked while the audio output still opens is lost.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    paused: bool,
+    stopped: bool,
+    /// `None`: the volume the audio thread creates the sink with.
+    volume: Option<f32>,
+    speed: Option<f32>,
+}
+
 #[derive(Default)]
 struct Shared {
     sink: OnceLock<Sink>,
+    /// Held while a command reaches the sink and while the sink is attached,
+    /// so that the two cannot pass each other.
+    wanted: Mutex<Wanted>,
     /// No audio output could be opened.
     unavailable: AtomicBool,
 }
@@ -304,8 +318,40 @@ impl TrackHandle {
         WeakTrack(Arc::downgrade(&self.0))
     }
 
-    pub(crate) fn attach(&self, sink: Sink) {
+    /// Gives the track its sink and sound. What was asked until now is set
+    /// on the sink before the sound is appended, so it holds from the first
+    /// sample on.
+    pub(crate) fn attach<S>(&self, sink: Sink, source: S)
+    where
+        S: rodio::Source + Send + 'static,
+    {
+        let wanted = self.wanted();
+        if let Some(volume) = wanted.volume {
+            sink.set_volume(volume);
+        }
+        if let Some(speed) = wanted.speed {
+            sink.set_speed(speed);
+        }
+        if wanted.paused {
+            sink.pause();
+        }
+        if !wanted.stopped {
+            sink.append(source);
+        }
         let _ = self.0.sink.set(sink);
+    }
+
+    fn wanted(&self) -> MutexGuard<'_, Wanted> {
+        self.0.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records a command and passes it on to the sink, if there is one yet.
+    fn command(&self, record: impl FnOnce(&mut Wanted), apply: impl FnOnce(&Sink)) {
+        let mut wanted = self.wanted();
+        record(&mut wanted);
+        if let Some(sink) = self.0.sink.get() {
+            apply(sink);
+        }
     }
 
     pub(crate) fn fail(&self) {
@@ -314,7 +360,7 @@ impl TrackHandle {
 
     /// The audio thread has not set the track up yet.
     pub fn starting(&self) -> bool {
-        self.0.sink.get().is_none() && !self.unavailable()
+        self.0.sink.get().is_none() && !self.unavailable() && !self.wanted().stopped
     }
 
     /// There is no audio output (no device, or another program holds it).
@@ -324,11 +370,12 @@ impl TrackHandle {
 
     /// Played to the end, stopped or replaced by another track.
     pub fn finished(&self) -> bool {
-        self.unavailable() || self.0.sink.get().is_some_and(Sink::empty)
+        self.unavailable() || self.wanted().stopped || self.0.sink.get().is_some_and(Sink::empty)
     }
 
+    /// Paused, or to start paused.
     pub fn paused(&self) -> bool {
-        self.0.sink.get().is_some_and(Sink::is_paused)
+        self.wanted().paused
     }
 
     /// Where in the track the playing is, in track time (the speed is taken
@@ -338,15 +385,11 @@ impl TrackHandle {
     }
 
     pub fn pause(&self) {
-        if let Some(sink) = self.0.sink.get() {
-            sink.pause();
-        }
+        self.command(|wanted| wanted.paused = true, Sink::pause);
     }
 
     pub fn resume(&self) {
-        if let Some(sink) = self.0.sink.get() {
-            sink.play();
-        }
+        self.command(|wanted| wanted.paused = false, Sink::play);
     }
 
     /// Jumps to `position`. Returns whether the track could do it: a track
@@ -359,28 +402,31 @@ impl TrackHandle {
     }
 
     pub fn set_speed(&self, speed: f32) {
-        if let Some(sink) = self.0.sink.get() {
-            sink.set_speed(speed.clamp(0.25, 4.0));
-        }
+        let speed = speed.clamp(0.25, 4.0);
+        self.command(
+            |wanted| wanted.speed = Some(speed),
+            |sink| sink.set_speed(speed),
+        );
     }
 
     /// 0.0 to 1.0.
     pub fn set_volume(&self, volume: f32) {
-        if let Some(sink) = self.0.sink.get() {
-            sink.set_volume(volume.clamp(0.0, 1.0));
-        }
+        let volume = volume.clamp(0.0, 1.0);
+        self.command(
+            |wanted| wanted.volume = Some(volume),
+            |sink| sink.set_volume(volume),
+        );
     }
 
     pub fn stop(&self) {
-        if let Some(sink) = self.0.sink.get() {
-            sink.stop();
-        }
+        self.command(|wanted| wanted.stopped = true, Sink::stop);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PcmFeed;
 
     fn pcm(frames: usize, channels: u16) -> TrackPcm {
         TrackPcm {
@@ -411,6 +457,98 @@ mod tests {
         source.try_seek(Duration::from_secs(60)).expect("seeks");
         assert_eq!(source.next(), None);
         assert_eq!(source.total_duration(), Some(Duration::from_millis(100)));
+    }
+
+    /// The sound of a message (a file or a voice message) and of a video
+    /// comes from a feed, a preview or backdrop from decoded samples.
+    fn sources() -> Vec<Box<dyn rodio::Source + Send>> {
+        let feed = PcmFeed::default();
+        feed.push(1000, 1, vec![i16::MAX; 1000]).expect("pushes");
+        let loud = TrackPcm {
+            sample_rate: 1000,
+            channels: 1,
+            samples: vec![i16::MAX; 1000].into(),
+        };
+        vec![
+            Box::new(feed.source(Duration::ZERO).expect("has a format")),
+            Box::new(TrackSource::new(loud, Duration::ZERO)),
+        ]
+    }
+
+    /// The next samples the device would get.
+    fn heard(output: &mut impl Iterator<Item = f32>) -> f32 {
+        output
+            .take(50)
+            .fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+    }
+
+    #[test]
+    fn what_is_asked_while_the_output_opens_holds_from_the_first_sample() {
+        for source in sources() {
+            let handle = TrackHandle::default();
+            handle.set_volume(0.0);
+            handle.pause();
+            assert!(handle.starting() && handle.paused());
+
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            assert!(handle.paused());
+            assert_eq!(heard(&mut output), 0.0);
+            // Resumed, it is still muted.
+            handle.resume();
+            assert_eq!(heard(&mut output), 0.0);
+            handle.set_volume(1.0);
+            assert!(heard(&mut output) > 0.9);
+        }
+    }
+
+    #[test]
+    fn the_latest_choice_made_during_startup_counts() {
+        for source in sources() {
+            let handle = TrackHandle::default();
+            handle.pause();
+            handle.set_volume(0.0);
+            handle.resume();
+            handle.set_volume(0.5);
+
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            assert!(!handle.paused());
+            let loudest = heard(&mut output);
+            assert!((0.45..0.55).contains(&loudest), "{loudest}");
+        }
+    }
+
+    #[test]
+    fn the_same_commands_work_once_the_sink_is_attached() {
+        for source in sources() {
+            let handle = TrackHandle::default();
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            assert!(heard(&mut output) > 0.9);
+            // The sink looks for new commands every 5 ms of sound.
+            handle.set_volume(0.0);
+            heard(&mut output);
+            assert_eq!(heard(&mut output), 0.0);
+            handle.set_volume(1.0);
+            handle.pause();
+            heard(&mut output);
+            assert_eq!(heard(&mut output), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_track_stopped_during_startup_never_sounds() {
+        for source in sources() {
+            let handle = TrackHandle::default();
+            handle.stop();
+            assert!(handle.finished() && !handle.starting());
+
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            assert!(handle.finished());
+            assert_eq!(heard(&mut output), 0.0);
+        }
     }
 
     #[test]
