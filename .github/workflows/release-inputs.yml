@@ -48,11 +48,11 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      # The xtask build that release.yml's plan job saves on main.
+      # The sources of every dependency, which the notices are made from, and the xtask build.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: xtask
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # cargo-about from its GitHub release. The SHA-256 is the release's asset digest. Signed in
       # (gh with the job's token) and retried on any error: anonymous release downloads from the

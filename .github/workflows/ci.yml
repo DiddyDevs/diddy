@@ -47,15 +47,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # The xtask build that release.yml's plan job saves on main.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: xtask
-          save-if: false
+      - uses: ./.github/actions/xtask
       - id: scope
         shell: bash # with pipefail, so a failed decision is not hidden behind tee
-        run: cargo run --quiet --profile ci --package xtask -- ci-scope | tee -a "$GITHUB_STEP_SUMMARY"
+        run: xtask ci-scope | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -87,14 +82,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # The xtask build that release.yml's plan job saves on main.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: xtask
-          save-if: false
+      - uses: ./.github/actions/xtask
       - shell: bash # with pipefail, so a failed prune is not hidden behind tee
-        run: cargo run --quiet --profile ci --package xtask -- prune-caches | tee -a "$GITHUB_STEP_SUMMARY"
+        run: xtask prune-caches | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
