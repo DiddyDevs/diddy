@@ -477,6 +477,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         return (true, false);
     }
     let position = current.position(now);
+    current.stream.set_playing(position);
     let waiting = waits(current.waiting, position, current.ready(), current.duration);
     let mut changed = waiting != current.waiting;
     if changed {

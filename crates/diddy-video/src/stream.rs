@@ -32,6 +32,8 @@ pub struct VideoStream {
     generation: u64,
     /// One more than the generation whose frames have all been decoded.
     ended: Arc<AtomicU64>,
+    /// The position that plays, in microseconds.
+    playing: Arc<AtomicU64>,
     info: VideoInfo,
 }
 
@@ -57,15 +59,18 @@ impl VideoStream {
         let (frame_tx, frames) = mpsc::sync_channel(AHEAD);
         let ended = Arc::new(AtomicU64::new(0));
         let thread_ended = ended.clone();
+        let playing = Arc::new(AtomicU64::new(0));
+        let thread_playing = playing.clone();
         thread::Builder::new()
             .name("diddy-video".into())
-            .spawn(move || run(decoder, command_rx, frame_tx, thread_ended))
+            .spawn(move || run(decoder, command_rx, frame_tx, thread_ended, thread_playing))
             .context("could not start the video decoder")?;
         Ok(Self {
             commands,
             frames,
             generation: 0,
             ended,
+            playing,
             info,
         })
     }
@@ -74,8 +79,16 @@ impl VideoStream {
         self.info
     }
 
+    /// Says which position plays now, so that a decoder that cannot keep up
+    /// leaves out pictures instead of falling further and further behind.
+    pub fn set_playing(&self, position: Duration) {
+        let micros = u64::try_from(position.as_micros()).unwrap_or(u64::MAX);
+        self.playing.store(micros, Ordering::Relaxed);
+    }
+
     /// Throws away what was decoded ahead and goes on from `to`.
     pub fn seek(&mut self, to: Duration) {
+        self.set_playing(to);
         self.generation += 1;
         // Drain before sending the command so even a fast restart keeps
         // the first frame of the new generation, recycling discarded buffers.
@@ -117,6 +130,7 @@ fn run(
     commands: Receiver<Command>,
     frames: SyncSender<(u64, VideoFrame)>,
     ended: Arc<AtomicU64>,
+    playing: Arc<AtomicU64>,
 ) {
     let mut generation = 0;
     let mut done = false;
@@ -167,6 +181,7 @@ fn run(
                 Err(_) => return,
             }
         }
+        decoder.set_playing(Duration::from_micros(playing.load(Ordering::Relaxed)));
         match decoder.next_frame() {
             Ok(Some(frame)) => {
                 let mut item = (generation, frame);
