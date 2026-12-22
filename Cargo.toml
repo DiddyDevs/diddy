@@ -103,7 +103,8 @@ debug = false
 strip = true
 
 # Used by CI: no debug info and unoptimised dependencies compile and link much
-# faster, and the tests need neither.
+# faster, and the tests need neither. CI's Rust caches are not keyed by this file: after a change
+# to this profile raise the number in .cargo/config.toml, or every run compiles the difference.
 [profile.ci]
 inherits = "dev"
 debug = false
@@ -111,6 +112,19 @@ incremental = false
 
 [profile.ci.package."*"]
 opt-level = 0
+
+# Except where the tests compute: unoptimised, deriving the keys of encrypted stores (PBKDF2) and
+# compiling plugins (Cranelift) took most of the test run. Cranelift gets level 1 only: it is
+# large, and more would cost a build without a cache more than the tests gain.
+[profile.ci.package]
+pbkdf2.opt-level = 3
+hmac.opt-level = 3
+"sha2@0.11".opt-level = 3
+"digest@0.11".opt-level = 3
+hybrid-array.opt-level = 3
+matrix-sdk-store-encryption.opt-level = 3
+cranelift-codegen.opt-level = 1
+regalloc2.opt-level = 1
 
 # Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
 # of the spec-current call format that upstream still leaves out (#38), and call
