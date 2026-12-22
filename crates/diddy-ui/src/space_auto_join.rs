@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use diddy_core::space_join::StopSignal;
 use diddy_core::{CoreEvent, SessionState};
 use gpui::{Context, Entity};
 
@@ -14,10 +15,50 @@ const SETTLE: Duration = Duration::from_secs(2);
 const FIRST_RUN: Duration = Duration::from_secs(3);
 const RECHECK: Duration = Duration::from_secs(10 * 60);
 
+/// The runs under way, at most one per space.
+#[derive(Default)]
+struct Runs {
+    by_space: HashMap<String, (u64, StopSignal)>,
+    last: u64,
+}
+
+impl Runs {
+    /// Starts a run for `space_id`, unless one is under way: its number, and
+    /// the signal that stops it.
+    fn start(&mut self, space_id: &str) -> Option<(u64, StopSignal)> {
+        if self.by_space.contains_key(space_id) {
+            return None;
+        }
+        self.last += 1;
+        let run = (self.last, StopSignal::default());
+        self.by_space.insert(space_id.to_owned(), run.clone());
+        Some(run)
+    }
+
+    /// Stops the run of `space_id`. The next one may start right away.
+    fn stop(&mut self, space_id: &str) {
+        if let Some((_, signal)) = self.by_space.remove(space_id) {
+            signal.stop();
+        }
+    }
+
+    /// Run `number` of `space_id` is over. Whether its result counts: not if
+    /// it was stopped, even when auto-join is on again by now.
+    fn finish(&mut self, space_id: &str, number: u64) -> bool {
+        let current = self
+            .by_space
+            .get(space_id)
+            .is_some_and(|(running, _)| *running == number);
+        if current {
+            self.by_space.remove(space_id);
+        }
+        current
+    }
+}
+
 pub struct SpaceAutoJoin {
     state: Entity<AppState>,
-    /// Spaces with a run under way.
-    running: HashSet<String>,
+    runs: Runs,
     /// Spaces waiting for [`SETTLE`] to pass before a run.
     settling: HashSet<String>,
     /// Spaces that had auto-join on at the last settings change.
@@ -41,6 +82,9 @@ impl SpaceAutoJoin {
                 .keys()
                 .cloned()
                 .collect();
+            for space_id in list_menu::no_longer_auto_joined(&this.enabled, &now) {
+                this.runs.stop(&space_id);
+            }
             for space_id in list_menu::newly_auto_joined(&this.enabled, &now) {
                 this.run(space_id, cx);
             }
@@ -60,7 +104,7 @@ impl SpaceAutoJoin {
         .detach();
         Self {
             state,
-            running: HashSet::new(),
+            runs: Runs::default(),
             settling: HashSet::new(),
             enabled: prefs::current(cx).auto_join_spaces.into_keys().collect(),
         }
@@ -92,18 +136,23 @@ impl SpaceAutoJoin {
             return;
         };
         let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
-        if !signed_in || !self.running.insert(space_id.clone()) {
+        if !signed_in {
             return;
         }
+        let Some((number, stop)) = self.runs.start(&space_id) else {
+            return;
+        };
         let request = self
             .state
             .read(cx)
             .core()
-            .auto_join_space(space_id.clone(), seen);
+            .auto_join_space(space_id.clone(), seen, stop);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                this.running.remove(&space_id);
+                if !this.runs.finish(&space_id, number) {
+                    return;
+                }
                 match result {
                     Ok(Some(next)) => {
                         // Only on change: every write saves and redraws.
@@ -127,5 +176,45 @@ impl SpaceAutoJoin {
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_space_has_one_run_at_a_time() {
+        let mut runs = Runs::default();
+        let (number, _) = runs.start("!a").unwrap();
+        assert!(runs.start("!a").is_none());
+        assert!(runs.start("!b").is_some());
+        assert!(runs.finish("!a", number));
+        assert!(runs.start("!a").is_some());
+    }
+
+    #[test]
+    fn turning_auto_join_off_stops_only_the_run_of_that_space() {
+        let mut runs = Runs::default();
+        let (number, a) = runs.start("!a").unwrap();
+        let (_, b) = runs.start("!b").unwrap();
+        runs.stop("!a");
+        assert!(a.is_stopped());
+        assert!(!b.is_stopped());
+        assert!(!runs.finish("!a", number));
+    }
+
+    #[test]
+    fn turning_it_on_again_starts_a_run_the_stopped_one_does_not_touch() {
+        let mut runs = Runs::default();
+        let (old, _) = runs.start("!a").unwrap();
+        runs.stop("!a");
+        let (new, signal) = runs.start("!a").unwrap();
+        assert!(!signal.is_stopped());
+        // The stopped run ends late: its result does not count, and the new
+        // one is still under way.
+        assert!(!runs.finish("!a", old));
+        assert!(runs.start("!a").is_none());
+        assert!(runs.finish("!a", new));
     }
 }

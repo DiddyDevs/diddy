@@ -4,6 +4,8 @@
 //! joining them.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow};
 use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarchy};
@@ -163,44 +165,75 @@ fn standing(client: &Client, room_id: &str) -> Standing {
     }
 }
 
-/// Joins `rooms` one by one. A room can become joinable once the sub-space
-/// it is restricted to was joined, so failures get a second try.
-async fn join_rooms(client: &Client, rooms: &[&HierarchyRoom]) -> JoinOutcome {
-    async fn attempt(client: &Client, room: &HierarchyRoom) -> bool {
-        let Ok(target) = OwnedRoomOrAliasId::try_from(room.room_id.as_str()) else {
-            return false;
-        };
-        let via: Vec<OwnedServerName> = room
-            .via
-            .iter()
-            .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
-            .collect();
-        match client.join_room_by_id_or_alias(&target, &via).await {
-            Ok(_) => true,
-            Err(err) => {
-                warn!("joining {} failed: {err:#}", room.room_id);
-                false
-            }
-        }
+/// Tells a run of auto-join to stop, from the outside. Clones share the
+/// state; once stopped it stays so.
+#[derive(Clone, Debug, Default)]
+pub struct StopSignal(Arc<AtomicBool>);
+
+impl StopSignal {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Joins `rooms` one by one with `attempt`, which says whether it worked. A
+/// room can become joinable once the sub-space it is restricted to was
+/// joined, so failures get a second try. After `stop` no further room is
+/// tried; those left out are in neither list of the outcome.
+async fn join_each<'a, F: Future<Output = bool>>(
+    rooms: &[&'a HierarchyRoom],
+    stop: &StopSignal,
+    attempt: impl Fn(&'a HierarchyRoom) -> F,
+) -> JoinOutcome {
     let mut outcome = JoinOutcome::default();
     let mut retry = Vec::new();
     for &room in rooms {
-        if attempt(client, room).await {
+        if stop.is_stopped() {
+            return outcome;
+        }
+        if attempt(room).await {
             outcome.joined.push(room.room_id.clone());
         } else {
             retry.push(room);
         }
     }
     for room in retry {
-        if attempt(client, room).await {
+        if stop.is_stopped() {
+            return outcome;
+        }
+        if attempt(room).await {
             outcome.joined.push(room.room_id.clone());
         } else {
             outcome.failed.push(room.room_id.clone());
         }
     }
     outcome
+}
+
+async fn join_room(client: &Client, room: &HierarchyRoom) -> bool {
+    let Ok(target) = OwnedRoomOrAliasId::try_from(room.room_id.as_str()) else {
+        return false;
+    };
+    let via: Vec<OwnedServerName> = room
+        .via
+        .iter()
+        .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
+        .collect();
+    match client.join_room_by_id_or_alias(&target, &via).await {
+        Ok(_) => true,
+        Err(err) => {
+            warn!("joining {} failed: {err:#}", room.room_id);
+            false
+        }
+    }
+}
+
+async fn join_rooms(client: &Client, rooms: &[&HierarchyRoom], stop: &StopSignal) -> JoinOutcome {
+    join_each(rooms, stop, |room| join_room(client, room)).await
 }
 
 impl Core {
@@ -216,7 +249,8 @@ impl Core {
             if joinable.is_empty() {
                 return Ok(JoinAll::AlreadyJoined);
             }
-            let outcome = join_rooms(&client, &joinable).await;
+            // Asked for once, not a switch: it runs to its end.
+            let outcome = join_rooms(&client, &joinable, &StopSignal::default()).await;
             core.emit_room_state(&client).await;
             Ok(JoinAll::Joined(outcome))
         })
@@ -229,6 +263,7 @@ impl Core {
         &self,
         space_id: String,
         seen: Vec<String>,
+        stop: StopSignal,
     ) -> CoreFuture<Option<Vec<String>>> {
         let core = self.clone();
         self.run(async move {
@@ -240,9 +275,12 @@ impl Core {
             let rooms = space_rooms(&client, &space_id).await?;
             let fresh: Vec<HierarchyRoom> = unseen(&rooms, &seen).into_iter().cloned().collect();
             let joinable = joinable(&fresh, |id| standing(&client, id));
-            let outcome = join_rooms(&client, &joinable).await;
+            let outcome = join_rooms(&client, &joinable, &stop).await;
             if !outcome.joined.is_empty() {
                 core.emit_room_state(&client).await;
+            }
+            if stop.is_stopped() {
+                return Ok(None);
             }
             Ok(Some(seen_after(&rooms, &outcome.failed)))
         })
@@ -279,6 +317,8 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
 
     fn room(id: &str, is_space: bool, open: bool) -> HierarchyRoom {
@@ -329,6 +369,51 @@ mod tests {
             room("!c", false, false),
         ];
         assert_eq!(seen_after(&rooms, &["!b".to_owned()]), ["!a", "!c"]);
+    }
+
+    #[tokio::test]
+    async fn a_room_that_fails_gets_a_second_try() {
+        let (a, b) = (room("!a", false, true), room("!b", false, true));
+        let tried = RefCell::new(Vec::new());
+        let outcome = join_each(&[&a, &b], &StopSignal::default(), |room| {
+            tried.borrow_mut().push(room.room_id.clone());
+            std::future::ready(room.room_id == "!b")
+        })
+        .await;
+        assert_eq!(tried.into_inner(), ["!a", "!b", "!a"]);
+        assert_eq!(outcome.joined, ["!b"]);
+        assert_eq!(outcome.failed, ["!a"]);
+    }
+
+    #[tokio::test]
+    async fn no_further_room_is_joined_once_stopped() {
+        let rooms = ["!a", "!b", "!c"].map(|id| room(id, false, true));
+        let rooms: Vec<&HierarchyRoom> = rooms.iter().collect();
+        let stop = StopSignal::default();
+        // Stopped while the second join is on its way: that one still counts.
+        let outcome = join_each(&rooms, &stop, |room| {
+            if room.room_id == "!b" {
+                stop.stop();
+            }
+            std::future::ready(true)
+        })
+        .await;
+        assert_eq!(outcome.joined, ["!a", "!b"]);
+        assert!(outcome.failed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_second_try_once_stopped() {
+        let a = room("!a", false, true);
+        let stop = StopSignal::default();
+        let tries = Cell::new(0);
+        join_each(&[&a], &stop, |_| {
+            tries.set(tries.get() + 1);
+            stop.stop();
+            std::future::ready(false)
+        })
+        .await;
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]
