@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rodio::source::SeekError;
 
-use crate::track::{MAX_TRACK_SAMPLES, decode_opus, decode_symphonia};
+use crate::track::{MAX_TRACK_SAMPLES, decode_opus, decode_packets, open_symphonia};
 
 #[derive(Default)]
 struct Pieces {
@@ -55,14 +55,19 @@ pub struct PcmFeed(Arc<Inner>);
 /// again, and with the length up to the end of the samples (what comes
 /// after them is not waited for).
 ///
-/// Symphonia reads a seekable MP4 by skipping to the end of its samples
-/// first, which waits for the whole download. Read as a stream, it goes
-/// from front to back as the bytes arrive; only a file with its header at
-/// the end needs to be read as seekable (and download completely first).
+/// Symphonia opens a seekable MP4 by skipping to the end of its samples
+/// first, which waits for the whole download. Opened as a stream, it stops
+/// where the samples start; only a file with its header at the end needs to
+/// be opened as seekable (and download completely first).
+///
+/// The samples themselves are always read as seekable: symphonia takes the
+/// packets of all tracks in the order of their times, which is not their
+/// order in the file. In a stream it gives up on the first one that lies
+/// further back than its 32 KB buffer.
 struct Source<R> {
     inner: Arc<Mutex<R>>,
     len: Option<u64>,
-    seekable: bool,
+    seekable: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for Source<R> {
@@ -85,7 +90,7 @@ impl<R: Seek> Seek for Source<R> {
 
 impl<R: Read + Seek + Send + Sync> symphonia::core::io::MediaSource for Source<R> {
     fn is_seekable(&self) -> bool {
-        self.seekable
+        self.seekable.load(Ordering::Relaxed)
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -110,7 +115,13 @@ impl PcmFeed {
                 let result = run(reader, len, &extension, &weak);
                 if let Some(inner) = weak.upgrade() {
                     if let Err(error) = result {
-                        tracing::debug!("decoding sound stopped: {error:#}");
+                        if inner.format.get().is_some() {
+                            // A video goes on without its sound from here.
+                            tracing::warn!("decoding sound stopped: {error:#}");
+                        } else {
+                            // Also a video without sound.
+                            tracing::debug!("no sound to decode: {error:#}");
+                        }
                         if let Ok(mut slot) = inner.error.lock() {
                             *slot = Some(format!("{error:#}"));
                         }
@@ -303,50 +314,36 @@ where
         }
         reader.seek(SeekFrom::Start(0))?;
     }
-    // As a stream first, as it arrives; then, if that found nothing to play
+    // Opened as a stream first, as it arrives; then, if that did not work
     // (an MP4 with its header at the end), as a seekable file.
     let reader = Arc::new(Mutex::new(reader));
-    let started = std::cell::Cell::new(false);
-    let streamed = decode_symphonia(
+    let seekable = Arc::new(AtomicBool::new(false));
+    let source = || {
         Box::new(Source {
             inner: reader.clone(),
             len,
-            seekable: false,
-        }),
-        extension,
-        &mut |rate, channels, piece| {
-            started.set(true);
-            coalescer.push(rate, channels, piece)
-        },
-    );
-    match streamed {
-        Ok(()) => return coalescer.flush(),
-        Err(error) if started.get() => {
-            let _ = coalescer.flush();
-            return Err(error);
-        }
-        Err(error) => tracing::debug!("reading the sound as a stream failed: {error:#}"),
-    }
-    reader
-        .lock()
-        .map_err(|_| anyhow::anyhow!("the reader is gone"))?
-        .seek(SeekFrom::Start(0))?;
-    let result = decode_symphonia(
-        Box::new(Source {
-            inner: reader,
-            len,
-            seekable: true,
-        }),
-        extension,
-        &mut |rate, channels, piece| coalescer.push(rate, channels, piece),
-    );
-    match result {
-        Ok(()) => coalescer.flush(),
+            seekable: seekable.clone(),
+        })
+    };
+    let streamed = open_symphonia(source(), extension);
+    seekable.store(true, Ordering::Relaxed);
+    let format = match streamed {
+        Ok(format) => format,
         Err(error) => {
-            let _ = coalescer.flush();
-            Err(error)
+            tracing::debug!("opening the sound as a stream failed: {error:#}");
+            reader
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the reader is gone"))?
+                .seek(SeekFrom::Start(0))?;
+            open_symphonia(source(), extension)?
         }
-    }
+    };
+    let result = decode_packets(format, &mut |rate, channels, piece| {
+        coalescer.push(rate, channels, piece)
+    });
+    // What was decoded before an error still plays.
+    let flushed = coalescer.flush();
+    result.and(flushed)
 }
 
 /// Plays a [`PcmFeed`] from some point.
@@ -503,6 +500,50 @@ mod tests {
         let mut source = feed.source(Duration::ZERO).unwrap();
         let played: Vec<f32> = std::iter::from_fn(|| source.next()).collect();
         assert_eq!(played.len(), whole.samples.len());
+    }
+
+    /// The clip as cameras and encoders write longer ones: its sound lies
+    /// further behind the pictures of the same moment than symphonia's
+    /// buffer reaches back.
+    fn clip_with_the_sound_far_from_the_pictures() -> Vec<u8> {
+        const APART: usize = 256 * 1024;
+        let mut video = include_bytes!("../../diddy-video/src/fixtures/clip.mp4").to_vec();
+        let find = |bytes: &[u8], from: usize, kind: &[u8; 4]| {
+            from + bytes[from..]
+                .windows(4)
+                .position(|window| window == kind)
+                .expect("a box of the clip")
+        };
+        let read = |bytes: &[u8], at: usize| {
+            u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+        };
+        // The samples once more further back, where the sound track points.
+        let media = find(&video, 0, b"mdat") - 4;
+        let samples = video[media..].to_vec();
+        let moved = (video.len() + APART - media) as u32;
+        video.resize(video.len() + APART, 0);
+        video.extend_from_slice(&samples);
+        let length = (video.len() - media) as u32;
+        video[media..media + 4].copy_from_slice(&length.to_be_bytes());
+        let sound = find(&video, 0, b"soun");
+        let offsets = find(&video, sound, b"stco") + 8;
+        for index in 0..read(&video, offsets) as usize {
+            let at = offsets + 4 + index * 4;
+            let offset = read(&video, at) + moved;
+            video[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+        }
+        video
+    }
+
+    #[test]
+    fn sound_far_from_its_pictures_decodes_to_the_end() {
+        let video = clip_with_the_sound_far_from_the_pictures();
+        let whole = crate::decode_track(Arc::new(video.clone()), "mp4").unwrap();
+        let len = video.len() as u64;
+        let feed = PcmFeed::decode(Cursor::new(video), Some(len), "mp4");
+        wait_until(|| feed.finished());
+        assert_eq!(feed.error(), None);
+        assert_eq!(feed.duration(), whole.duration());
     }
 
     /// A file of which only the first `arrived` bytes have downloaded.

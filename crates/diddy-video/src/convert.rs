@@ -47,17 +47,12 @@ impl Matrix {
 
     /// Fixed-point 8-bit `(rv, gu, gv, bu)` coefficients for limited-range
     /// input (`Y = 298 * (luma - 16)`).
-    fn fixed_coefficients(self) -> (i32, i32, i32, i32) {
+    fn fixed_coefficients(self) -> (i16, i16, i16, i16) {
         match self {
             Self::Bt601 => (409, 100, 208, 516),
             Self::Bt709 => (459, 55, 136, 541),
         }
     }
-}
-
-#[inline(always)]
-fn clamp_byte(value: i32) -> u8 {
-    value.clamp(0, 255) as u8
 }
 
 /// Precomputed bilinear lookup entry: `(i0, i1, frac_8bit)`.
@@ -66,7 +61,7 @@ struct Tap {
     i0: usize,
     i1: usize,
     /// Interpolation weight in `0..=256`.
-    weight: i32,
+    weight: u16,
 }
 
 /// Builds centre-aligned bilinear taps for `dst_len` output samples mapped
@@ -83,18 +78,60 @@ fn build_taps(dst_len: usize, luma_src_len: usize, plane_len: usize, half_step: 
         let pos = ((i as f32 + 0.5) * factor - 0.5).clamp(0.0, max_f);
         let i0 = pos as usize;
         let i1 = (i0 + 1).min(max_idx);
-        let weight = ((pos - i0 as f32) * 256.0).round() as i32;
+        let weight = ((pos - i0 as f32) * 256.0).round() as u16;
         taps.push(Tap { i0, i1, weight });
     }
     taps
 }
 
-#[inline(always)]
-fn sample_row_pair(row0: &[u8], row1: &[u8], tap: Tap, inv_fy: i32, fy: i32) -> i32 {
-    let inv_fx = 256 - tap.weight;
-    let top = i32::from(row0[tap.i0]) * inv_fx + i32::from(row0[tap.i1]) * tap.weight;
-    let bottom = i32::from(row1[tap.i0]) * inv_fx + i32::from(row1[tap.i1]) * tap.weight;
-    (top * inv_fy + bottom * fy + 32_768) >> 16
+/// Blends two rows of a plane by `weight` (0..=256) of the second one, each
+/// value 256 times the sample. Blending the rows first and the columns after
+/// it in [`blend_columns`] gives the same numbers as blending the four samples
+/// around each pixel, for a fraction of the work, in loops the compiler turns
+/// into vector instructions.
+#[inline]
+fn blend_rows(row0: &[u8], row1: &[u8], weight: u16, out: &mut [u16]) {
+    let first = 256 - weight;
+    for ((out, &a), &b) in out.iter_mut().zip(row0).zip(row1) {
+        *out = u16::from(a) * first + u16::from(b) * weight;
+    }
+}
+
+/// The samples at `taps` of a row of [`blend_rows`].
+#[inline]
+fn blend_columns(row: &[u16], taps: &[Tap], out: &mut [u8]) {
+    for (out, tap) in out.iter_mut().zip(taps) {
+        let weight = u32::from(tap.weight);
+        let sum = u32::from(row[tap.i0]) * (256 - weight) + u32::from(row[tap.i1]) * weight;
+        *out = ((sum + 32_768) >> 16) as u8;
+    }
+}
+
+/// One row of pixels from its samples.
+#[inline]
+fn write_pixels(y: &[u8], u: &[u8], v: &[u8], matrix: Matrix, line: &mut [u8]) {
+    let (rv, gu, gv, bu) = matrix.fixed_coefficients();
+    let byte = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u32;
+    let pixels = line.as_chunks_mut::<4>().0;
+    for (((pixel, &y), &u), &v) in pixels.iter_mut().zip(y).zip(u).zip(v) {
+        // 16 bits for the compiler: it multiplies more of those at once.
+        let (y, u, v) = (i16::from(y) - 16, i16::from(u) - 128, i16::from(v) - 128);
+        let y = 298 * i32::from(y);
+        let blue = byte(y + i32::from(bu) * i32::from(u));
+        let green = byte(y - i32::from(gu) * i32::from(u) - i32::from(gv) * i32::from(v));
+        let red = byte(y + i32::from(rv) * i32::from(v));
+        *pixel = (blue | green << 8 | red << 16 | 0xff00_0000).to_le_bytes();
+    }
+}
+
+/// The samples of one row while it is converted: a blended row of a plane,
+/// and the row of pixels in Y, U and V.
+#[derive(Default)]
+struct Rows {
+    blended: Vec<u16>,
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
 }
 
 /// Reusable YUV 4:2:0 to BGRA converter that caches bilinear `Tap` tables
@@ -107,6 +144,7 @@ pub(crate) struct Converter {
     c_x_taps: Vec<Tap>,
     y_y_taps: Vec<Tap>,
     c_y_taps: Vec<Tap>,
+    rows: Rows,
 }
 
 impl Converter {
@@ -161,66 +199,36 @@ impl Converter {
 
         out.resize(len, 0);
         self.ensure_taps(src_w, src_h, width, height);
-        let (rv, gu, gv, bu) = matrix.fixed_coefficients();
-
-        if width == src_w && height == src_h {
-            for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
-                let y_start = row * planes.strides.0;
-                let y_row = &planes.y[y_start..y_start + width];
-                let ct = self.c_y_taps[row];
-                let u_row0 =
-                    &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
-                let u_row1 =
-                    &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
-                let v_row0 =
-                    &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
-                let v_row1 =
-                    &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
-                let inv_cfy = 256 - ct.weight;
-
-                for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let luma = i32::from(y_row[column]);
-                    let u =
-                        sample_row_pair(u_row0, u_row1, self.c_x_taps[column], inv_cfy, ct.weight)
-                            - 128;
-                    let v =
-                        sample_row_pair(v_row0, v_row1, self.c_x_taps[column], inv_cfy, ct.weight)
-                            - 128;
-                    let y = 298 * (luma - 16);
-                    pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
-                    pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
-                    pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
-                    pixel[3] = 255;
-                }
-            }
-            return;
+        let Rows { blended, y, u, v } = &mut self.rows;
+        blended.resize(src_w.max(chroma.0), 0);
+        for row in [&mut *y, &mut *u, &mut *v] {
+            row.resize(width, 0);
         }
-
+        // One row of `plane` at the pixels of the target.
+        let mut sample =
+            |plane: &[u8], stride: usize, len: usize, at: Tap, taps: &[Tap], out: &mut [u8]| {
+                let blended = &mut blended[..len];
+                blend_rows(
+                    &plane[at.i0 * stride..][..len],
+                    &plane[at.i1 * stride..][..len],
+                    at.weight,
+                    blended,
+                );
+                blend_columns(blended, taps, out);
+            };
+        let same_size = width == src_w && height == src_h;
         for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
-            let yt = self.y_y_taps[row];
-            let ct = self.c_y_taps[row];
-            let y_row0 = &planes.y[yt.i0 * planes.strides.0..yt.i0 * planes.strides.0 + src_w];
-            let y_row1 = &planes.y[yt.i1 * planes.strides.0..yt.i1 * planes.strides.0 + src_w];
-            let u_row0 = &planes.u[ct.i0 * planes.strides.1..ct.i0 * planes.strides.1 + chroma.0];
-            let u_row1 = &planes.u[ct.i1 * planes.strides.1..ct.i1 * planes.strides.1 + chroma.0];
-            let v_row0 = &planes.v[ct.i0 * planes.strides.2..ct.i0 * planes.strides.2 + chroma.0];
-            let v_row1 = &planes.v[ct.i1 * planes.strides.2..ct.i1 * planes.strides.2 + chroma.0];
-            let inv_yfy = 256 - yt.weight;
-            let inv_cfy = 256 - ct.weight;
-
-            for (column, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let luma =
-                    sample_row_pair(y_row0, y_row1, self.y_x_taps[column], inv_yfy, yt.weight);
-                let u = sample_row_pair(u_row0, u_row1, self.c_x_taps[column], inv_cfy, ct.weight)
-                    - 128;
-                let v = sample_row_pair(v_row0, v_row1, self.c_x_taps[column], inv_cfy, ct.weight)
-                    - 128;
-                let y = 298 * (luma - 16);
-                pixel[0] = clamp_byte((y + bu * u + 128) >> 8);
-                pixel[1] = clamp_byte((y - gu * u - gv * v + 128) >> 8);
-                pixel[2] = clamp_byte((y + rv * v + 128) >> 8);
-                pixel[3] = 255;
+            let (stride_y, stride_u, stride_v) = planes.strides;
+            if same_size {
+                y.copy_from_slice(&planes.y[row * stride_y..][..width]);
+            } else {
+                let at = self.y_y_taps[row];
+                sample(planes.y, stride_y, src_w, at, &self.y_x_taps, y);
             }
+            let at = self.c_y_taps[row];
+            sample(planes.u, stride_u, chroma.0, at, &self.c_x_taps, u);
+            sample(planes.v, stride_v, chroma.0, at, &self.c_x_taps, v);
+            write_pixels(y, u, v, matrix, line);
         }
     }
 }
@@ -374,5 +382,80 @@ mod tests {
             r0 < r1 && r1 < r2,
             "expected smooth chroma ramp: {r0} {r1} {r2}"
         );
+    }
+
+    /// The definition of the conversion: the four samples around each pixel,
+    /// weighted, then the colour matrix.
+    fn pixel_by_pixel(planes: &YuvPlanes<'_>, target: (u32, u32), matrix: Matrix) -> Vec<u8> {
+        let (width, height) = (target.0 as usize, target.1 as usize);
+        let (src_w, src_h) = planes.size;
+        let taps = |half: bool| {
+            let plane = |side: usize| if half { side.div_ceil(2) } else { side };
+            (
+                build_taps(width, src_w, plane(src_w), half),
+                build_taps(height, src_h, plane(src_h), half),
+            )
+        };
+        let (luma, chroma) = (taps(false), taps(true));
+        let sample = |plane: &[u8], stride: usize, x: Tap, y: Tap| {
+            let at = |row: usize, column: usize| i32::from(plane[row * stride + column]);
+            let (fx, fy) = (i32::from(x.weight), i32::from(y.weight));
+            let top = at(y.i0, x.i0) * (256 - fx) + at(y.i0, x.i1) * fx;
+            let bottom = at(y.i1, x.i0) * (256 - fx) + at(y.i1, x.i1) * fx;
+            (top * (256 - fy) + bottom * fy + 32_768) >> 16
+        };
+        let (rv, gu, gv, bu) = matrix.fixed_coefficients();
+        let [rv, gu, gv, bu] = [rv, gu, gv, bu].map(i32::from);
+        let byte = |value: i32| ((value + 128) >> 8).clamp(0, 255) as u8;
+        let mut out = Vec::new();
+        for row in 0..height {
+            for column in 0..width {
+                let (cx, cy) = (chroma.0[column], chroma.1[row]);
+                let y =
+                    298 * (sample(planes.y, planes.strides.0, luma.0[column], luma.1[row]) - 16);
+                let u = sample(planes.u, planes.strides.1, cx, cy) - 128;
+                let v = sample(planes.v, planes.strides.2, cx, cy) - 128;
+                out.extend([
+                    byte(y + bu * u),
+                    byte(y - gu * u - gv * v),
+                    byte(y + rv * v),
+                    255,
+                ]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn converting_row_by_row_changes_no_pixel() {
+        let size = (62usize, 46usize);
+        let strides = (70, 40, 36);
+        // Every sample value, also the ones outside the limited range.
+        let noise = |len: usize, seed: usize| -> Vec<u8> {
+            (0..len)
+                .map(|i| ((i * i * 31 + i * seed) >> 3) as u8)
+                .collect()
+        };
+        let (y, u, v) = (
+            noise(strides.0 * size.1, 7),
+            noise(strides.1 * size.1.div_ceil(2), 13),
+            noise(strides.2 * size.1.div_ceil(2), 29),
+        );
+        let planes = YuvPlanes {
+            y: &y,
+            u: &u,
+            v: &v,
+            strides,
+            size,
+        };
+        for matrix in [Matrix::Bt601, Matrix::Bt709] {
+            for target in [(62, 46), (40, 30), (22, 16)] {
+                assert_eq!(
+                    yuv_to_bgra(&planes, target, matrix),
+                    pixel_by_pixel(&planes, target, matrix),
+                    "{matrix:?} {target:?}"
+                );
+            }
+        }
     }
 }

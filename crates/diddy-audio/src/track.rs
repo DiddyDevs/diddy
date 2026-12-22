@@ -17,7 +17,7 @@ use rodio::source::SeekError;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::CODEC_TYPE_NULL;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::probe::Hint;
 use symphonia::default::{get_codecs, get_probe};
@@ -142,6 +142,14 @@ pub(crate) fn decode_symphonia(
     extension: &str,
     out: Output<'_>,
 ) -> Result<()> {
+    decode_packets(open_symphonia(source, extension)?, out)
+}
+
+/// Reads the header of a file, up to where its samples start.
+pub(crate) fn open_symphonia(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    extension: &str,
+) -> Result<Box<dyn FormatReader>> {
     let input = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
@@ -151,10 +159,14 @@ pub(crate) fn decode_symphonia(
         enable_gapless: true,
         ..Default::default()
     };
-    let mut format = get_probe()
+    Ok(get_probe()
         .format(&hint, input, &options, &Default::default())
         .context("this audio format is not supported")?
-        .format;
+        .format)
+}
+
+/// Decodes the sound of an opened file to its end.
+pub(crate) fn decode_packets(mut format: Box<dyn FormatReader>, out: Output<'_>) -> Result<()> {
     // The first track with a codec symphonia knows: in a video (or an M4A
     // with a cover picture) the default track can be the picture's.
     let track = format

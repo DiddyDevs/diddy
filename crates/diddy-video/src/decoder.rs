@@ -286,6 +286,8 @@ pub struct VideoDecoder {
     /// but avoid scaling and converting frames we will never display.
     pub(crate) min_interval: Duration,
     next_picture: Duration,
+    /// The position that plays, for a decoder that cannot keep up.
+    playing: Duration,
     needs_headers: bool,
     /// Pictures left in the decoder at the end of the stream.
     flushed: Option<VecDeque<VideoFrame>>,
@@ -294,6 +296,24 @@ pub struct VideoDecoder {
     converter: Converter,
     /// Returned BGRA buffers waiting to be reused for subsequent frames.
     recycled: Vec<Vec<u8>>,
+}
+
+/// Pictures this far behind what plays are late: from here on only some of
+/// them are converted and shown, which costs more than decoding them.
+const LATE: Duration = Duration::from_millis(60);
+/// Between two late pictures that are shown, in the time of the video.
+const LATE_INTERVAL: Duration = Duration::from_millis(100);
+/// This far behind, decoding goes on from the next key frame that is due.
+const LOST: Duration = Duration::from_millis(500);
+
+/// The least time from a picture shown at `time` to the next one, when
+/// `playing` plays now and `min_interval` is asked for anyway.
+fn interval_after(time: Duration, playing: Duration, min_interval: Duration) -> Duration {
+    if time + LATE < playing {
+        min_interval.max(LATE_INTERVAL)
+    } else {
+        min_interval
+    }
 }
 
 fn new_decoder() -> Result<Decoder> {
@@ -318,6 +338,7 @@ impl VideoDecoder {
             skip_before,
             min_interval: Duration::ZERO,
             next_picture: Duration::ZERO,
+            playing: Duration::ZERO,
             needs_headers: true,
             flushed: None,
             max_size,
@@ -344,6 +365,28 @@ impl VideoDecoder {
         self.max_size = max;
     }
 
+    /// Says which position plays now. A decoder that is behind it leaves out
+    /// pictures, so that the video keeps up with its sound.
+    pub fn set_playing(&mut self, position: Duration) {
+        self.playing = position;
+    }
+
+    /// Jumps to a later key frame when the next picture is long overdue.
+    fn catch_up(&mut self) -> Result<()> {
+        let Some(&pts) = self.file.table.pts.get(self.next) else {
+            return Ok(());
+        };
+        if self.file.table.time(pts) + LOST < self.playing
+            && let Some(key) = self.file.table.catch_up(self.next, self.playing)
+        {
+            tracing::debug!(playing = ?self.playing, ?key, "video behind, skipping ahead");
+            let playing = self.playing;
+            self.seek(key)?;
+            self.playing = playing;
+        }
+        Ok(())
+    }
+
     /// Goes back to the key frame before `to`; the next frame handed over is
     /// the one on screen at `to`. Flushes the existing OpenH264 decoder
     /// instead of tearing down and recreating it on every loop or seek.
@@ -360,12 +403,14 @@ impl VideoDecoder {
         self.skip_before = self.file.table.shown_at(to);
         self.pending.clear();
         self.next_picture = Duration::ZERO;
+        self.playing = to;
         self.needs_headers = true;
         Ok(())
     }
 
     /// The next frame in display order, `None` at the end of the video.
     pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        self.catch_up()?;
         loop {
             if let Some(rest) = &mut self.flushed {
                 return Ok(rest.pop_front());
@@ -421,7 +466,8 @@ impl VideoDecoder {
             if time < self.next_picture {
                 continue;
             }
-            self.next_picture = time.saturating_add(self.min_interval);
+            self.next_picture =
+                time.saturating_add(interval_after(time, self.playing, self.min_interval));
             let bgra = self.recycled.pop().unwrap_or_default();
             return Ok(Some(to_frame(
                 &mut self.converter,
@@ -445,7 +491,8 @@ impl VideoDecoder {
             };
             let time = self.file.table.time(pts);
             if pts >= self.skip_before && time >= self.next_picture {
-                self.next_picture = time.saturating_add(self.min_interval);
+                self.next_picture =
+                    time.saturating_add(interval_after(time, self.playing, self.min_interval));
                 let bgra = self.recycled.pop().unwrap_or_default();
                 rest.push_back(to_frame(
                     &mut self.converter,
@@ -640,6 +687,33 @@ pub(crate) mod tests {
             .expect("the last frame");
         assert_eq!(last.pts, Duration::from_millis(29 * 40));
         assert_eq!(decoder.next_frame().expect("ends"), None);
+    }
+
+    #[test]
+    fn a_decoder_that_falls_behind_catches_up_with_what_plays() {
+        let bytes = test_video(30, (64, 48), 10);
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).expect("decoder");
+        let mut next = |playing: u64| {
+            decoder.set_playing(Duration::from_millis(playing));
+            let frame = decoder.next_frame().expect("decodes").expect("a frame");
+            let index = frame.pts.as_millis() as usize / 40;
+            assert!(close(level(&frame), expected_level(index)));
+            frame.pts.as_millis()
+        };
+        assert_eq!(next(0), 0);
+        // A little behind: every picture is shown.
+        assert_eq!(next(60), 40);
+        assert_eq!(next(100), 80);
+        // Late: some are left out, but not all of them.
+        assert_eq!(next(250), 120);
+        assert_eq!(next(250), 240);
+        // Long overdue: on from the last key frame that is due.
+        assert_eq!(next(1000), 800);
+        assert_eq!(next(1000), 920);
+        // In time again.
+        assert_eq!(next(1000), 1040);
+        assert_eq!(next(1040), 1080);
     }
 
     #[test]
