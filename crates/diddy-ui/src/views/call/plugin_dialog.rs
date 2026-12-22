@@ -109,7 +109,7 @@ impl Render for PluginDialog {
                         el.child(
                             div()
                                 .text_color(theme.muted_foreground)
-                                .child(self.plugin.clone()),
+                                .child(plugin_page::name(&self.plugin, cx)),
                         )
                     })
                     .child(

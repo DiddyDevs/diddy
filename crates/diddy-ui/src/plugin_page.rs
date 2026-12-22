@@ -330,6 +330,20 @@ pub(crate) fn open_link(url: &str, cx: &App) {
     }
 }
 
+/// The plugin's name, which says whose dialog or notice this is once there are several.
+pub(crate) fn name(plugin: &str, cx: &App) -> String {
+    plugins::Plugins::try_global(cx)
+        .and_then(|plugins| {
+            plugins
+                .read(cx)
+                .summaries()
+                .iter()
+                .find(|p| p.id == plugin)
+                .map(|p| p.name.clone())
+        })
+        .unwrap_or_else(|| plugin.to_owned())
+}
+
 /// The settings of the plugin whose part the call shows, with what the call view just changed.
 pub(crate) fn settings(plugin: &str, cx: &App) -> Vec<PluginSetting> {
     let settings = plugins::Plugins::try_global(cx)

@@ -75,7 +75,7 @@ impl CallView {
             .filter_map(|(id, view)| {
                 let toast = view.toast.as_ref()?;
                 Some(h_flex().justify_center().child(plugin_toast(
-                    several.then_some(id),
+                    several.then(|| plugin_page::name(id, cx)),
                     toast,
                     cx,
                 )))
@@ -563,7 +563,7 @@ fn plugin_header(plugin: &str, panel: &CallPanel, cx: &gpui::App) -> impl IntoEl
         }))
 }
 
-fn plugin_toast(plugin: Option<&str>, toast: &CallToast, cx: &gpui::App) -> AnyElement {
+fn plugin_toast(plugin: Option<String>, toast: &CallToast, cx: &gpui::App) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .max_w(px(640.))
@@ -577,11 +577,7 @@ fn plugin_toast(plugin: Option<&str>, toast: &CallToast, cx: &gpui::App) -> AnyE
         .bg(theme.material)
         .text_size(px(font_size::CAPTION))
         .child(icon(Icon::Info, px(16.)))
-        .children(plugin.map(|id| {
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(id.to_owned())
-        }))
+        .children(plugin.map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)))
         .child(div().min_w_0().truncate().child(toast.text.clone()))
         .into_any_element()
 }
