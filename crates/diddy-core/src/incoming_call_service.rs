@@ -142,7 +142,7 @@ impl Core {
             Signal::Invite(invite) => self.on_invite(room, &event, invite).await,
             Signal::Withdrawn => self.update_incoming_call(room_id, |pending| {
                 pending
-                    .withdrawn(room_id, event.sender.as_str())
+                    .withdrawn(room_id, event.sender.as_str(), event.origin_server_ts)
                     .map(|_| EndReason::CallEnded)
             }),
             // The caller's SDK handles the other side's declines; here only our

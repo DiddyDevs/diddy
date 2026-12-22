@@ -1,6 +1,20 @@
 # Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
 
 [[bug]]
+name = "ring-second-shape-is-another-call"
+file = "incoming_call.rs"
+find = "active.is_same_call(&pending)"
+plant = "false"
+rule = "a call rings once"
+
+[[bug]]
+name = "ring-forgets-what-is-over"
+file = "incoming_call.rs"
+find = "self.is_over(room_id, &pending)"
+plant = "false"
+rule = "a call that is over does not ring"
+
+[[bug]]
 name = "ring-old-timer-ends-the-new-call"
 file = "incoming_call.rs"
 find = "event_id.is_some_and(|id| self.get(room_id).is_none_or(|p| !p.has_event(id)))"
@@ -10,7 +24,7 @@ rule = "a call rings until it is over or a newer one comes"
 [[bug]]
 name = "ring-withdrawal-is-ignored"
 file = "incoming_call.rs"
-find = "self.get(room_id)?.caller_id != sender"
+find = "pending.caller_id != sender || pending.sent_at_ms > at_ms"
 plant = "true"
 rule = "a call that is over does not ring"
 
@@ -20,3 +34,38 @@ file = "incoming_call.rs"
 find = "self.sent_at_ms.abs_diff(other.sent_at_ms) <= SAME_CALL_WINDOW_MS"
 plant = "true"
 rule = "an invitation rings unless its call is over"
+
+[[bug]]
+name = "ring-early-decline-is-lost"
+file = "incoming_call.rs"
+find = "*event_id == pending.event_id"
+plant = "false"
+rule = "a call that is over does not ring"
+
+[[bug]]
+name = "ring-second-shape-rings-again"
+file = "incoming_call.rs"
+find = "call.awaits(pending)"
+plant = "false"
+rule = "a call rings once"
+
+[[bug]]
+name = "ring-withdrawal-before-the-invitation-is-lost"
+file = "incoming_call.rs"
+find = "withdrawal.at_ms >= pending.sent_at_ms"
+plant = "false"
+rule = "a call that is over does not ring"
+
+[[bug]]
+name = "ring-old-withdrawal-ends-the-new-call"
+file = "incoming_call.rs"
+find = "pending.caller_id != sender || pending.sent_at_ms > at_ms"
+plant = "pending.caller_id != sender"
+rule = "a call rings until it is over or a newer one comes"
+
+[[bug]]
+name = "ring-late-old-invitation-replaces-the-new-one"
+file = "incoming_call.rs"
+find = "active.sent_at_ms > pending.sent_at_ms"
+plant = "false"
+rule = "a call rings until it is over or a newer one comes"
