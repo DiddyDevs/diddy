@@ -73,17 +73,18 @@ fn bets(seat: &Seat) -> Vec<(Spot, Chips)> {
     seat.bets.iter().map(|bet| (bet.spot, bet.amount)).collect()
 }
 
-/// What each player owns, on the layout or not.
+/// What each player owns, on the layout or not, whoever left included.
 fn worth(table: &Table) -> BTreeMap<PlayerId, u64> {
     let in_play = table.phase != Phase::Result;
-    table
-        .seats
+    let kept = table
+        .balances
         .iter()
-        .map(|seat| {
-            let staked = if in_play { seat.staked().0 } else { 0 };
-            (seat.player, seat.stack.0 + staked)
-        })
-        .collect()
+        .map(|(&player, chips)| (player, chips.0));
+    let seated = table.seats.iter().map(|seat| {
+        let staked = if in_play { seat.staked().0 } else { 0 };
+        (seat.player, seat.stack.0 + staked)
+    });
+    kept.chain(seated).collect()
 }
 
 /// What the step may do to what each player owns.
@@ -110,12 +111,10 @@ fn expected(s: &State, action: &Action, after: &State) -> BTreeMap<PlayerId, u64
                 expected.insert(player, STACK);
             }
         }
-        Action::Leave(player) => {
-            expected.remove(&player);
-        }
-        Action::ComeBack => {
-            if let Some(player) = s.gone {
-                expected.insert(player, STACK);
+        // Chips on the layout stay with the bank once the wheel turns.
+        Action::Leave(player) if before.phase == Phase::Spinning => {
+            if let Some(seat) = before.seat_of(player) {
+                expected.insert(player, before.seats[seat].stack.0);
             }
         }
         _ => {}
@@ -220,7 +219,7 @@ impl Model for Room {
         vec![
             Rule::step(
                 "chips move only as the payouts say",
-                "□ worth′(p) = worth(p), but stack(p) + Σ winning (pays + 1)·bet when the wheel stops, and a new stack",
+                "□ worth′(p) = worth(p), but stack(p) + Σ winning (pays + 1)·bet when the wheel stops, a new stack, and − bets(p) if p leaves the turning wheel",
                 |_, s: &State, action: &Action, after: &State| {
                     worth(table(after)) == expected(s, action, after)
                 },

@@ -27,7 +27,7 @@ struct State {
     moves: u8,
     /// Who left; once is enough.
     gone: Option<PlayerId>,
-    /// The chips brought to the table and not taken away.
+    /// The chips brought to the table; whoever leaves finds theirs again.
     chips: u64,
 }
 
@@ -143,7 +143,6 @@ impl Model for Room {
     }
 
     fn apply(&self, s: &mut State, action: &Action) {
-        let before = table(s).seats.clone();
         let (now, hand) = (s.now, table(s).hand);
         match *action {
             Action::Send(kind) => {
@@ -177,21 +176,13 @@ impl Model for Room {
             }
             Action::ComeBack => {
                 let player = s.gone.expect("gone");
-                let new = table(s).seat_of(player).is_none();
-                if with_ctx(now, hand, |ctx| s.game.join(player, ctx)).is_ok() && new {
-                    s.chips += table(s).options.stack;
-                }
+                let _ = with_ctx(now, hand, |ctx| s.game.join(player, ctx));
             }
             Action::Rebuy(player) => {
                 let message = json!({ "do": "rebuy" });
                 if with_ctx(now, hand, |ctx| s.game.act(player, &message, ctx)).is_ok() {
                     s.chips += table(s).options.stack;
                 }
-            }
-        }
-        for seat in before {
-            if table(s).seat_of(seat.player).is_none() {
-                s.chips -= seat.stack.0;
             }
         }
     }
@@ -201,11 +192,12 @@ impl Model for Room {
         vec![
             Rule::always(
                 "no chip appears or vanishes",
-                "□ Σ (stack + in the pots) = brought − taken away",
+                "□ Σ (stack + in the pots) + Σ kept for who left = brought",
                 |_, s: &State| {
                     let seats = table(s).seats.iter();
                     let chips: u64 = seats.map(|seat| seat.stack.0 + seat.put_in.0).sum();
-                    chips == s.chips
+                    let kept: u64 = table(s).balances.values().map(|chips| chips.0).sum();
+                    chips + kept == s.chips
                 },
             ),
             Rule::step(

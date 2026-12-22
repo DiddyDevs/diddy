@@ -722,6 +722,25 @@ fn leaving() {
 }
 
 #[test]
+fn coming_back_gives_the_old_stack_and_not_a_new_one() {
+    let mut bench = Bench::new(2);
+    // Lost chips stay lost.
+    bench.bet(0, "red", &[], 100);
+    bench.ready(0);
+    bench.ready(1);
+    bench.leave(0);
+    assert_eq!(bench.join(0), Ok(()));
+    assert_eq!(bench.stacks(), [1_000, 900]);
+    // Chips that never spun come along.
+    bench.time_out();
+    bench.time_out();
+    bench.bet(0, "red", &[], 50);
+    bench.leave(0);
+    assert_eq!(bench.join(0), Ok(()));
+    assert_eq!(bench.stacks(), [1_000, 900]);
+}
+
+#[test]
 fn joining() {
     let mut bench = Bench::new(2);
     assert_eq!(bench.join(1), Err(Refusal::AlreadySeated));
@@ -865,14 +884,15 @@ fn junk(view: &Value, random: &mut Random) -> Value {
 /// Per player: what they own, on the table or not.
 fn worth(table: &Table) -> BTreeMap<PlayerId, u64> {
     let in_play = table.phase != Phase::Result;
-    table
-        .seats
+    let kept = table
+        .balances
         .iter()
-        .map(|seat| {
-            let staked = if in_play { seat.staked().0 } else { 0 };
-            (seat.player, seat.stack.0 + staked)
-        })
-        .collect()
+        .map(|(&player, chips)| (player, chips.0));
+    let seated = table.seats.iter().map(|seat| {
+        let staked = if in_play { seat.staked().0 } else { 0 };
+        (seat.player, seat.stack.0 + staked)
+    });
+    kept.chain(seated).collect()
 }
 
 /// What always holds, whatever has happened.
@@ -977,14 +997,19 @@ fn random_play() {
                 }
                 75..=79 => match game.join(somebody, &mut ctx) {
                     Ok(()) => {
-                        expected.insert(somebody, stack);
+                        expected.entry(somebody).or_insert(stack);
                         joins += 1;
                     }
                     Err(_) => refused = true,
                 },
                 80..=83 => {
                     game.leave(somebody, &mut ctx);
-                    expected.remove(&somebody);
+                    // Only the wheel takes chips: while it turns, the bets stay with the bank.
+                    if table_before.phase == Phase::Spinning
+                        && let Some(seat) = table_before.seat_of(somebody)
+                    {
+                        expected.insert(somebody, table_before.seats[seat].stack.0);
+                    }
                     leaves += 1;
                 }
                 _ => {

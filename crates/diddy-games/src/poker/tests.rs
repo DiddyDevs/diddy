@@ -918,6 +918,18 @@ fn somebody_who_leaves_and_comes_back_in_time_keeps_their_seat() {
 }
 
 #[test]
+fn coming_back_later_gives_the_old_stack_and_not_a_new_one() {
+    let mut bench = Bench::new(3);
+    // The small blind goes, and the hand ends without them.
+    bench.leave(1);
+    bench.fold_round();
+    assert_eq!(bench.view()["seats"].as_array().map(Vec::len), Some(2));
+    assert_eq!(bench.join(1), Ok(()));
+    assert_eq!(bench.view()["seats"][2]["player"], 1);
+    assert_eq!(bench.view()["seats"][2]["stack"], 995);
+}
+
+#[test]
 fn joining() {
     let mut bench = Bench::new(2);
     assert_eq!(bench.join(0), Err(Refusal::AlreadySeated));
@@ -969,7 +981,8 @@ fn cards_in(value: &Value, found: &mut Vec<Card>) {
 
 fn all_chips(table: &Table) -> u64 {
     let seats = table.seats.iter();
-    seats.map(|seat| seat.stack.0 + seat.put_in.0).sum()
+    let kept: u64 = table.balances.values().map(|chips| chips.0).sum();
+    seats.map(|seat| seat.stack.0 + seat.put_in.0).sum::<u64>() + kept
 }
 
 /// What always holds, whatever has happened.
@@ -1101,7 +1114,6 @@ fn random_play() {
         for step in 0..500 {
             let at = format!("seed {seed}, step {step}");
             let before = format!("{:?}", game.0);
-            let seats = game.0.seats.clone();
             let view = game.public();
             let privates: Vec<_> = (0..12).map(|p| game.private(PlayerId(p))).collect();
             let somebody = PlayerId(random.below(12) as u32);
@@ -1134,7 +1146,8 @@ fn random_play() {
                     }
                 }
                 75..=78 => {
-                    let new = game.0.seat_of(somebody).is_none();
+                    let new = game.0.seat_of(somebody).is_none()
+                        && !game.0.balances.contains_key(&somebody);
                     match game.join(somebody, &mut ctx) {
                         Ok(()) if new => chips += stack,
                         Ok(()) => {}
@@ -1158,12 +1171,6 @@ fn random_play() {
                 let after: Vec<_> = (0..12).map(|p| game.private(PlayerId(p))).collect();
                 assert_eq!(after, privates, "{at}");
             }
-            // Who is gone took their stack with them.
-            for seat in seats {
-                if game.0.seat_of(seat.player).is_none() {
-                    chips -= seat.stack.0;
-                }
-            }
             assert_eq!(all_chips(&game.0), chips, "{at}: {before}\n{:?}", game.0);
             check_table(&game.0, &game.public(), &at);
             if game.0.hand != hand {
@@ -1180,15 +1187,7 @@ fn random_play() {
             }
         }
 
-        // Left alone, the table plays its hand to the end. Those who left take their stacks.
-        let gone: u64 = game
-            .0
-            .seats
-            .iter()
-            .filter(|s| s.left)
-            .map(|s| s.stack.0)
-            .sum();
-        chips -= gone;
+        // Left alone, the table plays its hand to the end.
         for _ in 0..200 {
             if !game.0.running() {
                 break;

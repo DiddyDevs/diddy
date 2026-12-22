@@ -8,8 +8,9 @@
 //!
 //! Who does not move in time checks if they can, else folds. Who leaves folds at once and loses
 //! their seat when the hand is over; what they put in stays in the pots, unmatched chips too
-//! (what no hand still held covers goes into the last pot), and coming back before the hand is over gives them their seat and stack again. Who joins
-//! plays from the next hand with a starting stack; a ninth is `table_full`.
+//! (what no hand still held covers goes into the last pot). Coming back gives them their stack
+//! again, before the hand is over their seat too. Who joins plays from the next hand, the first
+//! time with a starting stack; a ninth is `table_full`.
 //!
 //! All chip amounts are whole numbers, players are their [`PlayerId`] as a number, times are
 //! milliseconds since the epoch and cards are two characters, rank (`23456789TJQKA`) then suit

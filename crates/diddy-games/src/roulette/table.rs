@@ -1,5 +1,7 @@
 //! The rules: what lies on the table, when betting closes, what the spin pays.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use super::Options;
@@ -81,6 +83,8 @@ pub(super) struct Table {
     pub options: Options,
     /// In the order they sit.
     pub seats: Vec<Seat>,
+    /// The stacks of those who left, for when they come back.
+    pub balances: BTreeMap<PlayerId, Chips>,
     /// Counts the betting times.
     pub round: u64,
     pub phase: Phase,
@@ -103,6 +107,7 @@ impl Table {
                 .iter()
                 .map(|&player| Seat::new(player, Chips(options.stack)))
                 .collect(),
+            balances: BTreeMap::new(),
             round: 0,
             phase: Phase::Result,
             deadline: now,
@@ -259,18 +264,27 @@ impl Table {
         if self.seats.len() >= *GameKind::Roulette.players().end() {
             return Err(Refusal::TableFull);
         }
-        self.seats
-            .push(Seat::new(player, Chips(self.options.stack)));
+        let stack = self.balances.remove(&player);
+        self.seats.push(Seat::new(
+            player,
+            stack.unwrap_or(Chips(self.options.stack)),
+        ));
         Ok(())
     }
 
     /// Whoever leaves while bets are taken takes theirs along; later they are lost. Either way
-    /// the seat and its chips are gone at once.
+    /// the seat is gone at once, and the stack waits for them to come back.
     pub fn leave(&mut self, player: PlayerId, ctx: &mut Ctx<'_>) {
         let Some(seat) = self.seat_of(player) else {
             return;
         };
-        self.seats.remove(seat);
+        let gone = self.seats.remove(seat);
+        let undecided = match self.phase {
+            Phase::Betting => gone.staked(),
+            Phase::Spinning | Phase::Result => Chips::ZERO,
+        };
+        self.balances
+            .insert(player, gone.stack.saturating_add(undecided));
         self.winnings.retain(|winning| winning.player != player);
         self.close_if_all_ready(ctx);
     }

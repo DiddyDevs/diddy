@@ -1,5 +1,7 @@
 //! The rules: who sits where, whose turn it is, what a move does and who gets the pots.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use super::hand::{self, Category, Value};
@@ -104,6 +106,8 @@ pub(super) struct Table {
     pub options: Options,
     /// In the order they sit.
     pub seats: Vec<Seat>,
+    /// The stacks of those who left, for when they come back.
+    pub balances: BTreeMap<PlayerId, Chips>,
     /// Counts the hands dealt.
     pub hand: u64,
     /// Counts the turns given.
@@ -146,6 +150,7 @@ impl Table {
                 .iter()
                 .map(|&player| Seat::new(player, Chips(options.stack)))
                 .collect(),
+            balances: BTreeMap::new(),
             hand: 0,
             turn: 0,
             street: Street::Over,
@@ -531,8 +536,11 @@ impl Table {
         if self.seats.len() >= *GameKind::Poker.players().end() {
             return Err(Refusal::TableFull);
         }
-        self.seats
-            .push(Seat::new(player, Chips(self.options.stack)));
+        let stack = self.balances.remove(&player);
+        self.seats.push(Seat::new(
+            player,
+            stack.unwrap_or(Chips(self.options.stack)),
+        ));
         Ok(())
     }
 
@@ -558,6 +566,7 @@ impl Table {
 
     fn remove(&mut self, seat: usize) {
         let gone = self.seats.remove(seat);
+        self.balances.insert(gone.player, gone.stack);
         if self.rotation == Some(gone.player) {
             // The one before them, so that the big blind goes to the one after them.
             let count = self.seats.len();

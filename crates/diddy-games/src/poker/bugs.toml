@@ -36,6 +36,13 @@ plant = "excess > Chips::ZERO"
 rule = "no chip appears or vanishes"
 
 [[bug]]
+name = "poker-coming-back-gives-a-new-stack"
+file = "poker/table.rs"
+find = "self.balances.remove(&player)"
+plant = "None::<Chips>"
+rule = "no chip appears or vanishes"
+
+[[bug]]
 name = "poker-rebuy-while-all-in"
 file = "poker/table.rs"
 find = "!(self.running() && at.hole.is_some())"

@@ -28,8 +28,8 @@
 //! All outside bets (`dozen1` and below) lose on zero.
 //!
 //! Who leaves while betting is open takes their chips along, later the bets are lost; either way
-//! the seat is gone at once. Who joins during a spin bets from the next round; an eleventh is
-//! `table_full`.
+//! the seat is gone at once, and whoever comes back has the stack they left with. Who joins during
+//! a spin bets from the next round; an eleventh is `table_full`.
 //!
 //! All chip amounts are whole numbers, players are their [`PlayerId`] as a number and times are
 //! milliseconds since the epoch.
