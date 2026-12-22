@@ -712,3 +712,6 @@ mod tests {
         assert!(syncs_with(Some("@gone:x"), "@b:x", &signed_in));
     }
 }
+
+#[cfg(test)]
+mod spec;

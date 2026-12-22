@@ -59,7 +59,7 @@ fn is_running(state: i32) -> bool {
     state == player_state::PLAYING || state == player_state::BUFFERING
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct WatchController {
     shared: Option<SharedWatch>,
     suppress_until: u64,

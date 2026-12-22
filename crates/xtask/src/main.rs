@@ -26,6 +26,8 @@
 //! cargo xtask i18n [--check]       collect the interface texts into
 //!                                  crates/diddy-i18n/locales/en.json, or check that it is
 //!                                  up to date
+//! cargo xtask plant-bugs [<name>]  put known bugs into a copy of the sources, one at a time,
+//!                                  and check that the specs (crates/diddy-spec) find them
 //! ```
 
 mod caches;
@@ -36,6 +38,7 @@ mod gate;
 mod i18n;
 mod notices;
 mod plan;
+mod plant_bugs;
 mod plugins;
 mod retry;
 mod time;
@@ -74,6 +77,9 @@ fn main() -> Result<()> {
         {
             i18n::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
         }
+        (Some("plant-bugs"), name, None, None) => {
+            plant_bugs::run(Path::new(".").canonicalize()?.as_path(), name.as_deref())
+        }
         (Some("notices"), output, None, None) => notices::run(
             Path::new("."),
             Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
@@ -82,7 +88,8 @@ fn main() -> Result<()> {
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
              cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | cargo xtask ci-scope | \
              cargo xtask claim | cargo xtask claim-sweep | \
-             cargo xtask plugins [--check] | cargo xtask i18n [--check]"
+             cargo xtask plugins [--check] | cargo xtask i18n [--check] | \
+             cargo xtask plant-bugs [<name>]"
         ),
     }
 }

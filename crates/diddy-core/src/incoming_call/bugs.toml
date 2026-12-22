@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "ring-old-timer-ends-the-new-call"
+file = "incoming_call.rs"
+find = "event_id.is_some_and(|id| self.get(room_id).is_none_or(|p| !p.has_event(id)))"
+plant = "false"
+rule = "a call rings until it is over or a newer one comes"
+
+[[bug]]
+name = "ring-withdrawal-is-ignored"
+file = "incoming_call.rs"
+find = "self.get(room_id)?.caller_id != sender"
+plant = "true"
+rule = "a call that is over does not ring"
+
+[[bug]]
+name = "ring-every-call-is-the-same"
+file = "incoming_call.rs"
+find = "self.sent_at_ms.abs_diff(other.sent_at_ms) <= SAME_CALL_WINDOW_MS"
+plant = "true"
+rule = "an invitation rings unless its call is over"

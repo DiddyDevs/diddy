@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "talk-old-timer-closes"
+file = "push_to_talk_model.rs"
+find = "self.pending != Some(generation)"
+plant = "self.pending.is_none()"
+rule = "letting go keeps it open for the whole delay"
+
+[[bug]]
+name = "talk-one-source-is-enough-to-close"
+file = "push_to_talk_model.rs"
+find = "(self.window || self.system) && !self.full_muted"
+plant = "self.window && self.system && !self.full_muted"
+rule = "the microphone is open while the key is held"
+
+[[bug]]
+name = "talk-open-while-deafened"
+file = "push_to_talk_model.rs"
+find = "(self.window || self.system) && !self.full_muted"
+plant = "self.window || self.system"
+rule = "it is closed while deafened"
+
+[[bug]]
+name = "talk-second-release-has-no-timer"
+file = "push_to_talk_model.rs"
+find = "self.pending.is_some()"
+plant = "self.generation > 0"
+rule = "in the end it is open only for the key"
+
+[[bug]]
+name = "talk-every-release-counts-as-the-first"
+file = "push_to_talk_model.rs"
+find = "self.generation += 1"
+plant = "self.generation = 1"
+rule = "letting go keeps it open for the whole delay"

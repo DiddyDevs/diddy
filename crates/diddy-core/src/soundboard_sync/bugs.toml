@@ -1,0 +1,8 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "sounds-unknown-ones-are-not-shared"
+file = "soundboard_sync.rs"
+find = "next.sound(path).is_none() && !next.is_removed(path)"
+plant = "false"
+rule = "all devices have the same sounds"

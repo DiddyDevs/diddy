@@ -257,7 +257,7 @@ pub(crate) enum EndReason {
 }
 
 /// The incoming calls on offer, at most one per room.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PendingCalls {
     active: HashMap<String, Pending>,
     /// Invites that are over.
@@ -694,3 +694,6 @@ mod tests {
         assert!(calls.get(ROOM).is_some());
     }
 }
+
+#[cfg(test)]
+mod spec;

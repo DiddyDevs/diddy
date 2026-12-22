@@ -1,0 +1,78 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "watch-tie-keeps-both"
+file = "protocol.rs"
+find = "next.sender > current.sender"
+plant = "false"
+rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-latest-arrival-wins"
+file = "protocol.rs"
+find = "next.seq > current.seq"
+plant = "true"
+rule = "nobody goes back to an older state"
+
+[[bug]]
+name = "watch-new-video-starts-counting-again"
+file = "protocol.rs"
+find = "previous.map_or(0, |p| p.seq) + 1"
+plant = "1"
+rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-change-keeps-its-number"
+file = "protocol.rs"
+find = "current.seq + 1"
+plant = "current.seq"
+rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-change-keeps-the-old-position"
+file = "protocol.rs"
+find = "rebase(current, now)"
+plant = "current.clone()"
+rule = "pausing and stopping keep the place in the video"
+
+[[bug]]
+name = "watch-player-does-not-follow-the-others"
+file = "engine.rs"
+find = "self.session.receive_message(message, &incoming.sender, now)"
+plant = "{ self.session.receive_message(message, &incoming.sender, now); false }"
+rule = "the player shows what is on"
+
+[[bug]]
+name = "watch-every-change-reopens-the-video"
+file = "session.rs"
+find = "!is_newer(&shared, self.shared.as_ref())"
+plant = "{ self.closed = None; !is_newer(&shared, self.shared.as_ref()) }"
+rule = "only you reopen what you closed"
+
+[[bug]]
+name = "watch-late-answer-of-another-video"
+file = "engine.rs"
+find = "generation == self.segments_generation"
+plant = "true"
+rule = "only segments of the video on screen are skipped"
+
+[[bug]]
+name = "watch-old-segments-stay"
+file = "engine.rs"
+find = "self.segments.clear()"
+plant = "()"
+rule = "only segments of the video on screen are skipped"
+
+[[bug]]
+name = "watch-questions-share-a-number"
+file = "engine.rs"
+find = "self.segments_generation += 1"
+plant = "()"
+rule = "only segments of the video on screen are skipped"
+
+[[bug]]
+name = "watch-never-asks-for-segments"
+file = "engine.rs"
+find = "key != self.segments_key"
+plant = "false"
+rule = "the segments of the video on screen are there"
