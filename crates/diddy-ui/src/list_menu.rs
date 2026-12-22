@@ -162,6 +162,11 @@ pub fn newly_auto_joined<'a>(
         .collect()
 }
 
+/// Spaces whose auto-join was just turned off: in `before` but not in `now`.
+pub fn no_longer_auto_joined(before: &[String], now: &[String]) -> Vec<String> {
+    newly_auto_joined(now, before)
+}
+
 #[cfg(test)]
 mod tests {
     use diddy_core::JoinOutcome;
@@ -303,5 +308,13 @@ mod tests {
         let now = ["!a".to_owned(), "!b".to_owned()];
         assert_eq!(newly_auto_joined(&before, &now), ["!b"]);
         assert!(newly_auto_joined(&now, &before).is_empty());
+    }
+
+    #[test]
+    fn auto_join_stops_for_spaces_just_turned_off() {
+        let before = ["!a".to_owned(), "!b".to_owned()];
+        let now = ["!b".to_owned(), "!c".to_owned()];
+        assert_eq!(no_longer_auto_joined(&before, &now), ["!a"]);
+        assert!(no_longer_auto_joined(&now, &now).is_empty());
     }
 }
