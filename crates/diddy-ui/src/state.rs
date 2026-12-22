@@ -67,6 +67,9 @@ pub struct AppState {
     pub session: SessionState,
     pub sync: SyncState,
     pub rooms: Vec<RoomSummary>,
+    /// Bumped whenever `rooms` or `spaces` changes so views like QuickSearch
+    /// skip rebuilding on unrelated `AppState` notifications.
+    pub(crate) rooms_spaces_revision: u64,
     pub presences: HashMap<String, UserPresence>,
     presence_recency: Recency<String>,
     pub own_presence: PresenceSettings,
@@ -374,6 +377,7 @@ impl AppState {
             session: SessionState::Restoring,
             sync: SyncState::Idle,
             rooms: Vec::new(),
+            rooms_spaces_revision: 0,
             presences: HashMap::new(),
             presence_recency: Recency::default(),
             presence_generation: 0,
@@ -658,6 +662,7 @@ impl AppState {
         self.core_generation += 1;
         self.switched_account = Some(profile);
         self.rooms.clear();
+        self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         self.session_expired = false;
         self.apply(CoreEvent::Session(SessionState::Restoring), cx);
         self.apply_settings_to_cores(&crate::settings::current(cx));
@@ -692,6 +697,7 @@ impl AppState {
         account.sync = std::mem::replace(&mut self.sync, SyncState::Idle);
         account.rooms = std::mem::take(&mut self.rooms);
         account.spaces = std::mem::take(&mut self.spaces);
+        self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         account.invites = std::mem::take(&mut self.invites);
         account.invites_loaded = self.invites_loaded;
         account.left_rooms = std::mem::take(&mut self.left_rooms);
@@ -1459,6 +1465,7 @@ impl AppState {
                     self.sync = SyncState::Idle;
                     self.toasts.clear();
                     self.spaces.clear();
+                    self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
                     self.pending_room = None;
@@ -1511,6 +1518,7 @@ impl AppState {
                     self.update_focused_room();
                 }
                 self.spaces = spaces;
+                self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 if let Some(room) = self.space_room.take() {
                     match self.spaces.iter().find(|space| space.id == room.id) {
                         Some(space) => self.space_room = Some(space_as_room(space)),
@@ -1623,6 +1631,7 @@ impl AppState {
                     .map(str::to_owned)
                     .collect();
                 self.rooms = rooms;
+                self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
                 }

@@ -16,6 +16,7 @@ pub enum BoardTab {
 pub enum EmojiBoardEvent {
     Emoji(String),
     Sticker(StickerRef),
+    TabChanged(BoardTab),
     Dismissed,
 }
 
@@ -63,11 +64,15 @@ impl EmojiBoard {
     }
 
     pub fn show(&mut self, tab: BoardTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
         self.tab = tab;
         if tab == BoardTab::Emoji {
             self.emoji
                 .update(cx, |picker, cx| picker.focus_search(window, cx));
         }
+        cx.emit(EmojiBoardEvent::TabChanged(tab));
         cx.notify();
     }
 

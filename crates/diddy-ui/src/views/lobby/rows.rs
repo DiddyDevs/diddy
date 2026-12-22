@@ -18,6 +18,7 @@ use diddy_i18n::t;
 const SECTION_GAP: f32 = 20.;
 
 /// What a section's header shows, copied out of the tree.
+#[derive(Clone)]
 pub(super) struct Header {
     space_id: String,
     /// The sub-space as listed; `None` for the lobby's own space.
@@ -41,6 +42,7 @@ impl Header {
 }
 
 /// One room of a section.
+#[derive(Clone)]
 pub(super) struct Item {
     child: SpaceChild,
     /// The space that lists it.
@@ -62,6 +64,7 @@ impl Item {
 }
 
 /// What follows the rooms of a section.
+#[derive(Clone)]
 pub(super) struct Foot {
     space_id: String,
     kind: FootKind,
@@ -69,6 +72,7 @@ pub(super) struct Foot {
     top: bool,
 }
 
+#[derive(Clone)]
 enum FootKind {
     Loading,
     More,

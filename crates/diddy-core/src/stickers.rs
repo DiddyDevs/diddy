@@ -387,11 +387,13 @@ pub(crate) fn complete_info(info: &StickerInfo, bytes: &[u8]) -> StickerInfo {
 
 /// Pack events of one room; the ones a predicate keeps.
 async fn room_pack_events(room: &Room, keep: impl Fn(&str) -> bool) -> Result<Vec<RoomPackEvent>> {
-    let events = room
-        .get_state_events(StateEventType::from(ROOM_EMOTES))
-        .await?;
-    let room_name = Some(crate::room_state::room_name(room).await);
-    let stored = crate::room_pack::cached_packs(room).await;
+    let (events, room_name, stored) = tokio::join!(
+        room.get_state_events(StateEventType::from(ROOM_EMOTES)),
+        crate::room_state::room_name(room),
+        crate::room_pack::cached_packs(room),
+    );
+    let events = events?;
+    let room_name = Some(room_name);
     let mut packs: Vec<_> = events
         .into_iter()
         .filter_map(|event| {
@@ -430,66 +432,136 @@ async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>
     Ok(raw.and_then(|raw| raw.deserialize_as_unchecked::<Value>().ok()))
 }
 
+/// Bounded concurrency for SQLite room/space reads in sticker pack loading.
+const PACK_READ_CONCURRENCY: usize = 8;
+
 /// `(space, children)` of every joined space, for [`pack_rooms`].
 async fn space_children(client: &Client) -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for space in client
+    use futures_util::stream::{self, StreamExt as _};
+
+    let spaces: Vec<Room> = client
         .joined_rooms()
         .into_iter()
         .filter(|room| room.is_space())
-    {
-        let children = crate::room_state::space_children(&space)
-            .await
-            .into_iter()
-            .map(|child| child.id)
-            .collect();
-        out.push((space.room_id().to_string(), children));
-    }
-    out
+        .collect();
+    stream::iter(spaces)
+        .map(|space| async move {
+            let id = space.room_id().to_string();
+            let children = crate::room_state::space_children(&space)
+                .await
+                .into_iter()
+                .map(|child| child.id)
+                .collect();
+            (id, children)
+        })
+        .buffer_unordered(PACK_READ_CONCURRENCY)
+        .collect()
+        .await
 }
 
 async fn load_sources(client: &Client, room_id: Option<&str>) -> Result<PackSources> {
-    let user_id = client.user_id().context("not signed in")?.to_string();
-    let user_pack = account_data(client, USER_EMOTES).await?;
+    use futures_util::stream::{self, StreamExt as _};
 
-    let mut global = Vec::new();
-    if let Some(content) = account_data(client, EMOTE_ROOMS).await? {
-        let refs = global_pack_refs(&content);
-        let mut by_room: Vec<(&str, HashSet<&str>)> = Vec::new();
-        for (room, key) in &refs {
-            match by_room.iter_mut().find(|(r, _)| r == room) {
-                Some((_, keys)) => {
-                    keys.insert(key);
-                }
-                None => by_room.push((room, HashSet::from([key.as_str()]))),
+    let user_id = client.user_id().context("not signed in")?.to_string();
+    let (user_pack, emote_rooms, children) = tokio::join!(
+        account_data(client, USER_EMOTES),
+        account_data(client, EMOTE_ROOMS),
+        async {
+            if room_id.is_some() {
+                Some(space_children(client).await)
+            } else {
+                None
             }
         }
-        for (room, keys) in by_room {
-            let Some(room) = RoomId::parse(room).ok().and_then(|id| client.get_room(&id)) else {
-                continue;
-            };
-            global.extend(room_pack_events(&room, |key| keys.contains(key)).await?);
-        }
-    }
+    );
+    let user_pack = user_pack?;
 
-    let mut rooms = Vec::new();
-    if let Some(room_id) = room_id {
-        let children = space_children(client).await;
-        for id in pack_rooms(room_id, &children) {
-            let Some(room) = RoomId::parse(id.as_str())
-                .ok()
-                .and_then(|id| client.get_room(&id))
-            else {
-                continue;
-            };
-            rooms.extend(room_pack_events(&room, |_| true).await?);
+    let global_rooms: Vec<(usize, Room, HashSet<String>)> = match emote_rooms? {
+        Some(content) => {
+            let refs = global_pack_refs(&content);
+            let mut by_room: Vec<(String, HashSet<String>)> = Vec::new();
+            for (room, key) in refs {
+                match by_room.iter_mut().find(|(r, _)| *r == room) {
+                    Some((_, keys)) => {
+                        keys.insert(key);
+                    }
+                    None => by_room.push((room, HashSet::from([key]))),
+                }
+            }
+            by_room
+                .into_iter()
+                .enumerate()
+                .filter_map(|(ix, (room, keys))| {
+                    let room = RoomId::parse(&room)
+                        .ok()
+                        .and_then(|id| client.get_room(&id))?;
+                    Some((ix, room, keys))
+                })
+                .collect()
         }
-    }
+        None => Vec::new(),
+    };
+
+    let target_rooms: Vec<(usize, Room)> = match (room_id, children) {
+        (Some(room_id), Some(children)) => pack_rooms(room_id, &children)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(ix, id)| {
+                let room = RoomId::parse(id.as_str())
+                    .ok()
+                    .and_then(|id| client.get_room(&id))?;
+                Some((ix, room))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let (global_results, room_results) = tokio::join!(
+        async {
+            let mut entries: Vec<(usize, Vec<RoomPackEvent>)> = stream::iter(global_rooms)
+                .map(|(ix, room, keys)| async move {
+                    let events = room_pack_events(&room, |key| keys.contains(key)).await?;
+                    Ok::<_, anyhow::Error>((ix, events))
+                })
+                .buffer_unordered(PACK_READ_CONCURRENCY)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            entries.sort_by_key(|(ix, _)| *ix);
+            Ok::<_, anyhow::Error>(
+                entries
+                    .into_iter()
+                    .flat_map(|(_, ev)| ev)
+                    .collect::<Vec<_>>(),
+            )
+        },
+        async {
+            let mut entries: Vec<(usize, Vec<RoomPackEvent>)> = stream::iter(target_rooms)
+                .map(|(ix, room)| async move {
+                    let events = room_pack_events(&room, |_| true).await?;
+                    Ok::<_, anyhow::Error>((ix, events))
+                })
+                .buffer_unordered(PACK_READ_CONCURRENCY)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            entries.sort_by_key(|(ix, _)| *ix);
+            Ok::<_, anyhow::Error>(
+                entries
+                    .into_iter()
+                    .flat_map(|(_, ev)| ev)
+                    .collect::<Vec<_>>(),
+            )
+        },
+    );
+
     Ok(PackSources {
         user_id,
         user_pack,
-        global,
-        rooms,
+        global: global_results?,
+        rooms: room_results?,
     })
 }
 

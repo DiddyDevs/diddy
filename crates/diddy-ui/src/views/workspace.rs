@@ -75,6 +75,11 @@ pub struct Workspace {
     typing_generation: u64,
     /// Open while the user picks an emoji or sticker for the composer.
     board: Option<Entity<EmojiBoard>>,
+    /// Cached sticker packs for the room they were loaded for, so reopening
+    /// the sticker board does not rescan SQLite across every space.
+    sticker_packs_cache: Option<(String, Vec<diddy_core::StickerPack>)>,
+    /// Whether the currently open board already requested/received its packs.
+    board_stickers_requested: bool,
     call_view: Entity<CallView>,
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
@@ -192,6 +197,8 @@ impl Workspace {
         if self.settings_open != open {
             self.settings_open = open;
             if !open {
+                // Global or user sticker packs may have been edited in settings.
+                self.sticker_packs_cache = None;
                 self.timeline
                     .update(cx, |timeline, cx| timeline.uncovered(cx));
             }
@@ -218,6 +225,10 @@ impl Workspace {
             this.voice
                 .update(cx, |voice, cx| voice.room_changed(selected.as_deref(), cx));
             this.sync_pages(window, cx);
+            if this.room_dialogs(cx).is_some() {
+                // Room sticker packs may be edited while room settings are open.
+                this.sticker_packs_cache = None;
+            }
             this.sync_send_later(cx);
             this.sync_room_bars(cx);
             cx.notify()
@@ -414,6 +425,8 @@ impl Workspace {
             typing: TypingNotifier::default(),
             typing_generation: 0,
             board: None,
+            sticker_packs_cache: None,
+            board_stickers_requested: false,
             call_view,
             call_button,
             message_ui: Default::default(),
@@ -497,15 +510,16 @@ impl Workspace {
         if let Some(board) = self.board.clone() {
             if board.read(cx).tab() == tab {
                 self.board = None;
+                self.board_stickers_requested = false;
             } else {
                 board.update(cx, |board, cx| board.show(tab, window, cx));
             }
             cx.notify();
             return;
         }
-        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+        if self.state.read(cx).selected_room.is_none() {
             return;
-        };
+        }
         let recents = self
             .state
             .read(cx)
@@ -516,33 +530,73 @@ impl Workspace {
         cx.subscribe_in(
             &board,
             window,
-            |this, _, event: &EmojiBoardEvent, window, cx| {
-                match event {
-                    EmojiBoardEvent::Emoji(emoji) => {
-                        this.composer
-                            .update(cx, |input, cx| input.insert(emoji, window, cx));
-                    }
-                    EmojiBoardEvent::Sticker(sticker) => {
-                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                            let reply_to = this.take_reply_target();
-                            let request = this.state.read(cx).core().send_sticker(
-                                room_id,
-                                sticker.clone(),
-                                reply_to,
-                            );
-                            this.show_notice_on_error(request, cx);
-                            this.timeline
-                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-                        }
-                    }
-                    EmojiBoardEvent::Dismissed => {}
+            |this, _, event: &EmojiBoardEvent, window, cx| match event {
+                EmojiBoardEvent::TabChanged(BoardTab::Sticker) => {
+                    this.ensure_board_stickers(cx);
                 }
-                this.board = None;
-                this.composer.focus_handle(cx).focus(window, cx);
-                cx.notify();
+                EmojiBoardEvent::TabChanged(BoardTab::Emoji) => {}
+                EmojiBoardEvent::Emoji(emoji) => {
+                    this.composer
+                        .update(cx, |input, cx| input.insert(emoji, window, cx));
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                EmojiBoardEvent::Sticker(sticker) => {
+                    if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                        let reply_to = this.take_reply_target();
+                        let request = this.state.read(cx).core().send_sticker(
+                            room_id,
+                            sticker.clone(),
+                            reply_to,
+                        );
+                        this.show_notice_on_error(request, cx);
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                    }
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
+                EmojiBoardEvent::Dismissed => {
+                    this.board = None;
+                    this.board_stickers_requested = false;
+                    this.composer.focus_handle(cx).focus(window, cx);
+                    cx.notify();
+                }
             },
         )
         .detach();
+        self.board = Some(board);
+        self.board_stickers_requested = false;
+        if tab == BoardTab::Sticker {
+            self.ensure_board_stickers(cx);
+        }
+        cx.notify();
+    }
+
+    /// Populates the open board's sticker tab from cache or SQLite, lazily so
+    /// opening the Emoji tab never fetches sticker packs.
+    fn ensure_board_stickers(&mut self, cx: &mut Context<Self>) {
+        if self.board_stickers_requested {
+            return;
+        }
+        let Some(board) = self.board.clone() else {
+            return;
+        };
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return;
+        };
+        self.board_stickers_requested = true;
+        if let Some((cached_room, packs)) = &self.sticker_packs_cache
+            && *cached_room == room_id
+        {
+            let packs = packs.clone();
+            board.update(cx, |board, cx| board.set_packs(packs, cx));
+            return;
+        }
         let request = self
             .state
             .read(cx)
@@ -551,6 +605,10 @@ impl Workspace {
         let weak = board.downgrade();
         cx.spawn(async move |this, cx| match request.await {
             Ok(packs) => {
+                let cached = packs.clone();
+                let _ = this.update(cx, |this, _| {
+                    this.sticker_packs_cache = Some((room_id, cached));
+                });
                 weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
             }
             Err(err) => {
@@ -564,8 +622,6 @@ impl Workspace {
             }
         })
         .detach();
-        self.board = Some(board);
-        cx.notify();
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {

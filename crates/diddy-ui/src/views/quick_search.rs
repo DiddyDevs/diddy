@@ -1,9 +1,11 @@
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle,
-    ScrollHandle, SharedString, StyledText, Window, actions, div, hsla, px,
+    ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, actions, div, hsla,
+    px, uniform_list,
 };
 
 use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, unread_badge, v_flex};
@@ -31,8 +33,9 @@ pub struct QuickSearch {
     input: Entity<TextInput>,
     /// The entry Enter opens, an index into the current results.
     selected: usize,
-    results: OnceCell<(Vec<SwitchItem>, SwitchQuery)>,
-    scroll: ScrollHandle,
+    results: OnceCell<Rc<(Vec<SwitchItem>, SwitchQuery)>>,
+    rooms_spaces_revision: u64,
+    scroll: UniformListScrollHandle,
 }
 
 impl EventEmitter<QuickSearchClosed> for QuickSearch {}
@@ -40,9 +43,14 @@ impl EventEmitter<QuickSearchClosed> for QuickSearch {}
 impl QuickSearch {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |this, _, cx| {
-            this.results.take();
-            cx.notify();
+        let rooms_spaces_revision = state.read(cx).rooms_spaces_revision;
+        cx.observe(&state, |this, state, cx| {
+            let revision = state.read(cx).rooms_spaces_revision;
+            if this.rooms_spaces_revision != revision {
+                this.rooms_spaces_revision = revision;
+                this.results.take();
+                cx.notify();
+            }
         })
         .detach();
         let input = cx.new(|cx| {
@@ -61,7 +69,7 @@ impl QuickSearch {
                 InputEvent::Change => {
                     this.results.take();
                     this.selected = 0;
-                    this.scroll.scroll_to_item(0);
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 }
                 InputEvent::PressDown | InputEvent::PressTab => this.step(1, cx),
@@ -78,29 +86,32 @@ impl QuickSearch {
             input,
             selected: 0,
             results: OnceCell::new(),
-            scroll: ScrollHandle::new(),
+            rooms_spaces_revision,
+            scroll: UniformListScrollHandle::new(),
         }
     }
 
-    fn results(&self, cx: &Context<Self>) -> &(Vec<SwitchItem>, SwitchQuery) {
-        self.results.get_or_init(|| {
-            let state = self.state.read(cx);
-            let query = parse_switch_query(self.input.read(cx).value());
-            (switch_results(&state.rooms, &state.spaces, &query), query)
-        })
+    fn results(&self, cx: &Context<Self>) -> Rc<(Vec<SwitchItem>, SwitchQuery)> {
+        self.results
+            .get_or_init(|| {
+                let state = self.state.read(cx);
+                let query = parse_switch_query(self.input.read(cx).value());
+                Rc::new((switch_results(&state.rooms, &state.spaces, &query), query))
+            })
+            .clone()
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let len = self.results(cx).0.len();
         self.selected = step_selection(self.selected, delta, len);
-        // The list starts with its label.
-        self.scroll.scroll_to_item(self.selected + 1);
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         cx.notify();
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        let (results, _) = self.results(cx);
-        if let Some(item) = results.get(self.selected) {
+        let cached = self.results(cx);
+        if let Some(item) = cached.0.get(self.selected) {
             self.open(item.id.clone(), cx);
         }
     }
@@ -232,24 +243,21 @@ impl QuickSearch {
 
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Spotlight-like: in the upper part of the window, not its middle.
+        let height = window.viewport_size().height;
+        let top = (height * 0.16).min(px(160.));
+        let max_height = (height * 0.7).min(px(520.));
+        let list_max_height = (max_height - px(160.)).max(px(120.));
         let theme = cx.theme().clone();
-        let (results, query) = self.results(cx);
-        let searching = !query.text.is_empty();
-        let marks: Vec<&str> = if query.text.is_empty() {
-            Vec::new()
-        } else {
-            vec![query.text.as_str()]
-        };
-        let rows: Vec<AnyElement> = results
-            .iter()
-            .enumerate()
-            .map(|(index, item)| self.render_item(index, item, &marks, &theme, cx))
-            .collect();
-        let body = if rows.is_empty() {
+        let cached = self.results(cx);
+        let searching = !cached.1.text.is_empty();
+        let count = cached.0.len();
+        let body = if count == 0 {
             let (title, text): (SharedString, SharedString) = if searching {
                 (
                     diddy_i18n::t!("No Match Found").into(),
-                    diddy_i18n::t!("No match found for \"{{query}}\".", query = query.text).into(),
+                    diddy_i18n::t!("No match found for \"{{query}}\".", query = cached.1.text)
+                        .into(),
                 )
             } else {
                 (
@@ -278,16 +286,45 @@ impl Render for QuickSearch {
                 )
                 .into_any_element()
         } else {
+            let list_data = cached.clone();
+            let list_theme = theme.clone();
+            let rows = uniform_list(
+                "quick-search-list",
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let (results, query) = &*list_data;
+                    let marks: Vec<&str> = if query.text.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![query.text.as_str()]
+                    };
+                    range
+                        .map(|index| {
+                            div()
+                                .pb(px(2.))
+                                .child(this.render_item(
+                                    index,
+                                    &results[index],
+                                    &marks,
+                                    &list_theme,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .h(px(count as f32 * 42.).min(list_max_height))
+            .w_full();
             v_flex()
-                .id("quick-search-list")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
                 .p(px(8.))
                 .gap(px(2.))
                 .child(
                     div()
+                        .flex_none()
                         .px(px(8.))
                         .pb(px(4.))
                         .text_size(px(font_size::CAPTION))
@@ -298,7 +335,7 @@ impl Render for QuickSearch {
                             diddy_i18n::t!("Recent")
                         }),
                 )
-                .children(rows)
+                .child(rows)
                 .into_any_element()
         };
         let mac = cfg!(target_os = "macos");
@@ -324,10 +361,6 @@ impl Render for QuickSearch {
             } else {
                 "Ctrl + k"
             }));
-        // Spotlight-like: in the upper part of the window, not its middle.
-        let height = window.viewport_size().height;
-        let top = (height * 0.16).min(px(160.));
-        let max_height = (height * 0.7).min(px(520.));
         div()
             .id("quick-search")
             .absolute()

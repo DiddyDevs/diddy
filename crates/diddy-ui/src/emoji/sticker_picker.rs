@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::theme::img;
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
@@ -21,7 +23,7 @@ pub enum StickerPickerEvent {
 }
 
 pub struct StickerPicker {
-    packs: Vec<StickerPack>,
+    packs: Vec<Rc<StickerPack>>,
     selected: usize,
     scroll: UniformListScrollHandle,
     /// The packs are still being fetched.
@@ -44,7 +46,10 @@ pub fn sticker_board_packs(packs: Vec<StickerPack>) -> Vec<StickerPack> {
 impl StickerPicker {
     pub fn new(packs: Vec<StickerPack>) -> Self {
         Self {
-            packs: sticker_board_packs(packs),
+            packs: sticker_board_packs(packs)
+                .into_iter()
+                .map(Rc::new)
+                .collect(),
             selected: 0,
             scroll: UniformListScrollHandle::new(),
             loading: false,
@@ -67,7 +72,10 @@ impl StickerPicker {
     }
 
     pub fn set_packs(&mut self, packs: Vec<StickerPack>, cx: &mut Context<Self>) {
-        self.packs = sticker_board_packs(packs);
+        self.packs = sticker_board_packs(packs)
+            .into_iter()
+            .map(Rc::new)
+            .collect();
         self.selected = 0;
         self.loading = false;
         cx.notify();
@@ -166,19 +174,19 @@ impl Render for StickerPicker {
             })
             .collect::<Vec<_>>();
 
-        let pack = &self.packs[selected];
-        let stickers = pack.stickers.clone();
-        let row_count = stickers.len().div_ceil(COLUMNS);
+        let pack = self.packs[selected].clone();
+        let pack_name = pack.name.clone();
+        let row_count = pack.stickers.len().div_ceil(COLUMNS);
         let owner_for_rows = owner.clone();
         let list_hover = theme.list_hover;
         let row_list = uniform_list("sticker-grid", row_count, move |rows, _window, cx| {
             rows.map(|row| {
                 let start = row * COLUMNS;
-                let end = (start + COLUMNS).min(stickers.len());
+                let end = (start + COLUMNS).min(pack.stickers.len());
                 h_flex()
                     .h(px(CELL))
                     .children((start..end).map(|index| {
-                        let sticker = &stickers[index];
+                        let sticker = &pack.stickers[index];
                         let owner = owner_for_rows.clone();
                         let picked = sticker.clone();
                         let label = sticker.body.clone();
@@ -225,7 +233,7 @@ impl Render for StickerPicker {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(pack.name.clone()),
+                    .child(pack_name),
             )
             .child(row_list)
             .into_any_element()
