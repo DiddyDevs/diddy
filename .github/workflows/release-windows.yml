@@ -46,10 +46,12 @@ jobs:
 
       # The target directory on a Dev Drive (ReFS, trusted, so Defender does not scan every
       # object file as it is written): NTFS on C: makes this the slowest of the release builds.
+      # Its image grows on D:, the runner's empty temporary disk: C: has 25 GB left on
+      # windows-2025, and a full one takes the drive away in the middle of the build.
       - uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
         with:
           drive-size: 40GB
-          drive-path: C:/dev_drive.vhdx
+          drive-path: D:/dev_drive.vhdx
           trusted-dev-drive: true
           env-mapping: |
             CARGO_TARGET_DIR,{{ DEV_DRIVE }}/target
