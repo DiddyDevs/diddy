@@ -14,4 +14,4 @@ rustflags = ["-C", "target-feature=+crt-static"]
 xtask = "run --package xtask --"
 
 # CI's Rust caches are keyed by this file. Raise the number to make main save new ones (see
-# [profile.ci] in Cargo.toml): 1
+# [profile.ci] in Cargo.toml): 2

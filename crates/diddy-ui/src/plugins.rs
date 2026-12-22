@@ -38,13 +38,21 @@ pub(crate) const WATCH_TOGETHER: &str = "watch-together";
 
 /// The plugins that ship with Diddy, built by `cargo xtask plugins`.
 fn builtins() -> Vec<Builtin> {
+    let games = Builtin::new(
+        include_bytes!("../../../assets/plugins/games.json"),
+        include_bytes!("../../../assets/plugins/games.wasm"),
+    );
     let watch_together = Builtin::new(
         include_bytes!("../../../assets/plugins/watch-together.json"),
         include_bytes!("../../../assets/plugins/watch-together.wasm"),
     );
-    watch_together
-        .inspect_err(|err| tracing::error!("a built-in plugin is broken: {err:#}"))
+    [games, watch_together]
         .into_iter()
+        .filter_map(|builtin| {
+            builtin
+                .inspect_err(|err| tracing::error!("a built-in plugin is broken: {err:#}"))
+                .ok()
+        })
         .collect()
 }
 

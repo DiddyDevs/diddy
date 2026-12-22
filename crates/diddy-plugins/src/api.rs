@@ -5,6 +5,7 @@
 //! binding generator cannot reach it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use crate::call_view::{CallView, UiAction};
 
@@ -77,8 +78,19 @@ pub struct CallPeople {
     pub encrypted: BTreeSet<CallDevice>,
 }
 
+/// What a plugin sends, receives and tells its page, in `Debug` output only its length: it
+/// can be what only one person may see (the cards in a hand), and `Debug` ends up in logs and
+/// error texts.
+struct Withheld<'a>(&'a str);
+
+impl fmt::Debug for Withheld<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
 /// A to-device message from somebody in the call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CallMessage {
     pub event_type: String,
     pub sender: String,
@@ -92,13 +104,32 @@ pub struct HttpResponse {
     pub body: String,
 }
 
+impl fmt::Debug for CallMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallMessage")
+            .field("event_type", &self.event_type)
+            .field("sender", &self.sender)
+            .field("content", &Withheld(&self.content))
+            .finish()
+    }
+}
+
 /// What the plugin's page says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PageReport {
     /// A page started (opened or reloaded); the page's origin.
     Connected(String),
     /// A text the page sent.
     Message(String),
+}
+
+impl fmt::Debug for PageReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connected(origin) => f.debug_tuple("Connected").field(origin).finish(),
+            Self::Message(text) => f.debug_tuple("Message").field(&Withheld(text)).finish(),
+        }
+    }
 }
 
 /// Something that happened, for the plugins whose permissions cover it.
@@ -123,7 +154,7 @@ pub enum PluginEvent {
 /// Something a plugin asked the application to do during a call. The runtime
 /// only collects these; the application performs them, so the plugin crate
 /// needs no Matrix client and every effect passes the same checks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Effect {
     SendMessage {
         room_id: String,
@@ -159,4 +190,83 @@ pub enum Effect {
     PagePost(String),
     /// The plugin's part of the call view.
     SetCallView(Box<CallView>),
+}
+
+impl fmt::Debug for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let call_message = |f: &mut fmt::Formatter<'_>, name, event_type, content, to| {
+            f.debug_struct(name)
+                .field("event_type", event_type)
+                .field("content", &Withheld(content))
+                .field("to", to)
+                .finish()
+        };
+        match self {
+            Self::SendMessage { room_id, body } => f
+                .debug_struct("SendMessage")
+                .field("room_id", room_id)
+                .field("body", body)
+                .finish(),
+            Self::Notify { title, body } => f
+                .debug_struct("Notify")
+                .field("title", title)
+                .field("body", body)
+                .finish(),
+            Self::SendCallMessage {
+                event_type,
+                content,
+                to,
+            } => call_message(f, "SendCallMessage", event_type, content, to),
+            Self::SendEncryptedCallMessage {
+                event_type,
+                content,
+                to,
+            } => call_message(f, "SendEncryptedCallMessage", event_type, content, to),
+            Self::SetTicks(interval) => f.debug_tuple("SetTicks").field(interval).finish(),
+            Self::HttpGet { id, url } => f
+                .debug_struct("HttpGet")
+                .field("id", id)
+                .field("url", url)
+                .finish(),
+            Self::SetPage(html) => f.debug_tuple("SetPage").field(&Withheld(html)).finish(),
+            Self::PagePost(text) => f.debug_tuple("PagePost").field(&Withheld(text)).finish(),
+            Self::SetCallView(view) => f.debug_tuple("SetCallView").field(view).finish(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_output_holds_no_message_and_nothing_for_the_page() {
+        let secret = r#"{"cards":["As","Kd"]}"#.to_owned();
+        let message = CallMessage {
+            event_type: "app.example".into(),
+            sender: "@a:x".into(),
+            content: secret.clone(),
+        };
+        let events = [
+            PluginEvent::CallMessage(message),
+            PluginEvent::Page(PageReport::Message(secret.clone())),
+        ];
+        let effects = [
+            Effect::SendCallMessage {
+                event_type: "app.example".into(),
+                content: secret.clone(),
+                to: vec![],
+            },
+            Effect::SendEncryptedCallMessage {
+                event_type: "app.example".into(),
+                content: secret.clone(),
+                to: vec![],
+            },
+            Effect::PagePost(secret.clone()),
+            Effect::SetPage(secret),
+        ];
+        let shown = format!("{events:?} {effects:?}");
+        assert!(!shown.contains("As") && !shown.contains("cards"), "{shown}");
+        assert_eq!(shown.matches("<21 bytes>").count(), 6, "{shown}");
+    }
 }

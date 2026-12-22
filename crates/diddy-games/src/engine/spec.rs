@@ -1,13 +1,14 @@
 //! Real engines and wire messages. Two hosts race in front of a spectator,
 //! or a player acts twice (the same letter) while cards travel, or a close
-//! or departure overtakes an update. One arbitrary letter may be lost.
+//! or departure overtakes an update. One arbitrary letter may be lost, or refused by the
+//! sender's plugin host, which tells the engine.
 //! After the network recovers, ticks and their traffic eventually get through.
 
 use diddy_spec::{Model, Rule, check};
 use serde_json::json;
 use std::fmt;
 
-use super::tests::{counter, device};
+use super::tests::{counter, device, others};
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ enum Scenario {
 enum Step {
     Deliver(usize),
     Lose(usize),
+    Refuse(usize),
     Leave(usize),
     Recover,
 }
@@ -31,6 +33,7 @@ struct Letter {
     from: usize,
     to: usize,
     content: String,
+    secret: bool,
 }
 
 struct Call {
@@ -98,6 +101,7 @@ impl Call {
                 from,
                 to,
                 content: content.clone(),
+                secret: encrypted,
             });
         }
     }
@@ -124,7 +128,9 @@ impl Call {
     }
 
     fn deliver(&mut self, i: usize, now: u64) {
-        let Letter { from, to, content } = self.letters.remove(i);
+        let Letter {
+            from, to, content, ..
+        } = self.letters.remove(i);
         if self.departed == Some(to) {
             return;
         }
@@ -160,7 +166,7 @@ impl Model for Scenario {
         let clients = (0..n)
             .map(|i| {
                 let mut e = Engine::new("!r:x".into(), device(i), devices.clone(), counter);
-                e.set_encrypted(devices.clone());
+                e.set_encrypted(others(devices.clone(), i));
                 e
             })
             .collect();
@@ -198,6 +204,7 @@ impl Model for Scenario {
                 from: last.from,
                 to: last.to,
                 content: last.content.clone(),
+                secret: last.secret,
             });
         }
         if *self == Self::Close {
@@ -215,6 +222,7 @@ impl Model for Scenario {
             steps.push(Step::Deliver(i));
             if !s.lost {
                 steps.push(Step::Lose(i));
+                steps.push(Step::Refuse(i));
             }
         }
         if s.departed.is_none() {
@@ -239,6 +247,25 @@ impl Model for Scenario {
             Step::Deliver(i) => c.deliver(i, 2200),
             Step::Lose(i) => {
                 c.letters.remove(i);
+                c.lost = true;
+            }
+            Step::Refuse(i) => {
+                let Letter {
+                    from,
+                    to,
+                    content,
+                    secret,
+                } = c.letters.remove(i);
+                let to = device(to);
+                let send = if secret {
+                    Send::Encrypted { content, to }
+                } else {
+                    Send::Ordinary {
+                        content,
+                        to: vec![to],
+                    }
+                };
+                c.clients[from].unsent(&send, 2200);
                 c.lost = true;
             }
             Step::Leave(i) => {
@@ -304,6 +331,22 @@ impl Model for Scenario {
                         e.private()
                             .is_none_or(|v| e.state().is_some_and(|t| v["round"] == t.public))
                     })
+                },
+            ),
+            Rule::step(
+                "a refused hand is still owed",
+                "□ refused(hand_p, r) ⇒ sent′_p ≠ r",
+                |_, s: &Call, step: &Step, next: &Call| {
+                    let Step::Refuse(i) = *step else {
+                        return true;
+                    };
+                    let letter = &s.letters[i];
+                    match Message::parse("!r:x", &letter.content) {
+                        Some(Message::Hand { player, seq, .. }) => {
+                            next.clients[letter.from].delivery.sent_hands.get(&player) != Some(&seq)
+                        }
+                        _ => true,
+                    }
                 },
             ),
             Rule::step(

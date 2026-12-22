@@ -42,8 +42,14 @@ pub(super) fn device(i: usize) -> CallDevice {
 fn engine(i: usize, n: usize) -> Engine {
     let devices: Vec<_> = (0..n).map(device).collect();
     let mut e = Engine::new("!r:x".into(), device(i), devices.clone(), counter);
-    e.set_encrypted(devices);
+    e.set_encrypted(others(devices, i));
     e
+}
+
+/// What the host's `encrypted-devices` answers for client `i`: never its own device.
+pub(super) fn others(mut devices: Vec<CallDevice>, i: usize) -> Vec<CallDevice> {
+    devices.retain(|d| *d != device(i));
+    devices
 }
 
 fn command(e: &mut Engine, cmd: Command, now: u64) -> Option<Send> {
@@ -342,4 +348,99 @@ fn discovery_waits_for_a_peer_and_a_gap_requests_the_current_state() {
     assert_eq!(host.flush(3_000, &mut host_budget).len(), 1);
     host.participants(vec![device(0)], &mut ctx);
     assert_eq!(state(&host).phase, Phase::Closed);
+}
+
+/// `encrypted-devices` never lists the own device, so the engine must not ask it to.
+#[test]
+fn the_host_sits_down_without_its_own_device_being_listed() {
+    let mut host = engine(0, 2);
+    assert!(!host.encrypted.contains(&device(0)));
+    open(&mut host, GameKind::Poker);
+    assert_eq!(state(&host).players.len(), 1);
+    assert_eq!(host.join_refusal(), Some(Refusal::AlreadySeated));
+    command(&mut host, Command::Leave {}, 2);
+    assert_eq!(host.join_refusal(), None);
+    command(&mut host, Command::Join {}, 3);
+    assert!(host.refusal().is_none());
+    assert_eq!(state(&host).players.len(), 1);
+    // Nobody else having keys changes nothing about the own seat.
+    host.set_encrypted(vec![]);
+    command(&mut host, Command::Leave {}, 4);
+    command(&mut host, Command::Join {}, 5);
+    assert_eq!(state(&host).players.len(), 1);
+}
+
+fn hand_to(sends: &[Send], to: &CallDevice) -> bool {
+    sends
+        .iter()
+        .any(|send| matches!(send, Send::Encrypted { to: d, .. } if d == to))
+}
+
+#[test]
+fn a_refused_hand_goes_again_and_never_in_the_clear() {
+    let mut host = engine(0, 3);
+    open(&mut host, GameKind::Poker);
+    play(&mut host, device(1), 1, Play::Join);
+    play(&mut host, device(2), 1, Play::Join);
+    command(&mut host, Command::Start {}, 2);
+    let mut budget = Budget::default();
+    let sends = host.flush(1_000, &mut budget);
+    assert!(hand_to(&sends, &device(1)) && hand_to(&sends, &device(2)));
+    for send in &sends {
+        if hand_to(std::slice::from_ref(send), &device(1)) {
+            host.unsent(send, 1_000);
+        }
+    }
+    // Held for a moment, so that a lasting refusal does not use up the budget.
+    assert!(host.flush(1_200, &mut budget).is_empty());
+    let again = host.flush(2_000, &mut budget);
+    assert!(matches!(again.as_slice(), [Send::Encrypted { to, .. }] if *to == device(1)));
+    // Keys gone: nothing for them, in no form, until they are back, then at once.
+    host.unsent(&again[0], 2_000);
+    host.set_encrypted(vec![device(2)]);
+    assert!(host.flush(4_000, &mut budget).is_empty());
+    host.unsent(&sends[sends.len() - 1], 4_000);
+    host.set_encrypted(vec![device(1), device(2)]);
+    let back = host.flush(4_001, &mut budget);
+    assert!(hand_to(&back, &device(1)));
+    assert!(back.iter().all(|s| matches!(s, Send::Encrypted { .. })));
+}
+
+#[test]
+fn a_refused_state_request_and_command_are_not_forgotten() {
+    let mut host = engine(0, 2);
+    open(&mut host, GameKind::Blackjack);
+    let mut budget = Budget::default();
+    let state_message = host.flush(1_000, &mut budget);
+    host.unsent(&state_message[0], 1_000);
+    assert!(host.flush(1_500, &mut budget).is_empty());
+    let again = host.flush(2_000, &mut budget);
+    assert!(matches!(again.as_slice(), [Send::Ordinary { .. }]));
+
+    let mut guest = engine(1, 2);
+    let mut guest_budget = Budget::default();
+    let request = guest.flush(1_000, &mut guest_budget);
+    guest.unsent(&request[0], 1_000);
+    assert!(guest.flush(1_100, &mut guest_budget).is_empty());
+    assert_eq!(guest.flush(5_000, &mut guest_budget).len(), 1);
+
+    let Send::Ordinary { content, .. } = &again[0] else {
+        panic!("state")
+    };
+    guest.receive(
+        &device(0).user_id,
+        content,
+        &mut Ctx {
+            now: 2_000,
+            pick: &mut |_| 0,
+        },
+    );
+    let join = command(&mut guest, Command::Join {}, 2_100).expect("join");
+    guest.unsent(&join, 2_100);
+    let refusal = guest.refusal().expect("told");
+    assert_eq!((refusal.number, refusal.code), (2_100, Refusal::NotAllowed));
+    // A later command is not blamed for an earlier one.
+    command(&mut guest, Command::Join {}, 2_200);
+    guest.unsent(&join, 2_200);
+    assert!(guest.refusal().is_none());
 }

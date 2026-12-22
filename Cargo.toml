@@ -126,8 +126,11 @@ hybrid-array.opt-level = 3
 matrix-sdk-store-encryption.opt-level = 3
 cranelift-codegen.opt-level = 1
 regalloc2.opt-level = 1
-# Its specs go through a hundred thousand steps.
+# Their specs go through a hundred thousand steps.
+diddy-games.opt-level = 2
 diddy-watch-together.opt-level = 2
+# On macOS, where plugins are interpreted.
+pulley-interpreter.opt-level = 3
 
 # Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
 # of the spec-current call format that upstream still leaves out (#38), and call

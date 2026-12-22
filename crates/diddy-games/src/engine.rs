@@ -18,6 +18,8 @@ pub use crate::table::Factory;
 const RESTATE_MS: u64 = 15_000;
 const REQUEST_MS: u64 = 4_000;
 const PUBLIC_MS: u64 = 900;
+/// How long a hand the host refused to send waits, unless the reachable devices change.
+const RETRY_MS: u64 = 1_000;
 
 /// Separate lanes reserve room for the last snapshot even during a deal or
 /// a flood of bad actions. The overall limit follows the plugin across calls.
@@ -64,7 +66,7 @@ pub enum Send {
 
 enum Current {
     Hosting(Box<Table>),
-    Watching(State),
+    Watching(Box<State>),
 }
 
 impl Current {
@@ -93,6 +95,8 @@ struct Delivery {
     sent_seq: u64,
     sent_at: Option<u64>,
     sent_hands: BTreeMap<PlayerId, u64>,
+    /// Hands the host refused to send, with when to try again.
+    held: BTreeMap<PlayerId, u64>,
     // At most one queued refusal per device.
     refusals: VecDeque<(CallDevice, Rejection)>,
     restate: bool,
@@ -156,7 +160,7 @@ impl Engine {
         };
         // The guest needs keys for its actions. Only the host knows whether
         // it in turn has keys for the guest and makes the authoritative check.
-        may_join(s, &self.own, self.encrypted.contains(&s.id.host)).err()
+        may_join(s, &self.own, self.reaches(&s.id.host)).err()
     }
 
     pub fn private(&self) -> Option<&Value> {
@@ -181,8 +185,53 @@ impl Engine {
         self.delivery.refusal
     }
 
+    /// The other devices that encrypted messages can reach.
     pub(crate) fn set_encrypted(&mut self, devices: Vec<CallDevice>) {
-        self.encrypted = devices;
+        if self.encrypted != devices {
+            self.delivery.held.clear();
+            self.encrypted = devices;
+        }
+    }
+
+    /// Whether a hidden view can get to `device`. The own one needs no message, so it is
+    /// reached whatever the host, which does not list it, says.
+    fn reaches(&self, device: &CallDevice) -> bool {
+        *device == self.own || self.encrypted.contains(device)
+    }
+
+    /// The host refused `send` when it was handed over, so nothing of it went out. A hand and
+    /// the state are owed again, a request is asked again and the player hears that their
+    /// command did not go. Never a reason to send a hand any other way.
+    pub(crate) fn unsent(&mut self, send: &Send, now: u64) {
+        let (content, secret) = match send {
+            Send::Ordinary { content, .. } => (content, false),
+            Send::Encrypted { content, .. } => (content, true),
+        };
+        let Some(message) = Message::parse(&self.room, content) else {
+            return;
+        };
+        let current = self.current.as_ref().map(|c| &c.state().id);
+        let delivery = &mut self.delivery;
+        match message {
+            Message::State { .. } => delivery.restate = true,
+            Message::Hand {
+                id, player, seq, ..
+            } if current == Some(&id) && delivery.sent_hands.get(&player) == Some(&seq) => {
+                delivery.sent_hands.remove(&player);
+                delivery.held.insert(player, now.saturating_add(RETRY_MS));
+            }
+            Message::Request { .. } => delivery.request = true,
+            Message::Play { id, number, .. } if current == Some(&id) && number == self.number => {
+                let code = if secret {
+                    Refusal::EncryptionRequired
+                } else {
+                    Refusal::NotAllowed
+                };
+                delivery.refusal = Some(Rejection { number, code });
+            }
+            // A refusal that does not arrive is not worth another message.
+            _ => {}
+        }
     }
 
     pub(crate) fn participants(&mut self, devices: Vec<CallDevice>, ctx: &mut Ctx<'_>) {
@@ -347,7 +396,7 @@ impl Engine {
         }
         d.offset_ms = offset_ms;
         d.last_ts = ts;
-        self.current = Some(Current::Watching(table));
+        self.current = Some(Current::Watching(Box::new(table)));
     }
 
     pub(crate) fn command(
@@ -397,10 +446,7 @@ impl Engine {
                     nonce,
                 };
                 let mut t = Table::new(id, kind, options);
-                let encrypted = self.encrypted.contains(&self.own);
-                if !hidden(kind) || encrypted {
-                    t.play(&self.own, self.number, Play::Join, encrypted, ctx)?;
-                }
+                t.play(&self.own, self.number, Play::Join, true, ctx)?;
                 self.current = Some(Current::Hosting(Box::new(t)));
                 self.delivery = Delivery::default();
                 return Ok(None);
@@ -436,13 +482,7 @@ impl Engine {
         };
         let current = self.current.as_mut().ok_or(Refusal::NotAllowed)?;
         if let Current::Hosting(t) = current {
-            t.play(
-                &self.own,
-                self.number,
-                play,
-                self.encrypted.contains(&self.own),
-                ctx,
-            )?;
+            t.play(&self.own, self.number, play, true, ctx)?;
             return Ok(None);
         }
         let s = current.state();
@@ -559,6 +599,7 @@ impl Engine {
                 let previous = d.sent_hands.get(&p.id).copied().unwrap_or_default();
                 (seq <= d.sent_seq
                     && seq != previous
+                    && d.held.get(&p.id).is_none_or(|at| now >= *at)
                     && !p.belongs_to(&self.own)
                     && self.encrypted.contains(&p.device()))
                 .then_some((previous, p, seq))

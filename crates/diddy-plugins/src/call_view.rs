@@ -6,7 +6,7 @@
 use crate::settings::SettingValue;
 
 /// The icons a plugin may name, by the name it uses.
-pub const ICONS: [&str; 20] = [
+pub const ICONS: [&str; 21] = [
     "play",
     "star",
     "heart",
@@ -27,6 +27,7 @@ pub const ICONS: [&str; 20] = [
     "sun",
     "bell",
     "video-camera",
+    "dice",
 ];
 
 const MAX_ID_LEN: usize = 32;

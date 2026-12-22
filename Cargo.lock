@@ -2280,6 +2280,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-games-plugin"
+version = "0.1.0"
+dependencies = [
+ "diddy-games",
+ "getrandom 0.3.4",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "diddy-i18n"
 version = "0.1.0"
 dependencies = [

@@ -10,6 +10,7 @@ pub mod page;
 pub mod plugin;
 pub mod protocol;
 mod table;
+pub mod texts;
 
 // One module per game, declared ahead so that each is written without touching this file.
 pub mod blackjack;

@@ -112,6 +112,7 @@ pub fn plugin_icon(name: &str) -> Icon {
         "sun" => Icon::Sun,
         "bell" => Icon::Bell,
         "video-camera" => Icon::VideoCamera,
+        "dice" => Icon::Dice,
         _ => Icon::Play,
     }
 }

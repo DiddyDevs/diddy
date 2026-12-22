@@ -29,12 +29,24 @@ pub struct CallDevice {
 
 /// A to-device message of one of the listened types and who sent it (as the event says; for an
 /// encrypted event that is the verified sender of the decrypted one).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CallMessage {
     pub event_type: String,
     pub sender: String,
     /// The event's `content`, a JSON object, as text.
     pub content: String,
+}
+
+/// Without the content, which can be what only the own user may see (a hand of cards):
+/// `Debug` output ends up in logs.
+impl std::fmt::Debug for CallMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallMessage")
+            .field("event_type", &self.event_type)
+            .field("sender", &self.sender)
+            .field("content", &format_args!("<{} bytes>", self.content.len()))
+            .finish()
+    }
 }
 
 /// Reads a to-device event; `None` unless its type is one of `types` and it has a sender and
@@ -204,6 +216,11 @@ mod tests {
                 sender: "@a:x".into(),
                 content: r#"{"v":1}"#.into(),
             }
+        );
+        let shown = format!("{ok:?}");
+        assert!(
+            shown.contains("<7 bytes>") && !shown.contains(r#""v""#),
+            "{shown}"
         );
         assert!(parse_event(&event("m.room_key", json!({"v": 1})), &types).is_none());
         assert!(parse_event(&event(WATCH, json!("text")), &types).is_none());

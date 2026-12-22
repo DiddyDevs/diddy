@@ -67,3 +67,10 @@ file = "engine.rs"
 find = "!self.devices.contains(&s.id.host)"
 plant = "false"
 rule = "no game without a host"
+
+[[bug]]
+name = "games-forget-refused-hand"
+file = "engine.rs"
+find = "delivery.sent_hands.remove(&player)"
+plant = "None::<u64>"
+rule = "a refused hand is still owed"

@@ -232,8 +232,8 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Plugins,
-        // Watch together ships with Diddy as a plugin; its settings are found here.
-        keywords: "plugin extension add-on addon webassembly wasm slash command watch together youtube video sponsorblock sponsor",
+        // Watch together and Games ship with Diddy as plugins; they are found here.
+        keywords: "plugin extension add-on addon webassembly wasm slash command watch together youtube video sponsorblock sponsor games play poker last card blackjack roulette",
         titles: &[
             t_mark!("Plugins"),
             t_mark!("Installed Plugins"),

@@ -50,11 +50,13 @@ use serde_json::json;
 
 use crate::engine::{Budget, Command, Engine, Factory, Send};
 use crate::protocol::{CallDevice, GAMES_EVENT, Phase, decode};
-use crate::{Ctx, GameKind};
+use crate::{Ctx, texts};
 
 pub const TICK_MS: u32 = 200;
 pub const SHOW: &str = "show";
 pub const HIDE: &str = "hide";
+/// The button's and the panel's icon.
+pub const ICON: &str = "dice";
 
 /// Supply the current values also on ticks, so keys or language changes
 /// without an accompanying device change become visible.
@@ -151,6 +153,14 @@ impl GamesPlugin {
             openings: 0,
             toast_id: 0,
             until: 0,
+        }
+    }
+
+    /// The host refused to send `send`, an [`Output::Send`] of the last events. The engine
+    /// owes what it can again; the next event shows what changed for the player.
+    pub fn unsent(&mut self, send: &Send, now: u64) {
+        if let Some(engine) = &mut self.engine {
+            engine.unsent(send, now);
         }
     }
 
@@ -293,6 +303,7 @@ fn page_state(engine: &Engine, inputs: &Inputs) -> String {
 
 fn call_view(engine: &Engine, inputs: &Inputs, page: Option<u64>, toast: Option<u64>) -> CallView {
     let active = engine.state().filter(|s| s.phase != Phase::Closed);
+    let text = texts::texts(&inputs.language);
     let invitation = toast.zip(active).map(|(id, s)| {
         let user = &s.id.host.user_id;
         let name = inputs
@@ -303,32 +314,23 @@ fn call_view(engine: &Engine, inputs: &Inputs, page: Option<u64>, toast: Option<
             .filter(|c| !c.is_control())
             .take(40)
             .collect::<String>();
-        let game = match s.kind {
-            GameKind::Poker => "Poker",
-            GameKind::LastCard => "Last Card",
-            GameKind::Blackjack => "Blackjack",
-            GameKind::Roulette => "Roulette",
-        };
-        (
-            id,
-            format!("{name} opened a {game} table. Press Games to join."),
-        )
+        (id, texts::invitation(&inputs.language, &name, s.kind))
     });
     CallView {
         button: Some(CallButton {
-            icon: "ball",
-            label: "Games",
+            icon: ICON,
+            label: text.games,
             lit: active.is_some() || page.is_some(),
             action: SHOW,
         }),
         panel: page.map(|key| CallPanel {
-            icon: "ball",
-            title: "Games",
+            icon: ICON,
+            title: text.games,
             page: format!("games-{key}"),
-            browser_text: "Play in your browser.",
-            browser_button: "Open games",
+            browser_text: text.browser_text,
+            browser_button: text.browser_button,
             action: HIDE,
-            label: "Hide",
+            label: text.hide,
         }),
         toast: invitation,
     }

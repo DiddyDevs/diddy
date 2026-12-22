@@ -138,7 +138,8 @@ interface types {
     record call-button {
         /// One of: play, star, heart, globe, ball, cup, bulb, monitor, photo,
         /// info, flag, clock, code, explore, headphone, leaf, smile, sun,
-        /// bell, video-camera.
+        /// bell, video-camera, dice. A host that does not know a name refuses
+        /// the whole view; `dice` is newer than the others.
         icon: string,
         /// Its tooltip.
         label: string,

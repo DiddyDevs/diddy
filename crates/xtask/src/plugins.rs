@@ -22,11 +22,18 @@ struct Builtin {
     name: &'static str,
 }
 
-const BUILTINS: [Builtin; 1] = [Builtin {
-    package: "diddy-watch-together-plugin",
-    artifact: "diddy_watch_together_plugin.wasm",
-    name: "watch-together",
-}];
+const BUILTINS: [Builtin; 2] = [
+    Builtin {
+        package: "diddy-games-plugin",
+        artifact: "diddy_games_plugin.wasm",
+        name: "games",
+    },
+    Builtin {
+        package: "diddy-watch-together-plugin",
+        artifact: "diddy_watch_together_plugin.wasm",
+        name: "watch-together",
+    },
+];
 
 const TARGET: &str = "wasm32-wasip2";
 const PROFILE: &str = "plugin";
