@@ -19,8 +19,8 @@
 //!
 //! Which language is shown: [`select`] with the `language` setting. Texts
 //! come from that language's file, then from its base language (`pt` for
-//! `pt-BR`), then English. Language files are those in `locales/` (see
-//! [`bundled`]) and the ones loaded in Settings → Appearance ([`add_language`]).
+//! `pt-BR`), then English. Language files are those in `locales/` (`BUNDLED`)
+//! and the ones loaded in Settings → Appearance ([`add_language`]).
 
 pub mod catalog;
 pub mod file;
@@ -29,7 +29,7 @@ pub mod plural;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError, RwLock};
 
 pub use catalog::{Catalog, ENGLISH, SYSTEM, normalize_locale, resolve};
 pub use file::{LocaleFile, Meta, Problem, fill};
@@ -37,9 +37,34 @@ pub use file::{LocaleFile, Meta, Problem, fill};
 /// The English source: every text of the interface, `locales/en.json`.
 const SOURCE_JSON: &str = include_str!("../locales/en.json");
 
-/// The translations that ship with Diddy, `locales/<code>.json`. A new one is
-/// added here and to the test below.
-const BUNDLED_JSON: &[&str] = &[include_str!("../locales/de.json")];
+/// The translations that ship with Diddy, `locales/<code>.json` by code. A new
+/// one is added here and to the test below. The codes are named so that the
+/// language can be picked at start without reading any of the files.
+static BUNDLED: [Bundled; 1] = [Bundled::new("de", include_str!("../locales/de.json"))];
+
+struct Bundled {
+    code: &'static str,
+    json: &'static str,
+    file: OnceLock<Option<LocaleFile>>,
+}
+
+impl Bundled {
+    const fn new(code: &'static str, json: &'static str) -> Self {
+        Self {
+            code,
+            json,
+            file: OnceLock::new(),
+        }
+    }
+
+    /// The file, read when first needed. It is not checked against English: a
+    /// test does that for every bundled file.
+    fn file(&self) -> Option<&LocaleFile> {
+        self.file
+            .get_or_init(|| file::parse(self.json).ok())
+            .as_ref()
+    }
+}
 
 /// The texts in English, as `cargo xtask i18n` collected them.
 pub fn source() -> &'static LocaleFile {
@@ -49,15 +74,9 @@ pub fn source() -> &'static LocaleFile {
     &SOURCE
 }
 
-/// The translations that ship with Diddy, texts English no longer has left out.
-pub fn bundled() -> &'static [LocaleFile] {
-    static BUNDLED: LazyLock<Vec<LocaleFile>> = LazyLock::new(|| {
-        BUNDLED_JSON
-            .iter()
-            .filter_map(|json| file::load(json, source()).ok())
-            .collect()
-    });
-    &BUNDLED
+/// The translations that ship with Diddy.
+fn bundled() -> impl Iterator<Item = &'static LocaleFile> {
+    BUNDLED.iter().filter_map(Bundled::file)
 }
 
 /// A language that can be picked.
@@ -101,9 +120,10 @@ fn languages_write() -> std::sync::RwLockWriteGuard<'static, Languages> {
 /// none (its texts are the keys).
 pub fn language_file(code: &str) -> Option<LocaleFile> {
     languages_read().own.get(code).cloned().or_else(|| {
-        bundled()
+        BUNDLED
             .iter()
-            .find(|file| file.meta.code == code)
+            .find(|bundled| bundled.code == code)
+            .and_then(Bundled::file)
             .cloned()
     })
 }
@@ -128,7 +148,6 @@ fn list_languages(own: &BTreeMap<String, LocaleFile>) -> Vec<Language> {
         own_file: false,
     }];
     let files = bundled()
-        .iter()
         .filter(|file| !own.contains_key(&file.meta.code))
         .map(|file| (file, false))
         .chain(own.values().map(|file| (file, true)));
@@ -161,6 +180,19 @@ pub fn remove_language(code: &str) -> bool {
     languages.own.remove(code).is_some()
 }
 
+/// The codes of [`languages`]. Unlike those, whose percentages need every file,
+/// it reads none.
+fn codes(own: &BTreeMap<String, LocaleFile>) -> Vec<String> {
+    let mut codes: Vec<String> = std::iter::once(ENGLISH)
+        .chain(BUNDLED.iter().map(|bundled| bundled.code))
+        .chain(own.keys().map(String::as_str))
+        .map(str::to_owned)
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
 /// The operating system's language, if it names one.
 pub fn system_locale() -> Option<String> {
     sys_locale::get_locale()
@@ -169,7 +201,7 @@ pub fn system_locale() -> Option<String> {
 /// Shows the language the preference `pref` (`system` or a code) stands for
 /// and returns its code. Call again after adding or removing a file.
 pub fn select(pref: &str) -> String {
-    let codes: Vec<String> = languages().into_iter().map(|l| l.code).collect();
+    let codes = codes(&languages_read().own);
     let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
     let code = resolve(pref, system_locale().as_deref(), &codes);
     let catalog = if code == ENGLISH {
@@ -315,8 +347,9 @@ mod tests {
         for (key, text) in &source.entries {
             assert_eq!(text.form(plural::Category::Other), key.text, "{key}");
         }
-        for json in BUNDLED_JSON {
-            let file = file::parse(json).expect("parses");
+        for bundled in &BUNDLED {
+            let file = file::parse(bundled.json).expect("parses");
+            assert_eq!(file.meta.code, bundled.code);
             let problems = file::check(&file, source);
             assert!(
                 problems.is_empty(),
@@ -348,6 +381,13 @@ mod tests {
         );
         assert_eq!(tc!("verb", "Open"), "Open");
         assert_eq!(text(t_mark!("Small")), "Small");
+
+        // Picking a language reads its file only; the list of them reads all.
+        assert_eq!(select("en"), "en");
+        assert!(BUNDLED.iter().all(|bundled| bundled.file.get().is_none()));
+        let mut listed: Vec<String> = languages().into_iter().map(|l| l.code).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, codes(&BTreeMap::new()));
 
         // The test file is not checked against the source.
         let german = file::parse(GERMAN).unwrap();
