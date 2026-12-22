@@ -6,7 +6,7 @@
 //! scales a too-big still picture down once, off the UI thread, to what the
 //! timeline can show.
 
-use image::Frame;
+use image::{Frame, RgbaImage};
 
 /// The biggest inline box (400 logical pixels) on a 2× screen.
 const PREVIEW_MAX_SIDE: u32 = 800;
@@ -21,11 +21,15 @@ pub fn decode(bytes: &[u8]) -> Option<Frame> {
     if picture.width().max(picture.height()) > PREVIEW_MAX_SIDE {
         picture = picture.thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE);
     }
-    let mut buffer = picture.into_rgba8();
+    Some(bgra(picture.into_rgba8()))
+}
+
+/// Decoded pixels as GPUI paints them.
+pub fn bgra(mut buffer: RgbaImage) -> Frame {
     for pixel in buffer.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    Some(Frame::new(buffer))
+    Frame::new(buffer)
 }
 
 #[cfg(test)]
@@ -68,6 +72,17 @@ mod tests {
     fn transparent_pixels_are_bgra() {
         let frame = decode(&png_with_alpha(50, 40)).expect("png");
         assert_eq!(frame.buffer().get_pixel(7, 0).0, [30, 20, 10, 7]);
+    }
+
+    #[test]
+    fn heic_photos_are_shown_upright_like_other_pictures() {
+        let heic = include_bytes!("../../diddy-core/src/fixtures/heif/rotated.heic");
+        let frame = decode(heic).expect("heic");
+        assert_eq!(frame.buffer().dimensions(), (112, 160));
+        // Turned a quarter, so the blue quarter is at the top left; BGRA.
+        let [b, g, r, a] = frame.buffer().get_pixel(28, 40).0;
+        assert!(b > 180 && g < 90 && r < 60 && a == 255, "{b} {g} {r} {a}");
+        assert!(decode(&heic[..heic.len() / 2]).is_none());
     }
 
     #[test]

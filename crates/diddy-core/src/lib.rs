@@ -25,6 +25,7 @@ pub mod encryption;
 mod encryption_service;
 pub mod events;
 mod faststart;
+pub mod heif;
 pub mod ignored_users;
 pub mod image_limits;
 pub mod inbox;

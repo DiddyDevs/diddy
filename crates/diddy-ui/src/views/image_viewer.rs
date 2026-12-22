@@ -211,7 +211,7 @@ impl Render for ImageViewer {
             .is_none()
             .then(|| {
                 let preview = self.media.preview.as_ref()?;
-                media_cache::preview(&preview.source, preview.format, view, cx)
+                media_cache::preview(preview, view, cx)
             })
             .flatten();
         let failed = matches!(self.original, Some(Err(())));

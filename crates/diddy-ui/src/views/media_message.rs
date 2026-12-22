@@ -143,7 +143,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     };
     let image = shown
         .filter(|_| matches!(moving, None | Some(Moving::Still)))
-        .and_then(|p| media_cache::preview(&p.source, p.format, Some(cx.entity_id()), cx))
+        .and_then(|p| media_cache::preview(p, Some(cx.entity_id()), cx))
         .map(ImageSource::from)
         .or(frame.map(ImageSource::from));
     let failed = media
@@ -151,7 +151,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .as_ref()
         .is_some_and(|p| media_cache::failed(&p.source, p.format, cx));
     if failed && !hidden {
-        // Not a picture we can decode (SVG, HEIC, …): offer it as a file.
+        // Not a picture we can decode (SVG, a broken file, …): offer it as a file.
         return render_card(key, media, max_width, cx);
     }
     let blur = (image.is_none())

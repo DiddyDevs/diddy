@@ -21,6 +21,7 @@ use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
+use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
@@ -34,6 +35,9 @@ const SMALL_IMAGE: u64 = 512 * 1024;
 const ANIMATED_PREVIEW_MAX: u64 = 12 * 1024 * 1024;
 /// Largest side asked of the server for a preview thumbnail (2× for HiDPI).
 const PREVIEW_PIXELS: u32 = 640;
+/// The biggest file downloaded after the server could not scale it, in case
+/// it is a HEIC under another name.
+const HEIC_FALLBACK_MAX: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {
@@ -109,6 +113,9 @@ pub enum FetchFormat {
 pub struct MediaPreview {
     pub source: MediaSourceRef,
     pub format: FetchFormat,
+    /// If the server cannot scale the picture, the file itself is downloaded
+    /// and shown if it is a HEIC ([`Core::fetch_preview`]).
+    pub heic_fallback: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,16 +261,19 @@ pub fn may_animate(mime: &str) -> bool {
 /// Small files and animations come whole; for big pictures a thumbnail the
 /// sender uploaded wins, otherwise the server scales one. Encrypted files
 /// cannot be scaled by the server, so they use the sender's thumbnail or the
-/// whole file.
+/// whole file, and so do HEIC photos (`heic`: the message says it is one),
+/// which servers cannot scale either.
 pub fn choose_preview(
     source: &MediaSourceRef,
     thumbnail: Option<&MediaSourceRef>,
     size: Option<u64>,
     animated: bool,
+    heic: bool,
 ) -> MediaPreview {
     let whole = MediaPreview {
         source: source.clone(),
         format: FetchFormat::File,
+        heic_fallback: false,
     };
     if animated && size.is_none_or(|s| s <= ANIMATED_PREVIEW_MAX) {
         return whole;
@@ -275,9 +285,10 @@ pub fn choose_preview(
         return MediaPreview {
             source: thumbnail.clone(),
             format: FetchFormat::File,
+            heic_fallback: false,
         };
     }
-    if source.is_encrypted() {
+    if source.is_encrypted() || heic && size.is_none_or(|s| s <= crate::heif::MAX_PHOTO_BYTES) {
         return whole;
     }
     MediaPreview {
@@ -286,6 +297,7 @@ pub fn choose_preview(
             width: PREVIEW_PIXELS,
             height: PREVIEW_PIXELS,
         },
+        heic_fallback: size.is_some_and(|s| s <= HEIC_FALLBACK_MAX),
     }
 }
 
@@ -318,17 +330,29 @@ fn build(parts: Parts<'_>) -> MediaContent {
     let thumbnail = parts.thumbnail.map(MediaSourceRef::from_sdk);
     let size = uint(parts.size);
     let animated = parts.mimetype.is_some_and(|m| may_animate(m));
+    let heic = crate::heif::named_heic(
+        parts.mimetype.map(String::as_str),
+        parts.filename.unwrap_or(parts.body),
+    );
     let preview = match parts.kind {
-        MediaKind::Image => Some(choose_preview(&source, thumbnail.as_ref(), size, animated)),
+        MediaKind::Image => Some(choose_preview(
+            &source,
+            thumbnail.as_ref(),
+            size,
+            animated,
+            heic,
+        )),
         // Stickers are small; never scale them.
         MediaKind::Sticker => Some(MediaPreview {
             source: source.clone(),
             format: FetchFormat::File,
+            heic_fallback: false,
         }),
         // A video's poster frame, if the sender uploaded one.
         MediaKind::Video => thumbnail.clone().map(|source| MediaPreview {
             source,
             format: FetchFormat::File,
+            heic_fallback: false,
         }),
         MediaKind::Audio | MediaKind::File => None,
     };
@@ -354,7 +378,8 @@ fn build(parts: Parts<'_>) -> MediaContent {
 }
 
 /// Maps `m.image`, `m.video`, `m.audio` and `m.file` messages. Other message
-/// types return `None`.
+/// types return `None`. A file that names itself a HEIC photo is an image
+/// ([`crate::heif::file_is_photo`]).
 pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
     let content = match msgtype {
         MessageType::Image(c) => {
@@ -418,8 +443,17 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
         }
         MessageType::File(c) => {
             let info = c.info.as_deref();
+            let photo = crate::heif::file_is_photo(
+                info.and_then(|i| i.mimetype.as_deref()),
+                c.filename.as_deref().unwrap_or(&c.body),
+                info.and_then(|i| uint(i.size)),
+            );
             build(Parts {
-                kind: MediaKind::File,
+                kind: if photo {
+                    MediaKind::Image
+                } else {
+                    MediaKind::File
+                },
                 body: &c.body,
                 filename: c.filename.as_deref(),
                 formatted: c.formatted.as_ref(),
@@ -430,7 +464,9 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
                 height: None,
                 blurhash: None,
                 duration: None,
-                thumbnail: None,
+                thumbnail: info
+                    .and_then(|i| i.thumbnail_source.as_ref())
+                    .filter(|_| photo),
             })
         }
         _ => return None,
@@ -606,7 +642,7 @@ pub struct ImagePlan {
 
 /// Decodes a picture with its EXIF rotation applied, as viewers show it,
 /// within [`crate::image_limits`].
-fn decode_oriented(bytes: &[u8]) -> Option<(image::ImageFormat, image::DynamicImage)> {
+fn decode_oriented(bytes: &[u8]) -> Option<(PictureFormat, image::DynamicImage)> {
     crate::image_limits::decode(bytes)
 }
 
@@ -627,11 +663,15 @@ pub fn image_blurhash(bytes: &[u8]) -> Option<String> {
 /// bigger than [`THUMBNAIL_MAX`]. `None` if the format is not decodable, in
 /// which case the file is sent without these.
 pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
+    // A HEIC goes up as the file it is, without a size, blurhash or thumbnail.
+    if crate::heif::is_heic(bytes) {
+        return None;
+    }
     let (format, picture) = decode_oriented(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
-        image::ImageFormat::Gif => is_animated_gif(bytes),
-        image::ImageFormat::WebP => is_animated_webp(bytes),
+        PictureFormat::Image(image::ImageFormat::Gif) => is_animated_gif(bytes),
+        PictureFormat::Image(image::ImageFormat::WebP) => is_animated_webp(bytes),
         _ => false,
     };
 
@@ -832,6 +872,32 @@ impl Core {
                 _ => format!("{}:{format_key}:plain", source.uri()),
             };
             core.fetch_cached_source(key, sdk_source, format).await
+        })
+    }
+
+    /// Downloads what an inline preview shows. A server cannot scale a HEIC
+    /// photo, and the sender may have called it something else, so where the
+    /// preview allows it a failed thumbnail is made up for with the file, if
+    /// that turns out to be a HEIC.
+    pub fn fetch_preview(&self, preview: MediaPreview) -> CoreFuture<std::sync::Arc<Vec<u8>>> {
+        let core = self.clone();
+        self.run(async move {
+            let fetched = core
+                .fetch_media_source(preview.source.clone(), preview.format)
+                .await;
+            match fetched {
+                Err(error) if preview.heic_fallback => {
+                    let file = core
+                        .fetch_media_source(preview.source, FetchFormat::File)
+                        .await?;
+                    if crate::heif::is_heic(&file) {
+                        Ok(file)
+                    } else {
+                        Err(error)
+                    }
+                }
+                fetched => fetched,
+            }
         })
     }
 
@@ -1091,18 +1157,19 @@ mod tests {
         let whole = |s: &MediaSourceRef| MediaPreview {
             source: s.clone(),
             format: FetchFormat::File,
+            heic_fallback: false,
         };
         assert_eq!(
-            choose_preview(&src, Some(&thumb), Some(10_000), false),
+            choose_preview(&src, Some(&thumb), Some(10_000), false, false),
             whole(&src)
         );
         assert_eq!(
-            choose_preview(&src, Some(&thumb), Some(5_000_000), true),
+            choose_preview(&src, Some(&thumb), Some(5_000_000), true, false),
             whole(&src)
         );
         // Too big to animate: use the thumbnail.
         assert_eq!(
-            choose_preview(&src, Some(&thumb), Some(50_000_000), true),
+            choose_preview(&src, Some(&thumb), Some(50_000_000), true, false),
             whole(&thumb)
         );
     }
@@ -1112,16 +1179,16 @@ mod tests {
         let src = plain("mxc://a/b");
         let thumb = plain("mxc://a/t");
         assert_eq!(
-            choose_preview(&src, Some(&thumb), Some(4_000_000), false).source,
+            choose_preview(&src, Some(&thumb), Some(4_000_000), false, false).source,
             thumb
         );
         assert!(matches!(
-            choose_preview(&src, None, Some(4_000_000), false).format,
+            choose_preview(&src, None, Some(4_000_000), false, false).format,
             FetchFormat::Thumbnail { .. }
         ));
         // Unknown size: scale, do not download a possible 40 MB original.
         assert!(matches!(
-            choose_preview(&src, None, None, false).format,
+            choose_preview(&src, None, None, false, false).format,
             FetchFormat::Thumbnail { .. }
         ));
     }
@@ -1133,7 +1200,7 @@ mod tests {
             json: "{}".into(),
         };
         assert_eq!(
-            choose_preview(&src, None, Some(4_000_000), false).format,
+            choose_preview(&src, None, Some(4_000_000), false, false).format,
             FetchFormat::File
         );
     }
@@ -1176,6 +1243,95 @@ mod tests {
         };
         assert_eq!(media.filename, "cat.png");
         assert_eq!(media.caption, None);
+    }
+
+    fn mapped(msgtype: &MessageType) -> MediaContent {
+        let Some(EventContent::Media(media)) = map_media_message(msgtype) else {
+            panic!("expected media");
+        };
+        *media
+    }
+
+    fn heic_file(name: &str, mimetype: Option<&str>, size: u64) -> MessageType {
+        let mut content = FileMessageEventContent::plain(name.into(), owned_mxc_uri!("mxc://a/b"));
+        let mut info = matrix_sdk::ruma::events::room::message::FileInfo::new();
+        info.mimetype = mimetype.map(str::to_owned);
+        info.size = UInt::new(size);
+        content.info = Some(Box::new(info));
+        MessageType::File(content)
+    }
+
+    #[test]
+    fn a_heic_sent_as_a_file_is_a_photo() {
+        for (name, mimetype) in [
+            ("IMG_0001.HEIC", None),
+            ("IMG_0001.heif", Some("application/octet-stream")),
+            ("photo", Some("image/heic")),
+        ] {
+            let media = mapped(&heic_file(name, mimetype, 3_000_000));
+            assert_eq!(media.kind, MediaKind::Image, "{name} {mimetype:?}");
+            // The server cannot scale it, so the file itself is shown.
+            let preview = media.preview.as_ref().expect("preview");
+            assert_eq!(preview.format, FetchFormat::File);
+            assert_eq!(preview.source, media.source);
+            assert_eq!(media_summary(&media), "Photo");
+        }
+        // Not downloaded unasked: too big to be a photo.
+        let media = mapped(&heic_file("huge.heic", None, 500_000_000));
+        assert_eq!(media.kind, MediaKind::File);
+        assert!(media.preview.is_none());
+    }
+
+    #[test]
+    fn a_heic_sent_as_an_image_is_never_scaled_by_the_server() {
+        for (name, mimetype) in [
+            ("a.jpg", Some("image/heif")),
+            ("a.heic", Some("image/jpeg")),
+            ("a.HEIF", None),
+        ] {
+            let mut content =
+                ImageMessageEventContent::plain(name.into(), owned_mxc_uri!("mxc://a/b"));
+            let mut info = ImageInfo::new();
+            info.size = UInt::new(3_000_000);
+            info.mimetype = mimetype.map(str::to_owned);
+            content.info = Some(Box::new(info));
+            let preview = mapped(&MessageType::Image(content))
+                .preview
+                .expect("preview");
+            assert_eq!(preview.format, FetchFormat::File, "{name} {mimetype:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_the_server_cannot_scale_may_still_be_a_heic() {
+        let src = plain("mxc://a/b");
+        // Nothing says HEIC: the server scales, and the file is the way out.
+        let preview = choose_preview(&src, None, Some(4_000_000), false, false);
+        assert!(matches!(preview.format, FetchFormat::Thumbnail { .. }));
+        assert!(preview.heic_fallback);
+        // Not for a file that is too big or of unknown size.
+        assert!(!choose_preview(&src, None, Some(40_000_000), false, false).heic_fallback);
+        assert!(!choose_preview(&src, None, None, false, false).heic_fallback);
+        // Named a HEIC: whole, unless it is too big for a photo.
+        assert_eq!(
+            choose_preview(&src, None, None, false, true).format,
+            FetchFormat::File
+        );
+        assert!(matches!(
+            choose_preview(&src, None, Some(500_000_000), false, true).format,
+            FetchFormat::Thumbnail { .. }
+        ));
+        // The sender's thumbnail wins.
+        let thumb = plain("mxc://a/t");
+        let preview = choose_preview(&src, Some(&thumb), Some(4_000_000), false, true);
+        assert_eq!(preview.source, thumb);
+    }
+
+    #[test]
+    fn a_heic_goes_up_as_it_is() {
+        let bytes = include_bytes!("fixtures/heif/rotated.heic");
+        assert!(plan_image(bytes).is_none());
+        assert_eq!(guess_mime("IMG_0001.HEIC", bytes), "image/heic");
     }
 
     #[test]
@@ -1288,7 +1444,7 @@ mod tests {
 
     #[test]
     fn previews_are_requested_at_their_full_size() {
-        let preview = choose_preview(&plain("mxc://a/b"), None, Some(4_000_000), false);
+        let preview = choose_preview(&plain("mxc://a/b"), None, Some(4_000_000), false, false);
         let (key, format) = media_format(preview.format, false);
         assert_eq!(key, "scale:640x640");
         let MediaFormat::Thumbnail(settings) = format else {

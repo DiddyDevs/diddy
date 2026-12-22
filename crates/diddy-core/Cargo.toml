@@ -63,6 +63,12 @@ tempfile = "3"
 # Attachments: image size/thumbnail/blurhash on upload, MIME types by extension.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 blurhash = "0.2"
+# HEIC photos, as iPhones send them: a HEVC decoder in Rust (AGPL-3.0-only, no
+# encoder), and the conversion of their Display P3 to sRGB with the colour
+# library the `image` crate already brings. `fast-transpose` turns a portrait
+# photo while its tiles are put together: a quarter faster, 30 MB less.
+heic = { version = "0.2.1", default-features = false, features = ["std", "backend-rust", "parallel", "fast-transpose"] }
+moxcms = "0.8"
 mime = "0.3"
 mime_guess = "2"
 # Read profile decoration packs in memory. Only stored and deflated entries are needed.

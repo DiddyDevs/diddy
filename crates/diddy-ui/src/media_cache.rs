@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
+use diddy_core::{FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, Image, RenderImage};
 use image::{Frame, RgbaImage};
 
@@ -169,12 +169,11 @@ pub fn image(
 /// Keep the final pixels directly so GPUI cannot decode a second copy or
 /// turn a still fallback into an unbounded multi-frame GIF.
 pub fn preview(
-    source: &MediaSourceRef,
-    format: FetchFormat,
+    preview: &MediaPreview,
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let key = (source.clone(), format);
+    let key = (preview.source.clone(), preview.format);
     media_budget::draw(Key::Preview(key.clone()), view, cx);
     let ui = cx.default_global::<MediaUi>();
     match ui.previews.get(&key) {
@@ -191,7 +190,7 @@ pub fn preview(
     let request = AppState::global(cx)
         .read(cx)
         .core()
-        .fetch_media_source(source.clone(), format);
+        .fetch_preview(preview.clone());
     cx.spawn(async move |cx| {
         let result = request.await;
         let decoder = crate::media_decoder::Decoder::acquire().await;

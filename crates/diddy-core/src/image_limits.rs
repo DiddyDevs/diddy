@@ -3,7 +3,8 @@
 //! pixels (3.6 GB as RGBA) or thousands of frames. The `image` crate only
 //! applies its own limits in `ImageReader::decode`, and GPUI decodes the
 //! bytes it is given without any, so every picture is measured here first,
-//! from its headers, before anything is allocated for it.
+//! from its headers, before anything is allocated for it. HEIC photos, which
+//! neither of them reads, are measured and decoded by [`crate::heif`].
 
 use std::io::Cursor;
 
@@ -21,6 +22,15 @@ pub const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 /// Frames of an animation are RGBA, 4 bytes a pixel.
 const FRAME_PIXEL_BYTES: u64 = 4;
 
+/// What kind of file a picture is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureFormat {
+    /// One the `image` crate and GPUI read.
+    Image(ImageFormat),
+    /// HEIC/HEIF, which has to be converted ([`crate::heif`]).
+    Heic,
+}
+
 /// The limits for the `image` crate's decoders.
 pub fn limits() -> Limits {
     let mut limits = Limits::default();
@@ -33,7 +43,7 @@ pub fn limits() -> Limits {
 /// What a picture says about itself in its headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Measure {
-    pub format: ImageFormat,
+    pub format: PictureFormat,
     pub width: u32,
     pub height: u32,
     /// 1 for a still picture.
@@ -63,6 +73,16 @@ impl Measure {
 /// Reads a picture's size and frame count from its headers, without
 /// decoding any pixels. `None` if it is not a picture we can decode.
 pub fn measure(bytes: &[u8]) -> Option<Measure> {
+    if crate::heif::is_heic(bytes) {
+        let (width, height) = crate::heif::dimensions(bytes)?;
+        return Some(Measure {
+            format: PictureFormat::Heic,
+            width,
+            height,
+            frames: 1,
+            frame_bytes: u64::from(width) * u64::from(height) * FRAME_PIXEL_BYTES,
+        });
+    }
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -73,7 +93,7 @@ pub fn measure(bytes: &[u8]) -> Option<Measure> {
     let decoder = reader.into_decoder().ok()?;
     let (width, height) = decoder.dimensions();
     Some(Measure {
-        format,
+        format: PictureFormat::Image(format),
         width,
         height,
         frames: frame_count(format, bytes),
@@ -86,9 +106,14 @@ pub fn fits(bytes: &[u8], budget: u64) -> bool {
     measure(bytes).is_some_and(|measure| measure.fits(budget))
 }
 
-/// Decodes the first frame of a picture, with its EXIF rotation applied,
-/// if it fits [`MAX_DECODED_BYTES`].
-pub fn decode(bytes: &[u8]) -> Option<(ImageFormat, DynamicImage)> {
+/// Decodes the first frame of a picture, turned the way it is to be shown
+/// (EXIF rotation, or what a HEIC file says), if it fits
+/// [`MAX_DECODED_BYTES`].
+pub fn decode(bytes: &[u8]) -> Option<(PictureFormat, DynamicImage)> {
+    if crate::heif::is_heic(bytes) {
+        let picture = crate::heif::decode(bytes)?;
+        return Some((PictureFormat::Heic, DynamicImage::ImageRgba8(picture)));
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -103,7 +128,7 @@ pub fn decode(bytes: &[u8]) -> Option<(ImageFormat, DynamicImage)> {
     if let Some(orientation) = orientation {
         picture.apply_orientation(orientation);
     }
-    Some((format, picture))
+    Some((PictureFormat::Image(format), picture))
 }
 
 /// How many frames a picture has, counted from its container: the image
@@ -318,9 +343,22 @@ mod tests {
     }
 
     #[test]
+    fn heic_is_measured_and_decoded_like_any_picture() {
+        let bytes = include_bytes!("fixtures/heif/rotated.heic");
+        let measure = measure(bytes).expect("header");
+        assert_eq!(measure.format, PictureFormat::Heic);
+        assert_eq!((measure.width, measure.height), (112, 160));
+        assert!(measure.fits(112 * 160 * 4));
+        assert!(!fits(bytes, 112 * 160 * 4 - 1));
+        let (format, picture) = decode(bytes).expect("heic");
+        assert_eq!(format, PictureFormat::Heic);
+        assert_eq!((picture.width(), picture.height()), (112, 160));
+    }
+
+    #[test]
     fn ordinary_pictures_decode() {
         let (format, picture) = decode(&png(40, 30)).expect("png");
-        assert_eq!(format, ImageFormat::Png);
+        assert_eq!(format, PictureFormat::Image(ImageFormat::Png));
         assert_eq!((picture.width(), picture.height()), (40, 30));
         assert!(fits(&png(40, 30), MAX_DECODED_BYTES));
         assert!(!fits(b"not a picture", MAX_DECODED_BYTES));
