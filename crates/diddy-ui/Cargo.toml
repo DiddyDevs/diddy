@@ -68,3 +68,6 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io", "
 # default features nothing of GTK is built on any platform.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false }
+
+[dev-dependencies]
+diddy-spec.workspace = true

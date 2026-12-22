@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "settings-clock-behind-loses-the-change"
+file = "settings_sync.rs"
+find = "now.max(last + 1)"
+plant = "now"
+rule = "no device goes back to an older change"
+
+[[bug]]
+name = "settings-account-always-wins"
+file = "settings_sync.rs"
+find = "theirs > mine"
+plant = "theirs > 0"
+rule = "the newest change of each setting wins"
+
+[[bug]]
+name = "settings-taken-over-under-the-old-stamp"
+file = "settings_sync.rs"
+find = "merge.at.insert(key.to_owned(), theirs)"
+plant = "None::<u64>"
+rule = "a change is newer than what it replaces"
+
+[[bug]]
+name = "settings-newer-value-is-not-written"
+file = "settings_sync.rs"
+find = "mine > theirs"
+plant = "theirs == 0"
+rule = "the newest change of each setting wins"
+
+[[bug]]
+name = "settings-written-under-the-old-stamp"
+file = "settings_sync.rs"
+find = "at.insert(key.to_owned(), json!(mine))"
+plant = "at.insert(key.to_owned(), json!(theirs.max(1)))"
+rule = "the newest change of each setting wins"

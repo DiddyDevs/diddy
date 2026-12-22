@@ -88,6 +88,7 @@ pub enum Effect {
     },
 }
 
+#[derive(Clone, Debug)]
 pub struct Engine {
     room: String,
     own_user: String,
@@ -905,3 +906,6 @@ mod tests {
         assert!(e.on_incoming(stranger, now).is_empty());
     }
 }
+
+#[cfg(test)]
+mod spec;

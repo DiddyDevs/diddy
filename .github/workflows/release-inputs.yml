@@ -91,7 +91,7 @@ jobs:
       # Downloads the license files of the prebuilt libwebrtc and, through `cargo metadata`,
       # the sources of every dependency. Compiles nothing but xtask.
       - name: Write the notices
-        run: cargo run --quiet --profile ci --package xtask -- notices THIRD_PARTY_NOTICES.md
+        run: cargo run --locked --quiet --profile ci --package xtask -- notices THIRD_PARTY_NOTICES.md
 
       - name: Make the Windows icon
         run: packaging/windows/make-icon.sh

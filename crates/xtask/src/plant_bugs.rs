@@ -1,0 +1,487 @@
+//! `cargo xtask plant-bugs [<name>]`: checks the specs (crates/diddy-spec) by planting bugs in the
+//! code they check. A spec that passes may simply be too weak; one that notices these is not.
+//!
+//! The bugs lie next to each spec as `bugs.toml`:
+//!
+//! ```toml
+//! [[bug]]
+//! name = "stale-timer-closes"         # unique in the workspace
+//! file = "push_to_talk_model.rs"      # below the crate's src
+//! find = "self.pending != Some(generation)"
+//! plant = "false"                     # an expression that takes its place
+//! rule = "letting go keeps it open for the whole delay"
+//! ```
+//!
+//! All of them go into one copy of the sources (target/planted), each as an `if` that asks an
+//! environment variable whether it is its turn, so one build is enough for all. Then the specs
+//! run once without a bug, which has to pass, and once with each, which has to break `rule`.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead as _, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::files;
+
+const VARIABLE: &str = "DIDDY_PLANTED_BUG";
+const LIST: &str = "bugs.toml";
+/// Of our crates in the copy.
+const VERSION: &str = "0.0.0-planted";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Bug {
+    pub name: String,
+    pub file: String,
+    pub find: String,
+    pub plant: String,
+    pub rule: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct List {
+    bug: Vec<Bug>,
+}
+
+/// The bugs of one spec.
+#[derive(Clone, Debug)]
+pub struct Bed {
+    package: String,
+    /// The spec's tests start with this.
+    tests: String,
+    bugs: Vec<Bug>,
+}
+
+pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
+    let mut beds = beds(root)?;
+    if let Some(only) = only {
+        for bed in &mut beds {
+            bed.bugs.retain(|bug| bug.name == only);
+        }
+        beds.retain(|bed| !bed.bugs.is_empty());
+        ensure!(!beds.is_empty(), "No {LIST} has a bug called {only}.");
+    }
+    let copy = root.join("target").join("planted");
+    copy_sources(root, &copy)?;
+    for (file, bugs) in by_file(&beds) {
+        let source = fs::read_to_string(root.join(&file))
+            .with_context(|| format!("cannot read {}", file.display()))?;
+        let planted = plant(&source, &bugs).with_context(|| file.display().to_string())?;
+        write_if_changed(&copy.join(&file), planted.as_bytes())?;
+    }
+    // Both share target/ci, for the dependencies. With the same version Cargo would take our
+    // crates in the copy for the ones in the workspace and mix up what it built of them.
+    files::set_version(&copy, VERSION, false)?;
+    let binaries = build(&copy, &root.join("target"))?;
+    let binary = |bed: &Bed| {
+        let binary = binaries.get(&bed.package);
+        binary.with_context(|| format!("{} has no unit tests", bed.package))
+    };
+
+    let mut jobs = Vec::new();
+    for bed in &beds {
+        jobs.push((bed, binary(bed)?, None));
+        for bug in &bed.bugs {
+            jobs.push((bed, binary(bed)?, Some(bug)));
+        }
+    }
+    let total = jobs.len() - beds.len();
+    let jobs = Mutex::new(jobs.into_iter());
+    let results = Mutex::new(Vec::new());
+    // Every run has threads of its own, one for each test.
+    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let job = jobs.lock().expect("no worker panics").next();
+                    let Some((bed, binary, bug)) = job else {
+                        break;
+                    };
+                    let result = try_out(bed, binary, bug);
+                    println!(
+                        "{}",
+                        result
+                            .as_ref()
+                            .map_or_else(|error| format!("✗ {error:#}"), Clone::clone)
+                    );
+                    results.lock().expect("no worker panics").push(result);
+                }
+            });
+        }
+    });
+    let results = results.into_inner().expect("no worker panics");
+    let failed = results.iter().filter(|result| result.is_err()).count();
+    ensure!(
+        failed == 0,
+        "{failed} of the runs above did not end as they should."
+    );
+    println!("All {total} planted bugs were found.");
+    Ok(())
+}
+
+/// Runs the specs of `bed`, with `bug` if there is one.
+fn try_out(bed: &Bed, binary: &Path, bug: Option<&Bug>) -> Result<String> {
+    let output = Command::new(binary)
+        .arg(&bed.tests)
+        .env(VARIABLE, bug.map_or("", |bug| &bug.name))
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot run {}", binary.display()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    match bug {
+        None => {
+            ensure!(
+                output.status.success(),
+                "{} fails without a bug:\n{text}",
+                bed.tests
+            );
+            ensure!(
+                !text.contains("running 0 tests"),
+                "{} has no tests",
+                bed.tests
+            );
+            Ok(format!("✓ {} passes without a bug", bed.tests))
+        }
+        Some(bug) => {
+            let broken = broken_rules(&text);
+            ensure!(
+                broken.contains(&bug.rule.as_str()),
+                "{}: “{}” did not notice, broken: {broken:?}",
+                bug.name,
+                bug.rule
+            );
+            Ok(format!("✓ {}: {}", bug.name, broken.join("; ")))
+        }
+    }
+}
+
+/// The rules a failed spec names (`Violation`'s `Display` in crates/diddy-spec).
+fn broken_rules(output: &str) -> Vec<&str> {
+    let mut rules: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.strip_prefix("✗ "))
+        .collect();
+    rules.sort_unstable();
+    rules.dedup();
+    rules
+}
+
+/// Every `bugs.toml` of the workspace.
+pub fn beds(root: &Path) -> Result<Vec<Bed>> {
+    let mut beds = Vec::new();
+    for package in fs::read_dir(root.join("crates"))? {
+        for file in lists(&package?.path().join("src"))? {
+            let list: List = toml::from_str(&fs::read_to_string(&file)?)
+                .with_context(|| file.display().to_string())?;
+            beds.push(bed(file.strip_prefix(root)?, list.bug)?);
+        }
+    }
+    beds.sort_by(|a, b| a.tests.cmp(&b.tests));
+    let mut names: Vec<_> = beds
+        .iter()
+        .flat_map(|bed| &bed.bugs)
+        .map(|bug| &bug.name)
+        .collect();
+    names.sort_unstable();
+    if let Some(twice) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        bail!("Two planted bugs are called {}.", twice[0]);
+    }
+    Ok(beds)
+}
+
+/// The `bugs.toml`s in `directory` and below.
+fn lists(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    if !directory.is_dir() {
+        return Ok(found);
+    }
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(lists(&path)?);
+        } else if path.ends_with(LIST) {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// `crates/<package>/src/<module>/bugs.toml` belongs to the tests in `<module>::spec`.
+fn bed(file: &Path, bugs: Vec<Bug>) -> Result<Bed> {
+    let parts: Vec<_> = file.iter().filter_map(|part| part.to_str()).collect();
+    let ["crates", package, "src", modules @ .., _] = parts.as_slice() else {
+        bail!("{} is not next to a spec", file.display());
+    };
+    Ok(Bed {
+        package: (*package).to_owned(),
+        tests: format!("{}::spec::", modules.join("::")),
+        bugs,
+    })
+}
+
+/// The bugs by the file they go into.
+pub fn by_file(beds: &[Bed]) -> BTreeMap<PathBuf, Vec<&Bug>> {
+    let mut files: BTreeMap<PathBuf, Vec<&Bug>> = BTreeMap::new();
+    for bed in beds {
+        for bug in &bed.bugs {
+            let file = Path::new("crates")
+                .join(&bed.package)
+                .join("src")
+                .join(&bug.file);
+            files.entry(file).or_default().push(bug);
+        }
+    }
+    files
+}
+
+/// `source` with every bug in it, each asleep until its name is in the environment.
+pub fn plant(source: &str, bugs: &[&Bug]) -> Result<String> {
+    // Several bugs may take the place of the same text.
+    let mut places: BTreeMap<usize, (&str, Vec<&Bug>)> = BTreeMap::new();
+    for bug in bugs {
+        let mut found = source.match_indices(&bug.find);
+        let (Some((start, find)), None) = (found.next(), found.next()) else {
+            bail!("{}: its `find` has to be there exactly once", bug.name);
+        };
+        let place = places.entry(start).or_insert((find, Vec::new()));
+        ensure!(place.0 == find, "{} overlaps {}", bug.name, place.1[0].name);
+        place.1.push(bug);
+    }
+    let mut planted = String::new();
+    let mut copied = 0;
+    for (start, (find, bugs)) in places {
+        ensure!(
+            start >= copied,
+            "{} overlaps the bug before it",
+            bugs[0].name
+        );
+        planted.push_str(&source[copied..start]);
+        planted.push('(');
+        for Bug { name, plant, .. } in bugs {
+            planted.push_str(&format!(
+                "if ::std::env::var_os({VARIABLE:?}).is_some_and(|bug| bug == {name:?}) {{ {plant} }} else "
+            ));
+        }
+        planted.push_str(&format!("{{ {find} }})"));
+        copied = start + find.len();
+    }
+    planted.push_str(&source[copied..]);
+    Ok(planted)
+}
+
+/// The files Git knows of or would add, relative to `root`.
+fn sources(root: &Path) -> Result<Vec<PathBuf>> {
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(root)
+        .output()
+        .context("cannot run git")?;
+    ensure!(output.status.success(), "git ls-files failed");
+    let files = String::from_utf8(output.stdout)?;
+    Ok(files
+        .split('\0')
+        .map(PathBuf::from)
+        .filter(|file| root.join(file).is_file())
+        .collect())
+}
+
+/// Copies the workspace. What is the same already stays untouched, so that Cargo builds again
+/// only what changed.
+fn copy_sources(root: &Path, copy: &Path) -> Result<()> {
+    if copy.exists() {
+        // A file that is gone from the sources must not stay in the copy.
+        for file in ["crates", "vendor"] {
+            remove_stale(&root.join(file), &copy.join(file))?;
+        }
+    }
+    let planted: Vec<_> = by_file(&beds(root)?).into_keys().collect();
+    for file in sources(root)? {
+        // Those get their bugs, and are written once with them.
+        if !planted.contains(&file) {
+            write_if_changed(&copy.join(&file), &fs::read(root.join(&file))?)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_stale(original: &Path, copy: &Path) -> Result<()> {
+    if !copy.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(copy)? {
+        let entry = entry?;
+        let (from, to) = (original.join(entry.file_name()), entry.path());
+        if to.is_dir() {
+            remove_stale(&from, &to)?;
+        } else if !from.exists() {
+            fs::remove_file(to)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_if_changed(file: &Path, content: &[u8]) -> Result<()> {
+    if fs::read(file).is_ok_and(|old| old == content) {
+        return Ok(());
+    }
+    fs::create_dir_all(file.parent().context("a file has a directory")?)?;
+    fs::write(file, content).with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// Builds the unit tests of the copy and returns their executables by package. The whole
+/// workspace, so that the dependencies have the features they were already built with.
+fn build(copy: &Path, target: &Path) -> Result<BTreeMap<String, PathBuf>> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = Command::new(cargo);
+    command
+        .args(["test", "--workspace", "--lib", "--no-run", "--locked"])
+        .args(["--profile", "ci", "--message-format", "json"])
+        .env("CARGO_TARGET_DIR", target)
+        .current_dir(copy)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    // `cargo run` describes this program there. The build script of `ring` looks at it, and
+    // everything that uses TLS would be built again.
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        if text.starts_with("CARGO_PKG_") || text.starts_with("CARGO_MANIFEST_") {
+            command.env_remove(&name);
+        }
+    }
+    let mut cargo = command.spawn().context("cannot run cargo")?;
+    let messages = BufReader::new(cargo.stdout.take().context("cargo has no output")?);
+    let mut binaries = BTreeMap::new();
+    for line in messages.lines() {
+        let Ok(message) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        // Warnings are about the planted code: nobody reads it.
+        if message["message"]["level"] == "error" {
+            eprintln!(
+                "{}",
+                message["message"]["rendered"].as_str().unwrap_or_default()
+            );
+        }
+        if let (Some(name), Some(executable)) = (
+            message["target"]["name"].as_str(),
+            message["executable"].as_str(),
+        ) {
+            // The library `diddy_core` of the package `diddy-core`.
+            binaries.insert(name.replace('_', "-"), PathBuf::from(executable));
+        }
+    }
+    ensure!(
+        cargo.wait()?.success(),
+        "the sources with the planted bugs do not build"
+    );
+    Ok(binaries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bug(name: &str, find: &str, plant: &str) -> Bug {
+        Bug {
+            name: name.into(),
+            file: "lib.rs".into(),
+            find: find.into(),
+            plant: plant.into(),
+            rule: "a rule".into(),
+        }
+    }
+
+    fn root() -> &'static Path {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent();
+        crates.and_then(Path::parent).expect("the workspace")
+    }
+
+    #[test]
+    fn bugs_sleep_until_they_are_named() {
+        let (a, b, c) = (
+            bug("a", "x < 3", "true"),
+            bug("b", "x < 3", "false"),
+            bug("c", "f()", "()"),
+        );
+        let planted = plant("if x < 3 { f(); }", &[&a, &b, &c]).unwrap();
+        let asks = |name: &str| {
+            format!(
+                r#"if ::std::env::var_os("DIDDY_PLANTED_BUG").is_some_and(|bug| bug == "{name}")"#
+            )
+        };
+        assert_eq!(
+            planted,
+            format!(
+                "if ({} {{ true }} else {} {{ false }} else {{ x < 3 }}) {{ ({} {{ () }} else {{ f() }}); }}",
+                asks("a"),
+                asks("b"),
+                asks("c")
+            )
+        );
+    }
+
+    #[test]
+    fn a_bug_needs_one_place_of_its_own() {
+        for (source, bugs) in [
+            ("nothing", vec![bug("a", "x", "y")]),
+            ("x x", vec![bug("a", "x", "y")]),
+            ("xyz", vec![bug("a", "xy", "1"), bug("b", "yz", "2")]),
+            ("xyz", vec![bug("a", "xy", "1"), bug("b", "xyz", "2")]),
+        ] {
+            assert!(
+                plant(source, &bugs.iter().collect::<Vec<_>>()).is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_tests_of_a_list_are_the_spec_next_to_it() {
+        let bed = bed(
+            Path::new("crates/diddy-ui/src/views/call/bugs.toml"),
+            Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            (bed.package.as_str(), bed.tests.as_str()),
+            ("diddy-ui", "views::call::spec::")
+        );
+        assert!(super::bed(Path::new("crates/xtask/bugs.toml"), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn reads_the_broken_rules() {
+        let output = "ok\n✗ b\n    □ b\n✗ a\n    1. x\n✗ b\n";
+        assert_eq!(broken_rules(output), ["a", "b"]);
+    }
+
+    /// Without building: a changed source file must not leave a bug without its place.
+    #[test]
+    fn every_bug_of_the_workspace_can_be_planted() {
+        let beds = beds(root()).unwrap();
+        assert!(!beds.is_empty());
+        for (file, bugs) in by_file(&beds) {
+            // Git may check out Windows line ends.
+            let source = fs::read_to_string(root().join(&file))
+                .unwrap()
+                .replace("\r\n", "\n");
+            plant(&source, &bugs).unwrap_or_else(|error| panic!("{}: {error:#}", file.display()));
+        }
+    }
+}
