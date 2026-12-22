@@ -69,7 +69,11 @@ fn the_plugin_ships_enabled_with_its_permissions() {
     assert_eq!(summaries[0].call_events, [EVENT]);
     assert_eq!(summaries[0].hosts, ["sponsor.ajay.app"]);
     assert_eq!(summaries[0].frame_hosts, ["www.youtube-nocookie.com"]);
-    assert_eq!(manager.page_plugin().as_deref(), Some("watch-together"));
+    assert!(
+        summaries[0]
+            .permissions
+            .contains(&diddy_plugins::Permission::Page)
+    );
     assert!(manager.uninstall("watch-together").is_err());
 }
 
@@ -92,7 +96,10 @@ fn a_call_with_a_video_runs_through_the_plugin() {
             if event_type == EVENT && to == &[device("@al:x", "AL")])));
 
     // A text that is no link is refused for the user to read.
-    let refused = manager.dispatch_event(&press("start", Some("https://example.org".into())));
+    let refused = manager.dispatch_to(
+        "watch-together",
+        &press("start", Some("https://example.org".into())),
+    );
     assert_eq!(
         refused.replies,
         [(
@@ -102,10 +109,13 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     );
 
     // A video starts for everybody.
-    let start = manager.dispatch_event(&press(
-        "start",
-        Some(format!("https://www.youtube.com/watch?v={ID}&t=1m")),
-    ));
+    let start = manager.dispatch_to(
+        "watch-together",
+        &press(
+            "start",
+            Some(format!("https://www.youtube.com/watch?v={ID}&t=1m")),
+        ),
+    );
     assert_eq!(start.replies[0].1, Ok(()));
     let start = effects(&start);
     assert!(start.iter().any(|e| matches!(e,
@@ -135,9 +145,10 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     assert_eq!(check_call_view(&view, &settings), Ok(()));
 
     // The page reports in and gets the video, told its origin; a tick keeps it in line.
-    let connected = manager.dispatch_event(&PluginEvent::Page(PageReport::Connected(
-        "http://127.0.0.1:9".into(),
-    )));
+    let connected = manager.dispatch_to(
+        "watch-together",
+        &PluginEvent::Page(PageReport::Connected("http://127.0.0.1:9".into())),
+    );
     assert!(effects(&connected).iter().any(|e| matches!(e,
         Effect::PagePost(message) if message.contains(r#""cmd":"load""#)
             && message.contains("origin=http%3A%2F%2F127.0.0.1%3A9"))));
@@ -154,7 +165,7 @@ fn a_call_with_a_video_runs_through_the_plugin() {
         Effect::SendCallMessage { to, .. } if to == &[device("@al:x", "AL")])));
 
     // Closing it for me hides it; the end of the call unloads and stops the ticks.
-    let closed = manager.dispatch_event(&press("close", None));
+    let closed = manager.dispatch_to("watch-together", &press("close", None));
     let view = view_of(&effects(&closed)).expect("a new view");
     assert!(view.panel.is_none());
     assert_eq!(
@@ -175,7 +186,7 @@ fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
         .set_setting("watch-together", "sponsorblock", SettingValue::Toggle(true))
         .expect("a setting of the plugin");
     manager.set_call(Some(call()));
-    let start = manager.dispatch_event(&press("start", Some(ID.into())));
+    let start = manager.dispatch_to("watch-together", &press("start", Some(ID.into())));
     let (id, url) = effects(&start)
         .iter()
         .find_map(|e| match e {
@@ -261,7 +272,60 @@ fn a_switched_off_plugin_hears_nothing() {
     let manager = manager(tmp.path());
     manager.set_enabled("watch-together", false).expect("off");
     assert!(manager.set_call(Some(call())).actions.is_empty());
-    assert!(manager.page_plugin().is_none());
-    let start = manager.dispatch_event(&press("start", Some(ID.into())));
+    let start = manager.dispatch_to("watch-together", &press("start", Some(ID.into())));
     assert!(start.replies.is_empty());
+}
+
+#[test]
+fn page_reports_and_identical_actions_only_reach_their_owner() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let watch = Builtin::new(MANIFEST, WASM).unwrap();
+    // Two instances of the shipped component, even with the same display name.
+    let mut other = watch.clone();
+    other.manifest.id = "games".into();
+    let manager = PluginManager::with_builtins(tmp.path(), Limits::default(), vec![watch, other]);
+    manager.set_call(Some(call()));
+    let start = press("start", Some(ID.into()));
+    let connected = PluginEvent::Page(PageReport::Connected("http://127.0.0.1:9".into()));
+    for id in ["watch-together", "games"] {
+        for event in [&start, &connected] {
+            let dispatch = manager.dispatch_to(id, event);
+            assert_eq!(dispatch.replies.len(), 1);
+            assert!(
+                dispatch
+                    .actions
+                    .iter()
+                    .any(|a| matches!(a.effect, Effect::PagePost(_)))
+            );
+            assert!(dispatch.actions.iter().all(|a| a.plugin_id == id));
+            assert!(manager.dispatch_event(event).replies.is_empty());
+        }
+    }
+    manager.set_enabled("games", false).unwrap();
+    assert!(manager.dispatch_to("games", &connected).replies.is_empty());
+    assert!(
+        !manager
+            .dispatch_to("watch-together", &connected)
+            .actions
+            .is_empty()
+    );
+    // CallStarted for games must not be mistaken for the answer to this dialog.
+    manager.set_enabled("games", true).unwrap();
+    let refused = manager.dispatch_to("watch-together", &press("start", Some("bad".into())));
+    assert!(matches!(refused.replies.as_slice(), [(_, Err(_))]));
+}
+
+#[test]
+fn a_broken_page_plugin_does_not_take_another_plugins_button() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let watch = Builtin::new(MANIFEST, WASM).unwrap();
+    let mut broken = watch.clone();
+    broken.manifest.id = "broken".into();
+    broken.wasm = b"invalid component";
+    let manager = PluginManager::with_builtins(tmp.path(), Limits::default(), vec![watch, broken]);
+    let started = manager.set_call(Some(call()));
+    assert!(started.replies.iter().any(|(_, answer)| answer.is_err()));
+    let start = manager.dispatch_to("watch-together", &press("start", Some(ID.into())));
+    assert!(matches!(start.replies.as_slice(), [(_, Ok(()))]));
+    assert!(view_of(&effects(&start)).unwrap().panel.is_some());
 }

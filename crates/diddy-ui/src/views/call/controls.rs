@@ -52,9 +52,9 @@ impl CallView {
         menu: BarMenu,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let open = self.menu.is_some_and(|(open, _)| open == menu);
+        let open = self.menu.as_ref().is_some_and(|(open, _)| *open == menu);
         chevron(id, tip, open, cx).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if this.menu.is_some_and(|(open, _)| open == menu) {
+            if this.menu.as_ref().is_some_and(|(open, _)| *open == menu) {
                 this.close_menu(cx);
                 return;
             }
@@ -65,7 +65,7 @@ impl CallView {
                 position.x -= px(140.);
             }
             this.close_menu(cx);
-            this.menu = Some((menu, position));
+            this.menu = Some((menu.clone(), position));
             this.device_menu = match menu {
                 BarMenu::Devices(kind) => Some(cx.new(|cx| DeviceMenu::new(kind, cx))),
                 _ => None,
@@ -78,7 +78,8 @@ impl CallView {
     fn soundboard_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self
             .menu
-            .is_some_and(|(menu, _)| menu == BarMenu::Soundboard);
+            .as_ref()
+            .is_some_and(|(menu, _)| *menu == BarMenu::Soundboard);
         control_button(
             "bar-soundboard",
             Icon::Play,
@@ -105,7 +106,8 @@ impl CallView {
     fn reactions_button(&self, hand_raised: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self
             .menu
-            .is_some_and(|(menu, _)| menu == BarMenu::Reactions);
+            .as_ref()
+            .is_some_and(|(menu, _)| *menu == BarMenu::Reactions);
         control_button(
             "bar-reactions",
             Icon::Smile,
@@ -394,7 +396,11 @@ impl CallView {
             cx,
         )
         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-            if this.menu.is_some_and(|(open, _)| open == BarMenu::More) {
+            if this
+                .menu
+                .as_ref()
+                .is_some_and(|(open, _)| *open == BarMenu::More)
+            {
                 this.close_menu(cx);
                 return;
             }
@@ -580,7 +586,7 @@ impl CallView {
                     .when(!compact, |el| el.child(divider(&theme)))
                     .child(self.reactions_button(call_state::own_hand_raised(session), cx))
                     .child(self.soundboard_button(cx))
-                    .children(self.plugin_button(cx))
+                    .children(self.plugin_buttons(cx))
                     .child(self.chat_button(chat_open, cx))
                     .child(more)
                     .when(!compact, |el| el.child(divider(&theme)))
@@ -591,7 +597,7 @@ impl CallView {
 
     /// The menu that is open, anchored above the control it came from.
     pub(super) fn open_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (menu, position) = self.menu?;
+        let (menu, position) = self.menu.clone()?;
         let this = cx.weak_entity();
         let dismiss = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             this.update(cx, |this, cx| this.close_menu(cx)).ok();
@@ -725,7 +731,9 @@ impl CallView {
                         .child(picker),
                 )
             }
-            BarMenu::PluginChoice(index) => self.plugin_choice_menu(index, position, dismiss, cx),
+            BarMenu::PluginChoice(plugin, index) => {
+                self.plugin_choice_menu(&plugin, index, position, dismiss, cx)
+            }
             BarMenu::More => popover(
                 "call-more-menu",
                 position,

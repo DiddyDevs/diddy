@@ -5,25 +5,22 @@
 //! `ui-action`; the panel's controls change its settings. The rules are in
 //! `plugin_page_model`; `diddy_core::plugin_host::page` serves the page.
 //!
-//! There is one page server per call, started with the call and dropped when the call ends or
-//! the account or room changes; it serves the page of [`PluginManager::page_plugin`]. Where the
-//! page is shown depends on the platform: in a child webview of the call view on macOS and
-//! Windows, in the browser on Linux (and anywhere the webview cannot be created).
+//! Each enabled page plugin owns its server and webview for the duration of a call.
+//! Switching panels hides a webview without interrupting playback. Linux and plugins
+//! whose webview fails use separate browser pages instead.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use diddy_core::plugin_host::page::PageDocument;
 use diddy_core::plugin_host::{PageReport, PageServer};
-use diddy_plugins::call_view::{CallView, UiAction, url_ok};
-#[cfg(doc)]
-use diddy_plugins::manager::PluginManager;
+use diddy_plugins::call_view::{CallPanel, CallView, UiAction, url_ok};
 use diddy_plugins::manager::PluginSetting;
-use diddy_plugins::{CallInfo, PluginEvent, SettingValue};
+use diddy_plugins::{CallInfo, Permission, PluginEvent, SettingValue};
 use gpui::{App, BorrowAppContext as _, Bounds, Global, Pixels, Task, Window};
 
 use crate::plugin_page_model::{
-    self as model, PlayerShown, Presentation, browser_session_to_open, embedding_available,
+    self as model, Panels, PlayerShown, Presentation, browser_session_to_open, embedding_available,
     navigation_allowed, presentation, toggle_value, webview_rect, webview_visible, with_pending,
 };
 use crate::state::AppState;
@@ -64,246 +61,254 @@ pub(crate) fn cover() {
     COVERED.store(true, Ordering::Relaxed);
 }
 
-struct Call {
-    account: String,
-    room: String,
-    server: PageServer,
-    page_url: String,
-    /// The page key whose page was opened in the browser.
-    opened: Option<String>,
+struct Server {
+    page: PageServer,
     _reports: Task<()>,
+}
+
+impl Server {
+    fn start(plugin: &str, cx: &mut App) -> Option<Self> {
+        let core = AppState::global(cx).read(cx).core().clone();
+        let (page, reports) = core
+            .plugin_page_server()
+            .map_err(|error| {
+                tracing::warn!(plugin, "cannot start the plugin page: {error:#}");
+            })
+            .ok()?;
+        let origin = page.origin().to_owned();
+        let plugin = plugin.to_owned();
+        let listener = cx.spawn(async move |cx| {
+            while let Ok(report) = reports.recv().await {
+                let report = match report {
+                    PageReport::Connected => diddy_plugins::PageReport::Connected(origin.clone()),
+                    PageReport::Message(data) => diddy_plugins::PageReport::Message(data),
+                };
+                let plugin = plugin.clone();
+                cx.update(|cx| {
+                    plugin_calls::run(cx, move |m| {
+                        m.dispatch_to(&plugin, &PluginEvent::Page(report))
+                    })
+                    .detach();
+                });
+            }
+        });
+        Some(Self {
+            page,
+            _reports: listener,
+        })
+    }
 }
 
 #[derive(Default)]
 struct PluginPage {
-    call: Option<Call>,
-    /// Starting the page failed for this room; do not retry on every change of the state.
-    failed_room: Option<String>,
-    /// What the plugin last said the call view shows, and which plugin that is.
-    view: Option<(String, CallView)>,
-    /// The page the plugin gave (it gives it once a call starts), and which plugin that is.
-    page: Option<(String, PageDocument)>,
-    /// The page's `frame-hosts`, which the webview's navigation check reads (#760).
-    frame_hosts: Arc<Mutex<Vec<String>>>,
-    /// Values the call view set that the plugin host has not stored yet, shown meanwhile.
+    server: Option<Server>,
+    document: Option<PageDocument>,
+    frame_hosts: Vec<String>,
+    view: CallView,
+    /// Values the call view set that the plugin host has not stored yet.
     pending: Vec<(String, SettingValue)>,
     embed: embed::Embedded,
-    /// The webview could not be created: the browser takes over for this call.
     embed_failed: bool,
+    /// The page key last opened in the browser, independent of tab selection.
+    opened: Option<String>,
 }
 
-impl Global for PluginPage {}
+impl PluginPage {
+    fn start(&mut self, plugin: &str, cx: &mut App) {
+        self.server = Server::start(plugin, cx);
+        if let Some(server) = &self.server {
+            server.page.set_document(self.document.clone());
+            self.open_if_needed(cx);
+        }
+    }
+
+    fn presentation(&self) -> Presentation {
+        presentation(embedding_available(), self.embed_failed)
+    }
+
+    fn open_if_needed(&mut self, cx: &App) {
+        let shown = self.view.page();
+        if shown.is_none() {
+            self.opened = None;
+        }
+        if let Some(server) = &self.server
+            && let Some(key) =
+                browser_session_to_open(self.presentation(), shown, self.opened.as_deref())
+        {
+            self.opened = Some(key.to_owned());
+            cx.open_url(&model::browser_url(server.page.url()));
+        }
+    }
+}
+
+#[derive(Default)]
+struct PluginPages {
+    /// Account and room. A change of participants keeps every page alive.
+    call: Option<(String, String)>,
+    /// Also the stable order of buttons and tabs.
+    pages: BTreeMap<String, PluginPage>,
+    panels: Panels,
+}
+
+impl PluginPages {
+    fn reconcile(
+        &mut self,
+        enabled: BTreeMap<String, Vec<String>>,
+        mut start: impl FnMut(&str, &mut PluginPage),
+    ) {
+        self.pages.retain(|id, page| {
+            let keep = enabled.get(id) == Some(&page.frame_hosts);
+            if !keep {
+                self.panels.update(id, false);
+            }
+            keep
+        });
+        for (id, frame_hosts) in enabled {
+            self.pages.entry(id.clone()).or_insert_with(|| {
+                let mut page = PluginPage {
+                    frame_hosts,
+                    ..Default::default()
+                };
+                if self.call.is_some() {
+                    start(&id, &mut page);
+                }
+                page
+            });
+        }
+    }
+}
+
+impl Global for PluginPages {}
 
 pub(crate) fn init(cx: &mut App) {
-    cx.set_global(PluginPage::default());
+    cx.set_global(PluginPages::default());
+    plugins_changed(cx);
 }
 
-/// The call changed (see `plugin_calls`): the page server lives as long as the call.
 pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
-    let core = AppState::global(cx).read(cx).core().clone();
-    let account = core.account_id();
-    let room = call.map(|call| call.room_id.clone());
-    cx.update_global::<PluginPage, _>(|state, cx| {
-        if state
-            .call
-            .as_ref()
-            .is_some_and(|c| Some(&c.room) != room.as_ref() || c.account != account)
-        {
-            state.call = None;
-            state.view = None;
-            state.page = None;
-            state
-                .frame_hosts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            state.embed.destroy();
-            state.embed_failed = false;
-        }
-        let Some(room) = room else {
-            state.failed_room = None;
-            return;
-        };
-        if state.call.is_some() || state.failed_room.as_ref() == Some(&room) {
-            return;
-        }
-        match core.plugin_page_server() {
-            Ok((server, reports)) => {
-                let origin = server.origin().to_owned();
-                server.set_document(state.page.as_ref().map(|(_, page)| page.clone()));
-                let listener = cx.spawn(async move |cx| {
-                    while let Ok(report) = reports.recv().await {
-                        let report = match report {
-                            PageReport::Connected => {
-                                diddy_plugins::PageReport::Connected(origin.clone())
-                            }
-                            PageReport::Message(data) => diddy_plugins::PageReport::Message(data),
-                        };
-                        let event = PluginEvent::Page(report);
-                        cx.update(|cx| {
-                            plugin_calls::run(cx, move |m| m.dispatch_event(&event)).detach();
-                        });
-                    }
-                });
-                state.call = Some(Call {
-                    account: account.clone(),
-                    room,
-                    page_url: server.url().to_owned(),
-                    server,
-                    opened: None,
-                    _reports: listener,
-                });
-            }
-            Err(error) => {
-                tracing::warn!("plugin pages are not available: {error:#}");
-                state.failed_room = Some(room);
-            }
-        }
+    let call = call.map(|call| {
+        (
+            AppState::global(cx).read(cx).core().account_id(),
+            call.room_id.clone(),
+        )
     });
-    cx.refresh_windows();
+    cx.update_global::<PluginPages, _>(|state, cx| {
+        if state.call == call {
+            return;
+        }
+        // A plugin can supply its document before the call starts.
+        if state.call.is_some() {
+            state.panels = Panels::default();
+            for page in state.pages.values_mut() {
+                *page = PluginPage {
+                    frame_hosts: std::mem::take(&mut page.frame_hosts),
+                    ..Default::default()
+                };
+            }
+        }
+        state.call = call;
+        if state.call.is_some() {
+            for (id, page) in &mut state.pages {
+                page.start(id, cx);
+            }
+        }
+        cx.refresh_windows();
+    });
+}
+
+/// Drop only the departing plugin's server, listener, pending values and webview.
+/// A changed frame allowlist also needs a fresh navigation handler and origin.
+pub(crate) fn plugins_changed(cx: &mut App) {
+    let Some(plugins) = plugins::Plugins::try_global(cx) else {
+        return;
+    };
+    let enabled: BTreeMap<_, _> = plugins
+        .read(cx)
+        .summaries()
+        .iter()
+        .filter(|p| p.enabled && p.permissions.contains(&Permission::Page))
+        .map(|p| (p.id.clone(), p.frame_hosts.clone()))
+        .collect();
+    cx.update_global::<PluginPages, _>(|state, cx| {
+        state.reconcile(enabled, |id, page| page.start(id, cx));
+        cx.refresh_windows();
+    });
+}
+
+fn page<'a>(plugin: &str, cx: &'a App) -> Option<&'a PluginPage> {
+    cx.try_global::<PluginPages>()?.pages.get(plugin)
 }
 
 /// The page of the plugin (`set-page`).
-pub(crate) fn set_page(plugin_id: &str, html: String, cx: &mut App) {
-    if !is_page_plugin(plugin_id, cx) {
-        return;
-    }
-    let frame_hosts = plugins::Plugins::try_global(cx)
-        .and_then(|plugins| {
-            plugins
-                .read(cx)
-                .summaries()
-                .iter()
-                .find(|p| p.id == plugin_id)
-                .map(|p| p.frame_hosts.clone())
-        })
-        .unwrap_or_default();
-    let document = PageDocument {
-        html: html.into(),
-        frame_hosts,
-    };
-    cx.update_global::<PluginPage, _>(|state, _| {
-        if let Some(call) = &state.call {
-            call.server.set_document(Some(document.clone()));
+pub(crate) fn set_page(plugin: &str, html: String, cx: &mut App) {
+    cx.update_global::<PluginPages, _>(|state, _| {
+        let Some(page) = state.pages.get_mut(plugin) else {
+            return;
+        };
+        page.document = Some(PageDocument {
+            html: html.into(),
+            frame_hosts: page.frame_hosts.clone(),
+        });
+        if let Some(server) = &page.server {
+            server.page.set_document(page.document.clone());
         }
-        *state
-            .frame_hosts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = document.frame_hosts.clone();
-        state.page = Some((plugin_id.to_owned(), document));
     });
 }
 
-/// A text of the plugin for its page (`page-post`).
-pub(crate) fn post(plugin_id: &str, message: String, cx: &mut App) {
-    if !is_page_plugin(plugin_id, cx) {
-        return;
-    }
-    if let Some(call) = cx.try_global::<PluginPage>().and_then(|w| w.call.as_ref()) {
-        call.server.post(message);
+pub(crate) fn post(plugin: &str, message: String, cx: &mut App) {
+    if let Some(server) = page(plugin, cx).and_then(|p| p.server.as_ref()) {
+        server.page.post(message);
     }
 }
 
-/// The plugin whose page the call shows (the host routes the page to one plugin only).
-fn is_page_plugin(plugin_id: &str, cx: &App) -> bool {
-    page_plugin(cx).is_some_and(|id| id == plugin_id)
-}
-
-fn page_plugin(cx: &App) -> Option<String> {
-    plugins::Plugins::try_global(cx).and_then(|plugins| plugins.read(cx).manager().page_plugin())
-}
-
-/// The plugins changed: when the one whose page the call shows is gone (switched off,
-/// removed), the page goes dark, also in the browser, and its part of the call view goes.
-pub(crate) fn plugins_changed(cx: &mut App) {
-    let driver = page_plugin(cx);
-    let gone = cx.update_global::<PluginPage, _>(|state, _| {
-        let gone_by = |shown_by: &String| Some(shown_by) != driver.as_ref();
-        if state.page.as_ref().is_some_and(|(by, _)| gone_by(by)) {
-            state.page = None;
-            state
-                .frame_hosts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
-            if let Some(call) = &state.call {
-                call.server.set_document(None);
-            }
-        }
-        let gone = state.view.as_ref().is_some_and(|(by, _)| gone_by(by));
-        if gone {
-            state.view = None;
-        }
-        gone
+pub(crate) fn set_view(plugin: &str, view: CallView, cx: &mut App) {
+    cx.update_global::<PluginPages, _>(|state, cx| {
+        let Some(page) = state.pages.get_mut(plugin) else {
+            return;
+        };
+        state.panels.update(plugin, view.panel.is_some());
+        page.view = view;
+        page.open_if_needed(cx);
+        cx.refresh_windows();
     });
-    if gone {
-        changed(cx);
-    }
 }
 
-/// What the plugin says the call view shows (`set-call-view`).
-pub(crate) fn set_view(plugin_id: &str, view: CallView, cx: &mut App) {
-    if !is_page_plugin(plugin_id, cx) {
-        return;
-    }
-    cx.update_global::<PluginPage, _>(|state, _| {
-        state.view = Some((plugin_id.to_owned(), view));
-    });
-    changed(cx);
+/// In plugin id order. A server that failed to start is retried next call.
+pub(crate) fn views(cx: &App) -> impl Iterator<Item = (&str, &CallView)> {
+    cx.try_global::<PluginPages>()
+        .filter(|state| state.call.is_some())
+        .into_iter()
+        .flat_map(|state| &state.pages)
+        .map(|(id, page)| (id.as_str(), &page.view))
 }
 
-/// The view changed (or the way to show the page did): opens the page in the browser where
-/// that is how it is shown, and redraws.
-fn changed(cx: &mut App) {
-    let url = cx.update_global::<PluginPage, _>(|state, _| {
-        let presentation = presentation(embedding_available(), state.embed_failed);
-        let shown = state
-            .view
-            .as_ref()
-            .and_then(|(_, view)| view.page())
-            .map(str::to_owned);
-        let call = state.call.as_mut()?;
-        if shown.is_none() {
-            // Showing the page again opens it again.
-            call.opened = None;
-        }
-        let open = browser_session_to_open(presentation, shown.as_deref(), call.opened.as_deref())
-            .map(str::to_owned)?;
-        call.opened = Some(open);
-        Some(model::browser_url(&call.page_url))
-    });
-    if let Some(url) = url {
-        cx.open_url(&url);
-    }
+pub(crate) fn front(cx: &App) -> Option<(&str, &CallPanel)> {
+    let state = cx.try_global::<PluginPages>()?;
+    state.call.as_ref()?;
+    let id = state.panels.front()?;
+    Some((id, page(id, cx)?.view.panel.as_ref()?))
+}
+
+pub(crate) fn select(plugin: &str, cx: &mut App) {
+    cx.update_global::<PluginPages, _>(|state, _| state.panels.select(plugin));
     cx.refresh_windows();
 }
 
-/// The plugin's part of the call view, while there is one: a call with a page server and an
-/// enabled plugin with `page`. Empty until the plugin said what it shows.
-pub(crate) fn view(cx: &App) -> Option<CallView> {
-    let state = cx.try_global::<PluginPage>()?;
-    state.call.as_ref()?;
-    let plugin = page_plugin(cx)?;
-    match &state.view {
-        Some((shown_by, view)) if *shown_by == plugin => Some(view.clone()),
-        _ => Some(CallView::default()),
-    }
-}
-
-/// How the page is shown in this call.
-pub(crate) fn current_presentation(cx: &App) -> Presentation {
-    presentation(
-        embedding_available(),
-        cx.try_global::<PluginPage>()
-            .is_some_and(|w| w.embed_failed),
-    )
+pub(crate) fn current_presentation(plugin: &str, cx: &App) -> Option<Presentation> {
+    let page = page(plugin, cx)?;
+    page.server.as_ref().map(|_| page.presentation())
 }
 
 /// Tells the plugin the user pressed `id` (with the text of a dialog). Resolves to what to tell
 /// the user if the plugin refused.
-pub(crate) fn press(id: String, value: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+pub(crate) fn press(
+    plugin: String,
+    id: String,
+    value: Option<String>,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
     let event = PluginEvent::UiAction(UiAction { id, value });
-    let answers = plugin_calls::run(cx, move |manager| manager.dispatch_event(&event));
+    let answers = plugin_calls::run(cx, move |manager| manager.dispatch_to(&plugin, &event));
     cx.spawn(async move |_| match answers.await.into_iter().next() {
         Some((_, answer)) => answer,
         None => Err(diddy_i18n::t!("The plugin is not available right now.").into()),
@@ -311,9 +316,9 @@ pub(crate) fn press(id: String, value: Option<String>, cx: &mut App) -> Task<Res
 }
 
 /// The plugin's page in the default browser.
-pub(crate) fn open_page(cx: &App) {
-    if let Some(call) = cx.try_global::<PluginPage>().and_then(|w| w.call.as_ref()) {
-        cx.open_url(&model::browser_url(&call.page_url));
+pub(crate) fn open_page(plugin: &str, cx: &App) {
+    if let Some(server) = page(plugin, cx).and_then(|p| p.server.as_ref()) {
+        cx.open_url(&model::browser_url(server.page.url()));
     }
 }
 
@@ -325,30 +330,44 @@ pub(crate) fn open_link(url: &str, cx: &App) {
     }
 }
 
-/// The settings of the plugin whose part the call shows, with what the call view just changed.
-pub(crate) fn settings(cx: &App) -> Vec<PluginSetting> {
-    let settings = page_plugin(cx)
-        .and_then(|id| {
-            plugins::Plugins::try_global(cx)?
+/// The plugin's name, which says whose dialog or notice this is once there are several.
+pub(crate) fn name(plugin: &str, cx: &App) -> String {
+    plugins::Plugins::try_global(cx)
+        .and_then(|plugins| {
+            plugins
                 .read(cx)
                 .summaries()
                 .iter()
-                .find(|p| p.id == id)
+                .find(|p| p.id == plugin)
+                .map(|p| p.name.clone())
+        })
+        .unwrap_or_else(|| plugin.to_owned())
+}
+
+/// The settings of the plugin whose part the call shows, with what the call view just changed.
+pub(crate) fn settings(plugin: &str, cx: &App) -> Vec<PluginSetting> {
+    let settings = plugins::Plugins::try_global(cx)
+        .and_then(|plugins| {
+            plugins
+                .read(cx)
+                .summaries()
+                .iter()
+                .find(|p| p.id == plugin)
                 .map(|p| p.settings.clone())
         })
         .unwrap_or_default();
-    match cx.try_global::<PluginPage>() {
+    match page(plugin, cx) {
         Some(state) => with_pending(settings, &state.pending),
         None => settings,
     }
 }
 
 /// Sets one of the plugin's settings from the call view.
-pub(crate) fn set_setting(key: &str, value: SettingValue, cx: &mut App) {
-    let Some(plugin) = page_plugin(cx) else {
-        return;
-    };
-    let changed = cx.update_global::<PluginPage, _>(|state, _| {
+pub(crate) fn set_setting(plugin: &str, key: &str, value: SettingValue, cx: &mut App) {
+    let changed = cx.update_global::<PluginPages, _>(|pages, _| {
+        let Some(state) = pages.pages.get_mut(plugin) else {
+            return false;
+        };
         if state.pending.iter().any(|(k, v)| k == key && *v == value) {
             return false;
         }
@@ -360,12 +379,16 @@ pub(crate) fn set_setting(key: &str, value: SettingValue, cx: &mut App) {
         return;
     }
     cx.refresh_windows();
-    let stored = plugin_calls::set_setting(plugin, key.to_owned(), value.clone(), cx);
+    let plugin = plugin.to_owned();
+    let stored = plugin_calls::set_setting(plugin.clone(), key.to_owned(), value.clone(), cx);
     let key = key.to_owned();
     cx.spawn(async move |cx| {
         stored.await;
         cx.update(|cx| {
-            cx.update_global::<PluginPage, _>(|state, _| {
+            cx.update_global::<PluginPages, _>(|pages, _| {
+                let Some(state) = pages.pages.get_mut(&plugin) else {
+                    return;
+                };
                 state.pending.retain(|(k, v)| !(*k == key && *v == value));
             });
             cx.refresh_windows();
@@ -375,24 +398,30 @@ pub(crate) fn set_setting(key: &str, value: SettingValue, cx: &mut App) {
 }
 
 /// A volume slider moved: the new value, and the mute setting next to it off.
-pub(crate) fn set_volume(setting: &str, mute: Option<&str>, value: i64, cx: &mut App) {
-    set_setting(setting, SettingValue::Number(value), cx);
+pub(crate) fn set_volume(
+    plugin: &str,
+    setting: &str,
+    mute: Option<&str>,
+    value: i64,
+    cx: &mut App,
+) {
+    set_setting(plugin, setting, SettingValue::Number(value), cx);
     if let Some(mute) = mute
-        && toggle_value(&settings(cx), mute) == Some(true)
+        && toggle_value(&settings(plugin, cx), mute) == Some(true)
     {
-        set_setting(mute, SettingValue::Toggle(false), cx);
+        set_setting(plugin, mute, SettingValue::Toggle(false), cx);
     }
 }
 
 /// Turns a `toggle` setting over.
-pub(crate) fn toggle(setting: &str, cx: &mut App) {
-    let on = toggle_value(&settings(cx), setting).unwrap_or(false);
-    set_setting(setting, SettingValue::Toggle(!on), cx);
+pub(crate) fn toggle(plugin: &str, setting: &str, cx: &mut App) {
+    let on = toggle_value(&settings(plugin, cx), setting).unwrap_or(false);
+    set_setting(plugin, setting, SettingValue::Toggle(!on), cx);
 }
 
 /// Called while the player area is painted: puts the webview over it, or takes it off the
 /// screen while something covers it (see [`cover`]).
-pub(crate) fn place(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+pub(crate) fn place(plugin: &str, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     PLACED.store(true, Ordering::Relaxed);
     let rect = webview_rect(
         bounds.origin.x.into(),
@@ -401,49 +430,95 @@ pub(crate) fn place(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         bounds.size.height.into(),
     );
     let covered = COVERED.load(Ordering::Relaxed);
-    let failed = cx.update_global::<PluginPage, _>(|state, _| {
-        let Some(call) = &state.call else {
-            state.embed.hide();
-            return false;
+    cx.update_global::<PluginPages, _>(|pages, cx| {
+        for (id, page) in &mut pages.pages {
+            if id != plugin || pages.panels.front() != Some(plugin) {
+                page.embed.hide();
+            }
+        }
+        if pages.panels.front() != Some(plugin) {
+            return;
+        }
+        let Some(state) = pages.pages.get_mut(plugin) else {
+            return;
         };
-        let video_visible = state
-            .view
-            .as_ref()
-            .is_some_and(|(_, view)| view.page().is_some());
+        let Some(server) = &state.server else { return };
         let wanted = webview_visible(PlayerShown {
-            video_visible,
+            video_visible: state.view.page().is_some(),
             area_present: rect.is_some(),
             covered,
         });
-        match rect.filter(|_| wanted) {
-            Some(rect) => {
-                let url = call.page_url.clone();
-                let page = url.clone();
-                let frame_hosts = Arc::clone(&state.frame_hosts);
-                let allowed = move |target: String| {
-                    let hosts = frame_hosts.lock().unwrap_or_else(PoisonError::into_inner);
-                    navigation_allowed(&target, &page, &hosts)
-                };
-                if let Err(error) = state.embed.show(window, &url, rect, allowed) {
-                    tracing::warn!("the plugin page's webview could not be created: {error}");
-                    state.embed.destroy();
-                    state.embed_failed = true;
-                    return true;
-                }
-            }
-            None => state.embed.hide(),
+        let Some(rect) = rect.filter(|_| wanted) else {
+            state.embed.hide();
+            return;
+        };
+        let url = server.page.url();
+        let page = url.to_owned();
+        let hosts = state.frame_hosts.clone();
+        let allowed = move |target: String| navigation_allowed(&target, &page, &hosts);
+        if let Err(error) = state.embed.show(window, url, rect, allowed) {
+            tracing::warn!(plugin, "cannot show the plugin page's webview: {error}");
+            state.embed.destroy();
+            state.embed_failed = true;
+            let plugin = plugin.to_owned();
+            cx.defer(move |cx| {
+                cx.update_global::<PluginPages, _>(|pages, cx| {
+                    if let Some(page) = pages.pages.get_mut(&plugin) {
+                        page.open_if_needed(cx);
+                    }
+                });
+                cx.refresh_windows();
+            });
         }
-        false
     });
-    if failed {
-        // The panel shows the browser card from the next frame on, and the page opens there.
-        cx.defer(changed);
+}
+
+/// Takes all webviews off the screen without interrupting their playback.
+pub(crate) fn hide_player(cx: &mut App) {
+    if cx.has_global::<PluginPages>() {
+        cx.update_global::<PluginPages, _>(|state, _| {
+            for page in state.pages.values_mut() {
+                page.embed.hide();
+            }
+        });
     }
 }
 
-/// Takes the webview off the screen: the player area is not part of this frame.
-pub(crate) fn hide_player(cx: &mut App) {
-    if cx.has_global::<PluginPage>() {
-        cx.update_global::<PluginPage, _>(|state, _| state.embed.hide());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_and_removing_a_neighbour_preserves_the_other_page() {
+        let mut state = PluginPages {
+            call: Some(("me".into(), "room".into())),
+            ..Default::default()
+        };
+        let watch = ("watch".to_owned(), vec!["video.example".to_owned()]);
+        let games = ("games".to_owned(), Vec::new());
+        state.reconcile([watch.clone()].into(), |_, page| {
+            page.opened = Some("session".into());
+            page.pending
+                .push(("volume".into(), SettingValue::Number(12)));
+        });
+        state.panels.update("watch", true);
+        state.reconcile([watch.clone(), games].into(), |id, page| {
+            assert_eq!(id, "games");
+            assert!(page.opened.is_none() && page.pending.is_empty());
+            page.embed_failed = true;
+        });
+        assert_eq!(
+            state.pages.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["games", "watch"]
+        );
+        state.panels.update("games", true);
+        state.reconcile([watch].into(), |_, _| panic!("watch restarted"));
+        assert_eq!(state.panels.front(), Some("watch"));
+        assert_eq!(state.pages.len(), 1);
+        let page = &state.pages["watch"];
+        assert_eq!(page.opened.as_deref(), Some("session"));
+        assert_eq!(page.pending[0].1, SettingValue::Number(12));
+        assert_eq!(page.frame_hosts, ["video.example"]);
+        assert!(!page.embed_failed);
     }
 }
