@@ -126,13 +126,15 @@ impl Core {
             // The account leaves the screen: it shows as offline from now on
             // (also when its session stops, so that it does not stay online
             // until the server times it out).
-            if let Err(err) = core.apply_on_screen(false).await {
-                warn!("setting the presence of the account left failed: {err:#}");
-            }
             let was_active = if left_running {
+                core.show_on_screen(false);
                 core.enter_background().await;
                 false
             } else {
+                // While there is still a session to tell it with.
+                if let Err(err) = core.apply_on_screen(false).await {
+                    warn!("setting the presence of the account left failed: {err:#}");
+                }
                 core.stop_session().await.is_some()
             };
 
@@ -189,9 +191,7 @@ impl Core {
                     }
                     // The account now on screen shows its status again; a core
                     // that ran in the background used its idle state meanwhile.
-                    if let Err(err) = switched.core.apply_on_screen(true).await {
-                        warn!("setting the presence of the account opened failed: {err:#}");
-                    }
+                    switched.core.show_on_screen(true);
                     Ok(switched)
                 }
                 Err(err) => {

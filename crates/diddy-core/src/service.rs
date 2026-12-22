@@ -647,6 +647,26 @@ impl Core {
         self.publish_presence().await
     }
 
+    /// Notes whether this account is on screen and tells the server in the
+    /// background: nothing on screen waits for the answer. Of several changes
+    /// in a row the last one wins, see [`Self::publish_presence`].
+    fn show_on_screen(&self, on_screen: bool) {
+        if self.inner.on_screen.swap(on_screen, Ordering::Relaxed) == on_screen {
+            return;
+        }
+        let core = self.clone();
+        self.spawn(async move {
+            if core.inner.active.lock().await.is_some()
+                && let Err(err) = core.publish_presence().await
+            {
+                warn!(
+                    on_screen,
+                    "setting the presence of an account failed: {err:#}"
+                );
+            }
+        });
+    }
+
     /// Tells the server the presence this account shows now, from its chosen
     /// preset, automatic idle and whether it is on screen.
     async fn publish_presence(&self) -> Result<()> {
@@ -654,14 +674,16 @@ impl Core {
         self.inner
             .presence_generation
             .fetch_add(1, Ordering::AcqRel);
+        let client = self.client().await?;
+        // One at a time, each with what holds once it is its turn, so an older
+        // state never goes out after a newer one.
+        let _publish = self.inner.presence_publish.lock().await;
         let settings = self.inner.presence.lock().await.clone();
         let published = settings
             .published_presence(self.is_on_screen(), self.inner.idle.load(Ordering::Relaxed));
         self.inner
             .is_dnd
             .store(settings.presence.is_dnd(), Ordering::Relaxed);
-        let client = self.client().await?;
-        let _publish = self.inner.presence_publish.lock().await;
         apply_presence(&client, &settings, published, true).await
     }
 
