@@ -8,8 +8,12 @@
 fn main() {
     use std::path::Path;
 
-    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/diddy.ico");
-    println!("cargo:rerun-if-changed={}", icon.display());
+    let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows");
+    let icon = packaging.join("diddy.ico");
+    // Not the icon itself while it is missing: Cargo takes a missing file for a changed one, and
+    // built and linked diddy.exe again on every `cargo build`, `run` and `test`.
+    let watched = if icon.exists() { &icon } else { &packaging };
+    println!("cargo:rerun-if-changed={}", watched.display());
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut resource = winresource::WindowsResource::new();
