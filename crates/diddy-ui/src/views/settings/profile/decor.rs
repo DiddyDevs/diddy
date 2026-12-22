@@ -1,6 +1,6 @@
 //! The nameplate, profile effect and profile frame cards of the Avatar tab:
 //! the built-ins as previews to pick from, and an import of an own ZIP pack
-//! or picture. The choice goes into the editor's form, so the preview column
+//! or picture, for the nameplate also a video. The choice goes into the editor's form, so the preview column
 //! and the save bar follow it like any other field. The wording is in
 //! `decor_picker_model`, the rules of what is kept in `Decorations`.
 
@@ -19,7 +19,8 @@ use super::super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SettingsView, colour_input, field_row, heading, input, panel};
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::decor_picker_model::{
-    PLATE_COLOR_FALLBACK, can_clear, choice_line, import_failure, picker_copy, plate_color_change,
+    PLATE_COLOR_FALLBACK, can_clear, choice_line, import_failure, import_notice, picker_copy,
+    plate_color_change,
 };
 use crate::icons::Icon;
 use crate::image_pos_model::{DEFAULT_POS, dragged, zoom_by, zoom_label};
@@ -451,7 +452,11 @@ impl SettingsView {
             this.update(cx, |this, cx| {
                 this.profile.importing = None;
                 match result {
-                    Ok(value) => this.profile.decor.set_uploaded(slot, value),
+                    Ok(imported) => {
+                        let decor = &mut this.profile.decor;
+                        decor.set_uploaded(slot, imported.value);
+                        this.profile.notice = import_notice(imported.webm, decor).map(Into::into);
+                    }
                     Err(err) => {
                         this.profile.error = Some(import_failure(slot, &format!("{err:#}")).into());
                     }

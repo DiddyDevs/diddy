@@ -1,5 +1,6 @@
 //! Editable profile decorations. ZIP members stay in memory and configuration
-//! URLs are only identifiers. Only validated image bytes go to the server.
+//! URLs are only identifiers. Only validated image and video bytes go to the
+//! server.
 
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
@@ -7,11 +8,14 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
+use super::video::{VideoUpload, WEBM, sniff_video_mime};
 use super::{
     EffectPreset, FramePreset, MAX_EFFECT_LAYERS, MAX_FRAME_LAYERS, NAMEPLATE_PRESETS, Nameplate,
     NameplateFit, ProfileEffect, ProfileFrame, parse_effect, parse_frame, parse_nameplate,
 };
-use crate::profile::{DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, safe_color};
+use crate::profile::{
+    DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, safe_color, sniff_image_mime,
+};
 use crate::{Core, CoreFuture};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,15 +102,22 @@ impl Decorations {
             .or(Some("custom"))
     }
 
-    /// An import: a nameplate's picture (and the colour of its pack) goes
-    /// into the nameplate in place of the previous picture, keeping the
-    /// rest; an effect or frame is replaced.
+    /// An import: a nameplate's picture or video (and the colour of its
+    /// pack) goes into the nameplate in place of the previous one, keeping
+    /// the rest; an effect or frame is replaced. A video without a still
+    /// picture of its own keeps the picture that was there as its still.
     pub fn set_uploaded(&mut self, slot: Slot, value: Value) {
         if slot != Slot::Nameplate {
             self.0[slot as usize] = Some(value);
             return;
         }
-        self.edit_nameplate(NameplateEdit::RemoveMedia);
+        let needs_still = value.get("videoMxc").is_some() && value.get("imageMxc").is_none();
+        let own_picture = self
+            .nameplate()
+            .is_some_and(|plate| plate.image_mxc.is_some() && plate.video_mxc.is_none());
+        if !(needs_still && own_picture) {
+            self.edit_nameplate(NameplateEdit::RemoveMedia);
+        }
         let mut plate = self.raw_nameplate();
         if let Value::Object(upload) = value {
             plate.extend(upload);
@@ -225,14 +236,48 @@ fn limited(reader: impl Read, max: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// An import that was checked and uploaded, for the editor's form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedDecoration {
+    /// For [`Decorations::set_uploaded`].
+    pub value: Value,
+    /// It is a WebM video, which Diddy cannot play itself.
+    pub webm: bool,
+}
+
 struct Pack {
     images: Vec<ImageUpload>,
+    /// A nameplate's video; `images` then holds its still picture, if any.
+    video: Option<VideoUpload>,
     config: Value,
     layers: Vec<Value>,
 }
 
 fn base(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+fn has_extension(name: &str, extensions: &[&str]) -> bool {
+    let name = name.to_ascii_lowercase();
+    extensions.iter().any(|ext| {
+        name.strip_suffix(ext)
+            .is_some_and(|stem| stem.ends_with('.'))
+    })
+}
+
+/// Which file of a nameplate pack comes first, as in the previous client: a
+/// moving picture, which unlike a video can be transparent, then a video,
+/// then a still. MP4 goes before WebM because Diddy plays it.
+fn nameplate_rank(name: &str) -> u8 {
+    if has_extension(name, &["apng", "gif", "webp"]) {
+        0
+    } else if has_extension(name, &["mp4"]) {
+        1
+    } else if has_extension(name, &["webm"]) {
+        2
+    } else {
+        3
+    }
 }
 
 /// Match filenames or collection roles before falling back to layer order.
@@ -320,8 +365,22 @@ fn layer_plan(
 impl Pack {
     fn read(slot: Slot, bytes: Vec<u8>) -> Result<Self> {
         if !bytes.starts_with(b"PK") {
+            if slot == Slot::Nameplate {
+                if let Some(mime) = sniff_video_mime(&bytes) {
+                    return Ok(Self::with_video(
+                        VideoUpload::from_bytes(mime, bytes)?,
+                        None,
+                        json!({}),
+                    ));
+                }
+                ensure!(
+                    sniff_image_mime(&bytes).is_some(),
+                    diddy_i18n::t!("Please choose a PNG, JPG, GIF, WebP, WebM or MP4 file.")
+                );
+            }
             return Ok(Self {
                 images: vec![ImageUpload::from_bytes(bytes).map_err(anyhow::Error::msg)?],
+                video: None,
                 config: json!({}),
                 layers: vec![json!({})],
             });
@@ -329,6 +388,7 @@ impl Pack {
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
         ensure!(archive.len() <= 256, "Too many entries in the ZIP.");
         let mut images = Vec::new();
+        let mut videos = Vec::new();
         let mut config = Value::Null;
         let mut meta = Value::Null;
         for i in 0..archive.len() {
@@ -348,11 +408,11 @@ impl Pack {
                 "metadaten.json" | "metadata.json" if meta.is_null() => {
                     meta = serde_json::from_slice(&limited(entry, CONFIG_MAX)?)?;
                 }
-                _ if [".png", ".jpg", ".jpeg", ".webp", ".gif"]
-                    .iter()
-                    .any(|ext| lower.ends_with(ext)) =>
-                {
+                _ if has_extension(&lower, &["png", "apng", "jpg", "jpeg", "webp", "gif"]) => {
                     images.push(name)
+                }
+                _ if slot == Slot::Nameplate && has_extension(&lower, &["mp4", "webm"]) => {
+                    videos.push(name)
                 }
                 _ => {}
             }
@@ -360,6 +420,7 @@ impl Pack {
         images.sort_by_key(|name| {
             let path = name.to_ascii_lowercase();
             (
+                (slot == Slot::Nameplate).then(|| nameplate_rank(name)),
                 !["ebenen/", "phasen/", "layers/"]
                     .iter()
                     .any(|d| path.contains(d)),
@@ -375,9 +436,29 @@ impl Pack {
         {
             config = inner.clone();
         }
+        videos.sort_by_key(|name| (nameplate_rank(name), name.to_ascii_lowercase()));
+        if let Some(name) = videos.first()
+            && images
+                .first()
+                .is_none_or(|image| nameplate_rank(name) < nameplate_rank(image))
+        {
+            let bytes = limited(archive.by_name(name)?, MAX_IMAGE_BYTES)?;
+            let mime = sniff_video_mime(&bytes)
+                .context(diddy_i18n::t!("This video cannot be played here."))?;
+            let video = VideoUpload::from_bytes(mime, bytes)?;
+            let still = match images.first().filter(|_| video.still.is_none()) {
+                Some(name) => Some(
+                    ImageUpload::from_bytes(limited(archive.by_name(name)?, MAX_IMAGE_BYTES)?)
+                        .map_err(anyhow::Error::msg)?,
+                ),
+                None => None,
+            };
+            return Ok(Self::with_video(video, still, config));
+        }
         let plan = layer_plan(slot, &images, &config, &meta)?;
         let mut pack = Self {
             images: Vec::new(),
+            video: None,
             config,
             layers: Vec::new(),
         };
@@ -392,11 +473,30 @@ impl Pack {
         Ok(pack)
     }
 
+    /// A nameplate that is a video, with its own first frame or else the
+    /// `still` of the pack.
+    fn with_video(mut video: VideoUpload, still: Option<ImageUpload>, config: Value) -> Self {
+        let images: Vec<_> = video.still.take().or(still).into_iter().collect();
+        Self {
+            layers: vec![json!({}); images.len()],
+            images,
+            video: Some(video),
+            config,
+        }
+    }
+
     /// The parser clamps geometry and timings and drops unrelated pack data.
-    fn payload(mut self, slot: Slot, uris: Vec<String>) -> Result<Value> {
+    /// `uris` are those of the pictures, `video` that of the video.
+    fn payload(mut self, slot: Slot, uris: Vec<String>, video: Option<String>) -> Result<Value> {
         ensure!(self.layers.len() == uris.len(), "Missing decoration layer.");
         if slot == Slot::Nameplate {
-            let mut value = json!({"imageMxc": uris.first()});
+            let mut value = json!({});
+            if let Some(image) = uris.first() {
+                value["imageMxc"] = json!(image);
+            }
+            if let Some(video) = video {
+                value["videoMxc"] = json!(video);
+            }
             if let Some(color) = self.config["color"].as_str().and_then(safe_color) {
                 value["color"] = json!(color);
             }
@@ -426,7 +526,7 @@ impl Pack {
 }
 
 impl Core {
-    pub fn upload_decoration(&self, slot: Slot, path: PathBuf) -> CoreFuture<Value> {
+    pub fn upload_decoration(&self, slot: Slot, path: PathBuf) -> CoreFuture<ImportedDecoration> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
@@ -443,7 +543,20 @@ impl Core {
                     .await?;
                 uris.push(uploaded.content_uri.to_string());
             }
-            pack.payload(slot, uris)
+            let mut video_uri = None;
+            let mut webm = false;
+            if let Some(video) = pack.video.take() {
+                webm = video.mime == WEBM;
+                let uploaded = client
+                    .media()
+                    .upload(&video.mime.parse()?, video.data, None)
+                    .await?;
+                video_uri = Some(uploaded.content_uri.to_string());
+            }
+            Ok(ImportedDecoration {
+                value: pack.payload(slot, uris, video_uri)?,
+                webm,
+            })
         })
     }
 }
@@ -574,6 +687,139 @@ mod nameplate_edit_tests {
         assert_eq!(
             raw(&decor),
             Some(&json!({ "preset": "gold", "x-other": 1, "flow": true }))
+        );
+    }
+
+    #[test]
+    fn a_video_brings_its_still_or_keeps_the_picture_that_was_there() {
+        let picture = json!({ "imageMxc": "mxc://example.org/a" });
+        let webm = json!({ "videoMxc": "mxc://example.org/webm" });
+        let mp4 =
+            json!({ "imageMxc": "mxc://example.org/still", "videoMxc": "mxc://example.org/mp4" });
+
+        let mut decor = edited([NameplateEdit::Preset(Some("mint".into()))]);
+        decor.set_uploaded(Slot::Nameplate, webm.clone());
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "mint", "videoMxc": "mxc://example.org/webm" }))
+        );
+        // An own picture stays as the still of a video that has none.
+        decor.set_uploaded(Slot::Nameplate, picture);
+        decor.set_uploaded(Slot::Nameplate, webm.clone());
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({
+                "preset": "mint",
+                "imageMxc": "mxc://example.org/a",
+                "videoMxc": "mxc://example.org/webm"
+            }))
+        );
+        // A video with a still replaces both, and its still is not kept for
+        // another video.
+        decor.set_uploaded(Slot::Nameplate, mp4);
+        assert_eq!(
+            raw(&decor).unwrap()["imageMxc"],
+            json!("mxc://example.org/still")
+        );
+        decor.set_uploaded(Slot::Nameplate, webm);
+        assert_eq!(
+            raw(&decor),
+            Some(&json!({ "preset": "mint", "videoMxc": "mxc://example.org/webm" }))
+        );
+    }
+}
+
+#[cfg(test)]
+mod nameplate_import_tests {
+    use std::io::Write as _;
+
+    use super::super::video::tests::{CLIP, webm};
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nstill";
+    const GIF: &[u8] = b"GIF89a";
+
+    fn zipped(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The type of the video and the first picture of an import.
+    fn read(bytes: Vec<u8>) -> (Option<&'static str>, Option<Vec<u8>>) {
+        let pack = Pack::read(Slot::Nameplate, bytes).unwrap();
+        assert_eq!(pack.images.len(), pack.layers.len());
+        (
+            pack.video.map(|video| video.mime),
+            pack.images.into_iter().next().map(|image| image.data),
+        )
+    }
+
+    #[test]
+    fn a_video_file_is_a_nameplate_and_nothing_else() {
+        let (video, still) = read(CLIP.to_vec());
+        assert_eq!(video, Some("video/mp4"));
+        assert!(still.unwrap().starts_with(b"\x89PNG"));
+        assert_eq!(read(webm(Some(900.), &[])), (Some("video/webm"), None));
+        assert_eq!(read(PNG.to_vec()), (None, Some(PNG.to_vec())));
+        assert!(Pack::read(Slot::Frame, CLIP.to_vec()).is_err());
+        assert_eq!(
+            Pack::read(Slot::Nameplate, b"text".to_vec())
+                .err()
+                .unwrap()
+                .to_string(),
+            "Please choose a PNG, JPG, GIF, WebP, WebM or MP4 file."
+        );
+    }
+
+    #[test]
+    fn packs_prefer_moving_pictures_then_videos_then_stills() {
+        let webm = webm(Some(900.), &[]);
+        let all: &[(&str, &[u8])] = &[
+            ("a.png", PNG),
+            ("b.webm", &webm),
+            ("c.mp4", CLIP),
+            ("d.gif", GIF),
+        ];
+        assert_eq!(read(zipped(all)), (None, Some(GIF.to_vec())));
+        // The MP4 has its own first frame, a WebM takes the pack's still.
+        let (video, still) = read(zipped(&all[..3]));
+        assert_eq!(video, Some("video/mp4"));
+        assert_ne!(still.as_deref(), Some(PNG));
+        assert_eq!(
+            read(zipped(&all[..2])),
+            (Some("video/webm"), Some(PNG.to_vec()))
+        );
+        assert_eq!(read(zipped(&all[..1])), (None, Some(PNG.to_vec())));
+        // Other decorations have no videos.
+        let effect = Pack::read(Slot::Effect, zipped(&all[..2])).unwrap();
+        assert!(effect.video.is_none());
+    }
+
+    #[test]
+    fn the_nameplate_of_a_video_is_written_like_the_previous_client() {
+        let payload = |bytes: Vec<u8>, images: &[&str]| {
+            Pack::read(Slot::Nameplate, bytes).unwrap().payload(
+                Slot::Nameplate,
+                images.iter().map(|uri| (*uri).to_owned()).collect(),
+                Some("mxc://example.org/v".into()),
+            )
+        };
+        assert_eq!(
+            payload(CLIP.to_vec(), &["mxc://example.org/still"]).unwrap(),
+            json!({ "imageMxc": "mxc://example.org/still", "videoMxc": "mxc://example.org/v" })
+        );
+        let pack = zipped(&[
+            ("loop.webm", &webm(Some(900.), &[])),
+            ("config.json", br##"{ "color": "#ABCDEF" }"##),
+        ]);
+        assert_eq!(
+            payload(pack, &[]).unwrap(),
+            json!({ "videoMxc": "mxc://example.org/v", "color": "#abcdef" })
         );
     }
 }

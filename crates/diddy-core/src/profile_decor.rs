@@ -1,5 +1,7 @@
 mod pack;
-pub use pack::{Decorations, NameplateEdit, Slot};
+mod video;
+pub use pack::{Decorations, ImportedDecoration, NameplateEdit, Slot};
+pub use video::{MAX_NAMEPLATE_VIDEO, MAX_NAMEPLATE_VIDEO_PIXELS};
 
 use serde_json::{Map, Value};
 

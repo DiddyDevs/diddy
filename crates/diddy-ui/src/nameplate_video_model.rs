@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+use diddy_core::profile_decor::MAX_NAMEPLATE_VIDEO_PIXELS;
+
 /// How often a running video looks for the frame that is due. Every look that
 /// finds one redraws the rows' whole list, and frames are [`FRAME_INTERVAL`]
 /// apart, so looking twice per frame is enough: several videos then share
@@ -27,8 +29,6 @@ pub const MAX_FRAME: (u32, u32) = (640, 360);
 /// quality, and a nameplate is never worth more than this to download.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DURATION: Duration = Duration::from_secs(20);
-/// Decoding a bigger picture than 1080p costs too much for a backdrop.
-const MAX_PIXELS: u64 = 1920 * 1080;
 /// Videos decoding at the same time, over all rows.
 pub const MAX_RUNNING: usize = 3;
 /// Videos opened at the same time, running or paused.
@@ -67,7 +67,7 @@ pub fn unaffordable(width: u32, height: u32, duration: Duration) -> Option<&'sta
         Some(diddy_i18n::t!("the video is empty"))
     } else if duration > MAX_DURATION {
         Some(diddy_i18n::t!("the video is longer than 20 seconds"))
-    } else if u64::from(width) * u64::from(height) > MAX_PIXELS {
+    } else if u64::from(width) * u64::from(height) > MAX_NAMEPLATE_VIDEO_PIXELS {
         Some(diddy_i18n::t!("the video is bigger than 1080p"))
     } else {
         None

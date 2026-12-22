@@ -23,6 +23,8 @@ test-control = ["livekit", "diddy-call/test-control"]
 diddy-call.workspace = true
 # The interface languages: catalogue and language files (#82).
 diddy-i18n.workspace = true
+# Checking a video nameplate and taking its first frame before the upload (#599).
+diddy-video.workspace = true
 # Constants of the call protocol: event types and ring lifetimes.
 matrix-rtc-call.workspace = true
 # livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,

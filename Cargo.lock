@@ -2213,6 +2213,7 @@ dependencies = [
  "diddy-call",
  "diddy-i18n",
  "diddy-spec",
+ "diddy-video",
  "directories",
  "futures-util",
  "hex",
