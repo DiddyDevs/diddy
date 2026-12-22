@@ -454,10 +454,7 @@ pub fn reactors_label(senders: &[String], count: usize) -> String {
 
 /// "1 reply" / "n replies".
 pub fn thread_reply_count_label(replies: u32) -> String {
-    match replies {
-        1 => diddy_i18n::t!("1 reply").to_owned(),
-        n => format!("{n} replies"),
-    }
+    diddy_i18n::tn!("{{count}} reply", "{{count}} replies", replies)
 }
 
 /// What a thread's unread badge says; `None` for a plain dot.
@@ -1063,7 +1060,7 @@ mod tests {
         state.relations.can_reply = true;
         state.content = EventContent::State(diddy_core::state_text::StateContent {
             kind: diddy_core::state_text::StateKind::Join,
-            spans: vec![diddy_core::state_text::StateSpan::Name("Ava".into())],
+            sentence: diddy_core::state_text::StateSentence::NoChange,
         });
         let all = RoomPermissions {
             can_redact_own: true,

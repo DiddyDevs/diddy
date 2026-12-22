@@ -60,7 +60,7 @@ impl Core {
         self.run(async move {
             let homeserver = homeserver.trim();
             if homeserver.is_empty() {
-                bail!("Enter a homeserver.");
+                bail!(diddy_i18n::t!("Enter a homeserver."));
             }
             let builder = Client::builder().server_name_or_homeserver_url(homeserver);
             let client = super::homeserver::build(builder, homeserver).await?;
@@ -166,7 +166,7 @@ impl Core {
         }
         let homeserver = request.homeserver.trim();
         if homeserver.is_empty() {
-            bail!("Enter a homeserver.");
+            bail!(diddy_i18n::t!("Enter a homeserver."));
         }
         // Replace an earlier attempt, and supersede a registration in progress.
         self.inner.oauth.lock().await.take();
@@ -178,9 +178,13 @@ impl Core {
         let oauth = client.oauth();
         let metadata = oauth.server_metadata().await.map_err(|err| {
             if err.is_not_supported() {
-                anyhow::anyhow!("This server does not support signing in with the browser.")
+                anyhow::anyhow!(diddy_i18n::t!(
+                    "This server does not support signing in with the browser."
+                ))
             } else {
-                anyhow::Error::new(err).context("Could not read the server's sign-in settings.")
+                anyhow::Error::new(err).context(diddy_i18n::t!(
+                    "Could not read the server's sign-in settings."
+                ))
             }
         })?;
         let issuer = metadata.issuer.to_string();
@@ -202,7 +206,10 @@ impl Core {
         if request.create_account {
             login = login.prompt(vec![Prompt::Create]);
         }
-        let authorization = login.build().await.context("Could not start signing in.")?;
+        let authorization = login
+            .build()
+            .await
+            .context(diddy_i18n::t!("Could not start signing in."))?;
 
         if let Some(client_id) = oauth.client_id()
             && ids.set(&issuer, client_id.as_str())
@@ -259,11 +266,11 @@ impl Core {
                 }
                 return match other {
                     None => Ok(false),
-                    Some(Err(_)) => bail!("Signing in took too long. Try again."),
+                    Some(Err(_)) => bail!(diddy_i18n::t!("Signing in took too long. Try again.")),
                     Some(Ok(Err(err))) => Err(err),
                     Some(Ok(Ok(Redirect::Denied { error, description }))) => {
                         if error == "access_denied" {
-                            bail!("Signing in was declined in the browser.");
+                            bail!(diddy_i18n::t!("Signing in was declined in the browser."));
                         }
                         bail!("{}", refusal(&error, description.as_deref()));
                     }
@@ -284,7 +291,7 @@ impl Core {
             // The issuer may have dropped our registration; the next attempt
             // registers again instead of failing the same way.
             self.forget_client_id(&issuer);
-            return Err(anyhow::Error::new(err).context("Signing in failed."));
+            return Err(anyhow::Error::new(err).context(diddy_i18n::t!("Signing in failed.")));
         }
 
         let full = client
@@ -400,8 +407,14 @@ impl Drop for LoginStore {
 /// What to tell the user when the issuer sent the browser back with an error.
 fn refusal(error: &str, description: Option<&str>) -> String {
     match description.filter(|description| !description.is_empty()) {
-        Some(description) => format!("The server refused to sign you in: {description}"),
-        None => format!("The server refused to sign you in ({error})."),
+        Some(description) => diddy_i18n::t!(
+            "The server refused to sign you in: {{reason}}",
+            reason = description
+        ),
+        None => diddy_i18n::t!(
+            "The server refused to sign you in ({{error}}).",
+            error = error
+        ),
     }
 }
 

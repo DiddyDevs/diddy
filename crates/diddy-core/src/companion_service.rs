@@ -186,7 +186,7 @@ impl Core {
         chosen: Option<String>,
         wanted: CompanionMedia,
     ) -> Result<()> {
-        ensure!(wanted.any(), "Choose what the phone sends.");
+        ensure!(wanted.any(), diddy_i18n::t!("Choose what the phone sends."));
         let Some((room_id, legacy_format)) = self.current_call() else {
             bail!(diddy_i18n::t!("You are not in a call."));
         };

@@ -35,7 +35,9 @@ impl Core {
             let _writing = profiles.writing.lock().await;
             let rooms = options_rooms(&client, &profiles.light_rooms());
             if rooms.is_empty() {
-                bail!("Join or create a Diddy Options room before sharing badges.");
+                bail!(diddy_i18n::t!(
+                    "Join or create a Diddy Options room before sharing badges."
+                ));
             }
             let mut written = 0;
             let mut failed = 0;
@@ -70,9 +72,11 @@ impl Core {
             profiles.invalidate(&plan.recipient);
             if written == 0 {
                 if let Some(err) = last_error {
-                    return Err(err.context("Could not share the badge."));
+                    return Err(err.context(diddy_i18n::t!("Could not share the badge.")));
                 }
-                bail!("This user does not share a Diddy Options room with you.");
+                bail!(diddy_i18n::t!(
+                    "This user does not share a Diddy Options room with you."
+                ));
             }
             Ok(BadgeReceipt {
                 recipient: plan.recipient,

@@ -72,7 +72,10 @@ impl Core {
     }
 
     async fn clear_cache_inner(&self) -> Result<()> {
-        let active = self.stop_session().await.context("Not signed in.")?;
+        let active = self
+            .stop_session()
+            .await
+            .context(diddy_i18n::t!("Not signed in."))?;
         info!("clearing the local cache");
         // Restarts sliding sync from scratch next time; the reset position is
         // saved in the crypto store, so this comes before closing the stores.
@@ -99,15 +102,19 @@ impl Core {
             Ok(true) => {}
             Ok(false) => {
                 self.emit(CoreEvent::Session(SessionState::LoggedOut));
-                anyhow::bail!("The session could not be found after clearing the cache.");
+                anyhow::bail!(diddy_i18n::t!(
+                    "The session could not be found after clearing the cache."
+                ));
             }
             Err(err) => {
                 warn!("restoring the session after clearing the cache failed: {err:#}");
                 self.emit(CoreEvent::Session(SessionState::LoggedOut));
-                return Err(err.context("Signing in again after clearing the cache failed."));
+                return Err(err.context(diddy_i18n::t!(
+                    "Signing in again after clearing the cache failed."
+                )));
             }
         }
-        removed.context("The cache could not be cleared.")
+        removed.context(diddy_i18n::t!("The cache could not be cleared."))
     }
 }
 

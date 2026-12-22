@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use matrix_rtc_call::{DEFAULT_REACTION_ACTIVE_MS, ReactionError};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use crate::failure::CallFailure;
+
 /// Element Call's reactions, in the order its picker shows them.
 pub use matrix_rtc_call::KNOWN_REACTIONS;
 
@@ -43,16 +45,19 @@ pub fn reaction_name(emoji: &str) -> &'static str {
 
 /// What to tell the user when our reaction was not sent, if anything.
 /// `reaction` is the SDK's reason when it is one of its reaction errors.
-pub fn reaction_failure(reaction: Option<&ReactionError>, error: &dyn Display) -> Option<String> {
+pub fn reaction_failure(
+    reaction: Option<&ReactionError>,
+    error: &dyn Display,
+) -> Option<CallFailure> {
     Some(match reaction {
         // Our last one still shows: Element Call ignores the click as well.
         Some(ReactionError::Cooldown { .. }) => return None,
         Some(ReactionError::NotJoined | ReactionError::NoSession) => {
-            "You can react once you are in the call.".to_owned()
+            CallFailure::ReactBeforeJoining
         }
-        Some(ReactionError::Disabled) => "Reactions are turned off in this call.".to_owned(),
-        Some(ReactionError::NotSent) => "Your reaction could not be sent.".to_owned(),
-        _ => format!("Could not send your reaction: {error}"),
+        Some(ReactionError::Disabled) => CallFailure::ReactionsDisabled,
+        Some(ReactionError::NotSent) => CallFailure::ReactionNotSent,
+        _ => CallFailure::SendReaction(error.to_string()),
     })
 }
 
@@ -164,25 +169,26 @@ mod tests {
     }
 
     #[test]
-    fn send_failures_are_worded_for_the_user() {
+    fn send_failures_are_told_apart() {
         let cooldown = ReactionError::Cooldown { remaining_ms: 900 };
         assert_eq!(reaction_failure(Some(&cooldown), &cooldown), None);
-        let worded = |error: ReactionError| reaction_failure(Some(&error), &error);
+        let failure = |error: ReactionError| reaction_failure(Some(&error), &error);
         assert_eq!(
-            worded(ReactionError::NotJoined).as_deref(),
-            Some("You can react once you are in the call.")
+            failure(ReactionError::NotJoined),
+            Some(CallFailure::ReactBeforeJoining)
         );
         assert_eq!(
-            worded(ReactionError::Disabled).as_deref(),
-            Some("Reactions are turned off in this call.")
+            failure(ReactionError::Disabled),
+            Some(CallFailure::ReactionsDisabled)
         );
         assert_eq!(
-            worded(ReactionError::NotSent).as_deref(),
-            Some("Your reaction could not be sent.")
+            failure(ReactionError::NotSent),
+            Some(CallFailure::ReactionNotSent)
         );
+        let other = reaction_failure(None, &"signalling failed").expect("a failure");
         assert_eq!(
-            reaction_failure(None, &"signalling failed").as_deref(),
-            Some("Could not send your reaction: signalling failed")
+            other.to_string(),
+            "Could not send your reaction: signalling failed"
         );
     }
 }

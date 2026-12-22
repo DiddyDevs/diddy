@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use super::{convert, retract};
 use crate::camera::CameraInput;
+use crate::failure::CallFailure;
 use crate::share_quality::max_frame_width;
 use crate::video::FRAME_INTERVAL_MS;
 use crate::view::FrameSlot;
@@ -68,7 +69,7 @@ async fn publish(
             height: first.buffer.height,
         }))
         .await
-        .context("Could not publish camera video")?;
+        .context(CallFailure::CameraPublish)?;
     Ok((track, first))
 }
 
@@ -90,7 +91,7 @@ async fn pump(
         }
         track
             .capture_video(frame)
-            .context("Could not send camera video")?;
+            .context(CallFailure::CameraSend)?;
         frame = tokio::select! {
             biased;
             _ = &mut cancelled => return Ok(()),

@@ -18,6 +18,7 @@ use matrix_rtc_transport::{
     ConnectionState, FrameEncryptionState, MediaConstraints, MediaStreamKind, VideoDetail,
 };
 
+use crate::failure::{CallFailure, CallNotice};
 use crate::reactions::Reactions;
 use crate::view::{
     CallEndReason, CallParticipant, CallSessionView, CallStatus, KeyProblem, SystemSoundState,
@@ -177,12 +178,8 @@ pub fn key_problem(
 pub fn key_trust_notice(
     verified_only: bool,
     own_device_verified: Option<bool>,
-) -> Option<&'static str> {
-    (verified_only && own_device_verified == Some(false)).then_some(
-        "This device is not verified, so nobody in the call can hear or see you: calls only \
-         exchange keys with verified devices. Verify this device, or turn off \"Only verified \
-         devices\" in Settings \u{2192} Calls.",
-    )
+) -> Option<CallNotice> {
+    (verified_only && own_device_verified == Some(false)).then_some(CallNotice::UnverifiedDevice)
 }
 
 /// Whether to hint that this device is not verified although the call works:
@@ -367,16 +364,14 @@ pub fn hand_failure(
     raised: bool,
     reaction: Option<&ReactionError>,
     error: &dyn std::fmt::Display,
-) -> String {
+) -> CallFailure {
     match reaction {
         Some(ReactionError::NotJoined | ReactionError::NoSession) if raised => {
-            "You can raise your hand once you are in the call.".to_owned()
+            CallFailure::HandBeforeJoining
         }
-        Some(ReactionError::Disabled) => "Raised hands are turned off in this call.".to_owned(),
-        _ => {
-            let verb = if raised { "raise" } else { "lower" };
-            format!("Could not {verb} your hand: {error}")
-        }
+        Some(ReactionError::Disabled) => CallFailure::HandsDisabled,
+        _ if raised => CallFailure::RaiseHand(error.to_string()),
+        _ => CallFailure::LowerHand(error.to_string()),
     }
 }
 
@@ -887,20 +882,20 @@ mod tests {
     fn hand_failures_are_worded_for_the_user() {
         let not_joined = ReactionError::NotJoined;
         assert_eq!(
-            hand_failure(true, Some(&not_joined), &not_joined),
+            hand_failure(true, Some(&not_joined), &not_joined).to_string(),
             "You can raise your hand once you are in the call."
         );
         assert_eq!(
-            hand_failure(false, Some(&not_joined), &not_joined),
+            hand_failure(false, Some(&not_joined), &not_joined).to_string(),
             format!("Could not lower your hand: {not_joined}")
         );
         let disabled = ReactionError::Disabled;
         assert_eq!(
-            hand_failure(false, Some(&disabled), &disabled),
+            hand_failure(false, Some(&disabled), &disabled).to_string(),
             "Raised hands are turned off in this call."
         );
         assert_eq!(
-            hand_failure(true, None, &"signalling failed"),
+            hand_failure(true, None, &"signalling failed").to_string(),
             "Could not raise your hand: signalling failed"
         );
     }

@@ -143,20 +143,27 @@ fn directory_error(
     server: Option<&str>,
     description: &str,
 ) -> String {
-    let whose = server.unwrap_or("your server");
+    let whose = server.unwrap_or_else(|| diddy_i18n::t!("your server"));
     match (kind, status, server) {
-        (Some(ErrorKind::Forbidden), _, _) => format!("{whose} does not share its room directory."),
+        (Some(ErrorKind::Forbidden), _, _) => diddy_i18n::t!(
+            "{{server}} does not share its room directory.",
+            server = whose
+        ),
         (Some(ErrorKind::LimitExceeded(_)), _, _) => {
-            "The server asks you to slow down. Try again in a moment.".to_owned()
+            diddy_i18n::t!("The server asks you to slow down. Try again in a moment.").to_owned()
         }
         // The user's server answers for the other one and could not reach
         // it, e.g. because what was typed is an address, not the server's
         // name.
-        (_, Some(502 | 504), Some(server)) => format!(
-            "Your server could not reach {server}. Check that this is the server's name, \
-             as in #room:{server}."
+        (_, Some(502 | 504), Some(server)) => diddy_i18n::t!(
+            "Your server could not reach {{server}}. Check that this is the server's name, as in #room:{{server}}.",
+            server = server
         ),
-        _ => format!("Could not load the room directory of {whose}: {description}"),
+        _ => diddy_i18n::t!(
+            "Could not load the room directory of {{server}}: {{reason}}",
+            server = whose,
+            reason = description
+        ),
     }
 }
 

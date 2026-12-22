@@ -3,6 +3,7 @@
 use anyhow::{Result, bail};
 use matrix_rtc_transport::VideoFrame;
 
+use crate::failure::CallFailure;
 use crate::view::MediaDevice;
 
 pub async fn list_devices() -> Result<Vec<MediaDevice>> {
@@ -10,18 +11,18 @@ pub async fn list_devices() -> Result<Vec<MediaDevice>> {
 }
 
 pub async fn request_permission() -> Result<()> {
-    bail!("Camera capture is unavailable on this platform.")
+    bail!(CallFailure::CameraPlatform)
 }
 
 pub struct CameraInput;
 
 impl CameraInput {
     pub async fn open(_id: Option<&str>) -> Result<Self> {
-        bail!("Camera capture is unavailable on this platform.")
+        bail!(CallFailure::CameraPlatform)
     }
 
     pub async fn next_frame(&mut self) -> Result<VideoFrame> {
-        bail!("Camera capture is unavailable on this platform.")
+        bail!(CallFailure::CameraPlatform)
     }
 
     pub async fn close(&self) {}

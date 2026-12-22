@@ -730,10 +730,12 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let user_id = UserId::parse(user_id.trim()).map_err(|_| {
-                anyhow::anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org.")
+                anyhow::anyhow!(diddy_i18n::t!(
+                    "That is not a valid Matrix ID, e.g. @alice:example.org."
+                ))
             })?;
             if user_id.as_str() == client.user_id().map_or("", |own| own.as_str()) {
-                bail!("You cannot start a chat with yourself.");
+                bail!(diddy_i18n::t!("You cannot start a chat with yourself."));
             }
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,

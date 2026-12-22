@@ -39,11 +39,20 @@ impl JumpFailure {
 
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::NoEvent => "There are no messages at or after this time.".into(),
-            Self::Unsupported => "Your homeserver does not support jumping to a time.".into(),
-            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
-            Self::Forbidden => "You cannot read the history of this room at that time.".into(),
-            Self::Other(description) => format!("Could not jump to that time: {description}"),
+            Self::NoEvent => diddy_i18n::t!("There are no messages at or after this time.").into(),
+            Self::Unsupported => {
+                diddy_i18n::t!("Your homeserver does not support jumping to a time.").into()
+            }
+            Self::RateLimited => {
+                diddy_i18n::t!("The server asks you to slow down. Try again in a moment.").into()
+            }
+            Self::Forbidden => {
+                diddy_i18n::t!("You cannot read the history of this room at that time.").into()
+            }
+            Self::Other(description) => diddy_i18n::t!(
+                "Could not jump to that time: {{reason}}",
+                reason = description
+            ),
         }
     }
 }
@@ -56,7 +65,8 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room_id = RoomId::parse(&room_id)?;
-            let ts = UInt::new(at_ms).ok_or_else(|| anyhow!("That time is out of range."))?;
+            let ts = UInt::new(at_ms)
+                .ok_or_else(|| anyhow!(diddy_i18n::t!("That time is out of range.")))?;
             let request = Request::since(room_id, MilliSecondsSinceUnixEpoch(ts));
             let response = client.send(request).await.map_err(|err| {
                 let status = err

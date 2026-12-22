@@ -3,6 +3,7 @@
 //! Nothing here depends on LiveKit, Matrix or GPUI, so every build of the
 //! workspace (with or without the `livekit` feature) shares these types.
 
+use crate::failure::{CallBlock, CallFailure, CallNotice};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -289,8 +290,12 @@ pub enum SystemSoundState {
     Off,
     /// The others hear what this computer plays, without Diddy itself.
     Sharing,
-    /// It should be shared but could not be; carries why.
-    Failed(String),
+    /// It should be shared but could not be: why, in English, and the part of
+    /// that the interface words itself.
+    Failed {
+        why: String,
+        failure: Option<CallFailure>,
+    },
 }
 
 /// Why a call ended by itself ([`CallStatus::Ended`]).
@@ -353,7 +358,7 @@ pub struct CallSessionView {
     pub participants: Vec<CallParticipant>,
     pub video: Vec<VideoStream>,
     /// A non-fatal problem worth telling the user about (no speakers, ...).
-    pub notice: Option<String>,
+    pub notice: Option<CallNotice>,
     /// Why our microphone does not work.
     pub mic_problem: Option<MicProblem>,
     /// In an encrypted call, how many of the others we cannot hear or see
@@ -407,11 +412,10 @@ pub enum CallEvent {
         room_id: String,
         participants: Vec<String>,
     },
-    /// Why we may not start or join a room's call, in words for the user;
-    /// `None` once we may.
+    /// Why we may not start or join a room's call; `None` once we may.
     RoomCallAccess {
         room_id: String,
-        blocked: Option<String>,
+        blocked: Option<CallBlock>,
     },
     /// Our active call, or `None` once it is over.
     Session(Option<CallSessionView>),

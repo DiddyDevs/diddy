@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_rtc_call::CallStatus as RtcStatus;
 use matrix_rtc_call_sdk::{
@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera;
+use crate::failure::{CallBlock, CallFailure, CallNotice};
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, Capturing, LocalFlags, SessionInputs};
@@ -58,10 +59,6 @@ pub(crate) const SLOT_ID: &str = "m.call#room";
 /// whether the system still lets us use it.
 const MIC_CHECK_EVERY: Duration = Duration::from_secs(1);
 const APPLICATION: &str = "m.call";
-/// Shown when our screen share ended without us stopping it: the picker was
-/// cancelled, or the system refused or lost the capture.
-const SCREEN_SHARE_ENDED: &str =
-    "The screen share ended: no screen was chosen, or the system stopped the capture.";
 
 #[derive(Clone, Debug, Default)]
 pub struct JoinOptions {
@@ -280,7 +277,7 @@ impl CallHandle {
     fn send(&self, command: Command) -> Result<()> {
         self.commands
             .try_send(command)
-            .map_err(|_| anyhow!("the call has ended"))
+            .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))
     }
 
     async fn request(
@@ -291,8 +288,10 @@ impl CallHandle {
         self.commands
             .send(command(reply))
             .await
-            .map_err(|_| anyhow!("the call has ended"))?;
-        response.await.map_err(|_| anyhow!("the call has ended"))?
+            .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))?;
+        response
+            .await
+            .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))?
     }
 }
 
@@ -374,7 +373,7 @@ pub async fn join(
     let mic = call
         .publish(PublishOptions::microphone())
         .await
-        .context("could not publish the microphone")?;
+        .context(CallFailure::PublishMicrophone)?;
     let (frames_tx, frames_rx) = async_channel::bounded(50);
     if options.audio.muted
         && let Err(err) = mic.set_muted(true)
@@ -400,7 +399,7 @@ pub async fn join(
         Ok(playback) => Some(playback),
         Err(err) => {
             warn!("speakers unavailable: {err:#}");
-            notice = Some("No speakers available: you cannot hear the call.".to_owned());
+            notice = Some(CallNotice::NoSpeakers);
             None
         }
     };
@@ -511,7 +510,7 @@ async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Resul
     let rtc_room = client
         .room(room.room_id().to_string(), RoomOptions { format })
         .await
-        .map_err(|err| anyhow!("could not read the room's call state: {err}"))?;
+        .map_err(|err| CallFailure::RoomStateUnreadable(err.to_string()))?;
     rtc_room.seeded().await;
     let result = if slot_needs_opening(rtc_room.slot_state(SLOT_ID).await.as_ref()) {
         let encrypted = room
@@ -527,7 +526,7 @@ async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Resul
             .await
             .map_err(|err| {
                 debug!("opening the call slot failed: {err}");
-                anyhow!("You need permission to start calls in this room.")
+                anyhow::Error::new(CallFailure::Denied(CallBlock::Start))
             })
     } else {
         Ok(())
@@ -548,9 +547,9 @@ fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
     let text = error.to_string();
     warn!("joining the call failed: {text}");
     if text.contains("no LiveKit") || text.contains("transport") && text.contains("advertis") {
-        anyhow!("This homeserver has no call service configured (no LiveKit focus).")
+        CallFailure::NoCallService.into()
     } else {
-        anyhow!("Could not join the call: {text}")
+        CallFailure::JoinFailed(text).into()
     }
 }
 
@@ -608,9 +607,9 @@ struct Actor {
     local_member: String,
     agent: CallAudio,
     local: LocalFlags,
-    notice: Option<String>,
+    notice: Option<CallNotice>,
     /// Why nobody can take our media key, while that holds for the call.
-    key_notice: Option<&'static str>,
+    key_notice: Option<CallNotice>,
     speaking: HashSet<String>,
     /// Remote members without a media connection, to leave out once gone.
     lingering: model::Lingering,
@@ -659,12 +658,12 @@ struct Actor {
     share_system_sound: bool,
     system_sound: Option<SystemSound>,
     /// Why the current share has no sound although the switch is on.
-    system_sound_error: Option<String>,
+    system_sound_error: Option<(String, Option<CallFailure>)>,
     camera_device: Option<String>,
     camera: Option<CameraTrack>,
-    camera_notice: Option<&'static str>,
+    camera_notice: Option<CallNotice>,
     /// Why our screen share ended by itself.
-    screen_notice: Option<&'static str>,
+    screen_notice: Option<CallNotice>,
 }
 
 impl Actor {
@@ -761,7 +760,7 @@ impl Actor {
                     if let Some(sound) = self.system_sound.take() {
                         sound.finish(self.call.as_ref()).await;
                     }
-                    self.system_sound_error = Some(reason);
+                    self.system_sound_error = Some((reason, None));
                     self.publish();
                 }
                 result = async {
@@ -778,7 +777,7 @@ impl Actor {
                     if let Some(camera) = self.camera.take() {
                         camera.finish(self.call.as_ref()).await;
                     }
-                    self.camera_notice = Some("The camera stopped. Turn it on to try again.");
+                    self.camera_notice = Some(CallNotice::CameraStopped);
                     self.publish();
                 }
                 () = async {
@@ -788,7 +787,7 @@ impl Actor {
                     }
                 } => {
                     self.stop_screen_share().await;
-                    self.screen_notice = Some(SCREEN_SHARE_ENDED);
+                    self.screen_notice = Some(CallNotice::ScreenShareEnded);
                     self.publish();
                 }
             }
@@ -968,7 +967,7 @@ impl Actor {
                     model::status(&call.status()) == crate::view::CallStatus::Connected
                 });
                 if !connected {
-                    let _ = reply.send(Err(anyhow!("The call is not connected.")));
+                    let _ = reply.send(Err(CallFailure::NotConnected.into()));
                 } else {
                     // The microphone task answers.
                     let _ = self.mic_commands.try_send(MicCommand::Play {
@@ -992,7 +991,7 @@ impl Actor {
     }
 
     async fn set_hand(&self, raised: bool) -> Result<()> {
-        let call = self.call.as_ref().context("The call has ended.")?;
+        let call = self.call.as_ref().context(CallFailure::CallEnded)?;
         let result = if raised {
             call.raise_hand().await
         } else {
@@ -1004,12 +1003,12 @@ impl Actor {
                 LiveKitCallError::Reaction(reaction) => Some(reaction),
                 _ => None,
             };
-            anyhow!(model::hand_failure(raised, reaction, &error))
+            model::hand_failure(raised, reaction, &error).into()
         })
     }
 
     async fn react(&self, emoji: &str) -> Result<()> {
-        let call = self.call.as_ref().context("The call has ended.")?;
+        let call = self.call.as_ref().context(CallFailure::CallEnded)?;
         let name = reactions::reaction_name(emoji);
         let Err(error) = call.send_reaction(emoji, name).await else {
             return Ok(());
@@ -1020,7 +1019,7 @@ impl Actor {
             _ => None,
         };
         match reactions::reaction_failure(reaction, &error) {
-            Some(failure) => Err(anyhow!(failure)),
+            Some(failure) => Err(failure.into()),
             None => Ok(()),
         }
     }
@@ -1079,11 +1078,7 @@ impl Actor {
             Ok(playback) => {
                 self.playback = Some(playback);
                 self.output_device = id;
-                if self
-                    .notice
-                    .as_deref()
-                    .is_some_and(|n| n.contains("speakers"))
-                {
+                if self.notice == Some(CallNotice::NoSpeakers) {
                     self.notice = None;
                 }
                 Ok(())
@@ -1123,7 +1118,7 @@ impl Actor {
     async fn set_camera(&mut self, on: bool) -> Result<()> {
         self.camera_notice = None;
         if on && self.camera.is_none() {
-            let call = self.call.as_ref().context("The call has ended.")?;
+            let call = self.call.as_ref().context(CallFailure::CallEnded)?;
             self.camera = Some(CameraTrack::start(call, self.camera_device.as_deref()).await?);
         } else if !on && let Some(camera) = self.camera.take() {
             camera.stop(self.call.as_ref()).await;
@@ -1142,7 +1137,7 @@ impl Actor {
                 self.camera_device = old;
                 if let Err(restore) = self.set_camera(true).await {
                     warn!("could not restore the previous camera: {restore:#}");
-                    self.camera_notice = Some("The previous camera could not be restarted.");
+                    self.camera_notice = Some(CallNotice::PreviousCameraNotRestarted);
                 }
                 return Err(error);
             }
@@ -1158,12 +1153,12 @@ impl Actor {
         }
         self.screen_notice = None;
         let Some(call) = self.call.as_ref() else {
-            bail!("the call has ended");
+            bail!(CallFailure::CallEnded);
         };
         let track = call
             .publish(share_quality::share_publish_options())
             .await
-            .context("could not publish the screen share")?;
+            .context(CallFailure::PublishScreenShare)?;
         match ScreenCapture::start(track.clone(), source).await {
             Ok(capture) => {
                 self.screen = Some(Screen { capture });
@@ -1215,7 +1210,8 @@ impl Actor {
             }
             Err(err) => {
                 warn!("sharing the system sound failed: {err:#}");
-                self.system_sound_error = Some(format!("{err:#}"));
+                let failure = err.downcast_ref::<CallFailure>().cloned();
+                self.system_sound_error = Some((format!("{err:#}"), failure));
             }
         }
     }
@@ -1492,8 +1488,11 @@ impl Actor {
         view.mic_problem = self.mic_problem();
         view.system_sound = if self.system_sound.is_some() {
             SystemSoundState::Sharing
-        } else if let Some(error) = &self.system_sound_error {
-            SystemSoundState::Failed(error.clone())
+        } else if let Some((why, failure)) = &self.system_sound_error {
+            SystemSoundState::Failed {
+                why: why.clone(),
+                failure: failure.clone(),
+            }
         } else {
             SystemSoundState::Off
         };
@@ -1513,9 +1512,8 @@ impl Actor {
         view.notice = self
             .camera_notice
             .or(self.screen_notice)
-            .map(str::to_owned)
-            .or_else(|| self.notice.clone())
-            .or_else(|| self.key_notice.map(str::to_owned));
+            .or(self.notice)
+            .or(self.key_notice);
         Some(view)
     }
 

@@ -521,11 +521,11 @@ pub fn media_summary(media: &MediaContent) -> String {
 /// say what it accepts never blocks an upload.
 pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
     match max {
-        Some(max) if size > max => bail!(
-            "The file size exceeds the limit. Maximum allowed size is {}, but the uploaded file is {}.",
-            format_size(max),
-            format_size(size)
-        ),
+        Some(max) if size > max => bail!(diddy_i18n::t!(
+            "The file size exceeds the limit. Maximum allowed size is {{max}}, but the uploaded file is {{size}}.",
+            max = format_size(max),
+            size = format_size(size)
+        )),
         _ => Ok(()),
     }
 }
@@ -729,7 +729,7 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
         }
     };
     if bytes.is_empty() {
-        bail!("The file is empty.");
+        bail!(diddy_i18n::t!("The file is empty."));
     }
     check_upload_size(bytes.len() as u64, max_size)?;
     let mime_text = guess_mime(&filename, &bytes);

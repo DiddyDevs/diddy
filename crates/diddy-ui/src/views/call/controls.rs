@@ -558,10 +558,9 @@ impl CallView {
                         })
                         .into_any_element()
                 }),
-            session
-                .notice
-                .clone()
-                .map(|notice| toast(notice.into(), true).into_any_element()),
+            session.notice.map(|notice| {
+                toast(call_state::notice_text(notice).into(), true).into_any_element()
+            }),
         ];
 
         v_flex()

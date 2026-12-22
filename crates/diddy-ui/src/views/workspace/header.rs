@@ -60,22 +60,21 @@ pub fn count_label(
     dm_presence: Option<Presence>,
 ) -> Option<String> {
     if let Some(people) = call_participants {
-        return (people > 0).then(|| {
-            let noun = if people == 1 {
-                "participant"
-            } else {
-                "participants"
-            };
-            format!("{people} {noun}")
-        });
+        return (people > 0)
+            .then(|| diddy_i18n::tn!("{{count}} participant", "{{count}} participants", people));
     }
     if is_direct {
         return dm_presence.map(|presence| presence_label(presence).to_owned());
     }
     // An unknown count (0 before the room is loaded) shows nothing.
+    // The number shown is rounded; the plural form goes by the exact one.
     (members > 0).then(|| {
-        let noun = if members == 1 { "member" } else { "members" };
-        format!("{} {noun}", millify(members))
+        diddy_i18n::tn!(
+            "{{number}} member",
+            "{{number}} members",
+            members,
+            number = millify(members)
+        )
     })
 }
 

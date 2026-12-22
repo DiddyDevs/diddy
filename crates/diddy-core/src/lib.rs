@@ -115,9 +115,10 @@ pub use create_space::{CreateSpaceRequest, check_space_request};
 pub use diddy_call::meter;
 pub use diddy_call::reactions::KNOWN_REACTIONS as CALL_REACTIONS;
 pub use diddy_call::{
-    AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallParticipant,
-    CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice, MicProblem,
-    ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
+    AudioDevice, AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure,
+    CallNotice, CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem,
+    MediaDevice, MicProblem, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream,
+    VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
 pub use diddy_rooms::DiddyRoom;

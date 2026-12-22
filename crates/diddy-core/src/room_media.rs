@@ -160,7 +160,7 @@ async fn load_page(
         let Messages { end, chunk, .. } = room
             .messages(options)
             .await
-            .context("Could not load older messages.")?;
+            .context(diddy_i18n::t!("Could not load older messages."))?;
         let found = chunk
             .iter()
             .filter_map(|event| serde_json::from_str::<Value>(event.raw().json().get()).ok())
@@ -191,7 +191,7 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .filter(|room| room.state() == RoomState::Joined)
-                .context("You are not in this room.")?;
+                .context(diddy_i18n::t!("You are not in this room."))?;
             load_page(&room, kind, from).await
         })
     }

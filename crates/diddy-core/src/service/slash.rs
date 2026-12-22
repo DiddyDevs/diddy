@@ -104,12 +104,12 @@ impl Core {
             let room = joined_room(&client, &room_id)?;
             let name = name.trim().to_owned();
             if name.is_empty() {
-                bail!("Give the name to use in this room.");
+                bail!(diddy_i18n::t!("Give the name to use in this room."));
             }
             room.set_own_member_display_name(Some(name))
                 .await
                 .map_err(|err| anyhow!(failure_text(&err)))
-                .context("Could not change your name in this room")?;
+                .context(diddy_i18n::t!("Could not change your name in this room"))?;
             core.reload_members(&room_id);
             Ok(())
         })
@@ -125,7 +125,9 @@ impl Core {
                 RoomAvatar::Mxc(uri) => {
                     let uri = OwnedMxcUri::from(uri.trim());
                     if !uri.is_valid() {
-                        bail!("That is not a valid picture address, like mxc://example.org/abc.");
+                        bail!(diddy_i18n::t!(
+                            "That is not a valid picture address, like mxc://example.org/abc."
+                        ));
                     }
                     uri
                 }
@@ -139,7 +141,7 @@ impl Core {
                         .media()
                         .upload(&mime, image.data, None)
                         .await
-                        .context("Could not upload the picture.")?
+                        .context(diddy_i18n::t!("Could not upload the picture."))?
                         .content_uri
                 }
             };
@@ -147,7 +149,7 @@ impl Core {
             content.avatar_url = Some(uri);
             room.send_state_event_for_key(room.own_user_id(), content)
                 .await
-                .context("Could not change your picture in this room")?;
+                .context(diddy_i18n::t!("Could not change your picture in this room"))?;
             core.reload_members(&room_id);
             Ok(())
         })
@@ -167,7 +169,7 @@ impl Core {
                 let members = room
                     .members(RoomMemberships::empty())
                     .await
-                    .context("Could not read the members of the room.")?;
+                    .context(diddy_i18n::t!("Could not read the members of the room."))?;
                 let facts: Vec<MemberFacts> = members
                     .iter()
                     .map(|member| MemberFacts {
@@ -177,7 +179,9 @@ impl Core {
                     })
                     .collect();
                 let Some(partner) = direct::guess_partner(&facts, &own) else {
-                    bail!("There is nobody else in this room to chat with.");
+                    bail!(diddy_i18n::t!(
+                        "There is nobody else in this room to chat with."
+                    ));
                 };
                 (
                     direct::mark_direct(&current, &room_id, &partner),
@@ -208,12 +212,16 @@ impl Core {
             let invitees = direct::dm_invitees(&users, &own)
                 .iter()
                 .map(|user| {
-                    UserId::parse(user.as_str())
-                        .map_err(|_| anyhow!("{user} is not a valid Matrix ID."))
+                    UserId::parse(user.as_str()).map_err(|_| {
+                        anyhow!(diddy_i18n::t!(
+                            "{{user}} is not a valid Matrix ID.",
+                            user = user
+                        ))
+                    })
                 })
                 .collect::<Result<Vec<_>>>()?;
             let existing = match invitees.as_slice() {
-                [] => bail!("You cannot start a chat with yourself."),
+                [] => bail!(diddy_i18n::t!("You cannot start a chat with yourself.")),
                 [user] => client.get_dm_room(user),
                 _ => None,
             };
@@ -246,7 +254,9 @@ impl Core {
             let only_own =
                 targets.servers.is_empty() && targets.users.iter().all(|user| user == own.as_str());
             if !only_own && !levels.user_can_redact_event_of_other(&own) {
-                bail!("You are not allowed to delete other people's messages in this room.");
+                bail!(diddy_i18n::t!(
+                    "You are not allowed to delete other people's messages in this room."
+                ));
             }
             let mut users = targets.users;
             if !targets.servers.is_empty() {
@@ -275,7 +285,7 @@ impl Core {
                 let page = room
                     .messages(options)
                     .await
-                    .context("Could not read the history of the room.")?;
+                    .context(diddy_i18n::t!("Could not read the history of the room."))?;
                 let events: Vec<PastEvent> = page.chunk.iter().filter_map(past_event).collect();
                 let selection = select_for_redaction(&events, &filter);
                 for id in &selection.event_ids {
@@ -319,7 +329,9 @@ impl Core {
             let room = joined_room(&client, &room_id)?;
             let levels = room.power_levels_or_default().await;
             if !levels.user_can_send_state(room.own_user_id(), StateEventType::RoomServerAcl) {
-                bail!("You are not allowed to change the server list of this room.");
+                bail!(diddy_i18n::t!(
+                    "You are not allowed to change the server list of this room."
+                ));
             }
             let current = read_acl(&room).await?;
             let acl = server_acl::apply_change(current.as_ref(), &change);
@@ -333,7 +345,7 @@ impl Core {
             room.send_state_event(content)
                 .await
                 .map_err(|err| anyhow!(failure_text(&err)))
-                .context("Could not change the server list")?;
+                .context(diddy_i18n::t!("Could not change the server list"))?;
             Ok(acl)
         })
     }
@@ -388,7 +400,13 @@ pub(super) async fn apply(
     reason: Option<&str>,
 ) -> matrix_sdk::Result<()> {
     let user_id = UserId::parse(user).map_err(|_| {
-        matrix_sdk::Error::UnknownError(anyhow!("{user} is not a valid Matrix ID.").into())
+        matrix_sdk::Error::UnknownError(
+            anyhow!(diddy_i18n::t!(
+                "{{user}} is not a valid Matrix ID.",
+                user = user
+            ))
+            .into(),
+        )
     })?;
     match action {
         ModerationAction::Invite => {
@@ -417,7 +435,7 @@ async fn people_on_servers(
     let members = room
         .members(RoomMemberships::empty())
         .await
-        .context("Could not read the members of the room.")?;
+        .context(diddy_i18n::t!("Could not read the members of the room."))?;
     let own = room.own_user_id();
     let wanted: Vec<&str> = members
         .iter()
@@ -446,7 +464,9 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
         .get_state_event_static_for_key::<RoomMemberEventContent, _>(own)
         .await?;
     let Some(RawSyncOrStrippedState::Sync(raw)) = event else {
-        bail!("Your membership of this room is not known yet.");
+        bail!(diddy_i18n::t!(
+            "Your membership of this room is not known yet."
+        ));
     };
     Ok(match raw.deserialize()? {
         SyncStateEvent::Original(original) => original.content,
@@ -509,7 +529,7 @@ async fn save_direct_map(client: &Client, map: &DirectMap) -> Result<()> {
         .account()
         .set_account_data(content)
         .await
-        .context("Could not save the list of direct chats.")?;
+        .context(diddy_i18n::t!("Could not save the list of direct chats."))?;
     Ok(())
 }
 
@@ -572,9 +592,11 @@ where
 /// What to tell the user about a failed request.
 fn failure_text(err: &matrix_sdk::Error) -> String {
     match err.client_api_error_kind() {
-        Some(ErrorKind::Forbidden) => "You are not allowed to do that in this room.".to_owned(),
+        Some(ErrorKind::Forbidden) => {
+            diddy_i18n::t!("You are not allowed to do that in this room.").to_owned()
+        }
         Some(ErrorKind::LimitExceeded(_)) => {
-            "The server is limiting requests; try again in a moment.".to_owned()
+            diddy_i18n::t!("The server is limiting requests; try again in a moment.").to_owned()
         }
         _ => err.to_string(),
     }
