@@ -801,6 +801,7 @@ impl AppState {
                 account.session_expired = true;
                 self.sync_ringing(cx);
             }
+            CoreEvent::Companion(companion) => account.calls.companion = companion,
             CoreEvent::Call(event) => {
                 // No call of its own runs in the background, so no sounds.
                 account.calls.apply(event);
@@ -1661,6 +1662,7 @@ impl AppState {
                     None => self.verifications.push(flow),
                 }
             }
+            CoreEvent::Companion(companion) => self.calls.companion = companion,
             CoreEvent::Call(event) => {
                 let sounds = self.calls.apply(event);
                 if let Some(audio) = cx.try_global::<Audio>() {

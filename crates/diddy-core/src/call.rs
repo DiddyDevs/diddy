@@ -47,13 +47,17 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::call_permissions::call_denial;
+use crate::companion_service::Companions;
 use crate::events::CoreEvent;
 use crate::incoming_call_service::IncomingCalls;
 use crate::service::{Core, CoreFuture};
 use crate::settings::{CallDeviceKind, CallDevicePreferences};
 
 #[cfg(feature = "livekit")]
-use diddy_call::session::{self, CallHandle, JoinOptions};
+use diddy_call::{
+    CallStatus,
+    session::{self, CallHandle, JoinOptions},
+};
 
 /// Call state owned by [`Core`].
 #[derive(Default)]
@@ -64,6 +68,9 @@ pub(crate) struct Calls {
     /// The running call, readable while another join is still in flight.
     #[cfg(feature = "livekit")]
     current: StdMutex<Option<CallHandle>>,
+    /// The running call is in the pre-2026 membership format.
+    #[cfg(feature = "livekit")]
+    current_is_legacy: AtomicBool,
     /// Who is in each room's call in the current format, which matrix-sdk
     /// cannot read; the MatrixRTC SDK feeds it.
     current_members: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
@@ -91,6 +98,8 @@ pub(crate) struct Calls {
     /// only with cross-signed devices (MSC4153).
     verified_devices_only: AtomicBool,
     pub(crate) incoming: IncomingCalls,
+    /// The phone as camera and microphone of the call (#90).
+    pub(crate) companions: Companions,
 }
 
 /// Installs the process-wide rustls provider. The tree contains both `ring`
@@ -128,7 +137,26 @@ impl Calls {
     }
 }
 
+impl Calls {
+    pub(crate) fn verified_devices_only(&self) -> bool {
+        self.verified_devices_only.load(Ordering::Relaxed)
+    }
+}
+
 impl Core {
+    /// The room of the call we are in, and whether that call is in the
+    /// pre-2026 format.
+    pub(crate) fn current_call(&self) -> Option<(String, bool)> {
+        #[cfg(feature = "livekit")]
+        {
+            let calls = self.calls();
+            let room_id = calls.current()?.room_id().to_owned();
+            Some((room_id, calls.current_is_legacy.load(Ordering::Relaxed)))
+        }
+        #[cfg(not(feature = "livekit"))]
+        None
+    }
+
     /// Leaves the call if it is the one in `room_id`, e.g. before leaving
     /// that room.
     pub(crate) async fn leave_call_in(&self, room_id: &str) {
@@ -909,6 +937,12 @@ impl Core {
         let events = self.clone();
         self.spawn(async move {
             while let Ok(event) = receiver.recv().await {
+                if let CallEvent::Session(session) = &event {
+                    let running = session
+                        .as_ref()
+                        .filter(|session| !matches!(session.status, CallStatus::Ended(_)));
+                    events.companion_follows_call(running.map(|session| session.room_id.as_str()));
+                }
                 events.emit(CoreEvent::Call(event));
             }
         });
@@ -970,6 +1004,9 @@ impl Core {
         };
         match joined {
             Ok(handle) => {
+                self.calls()
+                    .current_is_legacy
+                    .store(plan.legacy_format, Ordering::Relaxed);
                 self.calls().set_current(Some(handle));
                 self.finish_joining_call();
                 Ok(())
@@ -990,11 +1027,16 @@ impl Core {
     }
 
     pub(crate) async fn leave_call_inner(&self) {
-        let _lifecycle = self.calls().lifecycle.lock().await;
-        if let Some(current) = self.calls().current() {
-            self.calls().set_current(None);
-            current.leave().await;
+        // The phone hears of it while we leave.
+        self.end_companion();
+        {
+            let _lifecycle = self.calls().lifecycle.lock().await;
+            if let Some(current) = self.calls().current() {
+                self.calls().set_current(None);
+                current.leave().await;
+            }
         }
+        self.close_companion().await;
     }
 
     fn with_call(&self, action: impl FnOnce(&CallHandle) -> Result<()>) -> Result<()> {

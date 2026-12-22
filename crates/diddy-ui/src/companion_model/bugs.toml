@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "phone-own-microphone-stays-open"
+file = "companion_model.rs"
+find = "view.wanted.microphone && !session.muted && !self.microphone"
+plant = "false"
+rule = "never two open microphones"
+
+[[bug]]
+name = "phone-undeafen-believes-an-old-report"
+file = "companion_model.rs"
+find = "std::mem::take(&mut self.deafened) && !key_decides"
+plant = "std::mem::take(&mut self.deafened) && !key_decides && !view.sends.microphone"
+rule = "the phone does what the button was last set to"
+
+[[bug]]
+name = "phone-leaves-and-a-muted-microphone-opens"
+file = "companion_model.rs"
+find = "owed.microphone && owed.open && !session.deafened && !key_decides"
+plant = "owed.microphone && !session.deafened && !key_decides"
+rule = "switched off, no microphone opens by itself"
+
+[[bug]]
+name = "phone-leaves-while-deafening"
+file = "companion_model.rs"
+find = "session.deafened && !session.muted && std::mem::take(&mut self.returned)"
+plant = "false"
+rule = "deafened, no microphone is open"

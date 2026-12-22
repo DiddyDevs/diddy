@@ -2,8 +2,8 @@ use diddy_core::{CallSessionView, CallStatus};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, FontWeight, Hsla, div, linear_gradient, px};
 
-use super::run_command;
 use super::widgets::{Tone, soft};
+use super::{run_command, set_camera};
 use crate::call_state::{self, CallLock};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -94,7 +94,8 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
         .filter(|p| seen.insert(p.user_id.as_str()))
         .count();
     let room_id = session.room_id.clone();
-    let (sharing, camera) = (session.screen_sharing, session.camera_on);
+    let sharing = session.screen_sharing;
+    let camera = app.calls.phone_camera().unwrap_or(session.camera_on);
 
     let button = |id: &'static str, glyph: Icon, on: bool, tip: &'static str| {
         let (bg, fg): (Hsla, Hsla) = if on {
@@ -239,9 +240,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                         )
                         .on_click({
                             let state = state.clone();
-                            move |_, _, cx| {
-                                run_command(&state, cx, |core| core.set_call_camera(!camera))
-                            }
+                            move |_, _, cx| set_camera(&state, !camera, cx)
                         }),
                     )
                     .child(

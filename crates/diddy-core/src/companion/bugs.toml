@@ -1,0 +1,43 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "companion-late-join-is-ignored"
+file = "companion.rs"
+find = "vec![control(&state.request_id, phone, &[(\"end\", true)])]"
+plant = "Vec::new()"
+rule = "a join nobody waits for is answered with end"
+
+[[bug]]
+name = "companion-join-is-not-confirmed"
+file = "companion.rs"
+find = "out.push(control(&state.request_id, phone, &[(\"confirmed\", true)]))"
+plant = "()"
+rule = "a phone gets to send"
+
+[[bug]]
+name = "companion-second-phone-takes-over"
+file = "companion.rs"
+find = "view.device_id.as_ref() == Some(&state.device_id)"
+plant = "view.device_id.is_some()"
+rule = "only the connected phone changes what is shown"
+
+[[bug]]
+name = "companion-others-keep-the-question"
+file = "companion.rs"
+find = "others.is_empty()"
+plant = "others.len() < 2"
+rule = "no question stays open on a phone"
+
+[[bug]]
+name = "companion-silent-phone-stays"
+file = "companion.rs"
+find = "current.beats && passed > LOST_AFTER"
+plant = "!current.beats && passed > LOST_AFTER"
+rule = "a phone that went silent is lost"
+
+[[bug]]
+name = "companion-ending-tells-nobody"
+file = "companion.rs"
+find = "vec![control(&current.request_id, devices, &[(\"end\", true)])]"
+plant = "Vec::new()"
+rule = "no question stays open on a phone"

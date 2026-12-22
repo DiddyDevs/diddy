@@ -13,6 +13,8 @@ pub mod avatar_motion_model;
 pub mod background_model;
 mod call_state;
 mod call_volume_model;
+mod companion;
+mod companion_model;
 pub mod components;
 pub mod create_model;
 mod custom_theme_model;
@@ -189,6 +191,7 @@ pub fn init(
     idle::init(cx);
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
+    companion::init(cx);
     agent_voice::init(cx);
     plugin_page::init(cx);
     plugin_calls::init(cx);

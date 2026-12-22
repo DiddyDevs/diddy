@@ -1,3 +1,4 @@
+use crate::companion::CompanionView;
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
 use crate::threads::RoomThreads;
@@ -153,6 +154,9 @@ pub enum CoreEvent {
     Spaces(Vec<SpaceSummary>),
     /// The homeserver rejected the access token; the user must log in again.
     SessionExpired,
+    /// The phone that is camera and microphone of our call (#90), or `None`
+    /// when there is none (any more).
+    Companion(Option<CompanionView>),
     /// End-to-end encryption state of this session changed.
     Encryption(EncryptionStatus),
     /// A verification flow started or advanced; replaces the flow with the same id.

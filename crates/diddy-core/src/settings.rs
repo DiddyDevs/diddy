@@ -454,6 +454,9 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient", skip_serializing)]
     pub watch_together_quality: Option<String>,
     pub call_devices: CallDevicePreferences,
+    /// The phone asked last to be camera and microphone of a call (#90);
+    /// `None`: all devices are asked.
+    pub call_companion_device: Option<String>,
 
     // Spaces
     /// Spaces with "Auto-Join Rooms" on, each with the rooms auto-join has
@@ -560,6 +563,7 @@ impl Default for Settings {
             watch_together_muted: None,
             watch_together_quality: None,
             call_devices: CallDevicePreferences::default(),
+            call_companion_device: None,
             auto_join_spaces: Default::default(),
             explore_servers: Vec::new(),
             developer_tools: false,

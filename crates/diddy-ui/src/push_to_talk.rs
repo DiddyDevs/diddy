@@ -49,7 +49,8 @@ pub(crate) fn init(cx: &mut App) {
 fn sync(cx: &mut App) {
     let settings = settings::current(cx);
     let delay = settings.push_to_talk_release_ms;
-    let audio = AppState::global(cx).read(cx).calls.live_audio();
+    // The key works the phone's microphone while that is the one in use.
+    let audio = AppState::global(cx).read(cx).calls.shown_audio();
     let wanted = (settings.input_mode == InputMode::PushToTalk)
         .then(|| parse_hotkey(&settings.push_to_talk_key))
         .flatten()
@@ -200,7 +201,12 @@ fn set_muted(muted: bool, cx: &mut App) {
     if cx.has_global::<PushToTalkUi>() {
         cx.update_global::<PushToTalkUi, _>(|ui, _| ui.last_sent = Some((muted, Instant::now())));
     }
-    let future = AppState::global(cx).read(cx).core().set_call_muted(muted);
+    let state = AppState::global(cx).read(cx);
+    if state.calls.phone_microphone().is_some() {
+        state.core().switch_companion(Some(!muted), None);
+        return;
+    }
+    let future = state.core().set_call_muted(muted);
     cx.background_spawn(async move {
         if let Err(err) = future.await {
             tracing::warn!("push to talk could not switch the microphone: {err:#}");
