@@ -139,7 +139,9 @@ pub fn create(
         )?)),
 
         // #834
-        GameKind::Roulette => Err(Refusal::NotAvailable),
+        GameKind::Roulette => Ok(Box::new(crate::roulette::Roulette::new(
+            options, players, ctx,
+        )?)),
     }
 }
 
@@ -304,13 +306,6 @@ mod tests {
 
     fn players(count: u32) -> Vec<PlayerId> {
         (0..count).map(PlayerId).collect()
-    }
-
-    #[test]
-    fn no_game_is_available_yet() {
-        let kind = GameKind::Roulette;
-        let fewest = players(*kind.players().start() as u32);
-        assert_eq!(create_with(kind, &fewest), Some(Refusal::NotAvailable));
     }
 
     #[test]

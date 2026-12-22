@@ -1,0 +1,51 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "roulette-late-message-acts-in-a-later-round"
+file = "roulette.rs"
+find = "table.phase != Phase::Betting || round != table.round"
+plant = "table.phase != Phase::Betting"
+rule = "a message for another round does nothing"
+
+[[bug]]
+name = "roulette-bets-while-the-wheel-turns"
+file = "roulette.rs"
+find = "table.phase != Phase::Betting || round != table.round"
+plant = "round != table.round"
+rule = "nothing is bet or taken back once betting is closed"
+
+[[bug]]
+name = "roulette-clock-acts-early"
+file = "roulette/table.rs"
+find = "ctx.now < self.deadline"
+plant = "false"
+rule = "the clock acts only when the time is up"
+
+[[bug]]
+name = "roulette-leaver-is-still-waited-for"
+file = "roulette/table.rs"
+find = """self.winnings.retain(|winning| winning.player != player);
+        self.close_if_all_ready(ctx);"""
+plant = "self.winnings.retain(|winning| winning.player != player);"
+rule = "nobody waits when all are ready"
+
+[[bug]]
+name = "roulette-spin-without-bets"
+file = "roulette/table.rs"
+find = "self.seats.iter().all(|seat| seat.bets.is_empty())"
+plant = "false"
+rule = "the wheel spins only for chips"
+
+[[bug]]
+name = "roulette-winning-chip-stays-with-the-bank"
+file = "roulette/table.rs"
+find = "bet.spot.kind.pays() + 1"
+plant = "bet.spot.kind.pays()"
+rule = "chips move only as the payouts say"
+
+[[bug]]
+name = "roulette-new-number-after-betting"
+file = "roulette/table.rs"
+find = "self.settle(number, ctx.now)"
+plant = "{ self.number = Some((number + 1) % 37); self.settle(number, ctx.now) }"
+rule = "the number stays until the next betting"

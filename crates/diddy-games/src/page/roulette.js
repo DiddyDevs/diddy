@@ -5,7 +5,7 @@
     "blurb": ["European wheel, one zero", "Europäisch, mit einer Null"],
     "soon": ["The table for this game is not drawn yet.", "Der Tisch für dieses Spiel wird noch gebaut."],
     "option.stack": ["Stack", "Startchips"],
-    "option.seconds": ["Seconds to bet", "Sekunden zum Setzen"]
+    "option.bet_seconds": ["Seconds to bet", "Sekunden zum Setzen"]
   }/*end messages*/);
 
   // Drawn here: alternating pockets around a hub.
@@ -28,7 +28,7 @@
     emblem: wheel,
     options: [
       { key: "stack", type: "number", label: "option.stack", default: 1000, min: 100, max: 1000000, step: 100 },
-      { key: "seconds", type: "choice", label: "option.seconds", default: 30,
+      { key: "bet_seconds", type: "choice", label: "option.bet_seconds", default: 30,
         choices: [{ value: 15, text: "15" }, { value: 30, text: "30" }, { value: 60, text: "60" }] },
     ],
     mount(root, ctx) {
