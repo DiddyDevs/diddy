@@ -1467,7 +1467,8 @@ impl Workspace {
                 self.timeline
                     .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
             }
-            VoiceEvent::Started => self.clear_voice_failure(cx),
+            // A notice about the recording is stale with it.
+            VoiceEvent::Started | VoiceEvent::Discarded => self.clear_voice_failure(cx),
             VoiceEvent::Failed(message) => {
                 let message = SharedString::from(message.clone());
                 self.notice = Some(message.clone());

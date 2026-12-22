@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use diddy_audio::{VoiceRecorder, VoiceRecording};
+use diddy_audio::{Stopped, VoiceRecorder, VoiceRecording};
 use diddy_core::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_from_levels};
 use gpui::prelude::*;
 use gpui::{Context, EventEmitter, SharedString, Window, div, px};
@@ -21,6 +21,8 @@ const LIVE_BARS: usize = 26;
 pub enum VoiceEvent {
     /// The user started a recording.
     Started,
+    /// The user threw the recording away.
+    Discarded,
     /// A finished recording to send to `room_id`.
     Recorded { room_id: String, clip: VoiceClip },
     /// Shown to the user under the composer.
@@ -52,8 +54,32 @@ impl EventEmitter<VoiceEvent> for VoiceRecorderButton {}
 pub const TOO_SHORT: &str =
     diddy_i18n::t_mark!("The recording was too short to send. Record a little longer.");
 
-/// Shown in place of the live waveform once the longest recording is reached.
+/// Shown in place of the live waveform once the microphone is closed.
 const LIMIT_REACHED: &str = diddy_i18n::t_mark!("Time limit reached");
+const MICROPHONE_STOPPED: &str = diddy_i18n::t_mark!("Microphone stopped");
+
+/// What the recording pill says about a stopped recording.
+pub fn stopped_caption(stopped: &Stopped) -> &'static str {
+    diddy_i18n::text(match stopped {
+        Stopped::Limit => LIMIT_REACHED,
+        Stopped::Microphone(_) => MICROPHONE_STOPPED,
+    })
+}
+
+/// What is said under the composer the moment a recording stops by itself.
+/// The limit needs no more than the pill says.
+pub fn stopped_notice(stopped: &Stopped) -> Option<String> {
+    match stopped {
+        Stopped::Limit => None,
+        Stopped::Microphone(error) => Some(
+            diddy_i18n::t!(
+                "The microphone stopped: {{error}}. You can still send or discard what was recorded.",
+                error = error
+            )
+            .to_owned(),
+        ),
+    }
+}
 
 /// The clip to send for a recording, or [`TOO_SHORT`] for one too short to
 /// be meant.
@@ -147,10 +173,21 @@ impl VoiceRecorderButton {
                 let running = this
                     .update(cx, |this, cx| {
                         cx.notify();
-                        // A full recording no longer changes; the redraw
-                        // above has just shown that.
-                        this.generation == generation
-                            && matches!(&this.phase, Phase::Recording(r) if !r.is_full())
+                        if this.generation != generation {
+                            return false;
+                        }
+                        let Phase::Recording(recorder) = &this.phase else {
+                            return false;
+                        };
+                        // A stopped recording no longer changes; the redraw
+                        // above shows that.
+                        let Some(stopped) = recorder.stopped() else {
+                            return true;
+                        };
+                        if let Some(notice) = stopped_notice(&stopped) {
+                            cx.emit(VoiceEvent::Failed(notice));
+                        }
+                        false
                     })
                     .unwrap_or(false);
                 if !running {
@@ -172,6 +209,7 @@ impl VoiceRecorderButton {
             return;
         }
         self.generation += 1;
+        cx.emit(VoiceEvent::Discarded);
         if let Phase::Recording(recorder) = std::mem::replace(&mut self.phase, Phase::Idle) {
             // Joins the recording thread; keep that off the UI thread.
             cx.background_spawn(async move { drop(recorder) }).detach();
@@ -252,9 +290,9 @@ impl Render for VoiceRecorderButton {
             Phase::Recording(recorder) => (Some(recorder), false),
             Phase::Stopping => (None, true),
         };
-        // At the limit the microphone is closed; the clip waits to be sent
-        // or discarded.
-        let full = recorder.is_some_and(VoiceRecorder::is_full);
+        // At the limit, or when it fails, the microphone is closed; the clip
+        // waits to be sent or discarded.
+        let stopped = recorder.and_then(VoiceRecorder::stopped);
         let elapsed = recorder.map_or(0, |r| r.elapsed().as_millis() as u64);
         // The most recent loudness, oldest first; quiet bars while it fills.
         let mut levels = recorder.map_or_else(Vec::new, |r| r.recent_levels(LIVE_BARS));
@@ -276,7 +314,7 @@ impl Render for VoiceRecorderButton {
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             // The red dot says that the microphone is open.
-            .when(!full, |el| {
+            .when(stopped.is_none(), |el| {
                 el.child(
                     div()
                         .size(px(8.))
@@ -301,13 +339,13 @@ impl Render for VoiceRecorderButton {
                     .gap(px(2.))
                     .justify_end()
                     .map(|el| {
-                        if full {
+                        if let Some(stopped) = &stopped {
                             return el.justify_center().child(
                                 div()
                                     .truncate()
                                     .text_size(px(font_size::CAPTION))
                                     .text_color(theme.muted_foreground)
-                                    .child(diddy_i18n::text(LIMIT_REACHED)),
+                                    .child(stopped_caption(stopped)),
                             );
                         }
                         el.children(levels.into_iter().map(move |level| {
@@ -366,6 +404,20 @@ mod tests {
         );
         assert_eq!(notice_after_input(Some(other.clone()), None), Some(other));
         assert_eq!(notice_after_input(None, Some(&failure)), None);
+    }
+
+    #[test]
+    fn a_failed_microphone_is_told_at_once_and_the_limit_only_in_the_pill() {
+        let failed = Stopped::Microphone("unplugged".to_owned());
+        assert_eq!(stopped_caption(&failed), "Microphone stopped");
+        assert_eq!(
+            stopped_notice(&failed).as_deref(),
+            Some(
+                "The microphone stopped: unplugged. You can still send or discard what was recorded."
+            )
+        );
+        assert_eq!(stopped_caption(&Stopped::Limit), "Time limit reached");
+        assert_eq!(stopped_notice(&Stopped::Limit), None);
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub use custom_sounds::{CustomSounds, MAX_CUSTOM_SOUND_BYTES};
 pub use decode::PcmClip;
 pub use feed::PcmFeed;
 pub use playback::AudioPlayer;
-pub use recorder::{VoiceRecorder, VoiceRecording};
+pub use recorder::{Stopped, VoiceRecorder, VoiceRecording};
 pub use soundboard::{
     Added, Clip, ClipId, DownloadedClip, MAX_NAME_CHARS, Soundboard, clip_name, prepare_download,
 };
