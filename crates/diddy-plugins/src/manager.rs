@@ -633,19 +633,13 @@ impl PluginManager {
             let changed = previous.as_ref().is_some_and(|p| p.devices != devices);
             *lock(&self.inner.call) = call;
             if changed {
-                dispatch.extend(self.deliver(
-                    &PluginEvent::CallDevices(devices),
-                    |info| info.told_call,
-                    false,
-                ));
+                dispatch.extend(
+                    self.deliver(&PluginEvent::CallDevices(devices), |info| info.told_call),
+                );
             }
         } else {
             if previous.is_some() {
-                dispatch.extend(self.deliver(
-                    &PluginEvent::CallEnded,
-                    |info| info.told_call,
-                    false,
-                ));
+                dispatch.extend(self.deliver(&PluginEvent::CallEnded, |info| info.told_call));
                 for entry in self.entries() {
                     entry.info().told_call = false;
                 }
@@ -726,33 +720,25 @@ impl PluginManager {
         dispatch
     }
 
-    /// Hands `event` to the plugins it is for: call messages to the plugins
-    /// that listed their type, the page and the call view's actions to the
-    /// plugin whose page the call view shows ([`PluginManager::page_plugin`]). Call events go through
-    /// [`PluginManager::set_call`]; ticks and HTTP answers through
-    /// [`PluginManager::dispatch_to`].
+    /// Broadcasts a call message to the plugins that listed its type.
+    /// Events with one recipient go through [`PluginManager::dispatch_to`].
     pub fn dispatch_event(&self, event: &PluginEvent) -> Dispatch {
         let mut dispatch = self.sync_call();
         match event {
             PluginEvent::CallMessage(message) => {
-                dispatch.extend(self.deliver(
-                    event,
-                    |info| {
-                        info.told_call
-                            && info.may(Permission::Call)
-                            && info
-                                .plugin
-                                .manifest
-                                .call_events
-                                .contains(&message.event_type)
-                    },
-                    false,
-                ));
+                dispatch.extend(self.deliver(event, |info| {
+                    info.told_call
+                        && info.may(Permission::Call)
+                        && info
+                            .plugin
+                            .manifest
+                            .call_events
+                            .contains(&message.event_type)
+                }));
             }
-            PluginEvent::Page(_) | PluginEvent::UiAction(_) => {
-                dispatch.extend(self.deliver(event, |info| info.may(Permission::Page), true));
-            }
-            PluginEvent::CallStarted(_)
+            PluginEvent::Page(_)
+            | PluginEvent::UiAction(_)
+            | PluginEvent::CallStarted(_)
             | PluginEvent::CallDevices(_)
             | PluginEvent::CallEnded
             | PluginEvent::Tick
@@ -764,10 +750,16 @@ impl PluginManager {
         dispatch
     }
 
-    /// Hands a tick or an HTTP answer to the plugin that asked for it.
+    /// Hands a tick, HTTP answer, page report or UI action to its owner.
     pub fn dispatch_to(&self, plugin_id: &str, event: &PluginEvent) -> Dispatch {
         let mut dispatch = self.sync_call();
         let permission = match event {
+            PluginEvent::Page(_) | PluginEvent::UiAction(_) => {
+                // Keep the effects of synchronising the call, but only the addressed
+                // event can answer a dialog, even if another plugin just started.
+                dispatch.replies.clear();
+                Permission::Page
+            }
             PluginEvent::Tick => Permission::Call,
             PluginEvent::HttpResponse { .. } => Permission::Network,
             _ => {
@@ -789,23 +781,8 @@ impl PluginManager {
         dispatch
     }
 
-    /// The id of the plugin whose page the call view shows: the enabled one
-    /// with `page` and the smallest id.
-    pub fn page_plugin(&self) -> Option<String> {
-        self.entries()
-            .iter()
-            .find(|entry| entry.info().may(Permission::Page))
-            .map(|entry| entry.info().plugin.manifest.id.clone())
-    }
-
-    /// Delivers `event` to the enabled plugins `wanted` picks (only the first
-    /// of them if `first_only`).
-    fn deliver(
-        &self,
-        event: &PluginEvent,
-        wanted: impl Fn(&EntryInfo) -> bool,
-        first_only: bool,
-    ) -> Dispatch {
+    /// Delivers `event` to the enabled plugins `wanted` picks.
+    fn deliver(&self, event: &PluginEvent, wanted: impl Fn(&EntryInfo) -> bool) -> Dispatch {
         let mut dispatch = Dispatch::default();
         for entry in self.entries() {
             if !wanted(&entry.info()) {
@@ -813,9 +790,6 @@ impl PluginManager {
             }
             let mut instance = lock(&entry.instance);
             dispatch.extend(self.call_entry(&entry, &mut instance, event));
-            if first_only {
-                break;
-            }
         }
         dispatch
     }

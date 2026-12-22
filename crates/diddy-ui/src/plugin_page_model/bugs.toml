@@ -1,0 +1,20 @@
+[[bug]]
+name = "plugin-update-steals-focus"
+file = "plugin_page_model.rs"
+find = "!self.0.iter().any(|id| id == plugin)"
+plant = "{ self.0.retain(|id| id != plugin); true }"
+rule = "only a new panel comes forward on update"
+
+[[bug]]
+name = "plugin-click-forgets-previous-tab"
+file = "plugin_page_model.rs"
+find = "self.0[index..].rotate_left(1)"
+plant = "{ let last = self.0.len() - 1; self.0.swap(index, last) }"
+rule = "other tabs keep their order"
+
+[[bug]]
+name = "plugin-close-loses-background-tabs"
+file = "plugin_page_model.rs"
+find = "self.0.retain(|id| id != plugin)"
+plant = "self.0.clear()"
+rule = "the most recently shown remaining panel returns"

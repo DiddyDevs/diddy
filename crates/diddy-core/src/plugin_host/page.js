@@ -27,6 +27,7 @@
 
   async function poll() {
     let after = null;
+    let failures = 0;
     for (;;) {
       try {
         const response = await fetch(BASE + "poll" + (after === null ? "" : "?after=" + after), {
@@ -34,6 +35,7 @@
         });
         if (!response.ok) throw new Error(String(response.status));
         const body = await response.json();
+        failures = 0;
         after = body.next;
         for (const item of body.items) {
           if (item.reload === true) {
@@ -43,6 +45,12 @@
           if (typeof item.message === "string") deliver(item.message);
         }
       } catch (error) {
+        // Removing the plugin stops its server. Unlike a child webview, a browser
+        // tab outlives it and could keep playing forever. Allow transient failures.
+        if (location.hash === "#browser" && ++failures >= 3) {
+          location.replace("about:blank");
+          return;
+        }
         await sleep(1000);
       }
     }

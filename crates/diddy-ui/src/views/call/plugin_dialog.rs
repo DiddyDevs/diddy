@@ -11,6 +11,7 @@ use crate::theme::ActiveTheme as _;
 pub struct PluginDialogClosed;
 
 pub struct PluginDialog {
+    pub(super) plugin: String,
     spec: CallDialog,
     input: gpui::Entity<TextInput>,
     /// What the plugin refused the text submitted last for.
@@ -28,7 +29,12 @@ impl Focusable for PluginDialog {
 }
 
 impl PluginDialog {
-    pub fn new(spec: CallDialog, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        plugin: String,
+        spec: CallDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let placeholder = spec.placeholder.clone();
         let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
         cx.subscribe_in(
@@ -47,6 +53,7 @@ impl PluginDialog {
         .detach();
         input.focus_handle(cx).focus(window, cx);
         Self {
+            plugin,
             spec,
             input,
             error: None,
@@ -64,7 +71,12 @@ impl PluginDialog {
             return;
         }
         self.starting = true;
-        let started = plugin_page::press(self.spec.id.clone(), Some(text.trim().to_owned()), cx);
+        let started = plugin_page::press(
+            self.plugin.clone(),
+            self.spec.id.clone(),
+            Some(text.trim().to_owned()),
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = started.await;
             this.update(cx, |this, cx| {
@@ -93,6 +105,13 @@ impl Render for PluginDialog {
             .child(
                 v_flex()
                     .gap_3()
+                    .when(plugin_page::views(cx).count() > 1, |el| {
+                        el.child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(self.plugin.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .text_color(theme.muted_foreground)
