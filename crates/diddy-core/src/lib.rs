@@ -114,9 +114,9 @@ pub use create_space::{CreateSpaceRequest, check_space_request};
 #[cfg(feature = "test-control")]
 pub use diddy_call::meter;
 pub use diddy_call::{
-    AudioDevice, AudioDevices, CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent,
-    CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice,
-    MicProblem, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
+    AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallParticipant,
+    CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice, MicProblem,
+    ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
 pub use diddy_rooms::DiddyRoom;

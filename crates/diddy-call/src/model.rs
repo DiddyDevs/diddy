@@ -19,8 +19,8 @@ use matrix_rtc_transport::{
 };
 
 use crate::view::{
-    CALL_DECLINED, CONNECTION_LOST, CallParticipant, CallSessionView, CallStatus, KeyProblem,
-    SystemSoundState, VideoStream,
+    CallEndReason, CallParticipant, CallSessionView, CallStatus, KeyProblem, SystemSoundState,
+    VideoStream,
 };
 
 /// State that lives in the adapter, not in the SDK.
@@ -89,25 +89,23 @@ pub fn status(status: &RtcStatus) -> CallStatus {
     }
 }
 
-/// A message for calls that did not end by the user leaving.
-pub fn end_reason(end: &CallEnd) -> Option<String> {
-    let text = match end {
-        CallEnd::Left => return None,
-        CallEnd::Declined => CALL_DECLINED,
-        CallEnd::Unanswered => "Nobody answered.",
-        CallEnd::RingNotSent => "The call could not be started.",
-        CallEnd::OthersLeft | CallEnd::Empty => "The call is over: everybody left.",
-        CallEnd::SlotClosed => "The call was closed by a room admin.",
+/// The SDK's reason as the UI tells them apart; its diagnostics stay in logs.
+pub fn end_reason(end: &CallEnd) -> CallEndReason {
+    match end {
+        // Never shown: a call the user leaves reports no session at all.
+        CallEnd::Left => CallEndReason::Over,
+        CallEnd::Declined => CallEndReason::Declined,
+        CallEnd::Unanswered => CallEndReason::Unanswered,
+        CallEnd::RingNotSent => CallEndReason::NotStarted,
+        CallEnd::OthersLeft | CallEnd::Empty => CallEndReason::EverybodyLeft,
+        CallEnd::SlotClosed => CallEndReason::Closed,
         CallEnd::ConnectionClosed { reason, .. } => match reason {
-            ConnectionLossReason::Budget => CONNECTION_LOST,
-            ConnectionLossReason::Refused => "The call server refused the connection.",
-            ConnectionLossReason::NeverConnected => "Could not connect to the call server.",
-            ConnectionLossReason::TokenEndpointUnsupported => {
-                "This homeserver does not support calls (no LiveKit token endpoint)."
-            }
+            ConnectionLossReason::Budget => CallEndReason::ConnectionLost,
+            ConnectionLossReason::Refused => CallEndReason::Refused,
+            ConnectionLossReason::NeverConnected => CallEndReason::Unreachable,
+            ConnectionLossReason::TokenEndpointUnsupported => CallEndReason::Unsupported,
         },
-    };
-    Some(text.to_owned())
+    }
 }
 
 fn stream(participant: &Participant, kind: MediaStreamKind) -> Option<bool> {
@@ -569,20 +567,29 @@ mod tests {
     }
 
     #[test]
-    fn leaving_ourselves_has_no_message_but_a_lost_connection_does() {
-        assert_eq!(end_reason(&CallEnd::Left), None);
-        assert_eq!(
-            status(&RtcStatus::Ended {
-                reason: CallEnd::Left
-            }),
-            CallStatus::Ended(None)
-        );
-        let lost = CallEnd::ConnectionClosed {
-            reason: ConnectionLossReason::Budget,
-            message: "debug text".to_owned(),
+    fn a_broken_call_is_told_apart_from_one_that_is_over() {
+        for over in [
+            CallEnd::Left,
+            CallEnd::OthersLeft,
+            CallEnd::Empty,
+            CallEnd::Declined,
+            CallEnd::Unanswered,
+            CallEnd::SlotClosed,
+        ] {
+            assert!(!end_reason(&over).is_failure(), "{over:?}");
+        }
+        assert!(end_reason(&CallEnd::RingNotSent).is_failure());
+        let lost = RtcStatus::Ended {
+            reason: CallEnd::ConnectionClosed {
+                reason: ConnectionLossReason::Budget,
+                message: "debug text".to_owned(),
+            },
         };
-        let message = end_reason(&lost).expect("a message");
-        assert!(!message.contains("debug text"), "diagnostics stay in logs");
+        assert_eq!(
+            status(&lost),
+            CallStatus::Ended(CallEndReason::ConnectionLost)
+        );
+        assert!(CallEndReason::ConnectionLost.is_failure());
     }
 
     #[test]

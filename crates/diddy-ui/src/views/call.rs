@@ -330,6 +330,21 @@ impl CallView {
         }
     }
 
+    /// Closes what belongs to a running call. The workspace asks for it too:
+    /// when a call is over the room shows its messages, and this view is not
+    /// drawn any more to notice.
+    pub(super) fn leave_stage(&mut self, window: &mut Window) {
+        self.menu = None;
+        self.device_menu = None;
+        self.soundboard_menu = None;
+        self.user_menu = None;
+        self.plugin_dialog = None;
+        self.companion_dialog = None;
+        self.focus = None;
+        self.leave_stream_full_screen(window);
+        self.stream.show(None);
+    }
+
     /// Frames arrive outside GPUI's knowledge, so while video is shown the
     /// view repaints on a timer.
     fn ensure_repaint(&mut self, cx: &mut Context<Self>) {
@@ -522,10 +537,7 @@ impl Render for CallView {
         if !on_stage {
             // The player is part of the stage.
             crate::plugin_page::hide_player(cx);
-            self.plugin_dialog = None;
-            self.companion_dialog = None;
-            self.leave_stream_full_screen(window);
-            self.stream.show(None);
+            self.leave_stage(window);
         }
         let body = match session {
             Some(session) if on_stage => self.stage(&room_id, session, window, cx),

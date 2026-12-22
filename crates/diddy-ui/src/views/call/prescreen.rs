@@ -4,6 +4,7 @@ use gpui::{AnyElement, FontWeight, div, px};
 
 use super::widgets::{Tone, control_button, control_card, divider, shadow};
 use super::{CallView, join_call};
+use crate::call_state::end_text;
 use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, font_size, radius};
@@ -48,11 +49,7 @@ impl CallView {
                 .as_ref()
                 .is_some_and(|session| session.status == CallStatus::Connecting);
         let ended = session.as_ref().and_then(|session| match &session.status {
-            CallStatus::Ended(reason) => Some(
-                reason
-                    .clone()
-                    .unwrap_or_else(|| diddy_i18n::t!("The call ended.").to_owned()),
-            ),
+            CallStatus::Ended(reason) => Some(end_text(*reason).to_owned()),
             _ => None,
         });
 
@@ -301,7 +298,7 @@ impl CallView {
                 ),
             );
 
-        // A failed join or an ended call keeps the room on this screen until
+        // A failed join or a call that broke keeps the room on this screen until
         // it is closed.
         let dismiss_label = if ended.is_some() {
             Some(diddy_i18n::t!("Close"))
@@ -333,7 +330,7 @@ impl CallView {
                 theme.warning,
             ))
         } else if let Some(reason) = ended {
-            Some((reason, theme.muted_foreground))
+            Some((reason, theme.danger))
         } else if users.is_empty() {
             Some((
                 diddy_i18n::t!("Voice chat’s empty — Be the first to hop in!").to_owned(),

@@ -1299,6 +1299,10 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         self.sync_plugin_page(cx);
+        if self.state.read(cx).calls.active_room().is_none() {
+            self.call_view
+                .update(cx, |view, _| view.leave_stage(window));
+        }
         let expired = self.state.read(cx).session_expired.then(|| {
             div()
                 .px_4()

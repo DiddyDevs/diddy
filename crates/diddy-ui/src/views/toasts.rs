@@ -50,7 +50,12 @@ impl Render for ToastHost {
                     .find(|room| &room.id == id)
                     .cloned()
             });
-            let avatar_url = room.and_then(|room| room.avatar_url);
+            let avatar_url = room.and_then(|room| {
+                let partner = room.dm_user_id.as_deref();
+                let profile = partner.and_then(|user_id| self.state.read(cx).profile(user_id));
+                let partner = room.partner_avatar(profile).map(str::to_owned);
+                room.avatar_url.or(partner)
+            });
             let open_key = toast.key.clone();
             let close_key = toast.key.clone();
             let mut avatar = Avatar::new(toast.title.clone())

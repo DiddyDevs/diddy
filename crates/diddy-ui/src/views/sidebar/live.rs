@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn an_ended_call_says_nothing_about_audio() {
         let mut ended = session("!room:x", vec![participant("@a:x", true, true)]);
-        ended.status = CallStatus::Ended(None);
+        ended.status = CallStatus::Ended(diddy_core::CallEndReason::ConnectionLost);
         let people = call_people(&["@a:x".to_owned()], Some(&ended), "!room:x", "@me:x");
         assert_eq!(
             people,

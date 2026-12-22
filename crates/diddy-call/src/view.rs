@@ -160,8 +160,8 @@ pub enum CallStatus {
     Connected,
     /// Signalling or media is down and being restored.
     Reconnecting,
-    /// The call ended; carries the reason if it was not the user leaving.
-    Ended(Option<String>),
+    /// The call ended without the user leaving it.
+    Ended(CallEndReason),
 }
 
 /// The microphone and sound switches of a call, also what a join starts with.
@@ -291,9 +291,44 @@ pub enum SystemSoundState {
     Failed(String),
 }
 
-/// Why a call ended, where the UI treats it specially ([`CallStatus::Ended`]).
-pub const CALL_DECLINED: &str = "The call was declined.";
-pub const CONNECTION_LOST: &str = "The connection to the call server was lost.";
+/// Why a call ended by itself ([`CallStatus::Ended`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallEndReason {
+    /// Nothing more is known.
+    Over,
+    EverybodyLeft,
+    Declined,
+    Unanswered,
+    /// A room admin closed the call.
+    Closed,
+    /// The other person could not be rung.
+    NotStarted,
+    /// The connection to the call server broke and did not come back.
+    ConnectionLost,
+    /// The call server did not let us in.
+    Refused,
+    /// The call server was never reached.
+    Unreachable,
+    /// The homeserver has no call server (no LiveKit token endpoint).
+    Unsupported,
+}
+
+impl CallEndReason {
+    /// Something broke, as opposed to a call that is simply over: the user
+    /// may want to join again.
+    pub fn is_failure(self) -> bool {
+        match self {
+            Self::Over | Self::EverybodyLeft | Self::Declined | Self::Unanswered | Self::Closed => {
+                false
+            }
+            Self::NotStarted
+            | Self::ConnectionLost
+            | Self::Refused
+            | Self::Unreachable
+            | Self::Unsupported => true,
+        }
+    }
+}
 
 /// Our own call session, rebuilt and re-sent whenever something changes.
 #[derive(Clone, Debug)]
