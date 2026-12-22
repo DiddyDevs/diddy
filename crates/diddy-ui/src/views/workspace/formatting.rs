@@ -666,7 +666,85 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
+const INLINE_FORMATS: [Format; 6] = [
+    Format::Bold,
+    Format::Italic,
+    Format::Underline,
+    Format::Strike,
+    Format::Code,
+    Format::Spoiler,
+];
+
+const BLOCK_FORMATS: [Format; 4] = [
+    Format::Quote,
+    Format::CodeBlock,
+    Format::OrderedList,
+    Format::UnorderedList,
+];
+
+/// Active-format flags computed once per `(content_version, selection)` for
+/// the composer's formatting toolbar so 500 ms cursor blinks do not rescan the
+/// text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ToolbarState {
+    pub can_exit: bool,
+    pub heading: Option<u8>,
+    pub in_code_block: bool,
+    pub inline_active: [bool; 6],
+    pub block_active: [bool; 4],
+}
+
+impl ToolbarState {
+    pub(super) fn of(value: &str, selection: Range<usize>) -> Self {
+        let can_exit = exit(value, selection.clone()).is_some();
+        let heading = heading_level(value, selection.start);
+        let in_code_block = is_active(Format::CodeBlock, value, selection.clone());
+        let inline_active = if in_code_block {
+            [false; 6]
+        } else {
+            INLINE_FORMATS.map(|format| is_active(format, value, selection.clone()))
+        };
+        let block_active = BLOCK_FORMATS.map(|format| is_active(format, value, selection.clone()));
+        Self {
+            can_exit,
+            heading,
+            in_code_block,
+            inline_active,
+            block_active,
+        }
+    }
+
+    fn is_format_active(&self, format: Format) -> bool {
+        if let Some(ix) = INLINE_FORMATS.iter().position(|f| *f == format) {
+            return self.inline_active[ix];
+        }
+        if let Some(ix) = BLOCK_FORMATS.iter().position(|f| *f == format) {
+            return self.block_active[ix];
+        }
+        match format {
+            Format::Heading(level) => self.heading == Some(level),
+            _ => false,
+        }
+    }
+}
+
 impl Workspace {
+    fn toolbar_state(&self, cx: &App) -> ToolbarState {
+        let composer = self.composer.read(cx);
+        let version = composer.content_version();
+        let selection = composer.selection();
+        if let Some((cached_version, cached_selection, state)) =
+            self.toolbar_cache.borrow().as_ref()
+            && *cached_version == version
+            && *cached_selection == selection
+        {
+            return *state;
+        }
+        let state = ToolbarState::of(composer.value(), selection.clone());
+        *self.toolbar_cache.borrow_mut() = Some((version, selection, state));
+        state
+    }
+
     /// Applies `format` to the selection of the composer.
     pub(super) fn format_selection(
         &mut self,
@@ -745,9 +823,9 @@ impl Workspace {
         let theme = cx.theme().clone();
         let hover = theme.list_hover;
         let mac = cfg!(target_os = "macos");
-        let (value, selection) = self.composer_text(cx);
-        let can_exit = exit(&value, selection.clone()).is_some();
-        let heading = heading_level(&value, selection.start);
+        let state = self.toolbar_state(cx);
+        let can_exit = state.can_exit;
+        let heading = state.heading;
         let markdown = crate::settings::markdown(cx);
         let separator = || {
             div()
@@ -776,10 +854,10 @@ impl Workspace {
         };
         let tip = |format: Format| format!("{}  {}", title(format), shortcut(format, mac));
         // Inside a code block the inline formats are off, as in the old editor.
-        let in_code_block = is_active(Format::CodeBlock, &value, selection.clone());
+        let in_code_block = state.in_code_block;
         let button = |index: usize, format: Format, cx: &mut Context<Self>| {
             let disabled = in_code_block && markers(format).is_some();
-            let pressed = !disabled && is_active(format, &value, selection.clone());
+            let pressed = !disabled && state.is_format_active(format);
             base(("format", index), tip(format), pressed)
                 .child(icon(glyph(format), px(20.)))
                 .when(disabled, |el| el.opacity(0.5).cursor_default())
@@ -789,20 +867,8 @@ impl Workspace {
                     }))
                 })
         };
-        let inline = [
-            Format::Bold,
-            Format::Italic,
-            Format::Underline,
-            Format::Strike,
-            Format::Code,
-            Format::Spoiler,
-        ];
-        let block = [
-            Format::Quote,
-            Format::CodeBlock,
-            Format::OrderedList,
-            Format::UnorderedList,
-        ];
+        let inline = INLINE_FORMATS;
+        let block = BLOCK_FORMATS;
 
         // The heading button shows the line's level and a cross that takes the
         // heading away; without one it opens the menu of the three levels.
@@ -890,11 +956,12 @@ impl Workspace {
         .h(px(28.))
         .min_w(px(28.))
         .child(icon(Icon::Markdown, px(20.)).filled(markdown))
-        .on_click(|_, _, cx| {
+        .on_click(cx.listener(|_, _, _, cx| {
             crate::settings::edit(cx, |settings| {
                 settings.markdown_formatting = !settings.markdown_formatting;
-            })
-        });
+            });
+            cx.notify();
+        }));
 
         h_flex()
             .px(px(8.))
@@ -955,6 +1022,34 @@ mod tests {
         assert_eq!(run(Format::Strike, "word", 0..4).0, "~~word~~");
         assert_eq!(run(Format::Code, "word", 0..4).0, "`word`");
         assert_eq!(run(Format::Spoiler, "word", 0..4).0, "||word||");
+    }
+
+    #[test]
+    fn toolbar_state_matches_direct_format_queries() {
+        for (value, selection) in [
+            ("plain text", 3..3),
+            ("say **bold** here", 6..10),
+            ("## heading", 4..4),
+            ("```\ncode\n```", 4..8),
+        ] {
+            let state = ToolbarState::of(value, selection.clone());
+            assert_eq!(state.can_exit, exit(value, selection.clone()).is_some());
+            assert_eq!(state.heading, heading_level(value, selection.start));
+            assert_eq!(
+                state.in_code_block,
+                is_active(Format::CodeBlock, value, selection.clone())
+            );
+            for format in INLINE_FORMATS {
+                let expected = !state.in_code_block && is_active(format, value, selection.clone());
+                assert_eq!(state.is_format_active(format), expected);
+            }
+            for format in BLOCK_FORMATS {
+                assert_eq!(
+                    state.is_format_active(format),
+                    is_active(format, value, selection.clone())
+                );
+            }
+        }
     }
 
     #[test]

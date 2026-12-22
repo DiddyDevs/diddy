@@ -127,11 +127,8 @@ pub fn sender_link<V: EventEmitter<MessageIntent>>(
 }
 
 /// The emojis used most for reactions and in the picker, best first.
-pub fn recent_emojis(data_dir: &std::path::Path) -> Vec<String> {
-    crate::emoji::EmojiRecents::new(data_dir.join("emoji-recents.json"))
-        .ranked()
-        .map(str::to_owned)
-        .collect()
+pub fn recent_emojis(data_dir: &std::path::Path, cx: &mut App) -> Vec<String> {
+    crate::emoji::cached_recents(data_dir.join("emoji-recents.json"), cx)
 }
 
 pub fn copy_text(text: String, cx: &mut App) {

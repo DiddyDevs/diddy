@@ -1495,6 +1495,15 @@ impl SpaceRail {
             }
         })
         .detach();
+        let mut folded = crate::settings::get(cx).folded_categories.clone();
+        cx.observe(&crate::settings::store(cx), move |_, store, cx| {
+            let now = &store.read(cx).settings().folded_categories;
+            if folded != *now {
+                folded = now.clone();
+                cx.notify();
+            }
+        })
+        .detach();
         Self { sidebar }
     }
 }

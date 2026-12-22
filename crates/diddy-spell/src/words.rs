@@ -55,14 +55,20 @@ fn tokens(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Case-insensitive ASCII prefix match without allocating a lowercase copy.
+fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 /// Pieces that are not prose: links, addresses, mentions, commands, emoji.
 fn skip_token(text: &str, token: Range<usize>) -> bool {
     let piece = &text[token.clone()];
-    let lower = piece.to_lowercase();
     let at_start = text[..token.start].trim().is_empty();
-    lower.contains("://")
-        || lower.starts_with("www.")
-        || lower.starts_with("mailto:")
+    piece.contains("://")
+        || starts_with_ascii_ignore_case(piece, "www.")
+        || starts_with_ascii_ignore_case(piece, "mailto:")
         // Mentions, user IDs and email addresses.
         || piece.contains('@')
         // Room aliases and IDs (`#room:server`, `!id:server`).
@@ -195,6 +201,10 @@ mod tests {
         assert_eq!(
             words("see https://exmaple.org/pathh and www.exmaple.org ok"),
             ["see", "and", "ok"]
+        );
+        assert_eq!(
+            words("check HTTPS://EXMAPLE.ORG WWW.Exmaple.org MAILTO:test@exmaple.org über"),
+            ["check", "über"]
         );
         assert_eq!(words("hi @alise:matrix.org and @bobb"), ["hi", "and"]);
         assert_eq!(words("mail me at foo@barr.de"), ["mail", "me", "at"]);

@@ -278,7 +278,8 @@ impl ThreadPanel {
     }
 
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
-        self.menu_recents = actions::recent_emojis(&self.core.data_dir());
+        let data_dir = self.core.data_dir();
+        self.menu_recents = actions::recent_emojis(&data_dir, cx);
         self.menu = Some((position, event));
         self.menu_selection = crate::rich_text::active_text(cx);
         self.load_permissions(cx);

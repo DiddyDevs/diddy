@@ -112,6 +112,7 @@ impl TimelineView {
             self.event_rcs.resize(self.items.len(), None);
         }
         self.index.rebuild(&self.items);
+        self.invalidate_readers();
         self.rich = room.rich;
         self.senders = room.senders;
         self.permissions = room.permissions;
@@ -142,6 +143,7 @@ impl TimelineView {
         self.items = items.to_vec();
         self.event_rcs = vec![None; self.items.len()];
         self.index.rebuild(&self.items);
+        self.invalidate_readers();
         self.list.reset(self.items.len());
         if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset {

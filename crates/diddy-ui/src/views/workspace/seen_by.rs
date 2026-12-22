@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use diddy_core::{EventCategory, ItemKind, TimelineItem, UserRef};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
@@ -40,12 +42,13 @@ pub fn latest_readers(items: &[TimelineItem], own_id: Option<&str>) -> Option<Re
 /// in `items`.
 pub fn event_readers(items: &[TimelineItem], event_id: &str) -> Vec<UserRef> {
     let mut users: Vec<UserRef> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for item in items.iter().rev() {
         let ItemKind::Event(event) = &item.kind else {
             continue;
         };
         for user in &event.read_receipts {
-            if !users.iter().any(|known| known.id == user.id) {
+            if seen.insert(user.id.as_str()) {
                 users.push(user.clone());
             }
         }
@@ -110,7 +113,7 @@ impl Workspace {
             return row.into_any_element();
         };
         let text = seen_by_text(&readers.users).unwrap_or_default();
-        let tip = names_list(&readers.users);
+        let tip_readers = readers.clone();
         let color = theme.foreground.opacity(0.75);
         let hover = theme.primary;
         let ring = theme.background;
@@ -140,7 +143,9 @@ impl Workspace {
         row.cursor_pointer()
             .text_color(color)
             .hover(move |el| el.text_color(hover))
-            .tooltip(move |_, cx| crate::components::Tooltip::text(tip.clone(), cx))
+            .tooltip(move |_, cx| {
+                crate::components::Tooltip::text(names_list(&tip_readers.users), cx)
+            })
             .child(faces)
             .child(
                 div()
@@ -160,7 +165,12 @@ impl Workspace {
     pub(super) fn render_readers_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let own = self.state.read(cx).own_user_id().map(str::to_owned);
         let users: Vec<UserRef> = match self.readers.as_ref()? {
-            ReadersDialog::Latest => self.timeline.read(cx).readers(own.as_deref())?.users,
+            ReadersDialog::Latest => self
+                .timeline
+                .read(cx)
+                .readers(own.as_deref())?
+                .users
+                .clone(),
             ReadersDialog::Of(users) => users
                 .iter()
                 .filter(|user| Some(user.id.as_str()) != own.as_deref())

@@ -2,6 +2,7 @@
 //! visible rows, sticks to the bottom, loads history when scrolled to the top
 //! and keeps the room's read receipt up to date.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -85,6 +86,11 @@ struct InlineEdit {
     _subscription: Subscription,
 }
 
+struct CachedReaders {
+    own_id: Option<String>,
+    readers: Option<Rc<super::workspace::Readers>>,
+}
+
 pub struct TimelineView {
     state: Entity<AppState>,
     /// The room whose items are shown; follows `AppState::selected_room`.
@@ -97,6 +103,9 @@ pub struct TimelineView {
     index: TimelineIndex,
     /// Formatted header and day labels cached for the active date/clock format.
     time_labels: TimeLabelCache<SharedString>,
+    /// Cached readers of our newest sent message, invalidated when `items`
+    /// changes so typing and cursor blinks in the workspace never rescan.
+    readers_cache: RefCell<Option<CachedReaders>>,
     list: ListState,
     /// The snapshot of the current room arrived.
     loaded: bool,
@@ -243,6 +252,7 @@ impl TimelineView {
             event_rcs: Vec::new(),
             index: TimelineIndex::default(),
             time_labels: TimeLabelCache::default(),
+            readers_cache: RefCell::new(None),
             list,
             loaded: false,
             awaits_snapshot: false,
@@ -296,8 +306,22 @@ impl TimelineView {
     }
 
     /// Who has read our last message, for the "Seen by" row under the composer.
-    pub fn readers(&self, own_id: Option<&str>) -> Option<super::workspace::Readers> {
-        super::workspace::latest_readers(&self.items, own_id)
+    pub fn readers(&self, own_id: Option<&str>) -> Option<Rc<super::workspace::Readers>> {
+        if let Some(cached) = self.readers_cache.borrow().as_ref()
+            && cached.own_id.as_deref() == own_id
+        {
+            return cached.readers.clone();
+        }
+        let readers = super::workspace::latest_readers(&self.items, own_id).map(Rc::new);
+        *self.readers_cache.borrow_mut() = Some(CachedReaders {
+            own_id: own_id.map(str::to_owned),
+            readers: readers.clone(),
+        });
+        readers
+    }
+
+    pub(super) fn invalidate_readers(&self) {
+        *self.readers_cache.borrow_mut() = None;
     }
 
     /// Our newest message that can still be edited (for the Up key).
@@ -935,7 +959,8 @@ impl TimelineView {
     }
 
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
-        self.menu_recents = actions::recent_emojis(&self.state.read(cx).core().data_dir());
+        let data_dir = self.state.read(cx).core().data_dir();
+        self.menu_recents = actions::recent_emojis(&data_dir, cx);
         self.menu = Some((position, event));
         self.menu_selection = crate::rich_text::active_text(cx);
         // Read what we may do again, so the menu never offers Delete (or
@@ -1029,6 +1054,7 @@ impl TimelineView {
         self.event_rcs.clear();
         self.index.clear();
         self.time_labels.clear();
+        self.invalidate_readers();
         self.rich.clear();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
@@ -1117,6 +1143,7 @@ impl TimelineView {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);
+                self.invalidate_readers();
                 self.list.reset(self.items.len());
                 self.loaded = true;
                 if self.focused {
@@ -1153,6 +1180,7 @@ impl TimelineView {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         sync_event_rcs(&mut self.event_rcs, &change);
                         self.index.on_change(&self.items, &change);
+                        self.invalidate_readers();
                         self.update_rows(&change);
                     }
                 }

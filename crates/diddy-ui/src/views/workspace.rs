@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::ops::Range;
 use std::time::Instant;
 
 use gpui::prelude::*;
@@ -100,6 +102,12 @@ pub struct Workspace {
     toolbar_open: bool,
     /// The toolbar's menu of the three heading levels is open.
     heading_menu_open: bool,
+    /// Cached active-format flags for the formatting toolbar, keyed by
+    /// `(composer content_version, selection)` so cursor blinks skip rescanning.
+    toolbar_cache: RefCell<Option<(u64, Range<usize>, formatting::ToolbarState)>>,
+    /// Last composer `(content_version, selection, cursor)` seen by
+    /// `observe_in(&composer)` so 500 ms cursor blinks short-circuit immediately.
+    last_composer_state: (u64, Range<usize>, usize),
     /// The composer's microphone button and the recording it runs.
     voice: Entity<VoiceRecorderButton>,
     /// The recording failure last put in `notice`, cleared by a new try.
@@ -288,9 +296,22 @@ impl Workspace {
         .detach();
 
         cx.observe_in(&composer, window, |this, _, window, cx| {
+            let (version, selection, cursor) = {
+                let input = this.composer.read(cx);
+                (input.content_version(), input.selection(), input.cursor())
+            };
+            let text_changed = version != this.last_composer_state.0;
+            let selection_changed =
+                selection != this.last_composer_state.1 || cursor != this.last_composer_state.2;
+            if !text_changed && !selection_changed {
+                return;
+            }
+            this.last_composer_state = (version, selection, cursor);
             this.follow_cursor(window, cx);
-            this.sync_draft(cx);
-            this.sync_pills(cx);
+            if text_changed {
+                this.sync_draft(cx);
+                this.sync_pills(cx);
+            }
         })
         .detach();
 
@@ -376,7 +397,9 @@ impl Workspace {
         )
         .detach();
 
-        let drafts = Self::load_drafts(&state.read(cx).core().data_dir().join("drafts.json"));
+        let data_dir = state.read(cx).core().data_dir();
+        emoji::prepare_recents(data_dir.join("emoji-recents.json"), cx);
+        let drafts = Self::load_drafts(&data_dir.join("drafts.json"));
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let send_later = send_later::SendLaterUi::new(state.clone(), cx);
@@ -406,6 +429,8 @@ impl Workspace {
             notice: None,
             toolbar_open: false,
             heading_menu_open: false,
+            toolbar_cache: RefCell::new(None),
+            last_composer_state: (0, 0..0, 0),
             voice,
             voice_failure: None,
             pages: Default::default(),

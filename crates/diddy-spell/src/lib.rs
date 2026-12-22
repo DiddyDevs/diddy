@@ -1,5 +1,6 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 pub mod personal;
 pub mod words;
@@ -135,8 +136,9 @@ impl Speller {
     }
 }
 
-/// Most words a [`WordMemo`] keeps; past that it starts over, so a long
-/// session of typing does not grow it without end.
+/// Most words a [`WordMemo`] keeps; past that the oldest entries are evicted
+/// one by one, so a long session neither grows without bound nor loses the
+/// whole cache at once.
 const MEMO_WORDS: usize = 4096;
 
 /// Which words were spelled right, as far as they have been checked. Only
@@ -144,23 +146,48 @@ const MEMO_WORDS: usize = 4096;
 /// when either changes.
 #[derive(Debug, Default)]
 pub struct WordMemo {
-    correct: HashMap<String, bool>,
+    correct: HashMap<Arc<str>, bool>,
+    order: VecDeque<Arc<str>>,
     lookups: usize,
 }
 
 impl WordMemo {
+    /// Whether `word` already has a cached answer.
+    pub fn contains(&self, word: &str) -> bool {
+        self.correct.contains_key(word)
+    }
+
+    /// The cached answer for `word`, if checked before.
+    pub fn get(&self, word: &str) -> Option<bool> {
+        self.correct.get(word).copied()
+    }
+
+    /// Stores `correct` for `word`, evicting the oldest cached word when full.
+    pub fn insert(&mut self, word: &str, correct: bool) {
+        if let Some(slot) = self.correct.get_mut(word) {
+            *slot = correct;
+            return;
+        }
+        while self.correct.len() >= MEMO_WORDS {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.correct.remove(&oldest);
+        }
+        let key: Arc<str> = Arc::from(word);
+        self.order.push_back(key.clone());
+        self.correct.insert(key, correct);
+    }
+
     /// Whether `word` is correct, from the memo or else from `check`, whose
     /// answer is kept.
     pub fn check(&mut self, word: &str, check: impl FnOnce(&str) -> bool) -> bool {
         if let Some(&correct) = self.correct.get(word) {
             return correct;
         }
-        if self.correct.len() >= MEMO_WORDS {
-            self.correct.clear();
-        }
         self.lookups += 1;
         let correct = check(word);
-        self.correct.insert(word.to_owned(), correct);
+        self.insert(word, correct);
         correct
     }
 
@@ -247,15 +274,17 @@ mod tests {
     }
 
     #[test]
-    fn the_memo_starts_over_when_full() {
+    fn the_memo_evicts_the_oldest_entries_when_full() {
         let mut memo = WordMemo::default();
         for index in 0..MEMO_WORDS {
             memo.check(&format!("w{index}"), |_| true);
         }
         assert_eq!(memo.correct.len(), MEMO_WORDS);
         memo.check("one more", |_| false);
-        assert_eq!(memo.correct.len(), 1);
-        // The answer is right after starting over, too.
+        assert_eq!(memo.correct.len(), MEMO_WORDS);
+        // The oldest word was evicted, recent ones stayed cached.
+        assert!(!memo.contains("w0"));
+        assert!(memo.contains(&format!("w{}", MEMO_WORDS - 1)));
         assert!(!memo.check("one more", |_| true));
     }
 

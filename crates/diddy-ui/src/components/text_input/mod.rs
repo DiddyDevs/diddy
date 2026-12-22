@@ -7,6 +7,7 @@ mod layout;
 mod pills;
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -180,6 +181,8 @@ fn holds_attachments(item: &ClipboardItem) -> bool {
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
+    /// Monotonic counter bumped whenever `content` changes, for O(1) cache keys.
+    content_version: u64,
     placeholder: SharedString,
     masked: bool,
     /// No border, background or padding: the input sits inside another surface.
@@ -219,6 +222,11 @@ pub struct TextInput {
     /// `prepaint`, and cursor-blink redraws while text, runs, width, and
     /// typography stay unchanged.
     multi_layout_cache: RefCell<Option<MultiLayoutCache>>,
+    /// Cached shaped single-line layout reused across cursor-blink redraws.
+    single_layout_cache: RefCell<Option<SingleLayoutCache>>,
+    /// Cached `TextRun` list reused across `request_layout`, `prepaint`, and
+    /// cursor-blink redraws.
+    runs_cache: RefCell<Option<RunsCache>>,
     /// Stretches drawn as chips and edited as one unit, set by the owner.
     pills: Vec<Range<usize>>,
     undo: UndoStack<Snapshot>,
@@ -229,10 +237,13 @@ pub struct TextInput {
     context_menu: Option<Point<Pixels>>,
     /// Misspelled words get a wavy underline and suggestions on right-click.
     spell_check: bool,
-    /// The last spell check, reused while text, cursor and word lists stay.
+    /// The last spell check, reused while text and word lists stay.
     spelling_cache: RefCell<Option<SpellingCache>>,
     /// The misspelled word the open context menu is for.
     spelling_menu: Option<SpellingMenu>,
+    /// Bumped on every right-click spelling suggestion request so stale
+    /// background answers are ignored.
+    spelling_menu_seq: u64,
     _subscriptions: [Subscription; 4],
 }
 
@@ -248,29 +259,71 @@ const UNDO_STEPS: usize = 100;
 
 struct MultiLayoutCache {
     text: SharedString,
-    runs: Vec<TextRun>,
+    runs: Rc<Vec<TextRun>>,
     width: Pixels,
     font_size: Pixels,
     line_height: Pixels,
     layout: Rc<TextLayout>,
 }
 
-struct SpellingCache {
-    content: SharedString,
-    cursor: Option<usize>,
-    generation: u64,
+struct SingleLayoutCache {
+    text: SharedString,
+    runs: Rc<Vec<TextRun>>,
+    font_size: Pixels,
+    line: ShapedLine,
+}
+
+struct RunsCache {
+    content_version: u64,
+    masked: bool,
+    placeholder: SharedString,
+    marked_range: Option<Range<usize>>,
+    pills: Vec<Range<usize>>,
     misspelled: Rc<Vec<Range<usize>>>,
+    font: gpui::Font,
+    color: gpui::Hsla,
+    placeholder_color: gpui::Hsla,
+    danger_color: gpui::Hsla,
+    text: SharedString,
+    runs: Rc<Vec<TextRun>>,
+}
+
+/// Above this many uncached words (e.g. pasting a long message), check them on
+/// a background thread so the UI thread never stalls.
+const SYNC_SPELL_WORD_LIMIT: usize = 16;
+
+struct PendingSpellCheck {
+    checker: spelling::Checker,
+    words: Vec<String>,
+}
+
+struct SpellingCache {
+    /// `None` once background results arrived and need to be folded into
+    /// `all_misspelled` on the next read.
+    content_version: Option<u64>,
+    generation: u64,
+    /// All misspelled ranges in `content`, independent of cursor position so
+    /// moving the cursor never re-tokenizes or re-queries the memo.
+    all_misspelled: Rc<Vec<Range<usize>>>,
+    /// Whether a background check is already in flight for `content_version`.
+    pending_bg: bool,
     /// The answers for the words checked so far, so that a keystroke looks up
     /// only the word that changed.
     memo: diddy_spell::WordMemo,
 }
 
+enum SpellingSuggestions {
+    Loading,
+    Ready(Vec<String>),
+}
+
 /// A right-click on a misspelled word: the word's byte range and up to five
-/// replacements.
+/// replacements (loaded in the background).
 struct SpellingMenu {
     range: Range<usize>,
     word: String,
-    suggestions: Vec<String>,
+    suggestions: SpellingSuggestions,
+    seq: u64,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -313,6 +366,7 @@ impl TextInput {
         Self {
             focus_handle,
             content: SharedString::default(),
+            content_version: 0,
             placeholder: SharedString::default(),
             masked: false,
             bare: false,
@@ -333,6 +387,8 @@ impl TextInput {
             goal_x: None,
             last_multi: None,
             multi_layout_cache: RefCell::new(None),
+            single_layout_cache: RefCell::new(None),
+            runs_cache: RefCell::new(None),
             pills: Vec::new(),
             undo: UndoStack::new(UNDO_STEPS),
             typed_whitespace: false,
@@ -341,6 +397,7 @@ impl TextInput {
             spell_check: false,
             spelling_cache: RefCell::new(None),
             spelling_menu: None,
+            spelling_menu_seq: 0,
             _subscriptions,
         }
     }
@@ -352,6 +409,7 @@ impl TextInput {
 
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         self.content = value.into();
+        self.content_version = self.content_version.wrapping_add(1);
         self.selected_range = self.content.len()..self.content.len();
         self
     }
@@ -394,7 +452,7 @@ impl TextInput {
         &self,
         text: SharedString,
         font_size: Pixels,
-        runs: &[TextRun],
+        runs: &Rc<Vec<TextRun>>,
         width: Pixels,
         line_height: Pixels,
         window: &mut Window,
@@ -404,7 +462,7 @@ impl TextInput {
             && cached.font_size == font_size
             && cached.line_height == line_height
             && cached.text == text
-            && cached.runs == runs
+            && (Rc::ptr_eq(&cached.runs, runs) || *cached.runs == **runs)
         {
             return cached.layout.clone();
         }
@@ -418,13 +476,40 @@ impl TextInput {
         ));
         *self.multi_layout_cache.borrow_mut() = Some(MultiLayoutCache {
             text,
-            runs: runs.to_vec(),
+            runs: runs.clone(),
             width,
             font_size,
             line_height,
             layout: layout.clone(),
         });
         layout
+    }
+
+    /// Returns a cached single-line [`ShapedLine`] across cursor-blink redraws.
+    fn shaped_single_line(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &Rc<Vec<TextRun>>,
+        window: &mut Window,
+    ) -> ShapedLine {
+        if let Some(cached) = self.single_layout_cache.borrow().as_ref()
+            && cached.font_size == font_size
+            && cached.text == text
+            && (Rc::ptr_eq(&cached.runs, runs) || *cached.runs == **runs)
+        {
+            return cached.line.clone();
+        }
+        let line = window
+            .text_system()
+            .shape_line(text.clone(), font_size, runs, None);
+        *self.single_layout_cache.borrow_mut() = Some(SingleLayoutCache {
+            text,
+            runs: runs.clone(),
+            font_size,
+            line: line.clone(),
+        });
+        line
     }
 
     /// Whether the text is shown as bullets.
@@ -454,6 +539,11 @@ impl TextInput {
         &self.content
     }
 
+    /// Monotonic counter bumped whenever the text content changes.
+    pub fn content_version(&self) -> u64 {
+        self.content_version
+    }
+
     /// Replaces the text without emitting [`InputEvent::Change`], and forgets
     /// the undo history.
     pub fn set_value(
@@ -463,6 +553,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.content = value.into();
+        self.content_version = self.content_version.wrapping_add(1);
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
@@ -593,6 +684,7 @@ impl TextInput {
 
     fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         self.content = snapshot.content;
+        self.content_version = self.content_version.wrapping_add(1);
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = None;
@@ -1077,14 +1169,32 @@ impl TextInput {
         let in_selection = !self.selected_range.is_empty()
             && self.selected_range.start <= offset
             && offset <= self.selected_range.end;
-        self.spelling_menu = diddy_spell::word_at(&self.misspelled(cx), offset).and_then(|range| {
+        let (misspelled, _) = self.misspelled(cx);
+        self.spelling_menu = diddy_spell::word_at(&misspelled, offset).and_then(|range| {
             let checker = spelling::checker(cx)?;
             let word = self.content[range.clone()].to_string();
-            let suggestions = checker.speller.suggestions(&word);
+            self.spelling_menu_seq = self.spelling_menu_seq.wrapping_add(1);
+            let seq = self.spelling_menu_seq;
+            let speller = checker.speller;
+            let lookup_word = word.clone();
+            let task = cx.background_spawn(async move { speller.suggestions(&lookup_word) });
+            cx.spawn(async move |this, cx| {
+                let suggestions = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(menu) = &mut this.spelling_menu
+                        && menu.seq == seq
+                    {
+                        menu.suggestions = SpellingSuggestions::Ready(suggestions);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             Some(SpellingMenu {
                 range,
                 word,
-                suggestions,
+                suggestions: SpellingSuggestions::Loading,
+                seq,
             })
         });
         if let Some(range) = self.spelling_menu.as_ref().map(|menu| menu.range.clone()) {
@@ -1117,26 +1227,33 @@ impl TextInput {
             });
         });
         if let Some(spelling) = &self.spelling_menu {
-            for suggestion in &spelling.suggestions {
-                let (range, word, suggestion) = (
-                    spelling.range.clone(),
-                    spelling.word.clone(),
-                    suggestion.clone(),
-                );
-                menu = menu.item(
-                    suggestion.clone(),
-                    None,
-                    false,
-                    cx.listener(move |this, _, window, cx| {
-                        // Only if the word is still where the menu found it.
-                        if this.content.get(range.clone()) == Some(word.as_str()) {
-                            this.replace_range(range.clone(), &suggestion, window, cx);
-                        }
-                    }),
-                );
-            }
-            if spelling.suggestions.is_empty() {
-                menu = menu.item(t!("No suggestions"), None, true, |_, _, _| {});
+            match &spelling.suggestions {
+                SpellingSuggestions::Loading => {
+                    menu = menu.item(t!("Loading suggestions…"), None, true, |_, _, _| {});
+                }
+                SpellingSuggestions::Ready(suggestions) => {
+                    for suggestion in suggestions {
+                        let (range, word, suggestion) = (
+                            spelling.range.clone(),
+                            spelling.word.clone(),
+                            suggestion.clone(),
+                        );
+                        menu = menu.item(
+                            suggestion.clone(),
+                            None,
+                            false,
+                            cx.listener(move |this, _, window, cx| {
+                                // Only if the word is still where the menu found it.
+                                if this.content.get(range.clone()) == Some(word.as_str()) {
+                                    this.replace_range(range.clone(), &suggestion, window, cx);
+                                }
+                            }),
+                        );
+                    }
+                    if suggestions.is_empty() {
+                        menu = menu.item(t!("No suggestions"), None, true, |_, _, _| {});
+                    }
+                }
             }
             let word = spelling.word.clone();
             menu = menu
@@ -1264,6 +1381,7 @@ impl TextInput {
         content.push_str(text);
         content.push_str(&self.content[range.end..]);
         self.content = content.into();
+        self.content_version = self.content_version.wrapping_add(1);
     }
 }
 
@@ -1552,101 +1670,223 @@ struct PrepaintState {
 impl TextInput {
     /// The text to draw and the runs that style it: the placeholder while empty,
     /// the composition underlined, misspelled words with a red wavy line.
+    /// Cached across `request_layout`, `prepaint`, and cursor-blink redraws.
     fn text_runs(
         &self,
         style: &gpui::TextStyle,
         placeholder_color: gpui::Hsla,
         cx: &App,
-    ) -> (SharedString, Vec<TextRun>) {
-        let (text, color) = if self.content.is_empty() {
+    ) -> (SharedString, Rc<Vec<TextRun>>, Option<PendingSpellCheck>) {
+        let (misspelled, pending) = self.misspelled(cx);
+        let font = style.font();
+        let color = style.color;
+        let danger_color = cx.theme().danger;
+        if let Some(cached) = self.runs_cache.borrow().as_ref()
+            && cached.content_version == self.content_version
+            && cached.masked == self.masked
+            && cached.placeholder == self.placeholder
+            && cached.marked_range == self.marked_range
+            && cached.pills == self.pills
+            && (Rc::ptr_eq(&cached.misspelled, &misspelled) || *cached.misspelled == *misspelled)
+            && cached.font == font
+            && cached.color == color
+            && cached.placeholder_color == placeholder_color
+            && cached.danger_color == danger_color
+        {
+            return (cached.text.clone(), cached.runs.clone(), pending);
+        }
+
+        let (text, text_color) = if self.content.is_empty() {
             (self.placeholder.clone(), placeholder_color)
         } else {
-            (self.display_text(), style.color)
+            (self.display_text(), color)
         };
         let run = TextRun {
             len: text.len(),
-            font: style.font(),
-            color,
+            font: font.clone(),
+            color: text_color,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        if self.content.is_empty() {
-            return (text, vec![run]);
-        }
-        let composing = self
-            .marked_range
-            .as_ref()
-            .map(|marked| self.display_offset(marked.start)..self.display_offset(marked.end));
-        let misspelled = self.misspelled(cx);
-        let misspelled_color = cx.theme().danger;
-        let runs = marked_spans(text.len(), composing, &misspelled)
-            .into_iter()
-            .map(|(len, mark)| TextRun {
-                len,
-                underline: match mark {
-                    Mark::Plain => None,
-                    Mark::Composing => Some(UnderlineStyle {
-                        color: Some(color),
-                        thickness: px(1.),
-                        wavy: false,
-                    }),
-                    Mark::Misspelled => Some(UnderlineStyle {
-                        color: Some(misspelled_color),
-                        thickness: px(1.),
-                        wavy: true,
-                    }),
-                },
-                ..run.clone()
-            })
-            .collect::<Vec<_>>();
-        let runs = if self.pills.is_empty() || self.masked {
-            runs
+        let runs = if self.content.is_empty() {
+            vec![run]
         } else {
-            with_pills(runs, &pills::segments(text.len(), &self.pills))
+            let composing = self
+                .marked_range
+                .as_ref()
+                .map(|marked| self.display_offset(marked.start)..self.display_offset(marked.end));
+            let runs = marked_spans(text.len(), composing, &misspelled)
+                .into_iter()
+                .map(|(len, mark)| TextRun {
+                    len,
+                    underline: match mark {
+                        Mark::Plain => None,
+                        Mark::Composing => Some(UnderlineStyle {
+                            color: Some(text_color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
+                        Mark::Misspelled => Some(UnderlineStyle {
+                            color: Some(danger_color),
+                            thickness: px(1.),
+                            wavy: true,
+                        }),
+                    },
+                    ..run.clone()
+                })
+                .collect::<Vec<_>>();
+            if self.pills.is_empty() || self.masked {
+                runs
+            } else {
+                with_pills(runs, &pills::segments(text.len(), &self.pills))
+            }
         };
-        (text, runs)
+        let runs = Rc::new(runs);
+        *self.runs_cache.borrow_mut() = Some(RunsCache {
+            content_version: self.content_version,
+            masked: self.masked,
+            placeholder: self.placeholder.clone(),
+            marked_range: self.marked_range.clone(),
+            pills: self.pills.clone(),
+            misspelled,
+            font,
+            color,
+            placeholder_color,
+            danger_color,
+            text: text.clone(),
+            runs: runs.clone(),
+        });
+        (text, runs, pending)
+    }
+
+    fn apply_spell_results(&mut self, generation: u64, results: Vec<(String, bool)>) {
+        let mut slot = self.spelling_cache.borrow_mut();
+        let Some(cache) = slot.as_mut().filter(|cache| cache.generation == generation) else {
+            return;
+        };
+        for (word, correct) in results {
+            cache.memo.insert(&word, correct);
+        }
+        cache.content_version = None;
+        cache.pending_bg = false;
+        drop(slot);
+        *self.runs_cache.borrow_mut() = None;
     }
 
     /// Byte ranges of the misspelled words, empty while spell checking is off,
     /// the dictionaries are still loading or the field is masked.
-    fn misspelled(&self, cx: &App) -> Rc<Vec<Range<usize>>> {
+    ///
+    /// Caches all misspelled ranges independently of cursor position so moving
+    /// the cursor never re-tokenizes or re-queries the dictionaries, and
+    /// offloads large uncached pastes onto a background thread.
+    fn misspelled(&self, cx: &App) -> (Rc<Vec<Range<usize>>>, Option<PendingSpellCheck>) {
         if !checks_spelling(self.spell_check, self.masked, &self.content) {
-            return Rc::default();
+            return (Rc::default(), None);
         }
         let Some(checker) = spelling::checker(cx) else {
-            return Rc::default();
+            return (Rc::default(), None);
         };
         let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
         let mut slot = self.spelling_cache.borrow_mut();
         if let Some(cache) = slot.as_ref()
-            && cache.content == self.content
-            && cache.cursor == cursor
+            && cache.content_version == Some(self.content_version)
             && cache.generation == checker.generation
         {
-            return cache.misspelled.clone();
+            return (filter_cursor_word(&cache.all_misspelled, cursor), None);
         }
         // The answers carry over unless the dictionaries or the user's own
         // words changed since.
-        let mut memo = match slot.take() {
-            Some(cache) if cache.generation == checker.generation => cache.memo,
-            _ => diddy_spell::WordMemo::default(),
+        let (mut memo, was_pending) = match slot.take() {
+            Some(cache) if cache.generation == checker.generation => (
+                cache.memo,
+                cache.pending_bg && cache.content_version == Some(self.content_version),
+            ),
+            _ => (diddy_spell::WordMemo::default(), false),
         };
-        let misspelled = Rc::new(checker.speller.misspelled_with(
-            &self.content,
-            cursor,
-            &checker.own,
-            &mut memo,
-        ));
+        let checkable = diddy_spell::words::checkable(&self.content);
+        let mut uncached: Vec<String> = Vec::new();
+        let mut seen_uncached: HashSet<&str> = HashSet::new();
+        for range in &checkable {
+            let word = &self.content[range.clone()];
+            if !memo.contains(word) && seen_uncached.insert(word) {
+                uncached.push(word.to_owned());
+            }
+        }
+        let (all_misspelled, pending, pending_bg) = if uncached.len() <= SYNC_SPELL_WORD_LIMIT {
+            for word in &uncached {
+                memo.check(word, |w| checker.speller.is_correct(w, &checker.own));
+            }
+            let ranges = checkable
+                .into_iter()
+                .filter(|range| memo.get(&self.content[range.clone()]) == Some(false))
+                .collect();
+            (Rc::new(ranges), None, false)
+        } else {
+            // Show already-known misspellings immediately and check the rest
+            // off the UI thread so pasting large text never stalls.
+            let ranges = checkable
+                .into_iter()
+                .filter(|range| memo.get(&self.content[range.clone()]) == Some(false))
+                .collect();
+            let pending = (!was_pending).then_some(PendingSpellCheck {
+                checker: checker.clone(),
+                words: uncached,
+            });
+            (Rc::new(ranges), pending, true)
+        };
+        let filtered = filter_cursor_word(&all_misspelled, cursor);
         *slot = Some(SpellingCache {
-            content: self.content.clone(),
-            cursor,
+            content_version: Some(self.content_version),
             generation: checker.generation,
-            misspelled: misspelled.clone(),
+            all_misspelled,
+            pending_bg,
             memo,
         });
-        misspelled
+        (filtered, pending)
     }
+}
+
+/// Drops the misspelled word the caret is currently at the end of without
+/// allocating when no misspelled word touches the caret.
+fn filter_cursor_word(all: &Rc<Vec<Range<usize>>>, cursor: Option<usize>) -> Rc<Vec<Range<usize>>> {
+    let Some(cursor) = cursor else {
+        return all.clone();
+    };
+    if !all.iter().any(|range| range.end == cursor) {
+        return all.clone();
+    }
+    Rc::new(
+        all.iter()
+            .filter(|range| range.end != cursor)
+            .cloned()
+            .collect(),
+    )
+}
+
+fn spawn_spell_check(entity: &Entity<TextInput>, pending: PendingSpellCheck, cx: &mut App) {
+    let speller = pending.checker.speller;
+    let own = pending.checker.own;
+    let generation = pending.checker.generation;
+    let words = pending.words;
+    let task = cx.background_spawn(async move {
+        words
+            .into_iter()
+            .map(|word| {
+                let ok = speller.is_correct(&word, &own);
+                (word, ok)
+            })
+            .collect::<Vec<_>>()
+    });
+    let weak = entity.downgrade();
+    cx.spawn(async move |cx| {
+        let results = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            this.apply_spell_results(generation, results);
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 /// How a stretch of the text is underlined.
@@ -1760,11 +2000,17 @@ impl Element for TextElement {
                     gpui::AvailableSpace::Definite(width) => width,
                     _ => px(400.),
                 });
-                let input = entity.read(cx);
-                let placeholder = cx.theme().placeholder();
-                let (text, runs) = input.text_runs(&text_style, placeholder, cx);
-                let layout =
-                    input.shaped_multiline(text, font_size, &runs, width, line_height, window);
+                let (layout, pending) = {
+                    let input = entity.read(cx);
+                    let placeholder = cx.theme().placeholder();
+                    let (text, runs, pending) = input.text_runs(&text_style, placeholder, cx);
+                    let layout =
+                        input.shaped_multiline(text, font_size, &runs, width, line_height, window);
+                    (layout, pending)
+                };
+                if let Some(pending) = pending {
+                    spawn_spell_check(&entity, pending, cx);
+                }
                 size(width, layout.height().min(max_height).max(line_height))
             });
         (layout_id, ())
@@ -1780,9 +2026,15 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let theme = cx.theme().clone();
-        let input = self.input.read(cx);
         let style = window.text_style();
-        let (text, runs) = input.text_runs(&style, theme.placeholder(), cx);
+        let (text, runs, pending) = self
+            .input
+            .read(cx)
+            .text_runs(&style, theme.placeholder(), cx);
+        if let Some(pending) = pending {
+            spawn_spell_check(&self.input, pending, cx);
+        }
+        let input = self.input.read(cx);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let cursor_width = px(2.);
 
@@ -1870,9 +2122,7 @@ impl Element for TextElement {
             };
         }
 
-        let line = window
-            .text_system()
-            .shape_line(text, font_size, &runs, None);
+        let line = input.shaped_single_line(text, font_size, &runs, window);
         let (cursor_x, selection_x) = if input.content.is_empty() {
             (px(0.), None)
         } else {
