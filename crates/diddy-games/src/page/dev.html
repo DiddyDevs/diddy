@@ -1,0 +1,237 @@
+<!doctype html><!-- Development only, not part of the shipped page: the lobby and the shared pieces with made-up snapshots. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Games, development</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="poker.css">
+<link rel="stylesheet" href="last_card.css">
+<link rel="stylesheet" href="blackjack.css">
+<link rel="stylesheet" href="roulette.css">
+<style>
+  .sheet { overflow: auto; padding: 0.6em 0.9em; display: flex; flex-direction: column; gap: 0.7em; }
+  .sheet > div { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6em; flex: none; }
+  .index { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 1em; background: #0d0d0f; }
+  .index a { color: #ececf0; display: block; margin: 0.3em 0; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+// Stands in for diddy.js: what the page sends is logged and kept in `dev.sent`.
+const dev = { sent: [], post: () => {} };
+window.diddy = {
+  send(text) { dev.sent.push(JSON.parse(text)); console.log("sent", text); },
+  listen(callback) { dev.post = (snapshot) => callback(JSON.stringify(snapshot)); },
+};
+</script>
+<script src="i18n.js"></script>
+<script src="shell.js"></script>
+<script src="cards.js"></script>
+<script src="chips.js"></script>
+<script src="poker.js"></script>
+<script src="last_card.js"></script>
+<script src="blackjack.js"></script>
+<script src="roulette.js"></script>
+<script>
+"use strict";
+// Open as dev.html#<scenario> or #<scenario>,de.
+const SCENARIOS = ["choose", "lobby-host", "lobby-spectator", "lobby-full", "running", "running-spectator",
+  "closed", "waiting", "ended", "row", "sheet", "seats", "arc", "fan", "check"];
+const [scenario, language = "en"] = location.hash.slice(1).split(",");
+const NAMES = ["Alice", "Bob", "Cem", "Dana", "Eli", "Frieda-Marie Oberhausen", "Gus", "Hana", "Ivo", "Jule"];
+const user = (i) => `@${NAMES[i].split(" ")[0].toLowerCase()}:example.org`;
+const names = Object.fromEntries(NAMES.map((name, i) => [user(i), name]));
+const HOST = { user_id: user(0), device_id: "A" };
+
+function snapshot({ kind = "poker", phase = "lobby", seated = 3, me = 0, host = true, public: shown = {},
+  private: hand = null, seq = 4, refusal = null, joinRefusal = null } = {}) {
+  const players = Array.from({ length: seated }, (_, i) => (
+    { id: i + 1, user_id: user(i), device_id: "A", private_seq: null }));
+  const own = me === null ? { user_id: "@you:example.org", device_id: "Y" } : { user_id: user(me), device_id: "A" };
+  const reason = me === null ? joinRefusal : "already_seated";
+  return {
+    language, names, own, role: host ? "host" : me === null ? "spectator" : "player",
+    player: me === null ? null : me + 1, can_join: reason === null, join_refusal: reason,
+    can_start: host && phase === "lobby" && seated >= 2, refusal, offset_ms: 0,
+    table: { id: { generation: 1, host: HOST, nonce: "0123456789abcdef" }, seq, kind,
+      options: { stack: 1000, small_blind: 5, big_blind: 10, move_seconds: 30 }, phase, players,
+      public: phase === "lobby" ? null : shown },
+    private: hand,
+  };
+}
+
+// A game made up to show the shared pieces the way the real ones are meant to use them.
+function demo(kind, layout, parts) {
+  Games.register(kind, {
+    mount(root, ctx) {
+      const table = Table.create(root, { layout });
+      return parts(table, ctx, root);
+    },
+  });
+}
+
+function ringDemo(table, ctx) {
+  const board = UI.h("div");
+  const pot = Chips.stack(1835);
+  table.center.append(board, pot);
+  const fan = Cards.fan(table.hand);
+  const amount = Amount.create({ min: 40, max: 965, step: 10, value: 120, presets: [
+    { id: "min", label: "Min", value: 40 }, { id: "half", label: "½ Pot", value: 915 },
+    { id: "all", label: "All in", value: 965 }] });
+  table.amount.append(amount.element);
+  return {
+    update(pub, priv, state) {
+      ctx.turn(true);
+      Cards.row(board, ["Ah", "Td", "7c", null, null], { from: table.area, animate: !state.initial });
+      const seats = table.seats(state.players.map((p, i) => ({
+        id: p.id, name: p.name, me: p.me, stack: [965, 1420, 880, 2300, 15000, 640, 1000, 75, 990, 1000][i],
+        state: i === 2 ? "Folded" : i === 3 ? "All in" : "", dim: i === 2, dealer: i === 1, turn: i === 0,
+        deadline: i === 0 ? pub.deadline : null, total: 30000,
+      })));
+      for (const [id, seat] of seats) {
+        if (id !== 1 && id !== 3 && seat.cards.childElementCount === 0) {
+          seat.cards.append(Cards.french(id === 4 ? "Ks" : null), Cards.french(id === 4 ? "Kd" : null));
+        }
+        if ((id === 2 || id === 5) && !seat.bet.childElementCount) seat.bet.append(Chips.stack(id === 2 ? 10 : 120));
+      }
+      fan.update([{ key: "a", create: () => Cards.french("As") }, { key: "b", create: () => Cards.french("Qh") }],
+        { animate: !state.initial, from: table.area });
+      Actions.update(table.actions, [
+        { id: "fold", label: "Fold", key: "f", press: () => ctx.send({ do: "fold" }) },
+        { id: "call", label: "Call", detail: ctx.chips(40), key: "c", press: () => ctx.send({ do: "call" }) },
+        { id: "raise", label: "Raise to", detail: ctx.chips(amount.value()), key: "r", tone: "turn",
+          disabled: state.busy, press: () => ctx.send({ do: "raise", to: amount.value() }) },
+      ]);
+    },
+  };
+}
+
+function arcDemo(table, ctx) {
+  const bank = UI.h("div");
+  table.top.append(bank);
+  table.center.append(UI.h("p", { class: "placeholder-note" }, "Blackjack 3 : 2"));
+  return {
+    update(pub, priv, state) {
+      Cards.row(bank, ["9s", null], { animate: false });
+      const seats = table.seats(state.players.map((p, i) => ({
+        id: p.id, name: p.name, me: p.me, stack: 990 - 10 * i, turn: i === 2, state: i === 4 ? "Bust" : "",
+        deadline: i === 2 ? pub.deadline : null, total: 30000 })));
+      for (const [id, seat] of seats) {
+        Cards.row(seat.cards, id === 5 ? ["Th", "6d", "9c"] : ["8h", "Ac"], { animate: false });
+        if (!seat.bet.childElementCount) seat.bet.append(Chips.stack(10 * id * id));
+      }
+      Actions.update(table.actions, ["Hit", "Stand", "Double", "Split"].map((label, i) => (
+        { id: label, label, key: label[0], tone: i === 0 ? "turn" : "plain", disabled: i === 3, press: () => {} })));
+    },
+  };
+}
+
+function fanDemo(table) {
+  const fan = Cards.fan(table.hand);
+  table.center.append(UI.h("p", { class: "placeholder-note" }, "20 cards"));
+  const codes = ["2c", "3c", "7c", "Tc", "Kc", "4d", "5d", "9d", "Qd", "Ad", "2h", "8h", "Th", "Jh", "Ah",
+    "3s", "6s", "Ts", "Qs", "As"];
+  return {
+    update(pub, priv, state) {
+      table.seats(state.players.map((p) => ({ id: p.id, name: p.name, me: p.me, state: "20" })));
+      fan.update(codes.map((code, i) => ({ key: code, create: () => Cards.french(code),
+        disabled: i % 4 === 1, selected: i === 12, press: () => dev.sent.push(code) })),
+      { animate: !state.initial });
+      Actions.update(table.actions, [{ id: "draw", label: "Draw", key: "d", press: () => {} }]);
+    },
+  };
+}
+
+function sheet() {
+  const row = (...children) => UI.h("div", {}, ...children);
+  const flip = Cards.french(null);
+  flip.addEventListener("click", () => Cards.set(flip, flip.classList.contains("is-hidden") ? "Qc" : null));
+  const actions = UI.h("div");
+  Actions.update(actions, [
+    { id: "a", label: "Your move", key: "y", tone: "turn" }, { id: "b", label: "Primary", tone: "primary" },
+    { id: "c", label: "Call", detail: "250", key: "c" }, { id: "d", label: "Quiet", tone: "quiet" },
+    { id: "e", label: "Danger", tone: "danger" }, { id: "f", label: "Disabled", disabled: true }]);
+  const amount = Amount.create({ min: 10, max: 5000, step: 10, value: 250,
+    presets: [{ id: "min", label: "Min", value: 10 }, { id: "max", label: "All in", value: 5000 }] });
+  const ringElement = Countdown.ring();
+  Countdown.set(ringElement, Date.now() + 18000, 30000);
+  const element = UI.h("main", { class: "screen sheet" },
+    row(...["As", "Kh", "Qd", "Jc", "Ts", "7h", "2d"].map((c) => Cards.french(c)), Cards.french(null),
+      Cards.french("Ah", { highlight: true }), Cards.french("9c", { dim: true }), flip),
+    UI.h("div", { vars: { "--card-w": "2em" } }, ...["As", "Th", "8d", "Qc"].map((c) => Cards.french(c)),
+      Cards.french(null), UI.h("span", { class: "tile-players" }, Cards.label("Qh")), ringElement),
+    row(...Chips.VALUES.map((v) => Chips.disc(v)), Chips.disc(25, { color: UI.color(4), text: "B" }),
+      ...[1, 40, 185, 1830, 99999].map((v) => Chips.stack(v))),
+    row(actions),
+    row(amount.element));
+  document.getElementById("app").replaceChildren(element);
+}
+
+// The pure rules of the pieces.
+function check() {
+  const problems = [];
+  const expect = (name, ok) => { if (!ok) problems.push(name); };
+  expect("clamp", Amount.clamp(5, 10, 20) === 10 && Amount.clamp(25, 10, 20) === 20 && Amount.clamp(3, 10, 5) === 10);
+  expect("parse", Amount.parse("1.250") === 1250 && Amount.parse("1,250") === 1250 && Amount.parse("x") === null &&
+    Amount.parse("") === null && Amount.parse("-5") === null);
+  I18n.setLanguage("de-DE");
+  expect("german", Chips.format(12500) === "12.500" && Chips.compact(2500) === "2,5k" &&
+    Cards.label("As") === "Pik-Ass" && Cards.label(null) === "Verdeckte Karte");
+  I18n.setLanguage("en");
+  expect("english", Chips.format(12500) === "12,500" && Chips.compact(999) === "999" &&
+    Chips.compact(1999) === "1.9k" && Cards.label("Td") === "10 of diamonds");
+  expect("plural", I18n.t("shared", "lobby.need", { n: 1 }) === "1 more player needed");
+  expect("columns", JSON.stringify(Chips.columns(1835)) ===
+    JSON.stringify([{ value: 1000, count: 1 }, { value: 500, count: 1 }, { value: 100, count: 3 }]));
+  expect("spread", Cards.spread(1, 100, 20).start === 40 && Cards.spread(20, 200, 30).step * 19 + 30 <= 200.001);
+  for (let n = 1; n <= 10; n++) {
+    const points = Table.ring(n, 3);
+    expect("ring " + n, points.length === n && points[0].x === 0.5 && points[0].y === 1 &&
+      points.every((p) => p.x >= -1e-9 && p.x <= 1 + 1e-9 && p.y >= -1e-9 && p.y <= 1 + 1e-9) &&
+      new Set(points.map((p) => p.x.toFixed(3) + "/" + p.y.toFixed(3))).size === n);
+  }
+  expect("ring goes left first", Table.ring(4, 3)[1].x < 0.5);
+  document.title = problems.length ? "failed: " + problems.join(", ") : "passed";
+  document.getElementById("app").replaceChildren(UI.h("p", { class: "calm" }, document.title));
+}
+
+Games.start();
+const running = { deadline: Date.now() + 21000 };
+const show = {
+  "choose": () => dev.post({ ...snapshot(), table: null, role: "spectator", player: null }),
+  "lobby-host": () => dev.post(snapshot()),
+  "lobby-spectator": () => dev.post(snapshot({ me: null, host: false })),
+  "lobby-full": () => dev.post(snapshot({ kind: "roulette", seated: 10, host: false, me: 3 })),
+  "running": () => dev.post(snapshot({ phase: "running", seated: 5, public: {} })),
+  "running-spectator": () => dev.post(snapshot({ kind: "blackjack", phase: "running", me: null, host: false,
+    public: {} })),
+  "closed": () => dev.post(snapshot({ phase: "closed", seated: 4, public: {} })),
+  "row": () => dev.post(snapshot({ kind: "roulette", phase: "running", seated: 10, public: {} })),
+  "waiting": () => {},
+  "ended": () => { dev.post(snapshot()); dev.post(null); },
+  "sheet": sheet,
+  "seats": () => {
+    demo("poker", "ring", ringDemo);
+    dev.post(snapshot({ phase: "running", seated: 8, public: running }));
+  },
+  "arc": () => {
+    demo("blackjack", "arc", arcDemo);
+    dev.post(snapshot({ kind: "blackjack", phase: "running", seated: 7, public: running }));
+  },
+  "fan": () => {
+    demo("last_card", "ring", fanDemo);
+    dev.post(snapshot({ kind: "last_card", phase: "running", seated: 4, public: {} }));
+  },
+  "check": check,
+};
+dev.snapshot = snapshot;
+if (show[scenario]) show[scenario]();
+else {
+  document.body.append(UI.h("nav", { class: "index" }, SCENARIOS.flatMap((name) => ["", ",de"].map((suffix) =>
+    UI.h("a", { href: "#" + name + suffix, on: { click: () => setTimeout(() => location.reload()) } }, name + suffix)))));
+}
+</script>
+</body>
+</html>

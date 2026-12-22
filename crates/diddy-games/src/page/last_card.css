@@ -1,0 +1,10 @@
+/* Last Card (#832). Scope every rule under .game-last_card. */
+/* The picture on the game's tile: three cards of an own design. */
+.emblem-colours { display: flex; }
+.emblem-colours i { position: relative; width: 2em; height: 2.9em; margin: 0 -0.3em; border: 0.13em solid #f4f1e8;
+  border-radius: 0.3em; background: #2f7f8c; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+.emblem-colours i::after { content: ""; position: absolute; top: 50%; left: 50%; width: 0.75em; height: 0.75em;
+  background: #f4f1e8; translate: -50% -50%; rotate: 45deg; }
+.emblem-colours i:nth-child(1) { rotate: -12deg; translate: 0 0.2em; }
+.emblem-colours i:nth-child(2) { z-index: 1; background: #c07a2c; translate: 0 -0.15em; }
+.emblem-colours i:nth-child(3) { background: #8c3f5d; rotate: 12deg; translate: 0 0.2em; }

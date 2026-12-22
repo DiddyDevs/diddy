@@ -6,6 +6,7 @@ pub mod cards;
 pub mod chips;
 pub mod engine;
 pub mod game;
+pub mod page;
 pub mod plugin;
 pub mod protocol;
 mod table;
