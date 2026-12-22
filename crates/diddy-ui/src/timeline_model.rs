@@ -157,6 +157,10 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
             .iter()
             .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
             .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
+        // Unread messages that have all expired leave no line behind.
+        Some(ItemKind::ReadMarker) if filter.expired_before_ms.is_some() => items[ix + 1..]
+            .iter()
+            .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
         Some(_) => true,
         None => false,
     }
@@ -923,6 +927,7 @@ mod tests {
                     edited: false,
                 },
                 is_own: false,
+                is_state: false,
                 mentions_me: false,
                 send_state: diddy_core::SendState::Sent,
                 relations: diddy_core::MessageRelations {
@@ -933,6 +938,7 @@ mod tests {
                             sender_id: who.into(),
                             sender_avatar: None,
                             snippet: "hi".into(),
+                            sent_ms: 0,
                         },
                     }),
                     ..Default::default()
@@ -1128,6 +1134,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                is_state: false,
                 mentions_me: false,
                 card: None,
                 card_action: false,
@@ -1151,6 +1158,7 @@ mod tests {
         hide_membership: false,
         hide_profile: false,
         show_hidden: true,
+        expired_before_ms: None,
     };
 
     fn ids(items: &[TimelineItem]) -> Vec<&str> {

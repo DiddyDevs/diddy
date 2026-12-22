@@ -92,6 +92,8 @@ const LOGOUT_WAIT: Duration = Duration::from_secs(30);
 const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 mod profiles;
+mod retention;
+pub(crate) use retention::{known_cutoff, may_change_retention};
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -206,6 +208,8 @@ struct Inner {
     thread_watch: thread_unread::ThreadWatch,
     /// Cached `in.cinny.room.power_level_tags` per room across room switches.
     role_tags: crate::room_settings::RoleTagCache,
+    /// `m.room.retention` per room, which sync does not bring.
+    retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
     reply_fetches: Arc<tokio::sync::Semaphore>,
     /// Server counts the thread watcher found out of date.
@@ -382,6 +386,7 @@ impl Core {
                 threads: Default::default(),
                 thread_watch: Default::default(),
                 role_tags: Default::default(),
+                retention: Default::default(),
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 stale_counts: Default::default(),
                 room_reads: Default::default(),
@@ -835,6 +840,10 @@ impl Core {
         &self.inner.space_listings
     }
 
+    pub(crate) fn retention_cache(&self) -> &retention::RetentionCache {
+        &self.inner.retention
+    }
+
     pub(crate) fn role_tags(&self) -> &crate::room_settings::RoleTagCache {
         &self.inner.role_tags
     }
@@ -1276,6 +1285,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.role_tags.clear();
+        self.inner.retention.clear();
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();

@@ -244,10 +244,13 @@ pub fn preview_text(event: &EventItem) -> Option<String> {
     }
 }
 
-/// The newest message of ours that can still be edited, for the Up key.
-pub fn last_editable(items: &[TimelineItem]) -> Option<&EventItem> {
+/// The newest message of ours that can still be edited, for the Up key. One
+/// past the room's retention time is not on screen any more.
+pub fn last_editable(items: &[TimelineItem], expired_before_ms: Option<u64>) -> Option<&EventItem> {
     items.iter().rev().find_map(|item| match &item.kind {
-        ItemKind::Event(event) if event.relations.can_edit => Some(event),
+        ItemKind::Event(event) if event.relations.can_edit && !event.expired(expired_before_ms) => {
+            Some(event)
+        }
         _ => None,
     })
 }
@@ -321,6 +324,7 @@ pub fn thread_root_quote_from_event(
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
                 })
                 .unwrap_or_default(),
+            sent_ms: root.timestamp_ms,
         },
         (None, Some(reply)) if reply.event_id == root_event_id => reply.state.clone(),
         (None, _) => ReplyState::Loading,
@@ -636,6 +640,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                is_state: false,
                 mentions_me: false,
                 card: None,
                 card_action: false,
@@ -743,6 +748,7 @@ mod tests {
                 sender_id: "@me:example.org".into(),
                 sender_avatar: None,
                 snippet: "hi".into(),
+                sent_ms: 0,
             },
         });
         assert!(is_for_me(&message, me, false));
@@ -862,10 +868,11 @@ mod tests {
             event("b", true, true),
             event("c", false, false),
         ];
-        let found = last_editable(&items).and_then(|e| e.event_id.as_deref());
+        let found = last_editable(&items, None).and_then(|e| e.event_id.as_deref());
         assert_eq!(found, Some("$b"));
-        assert!(last_editable(&items[2..]).is_none());
-        assert!(last_editable(&[]).is_none());
+        assert!(last_editable(&items[2..], None).is_none());
+        assert!(last_editable(&[], None).is_none());
+        assert!(last_editable(&items, Some(1)).is_none());
     }
 
     #[test]
@@ -1120,6 +1127,7 @@ mod tests {
                 sender_id: "@a:example.org".into(),
                 sender_avatar: None,
                 snippet: "root".into(),
+                sent_ms: 0,
             }
         );
     }
@@ -1134,6 +1142,7 @@ mod tests {
                 sender_id: "@b:example.org".into(),
                 sender_avatar: None,
                 snippet: "hi".into(),
+                sent_ms: 0,
             },
         };
         assert_eq!(thread_root_quote(&items, "$root", Some(&root)), root);

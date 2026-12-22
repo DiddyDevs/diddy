@@ -195,6 +195,8 @@ pub fn saved_heading(sender: Option<&str>, room: &str, is_direct: bool) -> Strin
 pub const SAVED_LOADING: &str = diddy_i18n::t_mark!("Loading...");
 pub const SAVED_GONE: &str =
     diddy_i18n::t_mark!("This message is gone (deleted, or no longer available to you).");
+pub const SAVED_EXPIRED: &str =
+    diddy_i18n::t_mark!("This message is past the room's retention time.");
 pub const SAVED_NOT_JOINED: &str = diddy_i18n::t_mark!(
     "This message is in a room you are not in any more, so it cannot be shown."
 );

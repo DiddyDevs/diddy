@@ -37,11 +37,12 @@ use crate::call_permissions::{
 };
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
+use crate::retention::{RETENTION_EVENT, Retention};
 use crate::room_access::Tombstone;
 use crate::room_address::{AddressChange, PublishedAddresses, change_published};
 use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
 use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
-use crate::service::{Core, CoreFuture};
+use crate::service::{Core, CoreFuture, may_change_retention};
 
 const POWER_LEVELS_EVENT: &str = "m.room.power_levels";
 
@@ -65,10 +66,12 @@ pub enum RoomSetting {
     Roles,
     /// Replacing the room by a new one of another version: a tombstone.
     Upgrade,
+    /// How long messages are kept, `m.room.retention`.
+    Retention,
 }
 
 impl RoomSetting {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Name,
         Self::Topic,
         Self::Avatar,
@@ -81,6 +84,7 @@ impl RoomSetting {
         Self::Permissions,
         Self::Roles,
         Self::Upgrade,
+        Self::Retention,
     ];
 
     fn state_event(self) -> StateEventType {
@@ -95,6 +99,8 @@ impl RoomSetting {
             Self::Calls | Self::Permissions => StateEventType::RoomPowerLevels,
             Self::Roles => StateEventType::from(POWER_LEVEL_TAGS_EVENT),
             Self::Upgrade => StateEventType::RoomTombstone,
+            // The SDK's name for it; power levels are looked up by either.
+            Self::Retention => StateEventType::from(RETENTION_EVENT),
         }
     }
 
@@ -147,6 +153,10 @@ impl RoomSetting {
             ),
             Self::Upgrade => t!(
                 "You need power level {{level}} to upgrade the room.",
+                level = level
+            ),
+            Self::Retention => t!(
+                "You need power level {{level}} to change how long messages are kept.",
                 level = level
             ),
         }
@@ -327,6 +337,8 @@ pub struct RoomSettings {
     pub room_version: Option<String>,
     /// Set once the room was upgraded: what replaced it.
     pub tombstone: Option<Tombstone>,
+    /// How long messages are kept; `None` if it could not be read.
+    pub retention: Option<Retention>,
 }
 
 /// One change made in the dialog.
@@ -352,6 +364,8 @@ pub enum RoomChange {
     Permissions(Vec<(Permission, i64)>),
     /// Names a power level.
     AddRole(NewRole),
+    /// Keep messages for this many milliseconds, or without a limit.
+    Retention(Option<u64>),
 }
 
 impl RoomChange {
@@ -368,6 +382,7 @@ impl RoomChange {
             Self::Directory(_) => RoomSetting::Directory,
             Self::Permissions(_) => RoomSetting::Permissions,
             Self::AddRole(_) => RoomSetting::Roles,
+            Self::Retention(_) => RoomSetting::Retention,
         }
     }
 }
@@ -631,7 +646,7 @@ async fn load_roles(room: &Room, tags: &Value) -> RoomRoles {
     )
 }
 
-async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
+async fn load(room: &Room, role_tags: &Value, retention: Option<Retention>) -> RoomSettings {
     let display_name = match room.display_name().await {
         Ok(name) => name.to_string(),
         Err(_) => room.room_id().to_string(),
@@ -669,6 +684,7 @@ async fn load(room: &Room, role_tags: &Value) -> RoomSettings {
             body: content.body.filter(|body| !body.trim().is_empty()),
             replacement_room_id: content.replacement_room.map(|id| id.to_string()),
         }),
+        retention,
     }
 }
 
@@ -795,16 +811,30 @@ impl Core {
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
         let mut roles = watch_role_tags(self.role_tags(), &room).await;
+        // Asked for anew when the sheet opens and when it may have changed.
+        let mut retention_age = Duration::ZERO;
         loop {
             let tags = roles.borrow_and_update().clone();
-            let settings = load(&room, &tags).await;
+            let retention = self
+                .retention_content(&room, retention_age)
+                .await
+                .map(|content| Retention::from_content(&content));
+            retention_age = Duration::MAX;
+            let settings = load(&room, &tags, retention).await;
             if last.as_ref() != Some(&settings) {
                 last = Some(settings.clone());
                 self.emit(CoreEvent::RoomSettings(settings));
             }
             tokio::select! {
                 result = roles.changed() => if result.is_err() { break; },
-                result = updates.recv() => if matches!(result, Err(RecvError::Closed)) { break; },
+                result = updates.recv() => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        break;
+                    }
+                    if may_change_retention(&result) {
+                        retention_age = Duration::ZERO;
+                    }
+                }
             }
         }
     }
@@ -892,6 +922,9 @@ impl Core {
                 RoomChange::AddRole(role) => {
                     add_role(core.role_tags(), &client, &room, &role).await?;
                 }
+                RoomChange::Retention(max) => {
+                    core.set_retention(&room, max).await?;
+                }
             }
             Ok(())
         })
@@ -959,6 +992,7 @@ mod tests {
                 RoomSetting::Permissions,
                 RoomSetting::Roles,
                 RoomSetting::Upgrade,
+                RoomSetting::Retention,
             ]
         );
         assert_eq!(
@@ -979,6 +1013,18 @@ mod tests {
                 .collect();
             assert_eq!(allowed(&settings_access(&levels, me)), sharing);
         }
+    }
+
+    #[test]
+    fn retention_follows_the_level_under_the_name_servers_read() {
+        let me = user_id!("@me:example.org");
+        let content: RoomPowerLevelsEventContent =
+            serde_json::from_value(serde_json::json!({"events": {"m.room.retention": 0}})).unwrap();
+        let mut levels = levels();
+        levels.events = content.events;
+        let access = settings_access(&levels, me);
+        assert_eq!(access.denial(RoomSetting::Retention), None);
+        assert!(access.denial(RoomSetting::Name).is_some());
     }
 
     #[test]

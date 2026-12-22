@@ -192,6 +192,7 @@
     "You don't have any new notifications to display yet.": "Du hast noch keine neuen Benachrichtigungen.",
     "Loading...": "Laden...",
     "This message is gone (deleted, or no longer available to you).": "Diese Nachricht ist verschwunden (gelöscht oder für dich nicht mehr verfügbar).",
+    "This message is past the room's retention time.": "Diese Nachricht ist älter als die Aufbewahrungsdauer des Raums.",
     "This message is in a room you are not in any more, so it cannot be shown.": "Diese Nachricht befindet sich in einem Raum, dem du nicht mehr angehörst, deshalb kann sie nicht angezeigt werden.",
     "No saved messages": "Keine gespeicherten Nachrichten",
     "Right-click a message and choose Save message. Your list is the same on all your devices.": "Rechtsklick auf eine Nachricht und Nachricht speichern wählen. Deine Liste ist auf allen deinen Geräten gleich.",
@@ -944,6 +945,7 @@
     "Open Location": "Ort öffnen",
     "This message has been deleted. {{reason}}": "Diese Nachricht wurde gelöscht. {{reason}}",
     "This message has been deleted": "Diese Nachricht wurde gelöscht",
+    "This message is past the room's retention time": "Diese Nachricht ist älter als die Aufbewahrungsdauer des Raums",
     "Global": "Global",
     "Select Rooms": "Räume auswählen",
     "Search Messages": "Nachrichten durchsuchen",
@@ -1167,6 +1169,13 @@
     "Not set": "Nicht festgelegt",
     "Message History Visibility": "Sichtbarkeit des Nachrichtenverlaufs",
     "Changes to history visibility apply only to future messages.": "Änderungen an der Sichtbarkeit der Historie gelten nur für zukünftige Nachrichten.",
+    "Message Retention": "Aufbewahrung von Nachrichten",
+    "The server has not said how long messages are kept.": "Der Server hat nicht gesagt, wie lange Nachrichten aufbewahrt werden.",
+    "Diddy hides messages older than this, also ones sent before. Whether they are deleted depends on each homeserver and on other people's apps.": "Diddy blendet ältere Nachrichten aus, auch bereits gesendete. Ob sie gelöscht werden, hängt vom jeweiligen Homeserver und den Apps der anderen ab.",
+    "Set Limit": "Grenze setzen",
+    "Keep messages for {{duration}}?": "Nachrichten {{duration}} lang aufbewahren?",
+    "This also applies to messages already sent. Homeservers that enforce it delete them for good.": "Das gilt auch für bereits gesendete Nachrichten. Homeserver, die es durchsetzen, löschen sie endgültig.",
+    "Diddy hides messages after one hour at the earliest.": "Diddy blendet Nachrichten frühestens nach einer Stunde aus.",
     "Enabled": "Aktiviert",
     "Enabling…": "Aktivieren…",
     "Enable": "Einschalten",
@@ -2043,6 +2052,10 @@
       "other": "{{past}} {{count}} Nutzer."
     },
     "everybody on {{server}}": "alle auf {{server}}",
+    "{{count}} seconds": {
+      "one": "{{count}} Sekunde",
+      "other": "{{count}} Sekunden"
+    },
     "{{count}} days": {
       "one": "{{count}} Tag",
       "other": "{{count}} Tage"
@@ -2724,6 +2737,13 @@
     "Enter only the part before the colon.": "Gib nur den Teil vor dem Doppelpunkt ein.",
     "That address is too long.": "Diese Adresse ist zu lang.",
     "The change was not saved.": "Die Änderung wurde nicht gespeichert.",
+    "{{count}} milliseconds": {
+      "one": "{{count}} Millisekunde",
+      "other": "{{count}} Millisekunden"
+    },
+    "The server answered {{status}}.": "Der Server hat mit {{status}} geantwortet.",
+    "You need power level {{level}} to change how long messages are kept.": "Du brauchst Berechtigungsstufe {{level}}, um zu ändern, wie lange Nachrichten aufbewahrt werden.",
+    "The room has a value Diddy cannot follow, so it hides nothing.": "Der Raum hat einen Wert, dem Diddy nicht folgen kann, deshalb wird nichts ausgeblendet.",
     "Other Message Events": "Andere Nachrichten-Events",
     "Other Settings": "Andere Einstellungen",
     "Kick": "Entfernen",

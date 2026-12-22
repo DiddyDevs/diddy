@@ -50,6 +50,7 @@ use tracing::warn;
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{ThreadReply, content_snippet};
+use crate::retention::is_expired;
 use crate::room_state;
 use crate::threads::{
     BadgeEvent, ReplyCounts, ReplyInfo, RoomThreads, ThreadListEntry, ThreadListState,
@@ -57,6 +58,9 @@ use crate::threads::{
     thread_unread,
 };
 use crate::timeline::{NameCache, distinct_users};
+
+/// How often the list of a room with a retention time is looked over.
+const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 
 /// Changes are collected this long before the state is computed again; one
 /// sync touches several of the sources at once.
@@ -244,6 +248,8 @@ impl Core {
         // follow; see `room_state::stale_after_reading`.
         let mut read_thread = false;
         let mut update_at = Some(Instant::now() + SETTLE);
+        // Messages of this room expire, also while nothing happens in it.
+        let mut expiring = false;
 
         loop {
             tokio::select! {
@@ -305,6 +311,7 @@ impl Core {
                     }
                     error = result.err();
                 }
+                () = tokio::time::sleep(EXPIRY_CHECK), if expiring => {}
                 () = tokio::time::sleep_until(update_at.unwrap_or_else(Instant::now)),
                     if update_at.is_some() =>
                 {
@@ -319,8 +326,10 @@ impl Core {
                             loading = Some(load_page(list.clone(), true));
                         }
                     }
+                    let cutoff = self.retention_cutoff(&watch.room).await;
+                    expiring = cutoff.is_some();
                     let threads = watch
-                        .snapshot(&list, &shown, loading.is_some(), error.as_deref())
+                        .snapshot(&list, &shown, loading.is_some(), error.as_deref(), cutoff)
                         .await;
                     // While the list is loading, unread threads may be missing.
                     if loading.is_none() && threads.unread.is_empty() {
@@ -732,6 +741,7 @@ impl Watch {
         previous: &RoomThreads,
         loading: bool,
         error: Option<&str>,
+        cutoff: Option<u64>,
     ) -> RoomThreads {
         let items = list.items();
         for item in &items {
@@ -772,7 +782,7 @@ impl Watch {
         self.names.prefetch(&distinct_users(unnamed)).await;
         let mut entries = Vec::with_capacity(items.len());
         for item in &items {
-            let mut entry = self.entry(item).await;
+            let mut entry = self.entry(item, cutoff).await;
             entry.unread = unread.get(&entry.root_event_id).copied();
             entries.push(entry);
         }
@@ -784,6 +794,8 @@ impl Watch {
                 entry.unread = unread.get(&entry.root_event_id).copied();
             }
         }
+        // Nothing is left of a thread whose latest message has expired.
+        entries.retain(|entry| !is_expired(entry.last_activity_ms, cutoff));
         sort_threads(&mut entries);
 
         let list_state = match (error, list.pagination_state()) {
@@ -809,7 +821,7 @@ impl Watch {
         }
     }
 
-    async fn entry(&mut self, item: &ThreadListItem) -> ThreadListEntry {
+    async fn entry(&mut self, item: &ThreadListItem, cutoff: Option<u64>) -> ThreadListEntry {
         let snippet = |event: &ThreadListItemEvent| {
             event
                 .content
@@ -827,7 +839,11 @@ impl Watch {
         ThreadListEntry {
             root_event_id: item.root_event.event_id.to_string(),
             root_sender: self.name_of(&item.root_event).await,
-            root_snippet: snippet(&item.root_event),
+            root_snippet: if is_expired(item.root_event.timestamp.0.into(), cutoff) {
+                diddy_i18n::t!("Original message not available").to_owned()
+            } else {
+                snippet(&item.root_event)
+            },
             reply_count: item.num_replies,
             latest,
             last_activity_ms: last.timestamp.0.into(),

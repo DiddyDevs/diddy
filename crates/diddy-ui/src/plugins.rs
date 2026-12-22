@@ -290,6 +290,7 @@ impl MessageFeed {
         let mut messages = Vec::new();
         match update {
             TimelineUpdate::Snapshot(items) => self.remember_all(items),
+            TimelineUpdate::Retention(_) => {}
             TimelineUpdate::Diffs(diffs) => {
                 for diff in diffs {
                     match diff {
@@ -405,6 +406,7 @@ mod tests {
                     edited: false,
                 },
                 category: Default::default(),
+                is_state: false,
                 mentions_me: false,
                 card: None,
                 card_action: false,

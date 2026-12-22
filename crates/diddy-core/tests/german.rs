@@ -6,6 +6,7 @@ use diddy_core::bot_card::TrackState;
 use diddy_core::encryption::{CancelKind, cancel_message};
 use diddy_core::moderation::{ModerationAction, ModerationReport, redaction_summary};
 use diddy_core::polls::{self, PollAnswer, PollContent};
+use diddy_core::retention::lifetime_label;
 use diddy_core::scheduled::{
     Delivery, INTERRUPTED, Route, SendAtCheck, StoredSchedule, count_label, failure_reason,
     format_duration,
@@ -149,4 +150,6 @@ fn other_texts() {
     );
     assert_eq!(TrackState::Playing.label(), "Läuft gerade");
     assert_eq!(NotificationContent::Full.label(), "Vollständige Vorschau");
+    assert_eq!(lifetime_label(86_400_000), "1 Tag");
+    assert_eq!(lifetime_label(30 * 86_400_000), "30 Tage");
 }

@@ -49,6 +49,9 @@ pub fn pin_body(preview: Option<&Result<MessagePreview, ()>>) -> Option<PinBody>
     Some(match preview? {
         Ok(MessagePreview::Found { body, .. }) => PinBody::Text(body.to_plain()),
         Ok(MessagePreview::Gone) => PinBody::Note(diddy_i18n::t!("This message has been deleted")),
+        Ok(MessagePreview::Expired) => PinBody::Note(diddy_i18n::t!(
+            "This message is past the room's retention time"
+        )),
         Ok(MessagePreview::NotJoined) | Err(()) => PinBody::Failed,
     })
 }
@@ -149,6 +152,8 @@ impl Workspace {
             return;
         };
         self.pins.open = true;
+        // Read again: a message may have expired since.
+        self.pins.previews.clear();
         self.load_pins(cx);
         let request = self.state.read(cx).core().room_permissions(room_id.clone());
         cx.spawn(async move |this, cx| {

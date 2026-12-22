@@ -98,7 +98,22 @@ pub enum ReplyState {
         sender_avatar: Option<String>,
         /// Short plain text, see [`quote_snippet`].
         snippet: String,
+        /// When the original was sent, for message retention.
+        sent_ms: u64,
     },
+}
+
+impl ReplyPreview {
+    /// The quote as shown while messages sent before `expired_before_ms` are
+    /// hidden: an expired original is no longer quoted.
+    pub fn without_expired(mut self, expired_before_ms: Option<u64>) -> Self {
+        if let ReplyState::Ready { sent_ms, .. } = self.state
+            && crate::retention::is_expired(sent_ms, expired_before_ms)
+        {
+            self.state = ReplyState::Unavailable;
+        }
+        self
+    }
 }
 
 /// The latest reply of a thread, for its summary line.
@@ -462,6 +477,7 @@ fn map_reply(
             }
             .or_else(|| avatar_of(&event.sender)),
             snippet: embedded_snippet(event),
+            sent_ms: u64::from(event.timestamp.0),
         },
         TimelineDetails::Unavailable | TimelineDetails::Pending => ReplyState::Loading,
         TimelineDetails::Error(_) => ReplyState::Unavailable,

@@ -71,6 +71,7 @@ pub mod rail;
 pub mod rail_tiles;
 mod recency;
 mod register_form_model;
+mod retention_model;
 pub mod rich_text;
 pub mod room_list_rows;
 mod room_upgrade_model;

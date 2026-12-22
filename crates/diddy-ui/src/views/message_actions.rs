@@ -392,6 +392,7 @@ pub fn reply_quote(
             sender_id,
             sender_avatar,
             snippet,
+            ..
         } => (
             sender.clone(),
             sender_id.clone(),

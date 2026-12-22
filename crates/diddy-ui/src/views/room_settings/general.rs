@@ -6,6 +6,7 @@
 //! Controls the user may not use stay visible, disabled, with the reason
 //! below.
 
+use diddy_core::retention::{self, Retention};
 use diddy_core::{
     HistorySetting, JoinRuleSetting, NotificationLevel, RoomChange, RoomSetting, RoomSettings,
 };
@@ -33,6 +34,9 @@ pub(super) struct GeneralState {
     pub(super) addresses: AddressesState,
     /// Encryption cannot be undone, so it takes a second click, in a dialog.
     pub(super) confirm_encryption: bool,
+    /// The limit asked about, since a server cannot bring back what it
+    /// deleted.
+    pub(super) confirm_retention: Option<u64>,
     copied: bool,
     directory: DirectoryListing,
     /// Whether a new notification mode is being sent.
@@ -61,6 +65,7 @@ impl GeneralState {
             saving: Vec::new(),
             addresses: AddressesState::new(window, cx),
             confirm_encryption: false,
+            confirm_retention: None,
             copied: false,
             directory: DirectoryListing::Loading,
             changing_notifications: false,
@@ -154,6 +159,7 @@ impl RoomSettingsDialog {
                 GeneralPart::Notifications => vec![self.notifications_row(window, cx)],
                 GeneralPart::JoinRule => vec![self.join_rule_row(settings, is_space, window, cx)],
                 GeneralPart::History => vec![self.history_row(settings, window, cx)],
+                GeneralPart::Retention => vec![self.retention_row(settings, window, cx)],
                 GeneralPart::Encryption => vec![self.encryption_row(settings, cx)],
                 GeneralPart::Directory => vec![self.directory_row(settings, is_space, cx)],
                 GeneralPart::Calls => vec![self.calls_row(settings, cx)],
@@ -587,6 +593,123 @@ impl RoomSettingsDialog {
         )
     }
 
+    fn retention_row(
+        &self,
+        settings: &RoomSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = diddy_i18n::t!("Message Retention");
+        let Some(current) = settings.retention else {
+            let note = diddy_i18n::t!("The server has not said how long messages are kept.");
+            return kit::row(cx, title, describe(Some(note), []), None);
+        };
+        let options = retention::choices(current);
+        let selected = options
+            .iter()
+            .position(|option| *option == current)
+            .unwrap_or(0);
+        let labels: Vec<SharedString> = options
+            .iter()
+            .map(|option| retention_label(*option).into())
+            .collect();
+        let denial = settings.access.denial(RoomSetting::Retention);
+        let control = if denial.is_some() || self.busy.is_some() {
+            disabled_button(
+                cx,
+                "room-retention",
+                retention_label(current),
+                Tone::Secondary,
+            )
+            .into_any_element()
+        } else {
+            let handler = Self::index_handler(cx, move |this, index, cx| {
+                let max = match options[index] {
+                    next if next == current => return,
+                    Retention::Unlimited => None,
+                    Retention::Lifetime(ms) => Some(ms),
+                    Retention::Unusable => return,
+                };
+                if retention::shortens(current, max) {
+                    this.general.confirm_retention = max;
+                    cx.notify();
+                } else {
+                    this.change(RoomChange::Retention(max), cx);
+                }
+            });
+            kit::select(cx, window, "room-retention", &labels, selected, handler)
+        };
+        kit::row(
+            cx,
+            title,
+            describe(
+                Some(diddy_i18n::t!(
+                    "Diddy hides messages older than this, also ones sent before. Whether they are deleted depends on each homeserver and on other people's apps."
+                )),
+                retention_note(current).into_iter().chain(denial),
+            ),
+            Some(control),
+        )
+    }
+
+    /// Asks again before messages expire sooner than they did.
+    pub(super) fn retention_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let max = self.general.confirm_retention?;
+        let allowed = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.access.denial(RoomSetting::Retention).is_none());
+        if !allowed {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let cancel = button(
+            cx,
+            "room-retention-cancel",
+            diddy_i18n::t!("Cancel"),
+            Tone::Quiet,
+            cx.listener(|this, _, _, cx| {
+                this.general.confirm_retention = None;
+                cx.notify();
+            }),
+        );
+        let confirm = button(
+            cx,
+            "room-retention-confirm",
+            diddy_i18n::t!("Set Limit"),
+            Tone::Primary,
+            cx.listener(move |this, _, _, cx| {
+                this.general.confirm_retention = None;
+                this.change(RoomChange::Retention(Some(max)), cx);
+                cx.notify();
+            }),
+        );
+        Some(
+            Modal::new("room-retention-dialog", diddy_i18n::t!("Message Retention"))
+                .width(px(400.))
+                .on_escape(cx.listener(|this, _, _, cx| {
+                    this.general.confirm_retention = None;
+                    cx.notify();
+                }))
+                .child(
+                    v_flex()
+                        .gap(px(8.))
+                        .child(diddy_i18n::t!(
+                            "Keep messages for {{duration}}?",
+                            duration = retention::lifetime_label(max)
+                        ))
+                        .child(div().text_color(theme.muted_foreground).child(
+                            diddy_i18n::t!(
+                                "This also applies to messages already sent. Homeservers that enforce it delete them for good."
+                            ),
+                        )),
+                )
+                .footer(cancel)
+                .footer(confirm)
+                .into_any_element(),
+        )
+    }
+
     fn encryption_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let denial = settings.access.denial(RoomSetting::Encryption);
         let control = match settings.encrypted {
@@ -896,6 +1019,27 @@ fn history_label(history: HistorySetting) -> &'static str {
         HistorySetting::Joined => diddy_i18n::t!("After Join"),
         HistorySetting::WorldReadable => diddy_i18n::t!("All Messages (Guests)"),
         HistorySetting::Other => diddy_i18n::t!("Unsupported"),
+    }
+}
+
+fn retention_label(retention: Retention) -> String {
+    match retention {
+        Retention::Unlimited => diddy_i18n::t!("Off").to_owned(),
+        Retention::Lifetime(ms) => retention::lifetime_label(ms),
+        Retention::Unusable => diddy_i18n::t!("Unsupported").to_owned(),
+    }
+}
+
+/// Where Diddy does not do what the room's value says.
+fn retention_note(current: Retention) -> Option<&'static str> {
+    match current {
+        Retention::Lifetime(ms) if ms < retention::MIN_HIDE_AFTER_MS => Some(diddy_i18n::t!(
+            "Diddy hides messages after one hour at the earliest."
+        )),
+        Retention::Unusable => Some(diddy_i18n::t!(
+            "The room has a value Diddy cannot follow, so it hides nothing."
+        )),
+        Retention::Unlimited | Retention::Lifetime(_) => None,
     }
 }
 

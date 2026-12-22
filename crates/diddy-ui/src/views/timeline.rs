@@ -15,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight,
     ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
-    Point, SharedString, Subscription, Window, div, list, px,
+    Point, SharedString, Subscription, Task, Window, div, list, px,
 };
 
 pub(super) mod dividers;
@@ -55,6 +55,7 @@ use crate::timeline_model::{
 
 mod cover;
 mod left_rooms;
+mod retention;
 mod state_rows;
 mod typing;
 
@@ -174,8 +175,12 @@ pub struct TimelineView {
     /// Creator, predecessor and invite permission, for the room intro.
     intro: Option<diddy_core::RoomIntroInfo>,
     joining_old_room: bool,
-    /// Which events the timeline settings hide.
+    /// Which events the timeline settings hide, and the room's retention time.
     filter: TimelineFilter,
+    /// The age at which the room's messages are hidden.
+    hide_after: Option<u64>,
+    /// Wakes when the next message is that old.
+    expiry_timer: Option<Task<()>>,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
     /// The "Message Layout" setting.
@@ -213,13 +218,18 @@ impl TimelineView {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            // The computer may have slept.
+            this.expire(cx);
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
 
         let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
-            let filter = TimelineFilter::from_settings(&crate::settings::current(cx));
+            let filter = TimelineFilter {
+                expired_before_ms: this.filter.expired_before_ms,
+                ..TimelineFilter::from_settings(&crate::settings::current(cx))
+            };
             let settings = crate::settings::current(cx);
             let spacing_changed = std::mem::replace(&mut this.spacing, settings.message_spacing)
                 != settings.message_spacing;
@@ -289,6 +299,8 @@ impl TimelineView {
             intro: None,
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
+            hide_after: None,
+            expiry_timer: None,
             spacing: crate::settings::get(cx).message_spacing,
             layout: crate::settings::get(cx).message_layout,
         }
@@ -326,7 +338,7 @@ impl TimelineView {
 
     /// Our newest message that can still be edited (for the Up key).
     pub fn last_own_editable(&self) -> Option<EventItem> {
-        last_editable(&self.items).cloned()
+        last_editable(&self.items, self.filter.expired_before_ms).cloned()
     }
 
     fn load_permissions(&self, room_id: String, cx: &mut Context<Self>) {
@@ -1093,6 +1105,9 @@ impl TimelineView {
         self.intro = None;
         self.joining_old_room = false;
         self.pinned.clear();
+        self.hide_after = None;
+        self.expiry_timer = None;
+        self.filter.expired_before_ms = None;
         self.room_id = selected.clone();
         if let Some(new) = selected {
             self.load_intro(new.clone(), cx);
@@ -1111,6 +1126,7 @@ impl TimelineView {
                 }
                 None => {
                     self.show_left_room(&new);
+                    self.expire(cx);
                     self.open_live(new.clone(), cx)
                 }
             }
@@ -1144,6 +1160,7 @@ impl TimelineView {
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
         let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot(_));
         match update {
+            TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
             TimelineUpdate::Snapshot(items) if self.awaits_snapshot => self.take_over(items, cx),
             // Of the stream that ended when the room was left.
             TimelineUpdate::Diffs(_) if self.awaits_snapshot => return,
@@ -1197,6 +1214,7 @@ impl TimelineView {
         if refresh_runs {
             self.refresh_runs();
         }
+        self.expire(cx);
         if matches!(
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
@@ -1653,6 +1671,7 @@ impl TimelineView {
                 .map(|reply| (reply, actions::QuoteKind::Reply)),
         };
         let quote = quoted.map(|(reply, kind)| {
+            let reply = reply.without_expired(self.filter.expired_before_ms);
             let indent = px(model::body_indent(self.layout, f32::from(GUTTER)));
             let avatar = if shape.avatar_column {
                 AVATAR_SIZE

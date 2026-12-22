@@ -289,6 +289,9 @@ impl RoomSettingsDialog {
             } else if self.general.confirm_encryption {
                 self.general.confirm_encryption = false;
                 cx.notify();
+            } else if self.general.confirm_retention.is_some() {
+                self.general.confirm_retention = None;
+                cx.notify();
             } else if in_field {
                 // The first Escape leaves the field, the next closes.
                 self.focus.focus(window, cx);
@@ -593,6 +596,7 @@ impl Render for RoomSettingsDialog {
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
             .child(panel)
             .children(self.encryption_dialog(cx))
+            .children(self.retention_dialog(cx))
             .children(self.upgrade_dialog(cx))
             .children(self.discard_dialog(cx))
             .children(viewer)

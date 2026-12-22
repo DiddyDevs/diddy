@@ -111,6 +111,9 @@ pub struct TimelineFilter {
     pub hide_membership: bool,
     pub hide_profile: bool,
     pub show_hidden: bool,
+    /// Messages sent before this have outlived the room's retention time
+    /// (see [`crate::retention`]); `None` while nothing expires.
+    pub expired_before_ms: Option<u64>,
 }
 
 impl TimelineFilter {
@@ -119,6 +122,7 @@ impl TimelineFilter {
         hide_membership: false,
         hide_profile: false,
         show_hidden: true,
+        expired_before_ms: None,
     };
 
     pub fn from_settings(settings: &crate::settings::Settings) -> Self {
@@ -126,12 +130,13 @@ impl TimelineFilter {
             hide_membership: settings.hide_membership_events,
             hide_profile: settings.hide_profile_events,
             show_hidden: settings.show_hidden_events,
+            expired_before_ms: None,
         }
     }
 
     pub fn shows(&self, event: &EventItem) -> bool {
         // A command a bot card's button typed; the card shows what it did.
-        if event.card_action {
+        if event.card_action || event.expired(self.expired_before_ms) {
             return false;
         }
         if matches!(event.content, EventContent::Redacted { .. }) {
@@ -160,6 +165,8 @@ pub struct EventItem {
     pub read_receipts: Vec<UserRef>,
     pub content: EventContent,
     pub category: EventCategory,
+    /// A state event: room history that message retention never takes away.
+    pub is_state: bool,
     /// The message mentions the signed-in user or the whole room (`m.mentions`).
     pub mentions_me: bool,
     /// A card drawn in place of the message's text (bot and music cards).
@@ -169,6 +176,17 @@ pub struct EventItem {
     pub card_action: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
+}
+
+impl EventItem {
+    /// Whether this message has outlived the room's retention time. State
+    /// events never expire, and neither does what the server does not have
+    /// yet (a message still being sent, or one that failed to send).
+    pub fn expired(&self, expired_before_ms: Option<u64>) -> bool {
+        !self.is_state
+            && self.event_id.is_some()
+            && crate::retention::is_expired(self.timestamp_ms, expired_before_ms)
+    }
 }
 
 /// A card that stands in for a message's text; every other client shows the
@@ -265,6 +283,9 @@ pub enum TimelineUpdate {
     Snapshot(Vec<TimelineItem>),
     /// Changes in the order they must be applied.
     Diffs(Vec<TimelineDiff>),
+    /// How old a message may get before it is hidden, in milliseconds;
+    /// `None` keeps everything. Sent before the snapshot and on every change.
+    Retention(Option<u64>),
 }
 
 /// Resolves display names for users, caching them for the open timeline.
@@ -822,6 +843,7 @@ impl NameCache {
                 .map_or(SendState::Sent, |state| map_send_state(state, &content)),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
+            is_state: call_membership.is_some() || is_state_content(event.content()),
             category: if call_membership.is_some() {
                 EventCategory::Call
             } else if stable_poll.is_some() {
@@ -967,6 +989,16 @@ fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
 pub(crate) fn fallback_name(user_id: &str) -> String {
     let id = user_id.strip_prefix('@').unwrap_or(user_id);
     id.split(':').next().unwrap_or(id).to_owned()
+}
+
+fn is_state_content(content: &TimelineItemContent) -> bool {
+    matches!(
+        content,
+        TimelineItemContent::MembershipChange(_)
+            | TimelineItemContent::ProfileChange(_)
+            | TimelineItemContent::OtherState(_)
+            | TimelineItemContent::FailedToParseState { .. }
+    )
 }
 
 fn category_of(content: &TimelineItemContent) -> EventCategory {
@@ -1367,6 +1399,7 @@ mod tests {
             read_receipts: Vec::new(),
             content,
             category,
+            is_state: false,
             mentions_me: false,
             card: None,
             card_action: false,
@@ -1411,6 +1444,53 @@ mod tests {
         };
         assert!(!no_members.shows(&state(EventCategory::Membership)));
         assert!(no_members.shows(&state(EventCategory::Profile)));
+    }
+
+    #[test]
+    fn retention_takes_old_messages_and_never_state_events() {
+        let message = EventItem {
+            event_id: Some("$a".into()),
+            transaction_id: None,
+            sender: UserRef {
+                id: "@a:x".into(),
+                name: "a".into(),
+                avatar_url: None,
+            },
+            timestamp_ms: 1_000,
+            is_own: false,
+            send_state: SendState::Sent,
+            read_receipts: Vec::new(),
+            content: EventContent::Unsupported,
+            category: EventCategory::Message,
+            is_state: false,
+            mentions_me: false,
+            card: None,
+            card_action: false,
+            relations: Default::default(),
+        };
+        let filter = TimelineFilter {
+            expired_before_ms: Some(2_000),
+            ..TimelineFilter::SHOW_ALL
+        };
+        assert!(!filter.shows(&message));
+        assert!(TimelineFilter::SHOW_ALL.shows(&message));
+        let kept = [
+            EventItem {
+                is_state: true,
+                ..message.clone()
+            },
+            EventItem {
+                event_id: None,
+                ..message.clone()
+            },
+            EventItem {
+                timestamp_ms: 2_000,
+                ..message
+            },
+        ];
+        for event in kept {
+            assert!(filter.shows(&event), "{event:?}");
+        }
     }
 
     #[test]

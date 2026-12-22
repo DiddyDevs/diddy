@@ -118,6 +118,8 @@ pub enum GeneralPart {
     Notifications,
     JoinRule,
     History,
+    /// How long messages are kept.
+    Retention,
     Encryption,
     Directory,
     Calls,
@@ -134,9 +136,12 @@ impl GeneralPart {
         match self {
             Self::Profile | Self::Partner => diddy_i18n::t!("Profile"),
             Self::Notifications => diddy_i18n::t!("Notifications"),
-            Self::JoinRule | Self::History | Self::Encryption | Self::Directory | Self::Calls => {
-                diddy_i18n::t!("Options")
-            }
+            Self::JoinRule
+            | Self::History
+            | Self::Retention
+            | Self::Encryption
+            | Self::Directory
+            | Self::Calls => diddy_i18n::t!("Options"),
             Self::Addresses => diddy_i18n::t!("Addresses"),
             Self::RoomId | Self::Upgrade => diddy_i18n::t!("Advanced Options"),
         }
@@ -144,8 +149,9 @@ impl GeneralPart {
 }
 
 /// The parts of the "General" page, in order. A space has no messages of
-/// its own to be notified about. A direct chat shows the other person
-/// instead of a room profile, and keeps only notifications and encryption:
+/// its own to be notified about or to expire. A direct chat shows the other
+/// person instead of a room profile, and keeps only notifications, message
+/// retention and encryption:
 /// who may join, what new members see, the directory, call rights and
 /// addresses are for rooms with more people.
 pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
@@ -156,6 +162,7 @@ pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
             Notifications,
             JoinRule,
             History,
+            Retention,
             Encryption,
             Directory,
             Calls,
@@ -166,7 +173,7 @@ pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
         RoomKind::Space => vec![
             Profile, JoinRule, History, Encryption, Directory, Calls, Addresses, RoomId, Upgrade,
         ],
-        RoomKind::Direct => vec![Partner, Notifications, Encryption, RoomId],
+        RoomKind::Direct => vec![Partner, Notifications, Retention, Encryption, RoomId],
     }
 }
 
@@ -306,6 +313,7 @@ mod tests {
                 Notifications,
                 JoinRule,
                 History,
+                Retention,
                 Encryption,
                 Directory,
                 Calls,
@@ -315,6 +323,7 @@ mod tests {
             ]
         );
         assert!(!general_parts(RoomKind::Space).contains(&Notifications));
+        assert!(!general_parts(RoomKind::Space).contains(&Retention));
         assert!(general_parts(RoomKind::Space).contains(&Upgrade));
         assert!(general_parts(RoomKind::Space).contains(&Profile));
     }
@@ -323,7 +332,10 @@ mod tests {
     fn a_direct_chat_shows_the_person_notifications_and_encryption() {
         use GeneralPart::*;
         let parts = general_parts(RoomKind::Direct);
-        assert_eq!(parts, [Partner, Notifications, Encryption, RoomId]);
+        assert_eq!(
+            parts,
+            [Partner, Notifications, Retention, Encryption, RoomId]
+        );
         for hidden in [Profile, JoinRule, History, Directory, Calls, Addresses] {
             assert!(!parts.contains(&hidden), "{hidden:?}");
         }
@@ -333,7 +345,7 @@ mod tests {
     fn parts_with_one_heading_share_it() {
         use GeneralPart::*;
         assert_eq!(Partner.section(), Profile.section());
-        for part in [JoinRule, History, Encryption, Directory, Calls] {
+        for part in [JoinRule, History, Retention, Encryption, Directory, Calls] {
             assert_eq!(part.section(), "Options", "{part:?}");
         }
         assert_eq!(RoomId.section(), "Advanced Options");

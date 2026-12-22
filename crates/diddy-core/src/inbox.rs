@@ -8,6 +8,7 @@ use matrix_sdk::{Room, RoomState};
 use serde_json::Value;
 
 use crate::message_actions::strip_reply_fallback;
+use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
 use crate::state_text::RoomChange;
 use crate::timeline::{MemberProfile, member_profiles};
@@ -76,6 +77,17 @@ impl Core {
                 .filter_map(std::future::ready)
                 .collect()
                 .await;
+            let mut found = HashMap::new();
+            for (room, ..) in &events {
+                found.insert(room.room_id().to_owned(), room.clone());
+            }
+            let cutoffs = core.retention_cutoffs(found.into_values().collect()).await;
+            let events: Vec<_> = events
+                .into_iter()
+                .filter(|(room, _, event)| {
+                    !event_expired(event, cutoffs.get(room.room_id().as_str()).copied())
+                })
+                .collect();
             // A page often holds several notifications of one room: its name
             // and its senders' names are looked up once for all of them.
             let by_room = senders_by_room(

@@ -347,6 +347,26 @@
     "Working on": "Working on",
     "Learning": "Learning",
     "Website": "Website",
+    "{{count}} days": {
+      "one": "{{count}} day",
+      "other": "{{count}} days"
+    },
+    "{{count}} hours": {
+      "one": "{{count}} hour",
+      "other": "{{count}} hours"
+    },
+    "{{count}} minutes": {
+      "one": "{{count}} minute",
+      "other": "{{count}} minutes"
+    },
+    "{{count}} seconds": {
+      "one": "{{count}} second",
+      "other": "{{count}} seconds"
+    },
+    "{{count}} milliseconds": {
+      "one": "{{count}} millisecond",
+      "other": "{{count}} milliseconds"
+    },
     "This room has been replaced and is no longer active.": "This room has been replaced and is no longer active.",
     "You do not have permission to post in this room": "You do not have permission to post in this room",
     "Failed to join replacement room!": "Failed to join replacement room!",
@@ -445,6 +465,7 @@
     "You need power level {{level}} to change permissions.": "You need power level {{level}} to change permissions.",
     "You need power level {{level}} to edit power levels.": "You need power level {{level}} to edit power levels.",
     "You need power level {{level}} to upgrade the room.": "You need power level {{level}} to upgrade the room.",
+    "You need power level {{level}} to change how long messages are kept.": "You need power level {{level}} to change how long messages are kept.",
     "{{refusal}}; yours is {{level}}.": "{{refusal}}; yours is {{level}}.",
     "That rule cannot be set here.": "That rule cannot be set here.",
     "That setting cannot be chosen here.": "That setting cannot be chosen here.",
@@ -463,18 +484,6 @@
     "Your homeserver schedules at most {{duration}} ahead.": "Your homeserver schedules at most {{duration}} ahead.",
     "Your homeserver does not accept such a long delay.": "Your homeserver does not accept such a long delay.",
     "Your homeserver could not schedule it.": "Your homeserver could not schedule it.",
-    "{{count}} days": {
-      "one": "{{count}} day",
-      "other": "{{count}} days"
-    },
-    "{{count}} hours": {
-      "one": "{{count}} hour",
-      "other": "{{count}} hours"
-    },
-    "{{count}} minutes": {
-      "one": "{{count}} minute",
-      "other": "{{count}} minutes"
-    },
     "At most one year ahead.": "At most one year ahead.",
     "Pick a time at least a minute from now.": "Pick a time at least a minute from now.",
     "Diddy stopped while sending it. Check the room before you send it again.": "Diddy stopped while sending it. Check the room before you send it again.",
@@ -588,6 +597,7 @@
     "Finish verification in your browser, then try again.": "Finish verification in your browser, then try again.",
     "The server did not accept the terms confirmation.": "The server did not accept the terms confirmation.",
     "Registration failed. Try again.": "Registration failed. Try again.",
+    "The server answered {{status}}.": "The server answered {{status}}.",
     "This message is being sent.": "This message is being sent.",
     "The scheduled messages could not be read": "The scheduled messages could not be read",
     "Diddy starts with an empty list and kept the file as {{path}}.": "Diddy starts with an empty list and kept the file as {{path}}.",
@@ -625,6 +635,7 @@
     "The space changed meanwhile. Try again.": "The space changed meanwhile. Try again.",
     "Could not change who may join": "Could not change who may join",
     "The server did not send a login token.": "The server did not send a login token.",
+    "Original message not available": "Original message not available",
     "Full preview": "Full preview",
     "Sender and room": "Sender and room",
     "\"New message\" only": "\"New message\" only",
@@ -928,6 +939,7 @@
     "You don't have any new notifications to display yet.": "You don't have any new notifications to display yet.",
     "Loading...": "Loading...",
     "This message is gone (deleted, or no longer available to you).": "This message is gone (deleted, or no longer available to you).",
+    "This message is past the room's retention time.": "This message is past the room's retention time.",
     "This message is in a room you are not in any more, so it cannot be shown.": "This message is in a room you are not in any more, so it cannot be shown.",
     "No saved messages": "No saved messages",
     "Right-click a message and choose Save message. Your list is the same on all your devices.": "Right-click a message and choose Save message. Your list is the same on all your devices.",
@@ -1634,7 +1646,6 @@
     "The server could not be reached; this list may be incomplete.": "The server could not be reached; this list may be incomplete.",
     "Copy text": "Copy text",
     "Loading…": "Loading…",
-    "Original message not available": "Original message not available",
     "Thread": "Thread",
     "Editing message": "Editing message",
     "Cancel (Esc)": "Cancel (Esc)",
@@ -1876,6 +1887,12 @@
     "Not set": "Not set",
     "Message History Visibility": "Message History Visibility",
     "Changes to history visibility apply only to future messages.": "Changes to history visibility apply only to future messages.",
+    "Message Retention": "Message Retention",
+    "The server has not said how long messages are kept.": "The server has not said how long messages are kept.",
+    "Diddy hides messages older than this, also ones sent before. Whether they are deleted depends on each homeserver and on other people's apps.": "Diddy hides messages older than this, also ones sent before. Whether they are deleted depends on each homeserver and on other people's apps.",
+    "Set Limit": "Set Limit",
+    "Keep messages for {{duration}}?": "Keep messages for {{duration}}?",
+    "This also applies to messages already sent. Homeservers that enforce it delete them for good.": "This also applies to messages already sent. Homeservers that enforce it delete them for good.",
     "Enabled": "Enabled",
     "Enabling…": "Enabling…",
     "Enable": "Enable",
@@ -1901,6 +1918,9 @@
     "After Invite": "After Invite",
     "After Join": "After Join",
     "All Messages (Guests)": "All Messages (Guests)",
+    "Off": "Off",
+    "Diddy hides messages after one hour at the earliest.": "Diddy hides messages after one hour at the earliest.",
+    "The room has a value Diddy cannot follow, so it hides nothing.": "The room has a value Diddy cannot follow, so it hides nothing.",
     "Messages in this room are protected by end-to-end encryption.": "Messages in this room are protected by end-to-end encryption.",
     "Once enabled, encryption cannot be disabled!": "Once enabled, encryption cannot be disabled!",
     "The server has not said whether encryption is on.": "The server has not said whether encryption is on.",
@@ -2014,7 +2034,6 @@
     "Keys missing on this session": "Keys missing on this session",
     "Not set up": "Not set up",
     "On": "On",
-    "Off": "Off",
     "On, but this session needs the key": "On, but this session needs the key",
     "On, restoring keys…": "On, restoring keys…",
     "Working…": "Working…",
@@ -2792,6 +2811,7 @@
     },
     "Hide Members": "Hide Members",
     "Show Members": "Show Members",
+    "This message is past the room's retention time": "This message is past the room's retention time",
     "Pinned Messages": "Pinned Messages",
     "No Pinned Messages": "No Pinned Messages",
     "Users with sufficient power level can pin a message from its context menu.": "Users with sufficient power level can pin a message from its context menu.",
