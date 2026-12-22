@@ -38,7 +38,9 @@ window.diddy = {
 "use strict";
 // Open as dev.html#<scenario> or #<scenario>,de.
 const SCENARIOS = ["choose", "lobby-host", "lobby-spectator", "lobby-full", "running", "running-spectator",
-  "closed", "waiting", "ended", "row", "sheet", "seats", "arc", "fan", "check"];
+  "closed", "waiting", "ended", "row", "sheet", "seats", "arc", "fan", "check",
+  "poker-preflop", "poker-check", "poker-bet", "poker-short", "poker-headsup", "poker-eight", "poker-showdown",
+  "poker-folds", "poker-spectator", "poker-broke", "poker-waiting"];
 const [scenario, language = "en"] = location.hash.slice(1).split(",");
 const NAMES = ["Alice", "Bob", "Cem", "Dana", "Eli", "Frieda-Marie Oberhausen", "Gus", "Hana", "Ivo", "Jule"];
 const user = (i) => `@${NAMES[i].split(" ")[0].toLowerCase()}:example.org`;
@@ -170,6 +172,65 @@ function sheet() {
 }
 
 // The pure rules of the pieces.
+// The pure rules of the poker table.
+function checkPoker(expect) {
+  const R = PokerRules;
+  const same = (name, a, b) => expect(name, JSON.stringify(a) === JSON.stringify(b));
+  same("options kept", R.options(POKER_OPTIONS), POKER_OPTIONS);
+  same("blinds clamped", R.options({ stack: 100, small_blind: 80, big_blind: 90, move_seconds: 30 }),
+    { stack: 100, small_blind: 50, big_blind: 50, move_seconds: 30 });
+  same("options from nothing", R.options({}), POKER_OPTIONS);
+  same("small stack", R.options({ stack: 3, small_blind: 9, big_blind: 9, move_seconds: 9999 }),
+    { stack: 10, small_blind: 5, big_blind: 5, move_seconds: 600 });
+
+  const table = (seats, more) => pokerView(seats, more);
+  const base = table([chair(1, 995, 5), chair(2, 990, 10), chair(3, 1000)], { to_act: toAct(3, 10, 20, 1000) });
+  same("offer not mine", R.offer(base, 1), null);
+  same("offer", R.offer(base, 3), { check: false, call: 10, raise: { kind: "raise", min: 20, max: 1000 },
+    allIn: 1000 });
+  same("offer short", R.offer(pokerView([chair(1, 75)], { to_act: toAct(1, 75, null, null) }), 1),
+    { check: false, call: null, raise: null, allIn: 75 });
+  same("offer all-in raise only", R.offer(pokerView([chair(1, 15)], { to_act: toAct(1, 0, 15, 15) }), 1),
+    { check: true, call: null, raise: null, allIn: 15 });
+  same("pot sizes", R.sizes(base), { min: 20, half: 22, pot: 35, max: 1000 });
+
+  const moved = (a, b) => Array.from(R.moves(a, b));
+  const next = (seats, more) => table(seats, { turn: 18, ...more });
+  same("call", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 990, 10)])), [[3, "call"]]);
+  same("raise", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 960, 40)])), [[3, "raise"]]);
+  same("fold", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 1000, 0, "folded")])), [[3, "fold"]]);
+  same("all in", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 0, 1000, "all_in")])),
+    [[3, "all_in"]]);
+  same("same view", moved(base, base), []);
+  same("new hand", moved(base, next([chair(3, 1000, 0, "folded")], { hand: 4 })), []);
+  const flop = table([chair(1, 990), chair(2, 990), chair(3, 990)], { state: "flop", board: ["2c", "3c", "4c"],
+    to_act: toAct(2, 0, 10, 990) });
+  const checked = { ...flop, turn: 18, to_act: toAct(3, 0, 10, 990) };
+  same("check", moved(flop, checked), [[2, "check"]]);
+  same("bet", moved(flop, { ...checked, bet: 50, seats: [chair(1, 990), chair(2, 940, 50), chair(3, 990)] }),
+    [[2, "bet"]]);
+  // Two turns at once: only one can have bet.
+  same("bet and call skipped", moved(flop, { ...checked, turn: 19, bet: 50,
+    seats: [chair(1, 990), chair(2, 940, 50), chair(3, 940, 50)] }), []);
+  // The call that ends the street.
+  const last = table([chair(1, 995, 5), chair(2, 990, 10)], { small_blind: 1, big_blind: 2,
+    to_act: toAct(1, 5, 20, 1000) });
+  const dealt = table([chair(1, 990), chair(2, 990)], { turn: 18, state: "flop", board: ["2c", "3c", "4c"],
+    to_act: toAct(2, 0, 10, 990) });
+  same("closing call", moved(last, dealt), [[1, "call"]]);
+  same("chips into the pot", R.collected(last, dealt, R.moves(last, dealt)),
+    [{ player: 1, amount: 10 }, { player: 2, amount: 10 }]);
+  same("nothing collected", R.collected(base, base, new Map()), []);
+
+  const [shown] = POKER["poker-showdown"]();
+  same("winnings", R.winnings(shown.result), [{ player: 1, amount: 501 }, { player: 2, amount: 500 }]);
+  same("winning cards", [...R.best(shown.result).cards].sort(), ["7c", "7s", "Ac", "Ah", "As", "Kd"]);
+  same("full house", R.words("full_house", ["Kc", "Kd", "Kh", "2s", "2c"]),
+    { key: "hand.full_house", a: { rank: "K", many: true }, b: { rank: "2", many: true } });
+  expect("short name", R.short("Bob") === "Bob" && R.short("Bartholomäus von Hohenstein") === "Bartholomäus vo…");
+  same("royal", R.words("straight_flush", ["As", "Ks", "Qs", "Js", "Ts"]), { key: "hand.royal_flush" });
+}
+
 function check() {
   const problems = [];
   const expect = (name, ok) => { if (!ok) problems.push(name); };
@@ -193,9 +254,91 @@ function check() {
       new Set(points.map((p) => p.x.toFixed(3) + "/" + p.y.toFixed(3))).size === n);
   }
   expect("ring goes left first", Table.ring(4, 3)[1].x < 0.5);
+  checkPoker(expect);
   document.title = problems.length ? "failed: " + problems.join(", ") : "passed";
   document.getElementById("app").replaceChildren(UI.h("p", { class: "calm" }, document.title));
 }
+
+// --- Poker ---------------------------------------------------------------------------------------
+const POKER_OPTIONS = { stack: 1000, small_blind: 5, big_blind: 10, move_seconds: 30 };
+const chair = (player, stack, bet = 0, state = "playing", more = {}) => ({ player, stack, bet, state,
+  has_cards: state === "playing" || state === "all_in", can_rebuy: state === "out", ...more });
+
+function pokerView(seats, more = {}) {
+  const pots = more.pots ?? [];
+  const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
+  return { hand: 3, turn: 17, state: "preflop", options: POKER_OPTIONS, seats, button: 1, small_blind: 2,
+    big_blind: 3, board: [], bet: Math.max(0, ...seats.map((s) => s.bet)), pots,
+    pot: sum(pots, (p) => p.amount) + sum(seats, (s) => s.bet), to_act: null, next_hand_at: null, result: null,
+    ...more };
+}
+
+const toAct = (player, toCall, min, max, canAllIn = true) => ({ player, deadline: Date.now() + 21000,
+  to_call: toCall, min_raise_to: min, max_raise_to: max, can_all_in: canAllIn });
+const showdown = (more) => ({ state: "over", next_hand_at: Date.now() + 6000, ...more });
+
+// Each is [public view, private view, arguments of snapshot()].
+const POKER = {
+  // Preflop, a raise to call.
+  "poker-preflop": () => [pokerView([chair(1, 1000, 0), chair(2, 995, 5), chair(3, 960, 40), chair(4, 1000)],
+    { to_act: toAct(1, 40, 70, 1000) }), { hand: 3, cards: ["As", "Kd"] }, { seated: 4 }],
+  // My turn without a bet: check is free.
+  "poker-check": () => [pokerView([chair(1, 980), chair(2, 1980), chair(3, 990), chair(4, 1000, 0, "folded",
+    { has_cards: false })], { state: "flop", board: ["Qh", "7c", "2d"], pots: [{ amount: 60, players: [1, 2, 3] }],
+    to_act: toAct(1, 0, 10, 980) }), { hand: 3, cards: ["Qs", "Jd"] }, { seated: 4 }],
+  // My turn facing a bet.
+  "poker-bet": () => [pokerView([chair(1, 965), chair(2, 905, 80), chair(3, 990, 0, "folded", { has_cards: false }),
+    chair(4, 700), chair(5, 1320)], { state: "turn", board: ["Ah", "Td", "7c", "2s"],
+    pots: [{ amount: 140, players: [1, 2, 4, 5] }], to_act: toAct(1, 80, 160, 965) }),
+    { hand: 3, cards: ["Ac", "Kh"] }, { seated: 5 }],
+  // Less than the bet left: all there is to do is fold or go all in.
+  "poker-short": () => [pokerView([chair(1, 75), chair(2, 700, 300), chair(3, 0, 120, "all_in")],
+    { to_act: toAct(1, 75, null, null) }), { hand: 3, cards: ["9s", "9d"] }, { seated: 3 }],
+  "poker-headsup": () => [pokerView([chair(1, 995, 5), chair(2, 990, 10)],
+    { small_blind: 1, big_blind: 2, to_act: toAct(1, 5, 20, 1000) }), { hand: 3, cards: ["8h", "7h"] }, { seated: 2 }],
+  // Eight players, long names, side pots.
+  "poker-eight": () => [pokerView([chair(1, 12450), chair(2, 0, 0, "all_in"), chair(3, 0, 0, "all_in"),
+    chair(4, 8800, 1200), chair(5, 990, 0, "folded", { has_cards: false }), chair(6, 15000),
+    chair(7, 0, 0, "out"), chair(8, 1000, 0, "waiting")], { state: "flop", board: ["Ks", "Kd", "4h"],
+    pots: [{ amount: 1500, players: [1, 2, 3, 4, 6] }, { amount: 2400, players: [1, 3, 4, 6] },
+      { amount: 900, players: [1, 4, 6] }], button: 4, small_blind: 5, big_blind: 6,
+    to_act: toAct(1, 1200, 2400, 12450) }), { hand: 3, cards: ["Kh", "Ac"] }, { seated: 8, long: true }],
+  // A split main pot and a side pot.
+  "poker-showdown": () => [pokerView([chair(1, 1150), chair(2, 1150), chair(3, 0, 0, "out", { has_cards: true }),
+    chair(4, 1400), chair(5, 990, 0, "folded", { has_cards: false })], showdown({ board: ["Ah", "Kd", "7c", "7s", "2d"],
+    result: { pots: [
+      { amount: 601, players: [1, 2, 3, 4], winners: [{ player: 1, amount: 301 }, { player: 2, amount: 300 }] },
+      { amount: 400, players: [1, 2, 4], winners: [{ player: 1, amount: 200 }, { player: 2, amount: 200 }] }],
+      shown: [{ player: 1, cards: ["As", "Qc"], category: "two_pair", best: ["Ah", "As", "7c", "7s", "Kd"] },
+        { player: 2, cards: ["Ac", "Jh"], category: "two_pair", best: ["Ah", "Ac", "7c", "7s", "Kd"] },
+        { player: 3, cards: ["Qd", "Qh"], category: "two_pair", best: ["Qd", "Qh", "7c", "7s", "Ah"] },
+        { player: 4, cards: ["Ks", "9h"], category: "two_pair", best: ["Ks", "Kd", "7c", "7s", "Ah"] }] } })),
+    { hand: 3, cards: ["As", "Qc"] }, { seated: 5 }],
+  "poker-folds": () => [pokerView([chair(1, 995, 0, "folded", { has_cards: false }), chair(2, 1030),
+    chair(3, 975, 0, "folded", { has_cards: false })], showdown({ result: { pots: [
+    { amount: 45, players: [2], winners: [{ player: 2, amount: 45 }] }], shown: [] } })),
+    { hand: 3, cards: ["4c", "2d"] }, { seated: 3 }],
+  "poker-spectator": () => [pokerView([chair(1, 965), chair(2, 905, 80), chair(3, 990, 0, "folded",
+    { has_cards: false }), chair(4, 700)], { state: "turn", board: ["Ah", "Td", "7c", "2s"],
+    pots: [{ amount: 140, players: [1, 2, 4] }], to_act: toAct(4, 80, 160, 700) }), null,
+    { seated: 4, me: null, host: false }],
+  // Out of chips.
+  "poker-broke": () => [pokerView([chair(1, 0, 0, "out"), chair(2, 1990), chair(3, 990, 10)],
+    { to_act: toAct(2, 10, 20, 1990) }), null, { seated: 3 }],
+  "poker-waiting": () => [pokerView([chair(1, 1000, 0, "waiting"), chair(2, 990, 10), chair(3, 980, 20)],
+    { to_act: toAct(2, 10, 30, 1000) }), null, { seated: 3 }],
+};
+
+function pokerSnapshot(name) {
+  const [shown, hand, { long, ...rest }] = POKER[name]();
+  const made = snapshot({ phase: "running", public: shown, private: hand, ...rest });
+  if (long) {
+    made.names = { ...names, [user(1)]: "Bartholomäus von Hohenstein-Lichtenberg",
+      [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  }
+  return made;
+}
+dev.poker = pokerSnapshot;
 
 Games.start();
 const running = { deadline: Date.now() + 21000 };
@@ -225,6 +368,7 @@ const show = {
     dev.post(snapshot({ kind: "last_card", phase: "running", seated: 4, public: {} }));
   },
   "check": check,
+  ...Object.fromEntries(Object.keys(POKER).map((name) => [name, () => dev.post(pokerSnapshot(name))])),
 };
 dev.snapshot = snapshot;
 const lastCardCases = ["turn", "other", "wild", "drawn", "two", "forgot", "catch", "many", "full",
