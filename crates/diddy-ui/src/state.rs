@@ -625,7 +625,7 @@ impl AppState {
         self.apply(CoreEvent::Session(SessionState::Restoring), cx);
         self.apply_settings_to_cores(&crate::settings::current(cx));
         self.core
-            .initialize_call_devices(crate::settings::current(cx).call_devices);
+            .initialize_call_devices(crate::settings::get(cx).call_devices.clone());
         match (events, promoted) {
             (None, Some(account)) => {
                 self.core_serial = account.serial;
@@ -742,7 +742,7 @@ impl AppState {
                 let new = new_invite_count(&account.invites, &invites);
                 if account.invites_loaded && new > 0 && account.alerts_allowed() {
                     let (title, body) = invite_notification(new);
-                    let content = crate::settings::current(cx).notification_content;
+                    let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_invite_notification(&account.account_id(), title, body, cx);
                     if let Some(audio) = cx.try_global::<Audio>() {
@@ -797,7 +797,7 @@ impl AppState {
                     let tag = desktop::notification_tag(&account_id, &room_id);
                     self.notified
                         .note_message(tag, event_id, thread_root, sent_ts_ms);
-                    let content = crate::settings::current(cx).notification_content;
+                    let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
                     desktop::show_notification(&account_id, room_id, title, body, cx);
                     play_message_sound(is_highlight, cx);
@@ -1687,7 +1687,7 @@ impl AppState {
                 notes_url,
                 asset,
             } => {
-                let skipped = crate::settings::current(cx).skipped_update_version;
+                let skipped = crate::settings::get(cx).skipped_update_version.clone();
                 self.updates
                     .announce(version, notes_url, asset, &skipped, false);
             }
@@ -1842,7 +1842,7 @@ fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &Incomi
     let (title, body) = call_state::incoming_notification(call);
     let title = match account {
         Some(account) => desktop::naming_account(
-            crate::settings::current(cx).notification_content,
+            crate::settings::get(cx).notification_content,
             &title,
             account,
         ),

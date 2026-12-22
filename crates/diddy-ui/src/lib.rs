@@ -133,11 +133,11 @@ pub fn init(
     settings::init(settings_file, cx);
     // Before the first window, so it opens in the chosen language.
     core.load_language_files();
-    diddy_i18n::select(&settings::current(cx).language);
+    diddy_i18n::select(&settings::get(cx).language);
     startup_stats::init(cx);
     spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
-    core.initialize_call_devices(settings::current(cx).call_devices);
+    core.initialize_call_devices(settings::get(cx).call_devices.clone());
     theme::init(cx);
     components::init(cx);
     views::bind_composer_keys(cx);
@@ -159,9 +159,9 @@ pub fn init(
     });
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
-    timeline_model::set_24_hour_clock(settings::current(cx).hour24_clock);
-    timeline_model::set_date_format(&settings::current(cx).date_format);
-    let mut language = settings::current(cx).language;
+    timeline_model::set_24_hour_clock(settings::get(cx).hour24_clock);
+    timeline_model::set_date_format(&settings::get(cx).date_format);
+    let mut language = settings::get(cx).language.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
         if store.read(cx).settings().language != language {
             language = store.read(cx).settings().language.clone();

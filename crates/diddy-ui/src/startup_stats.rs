@@ -9,7 +9,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Entity, Global};
+use gpui::{App, AppContext as _, Entity, Global, SharedString};
 
 use crate::settings as prefs;
 
@@ -77,7 +77,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalStartupStats(stats.clone()));
     cx.spawn(async move |cx| {
         loop {
-            if cx.update(|cx| prefs::current(cx).show_startup_stats) {
+            if cx.update(|cx| prefs::get(cx).show_startup_stats) {
                 let bytes = cx
                     .background_executor()
                     .spawn(async { resident_memory() })
@@ -120,12 +120,34 @@ pub fn store(cx: &App) -> Option<Entity<StartupStats>> {
     cx.try_global::<GlobalStartupStats>().map(|g| g.0.clone())
 }
 
+/// The text drawn last and what it was made from: it is asked for in every
+/// frame of the window and changes every few seconds at most.
+#[derive(Default)]
+struct ShownText {
+    stats: StartupStats,
+    /// A text of the language it is in.
+    language: &'static str,
+    text: Option<SharedString>,
+}
+
+impl Global for ShownText {}
+
 /// The indicator's text while it is switched on and has something to show.
-pub fn shown_text(cx: &App) -> Option<String> {
-    if !prefs::current(cx).show_startup_stats {
+pub fn shown_text(cx: &mut App) -> Option<SharedString> {
+    if !prefs::get(cx).show_startup_stats {
         return None;
     }
-    indicator_text(*store(cx)?.read(cx))
+    let stats = *store(cx)?.read(cx);
+    let language = diddy_i18n::t!("Started in {{duration}}");
+    let shown = cx.default_global::<ShownText>();
+    if shown.stats != stats || shown.language != language {
+        *shown = ShownText {
+            stats,
+            language,
+            text: indicator_text(stats).map(Into::into),
+        };
+    }
+    shown.text.clone()
 }
 
 /// This process's resident memory in bytes, on Linux, macOS and Windows.

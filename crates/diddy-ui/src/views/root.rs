@@ -98,7 +98,7 @@ impl DiddyRoot {
             cx.observe(&stats, |_, _, cx| cx.notify()).detach();
         }
         let workspace = cx.new(|cx| Workspace::new(window, cx));
-        let intro = (!prefs::current(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
+        let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
         Self {
             state,
@@ -364,7 +364,7 @@ impl DiddyRoot {
 impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        window.set_rem_size(theme::rem_size(prefs::current(cx).font_scale));
+        window.set_rem_size(theme::rem_size(prefs::get(cx).font_scale));
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;
         let content = match &self.state.read(cx).session {

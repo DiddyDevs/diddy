@@ -1,5 +1,6 @@
 //! Colors for light and dark mode, following the system appearance.
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use diddy_core::settings::{Settings, ThemeMode};
@@ -38,7 +39,10 @@ pub const EMOJI_FONTS: [&str; 3] = ["Apple Color Emoji", "Segoe UI Emoji", "Noto
 
 /// [`EMOJI_FONTS`] as the text system's fallback list.
 pub fn emoji_fallbacks() -> gpui::FontFallbacks {
-    gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
+    static FALLBACKS: LazyLock<gpui::FontFallbacks> = LazyLock::new(|| {
+        gpui::FontFallbacks::from_fonts(EMOJI_FONTS.iter().map(|font| (*font).to_owned()).collect())
+    });
+    FALLBACKS.clone()
 }
 
 pub mod radius {

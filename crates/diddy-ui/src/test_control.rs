@@ -390,7 +390,7 @@ fn open_room(room_id: &str, cx: &mut App) -> Result<Value, String> {
 
 async fn send_message(room_id: String, body: String, cx: &mut AsyncApp) -> Result<Value, String> {
     let send = cx.update(|cx| {
-        let plain = !prefs::current(cx).markdown_formatting;
+        let plain = !prefs::get(cx).markdown_formatting;
         core(cx).send_message(
             room_id,
             Outgoing {
@@ -499,7 +499,7 @@ async fn select_devices(
             crate::audio::device_changed(kind, cx);
         });
     }
-    let devices = cx.update(|cx| prefs::current(cx).call_devices);
+    let devices = cx.update(|cx| prefs::get(cx).call_devices.clone());
     Ok(json!({
         "input": devices.device(CallDeviceKind::Microphone),
         "output": devices.device(CallDeviceKind::Speakers),
@@ -515,7 +515,7 @@ async fn list_devices(cx: &mut AsyncApp) -> Result<Value, String> {
             .map(|d| json!({ "id": d.id, "name": d.name }))
             .collect()
     };
-    let selected = cx.update(|cx| prefs::current(cx).call_devices);
+    let selected = cx.update(|cx| prefs::get(cx).call_devices.clone());
     Ok(json!({
         "inputs": list(&devices.inputs),
         "outputs": list(&devices.outputs),

@@ -234,7 +234,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
 /// Whether "Disable Media Auto Load" holds the media under `key` back until
 /// its "View" button is clicked.
 pub(super) fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
-    let auto_load = prefs::current(cx).media_auto_load;
+    let auto_load = prefs::get(cx).media_auto_load;
     waits_for_view(
         auto_load,
         media_cache::is_revealed(&view_key(key), cx),

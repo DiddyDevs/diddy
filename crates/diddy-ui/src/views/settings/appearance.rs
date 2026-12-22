@@ -114,7 +114,7 @@ impl AppearanceState {
                     }
                 }
                 InputEvent::PressEscape => {
-                    let current = prefs::current(cx).font_scale;
+                    let current = prefs::get(cx).font_scale;
                     input.update(cx, |input, cx| {
                         input.set_value(current.to_string(), window, cx)
                     });
@@ -125,7 +125,7 @@ impl AppearanceState {
         )
         .detach();
         zoom.update(cx, |input, cx| {
-            input.set_value(prefs::current(cx).font_scale.to_string(), window, cx)
+            input.set_value(prefs::get(cx).font_scale.to_string(), window, cx)
         });
         let hex = cx.new(|cx| {
             TextInput::new(window, cx)

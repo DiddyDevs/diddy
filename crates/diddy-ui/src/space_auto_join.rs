@@ -106,18 +106,22 @@ impl SpaceAutoJoin {
             state,
             runs: Runs::default(),
             settling: HashSet::new(),
-            enabled: prefs::current(cx).auto_join_spaces.into_keys().collect(),
+            enabled: prefs::get(cx)
+                .auto_join_spaces
+                .clone()
+                .into_keys()
+                .collect(),
         }
     }
 
     fn run_all(&mut self, cx: &mut Context<Self>) {
-        for space_id in prefs::current(cx).auto_join_spaces.into_keys() {
+        for space_id in prefs::get(cx).auto_join_spaces.clone().into_keys() {
             self.run(space_id, cx);
         }
     }
 
     fn settle(&mut self, space_id: String, cx: &mut Context<Self>) {
-        if !prefs::current(cx).auto_joins(&space_id) || !self.settling.insert(space_id.clone()) {
+        if !prefs::get(cx).auto_joins(&space_id) || !self.settling.insert(space_id.clone()) {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -132,7 +136,7 @@ impl SpaceAutoJoin {
     }
 
     fn run(&mut self, space_id: String, cx: &mut Context<Self>) {
-        let Some(seen) = prefs::current(cx).auto_join_spaces.get(&space_id).cloned() else {
+        let Some(seen) = prefs::get(cx).auto_join_spaces.get(&space_id).cloned() else {
             return;
         };
         let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
@@ -156,7 +160,7 @@ impl SpaceAutoJoin {
                 match result {
                     Ok(Some(next)) => {
                         // Only on change: every write saves and redraws.
-                        let unchanged = prefs::current(cx)
+                        let unchanged = prefs::get(cx)
                             .auto_join_spaces
                             .get(&space_id)
                             .is_none_or(|seen| *seen == next);

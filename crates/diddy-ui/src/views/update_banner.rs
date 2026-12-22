@@ -139,7 +139,7 @@ fn dismiss(state: &Entity<AppState>, skip: bool, cx: &mut App) {
 
 pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
     let notice = state.read(cx).updates.0.as_ref()?;
-    if !prefs::current(cx).update_channel.offers(&notice.version)
+    if !prefs::get(cx).update_channel.offers(&notice.version)
         && !matches!(notice.phase, Phase::Downloading | Phase::RestartReady(_))
     {
         return None;

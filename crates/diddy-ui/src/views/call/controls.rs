@@ -561,7 +561,7 @@ impl CallView {
             BarMenu::Share => {
                 // Hidden where the system sound cannot be captured.
                 let sound = diddy_core::system_audio_supported().then(|| {
-                    let on = crate::settings::current(cx).share_system_sound;
+                    let on = crate::settings::get(cx).share_system_sound;
                     menu_row(
                         "share-sound",
                         Some(if on {

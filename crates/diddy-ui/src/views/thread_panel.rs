@@ -168,7 +168,7 @@ impl ThreadPanel {
                     shift: false,
                     secondary,
                 } => {
-                    if crate::settings::current(cx).enter_sends(*secondary) {
+                    if crate::settings::get(cx).enter_sends(*secondary) {
                         this.submit(window, cx)
                     } else {
                         this.composer
@@ -220,10 +220,10 @@ impl ThreadPanel {
             picker: None,
             rich: Bodies::default(),
             failed_votes: Default::default(),
-            spacing: crate::settings::current(cx).message_spacing,
+            spacing: crate::settings::get(cx).message_spacing,
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
-            let spacing = crate::settings::current(cx).message_spacing;
+            let spacing = crate::settings::get(cx).message_spacing;
             if std::mem::replace(&mut this.spacing, spacing) != spacing {
                 this.list.remeasure();
                 cx.notify();
@@ -468,7 +468,7 @@ impl ThreadPanel {
             }
             return;
         };
-        let markdown = crate::settings::current(cx).markdown_formatting;
+        let markdown = crate::settings::get(cx).markdown_formatting;
         let body = emoji::replace_shortcodes(&text);
         let message = Outgoing {
             body: body.clone(),
@@ -1063,7 +1063,7 @@ impl Render for ThreadPanel {
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = Available::for_event(&event, self.permissions, true);
             available.selection = self.menu_selection.is_some();
-            available.source = crate::settings::current(cx).developer_tools;
+            available.source = crate::settings::get(cx).developer_tools;
             crate::saved_store::fill_in(
                 &mut available,
                 &self.room_id,

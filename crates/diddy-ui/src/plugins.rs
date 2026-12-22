@@ -175,7 +175,7 @@ pub(crate) fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
                 // Not `notifications_allowed_in`: that also mutes the room on
                 // screen, which is where the user just ran a command.
                 let core = AppState::global(cx).read(cx).core().clone();
-                if settings::current(cx).show_notifications && !core.is_dnd() {
+                if settings::get(cx).show_notifications && !core.is_dnd() {
                     let title = format!("{}: {title}", action.plugin_name);
                     desktop::show_notification(
                         &core.account_id(),

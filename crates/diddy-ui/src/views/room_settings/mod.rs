@@ -357,11 +357,7 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let is_space = kind == RoomKind::Space;
-        match shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        ) {
+        match shown_page(self.page, kind, crate::settings::get(cx).developer_tools) {
             Page::General => self.general_page(settings, kind, partner, window, cx),
             Page::MediaFiles => self.media_page(cx),
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
@@ -415,16 +411,11 @@ impl RoomSettingsDialog {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        let shown = shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        );
-        let rows: Vec<AnyElement> =
-            visible_pages(kind, crate::settings::current(cx).developer_tools)
-                .into_iter()
-                .map(|page| self.nav_row(page, page == shown, cx))
-                .collect();
+        let shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
+        let rows: Vec<AnyElement> = visible_pages(kind, crate::settings::get(cx).developer_tools)
+            .into_iter()
+            .map(|page| self.nav_row(page, page == shown, cx))
+            .collect();
 
         v_flex()
             .w(px(270.))
@@ -487,11 +478,7 @@ impl Render for RoomSettingsDialog {
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
-        let page_shown = shown_page(
-            self.page,
-            kind,
-            crate::settings::current(cx).developer_tools,
-        );
+        let page_shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
         let sections = match self.settings.clone() {
             Some(settings) => self.page_body(&settings, kind, partner.as_ref(), window, cx),
             None => vec![

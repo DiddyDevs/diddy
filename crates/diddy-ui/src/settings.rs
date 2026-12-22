@@ -57,18 +57,19 @@ pub fn init(path: PathBuf, cx: &mut App) {
     cx.set_global(GlobalSettings(store));
 }
 
-/// A copy of the current settings.
+/// The current settings. Views read them in every frame, so not a copy.
+pub fn get(cx: &App) -> &Settings {
+    cx.global::<GlobalSettings>().0.read(cx).settings()
+}
+
+/// A copy of the current settings, to keep.
 pub fn current(cx: &App) -> Settings {
     cx.global::<GlobalSettings>().0.read(cx).settings.clone()
 }
 
 /// Whether the composer's text is read as Markdown when sent.
 pub fn markdown(cx: &App) -> bool {
-    cx.global::<GlobalSettings>()
-        .0
-        .read(cx)
-        .settings
-        .markdown_formatting
+    get(cx).markdown_formatting
 }
 
 /// Applies `change`, saves and redraws. Call from event handlers.
@@ -96,7 +97,7 @@ pub fn dismiss_problem(cx: &mut App) {
 /// Shows the language the settings name, for instance after a language file
 /// was loaded or removed, and redraws.
 pub fn apply_language(cx: &mut App) {
-    diddy_i18n::select(&current(cx).language);
+    diddy_i18n::select(&get(cx).language);
     cx.refresh_windows();
 }
 

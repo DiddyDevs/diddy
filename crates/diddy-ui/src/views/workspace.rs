@@ -234,7 +234,7 @@ impl Workspace {
                     secondary,
                 } => {
                     if this.accept_autocomplete(window, cx) {
-                    } else if crate::settings::current(cx).enter_sends(*secondary) {
+                    } else if crate::settings::get(cx).enter_sends(*secondary) {
                         this.send(window, cx)
                     } else {
                         this.composer
@@ -577,7 +577,7 @@ impl Workspace {
             self.await_command(command, window, cx);
             return;
         }
-        let markdown = crate::settings::current(cx).markdown_formatting;
+        let markdown = crate::settings::get(cx).markdown_formatting;
         let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
@@ -1208,7 +1208,7 @@ impl Render for Workspace {
         let notices = sync.into_iter().chain(expired);
         let update_card = super::update_banner::render(&self.state, cx);
         // macOS: the row under the traffic lights that drags the window.
-        let title = prefs::current(cx)
+        let title = prefs::get(cx)
             .dynamic_page_title
             .then(|| crate::desktop::current_window_title(cx));
         let titlebar = super::titlebar::row(title, cx);

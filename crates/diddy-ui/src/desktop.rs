@@ -179,7 +179,7 @@ pub(crate) fn window_title(unread: u64, room: Option<&str>, space: Option<&str>)
 /// The window title for how things are now; see [`window_title`].
 pub(crate) fn current_window_title(cx: &App) -> String {
     let state = AppState::global(cx).read(cx);
-    let (room, space) = if crate::settings::current(cx).dynamic_page_title {
+    let (room, space) = if crate::settings::get(cx).dynamic_page_title {
         (state.shown_room_name(), state.selected_space_name())
     } else {
         (None, None)

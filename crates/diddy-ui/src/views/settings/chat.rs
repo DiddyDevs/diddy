@@ -65,7 +65,7 @@ impl ChatState {
             },
         )
         .detach();
-        let stored = prefs::current(cx).date_format;
+        let stored = prefs::get(cx).date_format.clone();
         let custom = !DATE_PRESETS.contains(&stored.as_str());
         custom_date.update(cx, |input, cx| input.set_value(stored, window, cx));
         Self {
@@ -127,7 +127,7 @@ pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 4] = [
 impl SettingsView {
     fn save_custom_date(&mut self, cx: &mut Context<Self>) {
         let typed = self.chat.custom_date.read(cx).value().to_owned();
-        let stored = prefs::current(cx).date_format;
+        let stored = prefs::get(cx).date_format.clone();
         if let Some(pattern) = custom_date_change(&typed, &stored) {
             prefs::edit(cx, |s| s.date_format = pattern);
         }
@@ -135,7 +135,7 @@ impl SettingsView {
     }
 
     fn reset_custom_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let stored = prefs::current(cx).date_format;
+        let stored = prefs::get(cx).date_format.clone();
         self.chat
             .custom_date
             .update(cx, |input, cx| input.set_value(stored, window, cx));

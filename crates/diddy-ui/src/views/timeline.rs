@@ -260,8 +260,8 @@ impl TimelineView {
             intro: None,
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
-            spacing: crate::settings::current(cx).message_spacing,
-            layout: crate::settings::current(cx).message_layout,
+            spacing: crate::settings::get(cx).message_spacing,
+            layout: crate::settings::get(cx).message_layout,
         }
     }
 
@@ -659,7 +659,7 @@ impl TimelineView {
                     shift: false,
                     secondary,
                 } => {
-                    if crate::settings::current(cx).enter_sends(*secondary) {
+                    if crate::settings::get(cx).enter_sends(*secondary) {
                         this.save_edit(window, cx)
                     } else {
                         let input = this.editing.as_ref().map(|edit| edit.input.clone());
@@ -740,7 +740,7 @@ impl TimelineView {
         };
         edit.saving = true;
         edit.error = None;
-        let markdown = crate::settings::current(cx).markdown_formatting;
+        let markdown = crate::settings::get(cx).markdown_formatting;
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
@@ -1897,7 +1897,7 @@ impl Render for TimelineView {
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
             available.selection = self.menu_selection.is_some();
-            available.source = crate::settings::current(cx).developer_tools;
+            available.source = crate::settings::get(cx).developer_tools;
             if let Some(room_id) = self.room_id.as_deref() {
                 crate::saved_store::fill_in(&mut available, room_id, event.event_id.as_deref(), cx);
             }

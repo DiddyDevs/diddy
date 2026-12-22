@@ -175,7 +175,7 @@ impl Intro {
     }
 
     fn close(&self, cx: &mut Context<Self>) {
-        if !settings::current(cx).matrix_intro_seen {
+        if !settings::get(cx).matrix_intro_seen {
             settings::edit(cx, |s| s.matrix_intro_seen = true);
         }
         cx.emit(DismissEvent);
