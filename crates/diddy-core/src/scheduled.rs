@@ -547,12 +547,15 @@ pub struct StoredSchedule {
 
 impl StoredSchedule {
     /// The records of `user_id`; those of another account that signed in with
-    /// the same data directory before are dropped.
-    pub fn decode(text: &str, user_id: &str) -> Vec<ScheduledMessage> {
-        match serde_json::from_str::<Self>(text) {
-            Ok(stored) if stored.user_id == user_id => stored.messages,
-            _ => Vec::new(),
-        }
+    /// the same data directory before are dropped. An error means the file is
+    /// damaged, which is not the same as an empty schedule.
+    pub fn decode(bytes: &[u8], user_id: &str) -> serde_json::Result<Vec<ScheduledMessage>> {
+        let stored = serde_json::from_slice::<Self>(bytes)?;
+        Ok(if stored.user_id == user_id {
+            stored.messages
+        } else {
+            Vec::new()
+        })
     }
 
     pub fn encode(user_id: &str, messages: &[ScheduledMessage]) -> serde_json::Result<String> {
@@ -976,9 +979,10 @@ mod tests {
             reply: None,
         };
         let text = StoredSchedule::encode("@me:x", std::slice::from_ref(&item)).unwrap();
-        assert_eq!(StoredSchedule::decode(&text, "@me:x"), vec![item]);
-        assert!(StoredSchedule::decode(&text, "@you:x").is_empty());
-        assert!(StoredSchedule::decode("{broken", "@me:x").is_empty());
-        assert!(StoredSchedule::decode("", "@me:x").is_empty());
+        let decode = |text: &str, user| StoredSchedule::decode(text.as_bytes(), user);
+        assert_eq!(decode(&text, "@me:x").unwrap(), vec![item]);
+        assert!(decode(&text, "@you:x").unwrap().is_empty());
+        assert!(decode("{broken", "@me:x").is_err());
+        assert!(decode("", "@me:x").is_err());
     }
 }
