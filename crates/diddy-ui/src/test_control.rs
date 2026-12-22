@@ -566,7 +566,7 @@ fn describe_status(status: &CallStatus) -> Value {
         CallStatus::Ringing => json!("ringing"),
         CallStatus::Connected => json!("connected"),
         CallStatus::Reconnecting => json!("reconnecting"),
-        CallStatus::Ended(reason) => json!({ "ended": reason }),
+        CallStatus::Ended(reason) => json!({ "ended": snake(reason) }),
     }
 }
 
@@ -630,7 +630,7 @@ fn call_state(cx: &App) -> Value {
             "ping_ms": s.ping_ms,
             "system_sound": snake(&s.system_sound),
             "ended_reason": match &s.status {
-                CallStatus::Ended(reason) => reason.clone(),
+                CallStatus::Ended(reason) => Some(snake(&reason)),
                 _ => None,
             },
             "call_error": state.calls.error_in(&s.room_id),

@@ -1491,7 +1491,7 @@ impl Actor {
         self.playback = None;
         self.mic_pump.abort();
 
-        let mut reason = None;
+        let mut reason = crate::view::CallEndReason::Over;
         if let Some(call) = self.call.take() {
             // Why it ended, unless we are the ones leaving.
             if let RtcStatus::Ended { reason: end } = call.status() {
@@ -1504,9 +1504,7 @@ impl Actor {
         let ended_by_server = leaving.is_none();
         let event = if ended_by_server {
             let mut view = connecting_view(&self.room_id, CallAudio::default());
-            view.status = crate::view::CallStatus::Ended(Some(
-                reason.unwrap_or_else(|| "The call ended.".to_owned()),
-            ));
+            view.status = crate::view::CallStatus::Ended(reason);
             CallEvent::Session(Some(view))
         } else {
             CallEvent::Session(None)

@@ -20,6 +20,8 @@ const TOAST_SCALE_STEP: f32 = 0.05;
 pub const INVITES_KEY: &str = "invites";
 /// The key of the toast that tells Diddy joined a Diddy room by itself.
 pub const DIDDY_ROOM_KEY: &str = "diddy-room";
+/// The key of the toast about a call that ended by itself.
+pub const CALL_OVER_KEY: &str = "call-over";
 
 /// Title and body of the toast about the Diddy room that was joined in the
 /// background; `space_name` is empty for a space without a name.
@@ -49,7 +51,7 @@ pub fn toast_duration(title: &str, body: &str) -> Duration {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toast {
-    /// One toast per key: the room ID, or [`INVITES_KEY`].
+    /// One toast per key, like [`INVITES_KEY`].
     pub key: String,
     /// The room a click opens; `None` for the invitations.
     pub room_id: Option<String>,

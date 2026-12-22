@@ -15,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
 
 use crate::audio::{AppSound, Audio};
-use crate::call_state::{self, CallUiState};
+use crate::call_state::{self, CallOver, CallUiState, over_text};
 use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
@@ -1321,6 +1321,31 @@ impl AppState {
         );
     }
 
+    /// A toast about a call of ours that ended by itself, where its room does
+    /// not say so already.
+    fn tell_call_over(&mut self, over: CallOver, cx: &mut Context<Self>) {
+        let on_screen = self.page.is_none() && self.selected_room.as_ref() == Some(&over.room_id);
+        let Some(text) = over_text(over.reason, on_screen) else {
+            return;
+        };
+        let room = self.rooms.iter().find(|room| room.id == over.room_id);
+        let title = room.map_or_else(
+            || diddy_i18n::t!("Call").to_owned(),
+            |room| room.title().to_owned(),
+        );
+        self.push_toast(
+            Toast {
+                key: toast_model::CALL_OVER_KEY.to_owned(),
+                room_id: Some(over.room_id),
+                title,
+                body: text.to_owned(),
+                highlight: false,
+                stamp: 0,
+            },
+            cx,
+        );
+    }
+
     /// Shows `toast` in front of the others and closes it after
     /// [`toast_model::toast_duration`], unless the pointer is on the stack
     /// by then.
@@ -1665,6 +1690,9 @@ impl AppState {
             CoreEvent::Companion(companion) => self.calls.companion = companion,
             CoreEvent::Call(event) => {
                 let sounds = self.calls.apply(event);
+                if let Some(over) = self.calls.take_over() {
+                    self.tell_call_over(over, cx);
+                }
                 if let Some(audio) = cx.try_global::<Audio>() {
                     for sound in sounds {
                         audio.player.play(sound);

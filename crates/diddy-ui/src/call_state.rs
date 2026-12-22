@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use diddy_core::companion::CompanionView;
 use diddy_core::{
-    CALL_DECLINED, CONNECTION_LOST, CallAudio, CallEvent, CallSessionView, CallStatus,
-    IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
+    CallAudio, CallEndReason, CallEvent, CallSessionView, CallStatus, IncomingCall,
+    IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -64,8 +64,12 @@ pub struct CallUiState {
     /// Why we may not start or join a room's call (rooms where we may are
     /// absent).
     blocked: HashMap<String, String>,
-    /// Our call, including one that just ended with a message to show.
+    /// Our call, including one that broke, until its message is closed.
     pub session: Option<CallSessionView>,
+    /// The call we were in last, while the room's list still has us in it.
+    left: Option<LeftCall>,
+    /// A call of ours that just ended by itself, until the user is told.
+    over: Option<CallOver>,
     /// A join that failed, or another problem to tell the user about.
     error: Option<CallError>,
     /// The room of the join request in flight.
@@ -85,10 +89,26 @@ struct CallError {
     message: String,
 }
 
+/// A call we are no longer in. The server tells the room only later, and
+/// another device of ours may stay in it.
+#[derive(Clone, Debug)]
+struct LeftCall {
+    room_id: String,
+    own_user: String,
+}
+
+/// A call of ours that ended without us leaving it and without a failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallOver {
+    pub room_id: String,
+    pub reason: CallEndReason,
+}
+
 impl CallUiState {
     /// A join of `room_id` was asked for.
     pub fn start_join(&mut self, room_id: &str) {
         self.joining = Some(room_id.to_owned());
+        self.left = None;
         self.mic_before_deafen = false;
         self.clear_error();
     }
@@ -204,6 +224,11 @@ impl CallUiState {
                 room_id,
                 participants,
             } => {
+                if self.left.as_ref().is_some_and(|left| {
+                    left.room_id == room_id && !participants.contains(&left.own_user)
+                }) {
+                    self.left = None;
+                }
                 if participants.is_empty() {
                     self.room_calls.remove(&room_id);
                 } else {
@@ -223,10 +248,9 @@ impl CallUiState {
                 Vec::new()
             }
             CallEvent::Session(session) => {
-                if session
-                    .as_ref()
-                    .is_some_and(|new| self.is_stale_connecting(new))
-                {
+                if session.as_ref().is_some_and(|new| {
+                    self.is_stale_connecting(new) || self.is_end_of_another_call(new)
+                }) {
                     return Vec::new();
                 }
                 let sounds = session_sounds(self.session.as_ref(), session.as_ref());
@@ -237,7 +261,14 @@ impl CallUiState {
                 }) {
                     self.clear_error();
                 }
-                self.session = session;
+                self.note_end(session.as_ref());
+                // A call that is simply over leaves nothing to do in the call
+                // view, so the room goes back to its messages. One that broke
+                // stays with its message, to join again.
+                self.session = session.filter(|s| match s.status {
+                    CallStatus::Ended(end) => end.is_failure(),
+                    _ => true,
+                });
                 // Stops the ring without waiting for the core to say so.
                 if let Some(room_id) = self.active_room().map(str::to_owned) {
                     self.end_incoming(&room_id);
@@ -256,6 +287,57 @@ impl CallUiState {
         session.status == CallStatus::Connecting
             && !self.joining(&session.room_id)
             && self.error_in(&session.room_id).is_some()
+    }
+
+    /// The end of an earlier call that comes after the news of the next one,
+    /// which each call reports on its own path.
+    fn is_end_of_another_call(&self, session: &CallSessionView) -> bool {
+        matches!(session.status, CallStatus::Ended(_))
+            && self
+                .active_room()
+                .is_some_and(|room_id| room_id != session.room_id)
+    }
+
+    /// Notes what the call we are in leaves behind if `next` ends it.
+    fn note_end(&mut self, next: Option<&CallSessionView>) {
+        let live = |s: &&CallSessionView| !matches!(s.status, CallStatus::Ended(_));
+        if let Some(next) = next.filter(live)
+            && self
+                .left
+                .as_ref()
+                .is_some_and(|left| left.room_id == next.room_id)
+        {
+            self.left = None;
+        }
+        let Some(old) = self.session.as_ref().filter(live) else {
+            return;
+        };
+        if next
+            .filter(live)
+            .is_some_and(|next| next.room_id == old.room_id)
+        {
+            return;
+        }
+        let own_user = old.participants.iter().find(|p| p.is_local);
+        self.left = own_user
+            .filter(|own| self.participants_in(&old.room_id).contains(&own.user_id))
+            .map(|own| LeftCall {
+                room_id: old.room_id.clone(),
+                own_user: own.user_id.clone(),
+            });
+        if let Some(CallStatus::Ended(reason)) = next.map(|next| &next.status)
+            && !reason.is_failure()
+        {
+            self.over = Some(CallOver {
+                room_id: old.room_id.clone(),
+                reason: *reason,
+            });
+        }
+    }
+
+    /// The call that just ended by itself, once.
+    pub fn take_over(&mut self) -> Option<CallOver> {
+        self.over.take()
     }
 
     /// Whether we are ringing somebody, so the ringback should be playing.
@@ -300,9 +382,13 @@ impl CallUiState {
 
     /// Whether `room_id` shows its call (prescreen, stage) instead of the
     /// timeline: somebody is in it, we are or are getting in, our call there
-    /// just ended, or joining it failed.
+    /// broke, or joining it failed. After we leave, our own name in its list
+    /// does not count.
     pub fn shows_call_view(&self, room_id: &str) -> bool {
-        !self.participants_in(room_id).is_empty()
+        let left = self.left.as_ref().filter(|left| left.room_id == room_id);
+        self.participants_in(room_id)
+            .iter()
+            .any(|user| left.is_none_or(|left| left.own_user != *user))
             || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
             || self.joining(room_id)
             || self.error_in(room_id).is_some()
@@ -316,7 +402,7 @@ impl CallUiState {
             .map(|s| s.room_id.as_str())
     }
 
-    /// Closes the error or "call ended" notice of `room_id`.
+    /// Closes the notice of `room_id` that joining failed or the call broke.
     pub fn dismiss(&mut self, room_id: &str) {
         if self.error_in(room_id).is_some() {
             self.clear_error();
@@ -403,10 +489,8 @@ fn session_sounds(old: Option<&CallSessionView>, new: Option<&CallSessionView>) 
     let mut sounds = Vec::new();
     if was_in && !now_in {
         sounds.extend(match new_status {
-            Some(CallStatus::Ended(Some(reason))) if reason == CALL_DECLINED => {
-                Some(AppSound::CallDeclined)
-            }
-            Some(CallStatus::Ended(Some(reason))) if reason == CONNECTION_LOST => {
+            Some(CallStatus::Ended(CallEndReason::Declined)) => Some(AppSound::CallDeclined),
+            Some(CallStatus::Ended(CallEndReason::ConnectionLost)) => {
                 // Already told when the connection started to fail.
                 (old_status != Some(&CallStatus::Reconnecting)).then_some(AppSound::ConnectionLost)
             }
@@ -472,6 +556,31 @@ fn other_users(session: &CallSessionView) -> HashSet<&str> {
         .map(|p| p.user_id.as_str())
         .filter(|user| Some(*user) != own)
         .collect()
+}
+
+/// Why a call ended, for the user.
+pub fn end_text(reason: CallEndReason) -> &'static str {
+    use CallEndReason as R;
+    match reason {
+        R::Over => diddy_i18n::t!("The call ended."),
+        R::EverybodyLeft => diddy_i18n::t!("The call is over: everybody left."),
+        R::Declined => diddy_i18n::t!("The call was declined."),
+        R::Unanswered => diddy_i18n::t!("Nobody answered."),
+        R::Closed => diddy_i18n::t!("The call was closed by a room admin."),
+        R::NotStarted => diddy_i18n::t!("The call could not be started."),
+        R::ConnectionLost => diddy_i18n::t!("The connection to the call server was lost."),
+        R::Refused => diddy_i18n::t!("The call server refused the connection."),
+        R::Unreachable => diddy_i18n::t!("Could not connect to the call server."),
+        R::Unsupported => {
+            diddy_i18n::t!("This homeserver does not support calls (no LiveKit token endpoint).")
+        }
+    }
+}
+
+/// What a toast says about a call that is over. Nothing if everybody left
+/// while its room is on screen: the messages there say who hung up.
+pub fn over_text(reason: CallEndReason, room_on_screen: bool) -> Option<&'static str> {
+    (reason != CallEndReason::EverybodyLeft || !room_on_screen).then(|| end_text(reason))
 }
 
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
@@ -930,12 +1039,15 @@ pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use diddy_core::CallParticipant;
 
     use super::*;
 
-    fn session(room: &str, status: CallStatus) -> CallSessionView {
+    pub(super) fn session(room: &str, status: CallStatus) -> CallSessionView {
         CallSessionView {
             room_id: room.to_owned(),
             status,
@@ -1019,7 +1131,7 @@ mod tests {
             (CallStatus::Ringing, true),
             (CallStatus::Connected, true),
             (CallStatus::Reconnecting, true),
-            (CallStatus::Ended(None), false),
+            (CallStatus::Ended(CallEndReason::ConnectionLost), false),
         ] {
             state.apply(CallEvent::Session(Some(session("!a:x", status))));
             assert_eq!(state.live_audio().is_some(), up);
@@ -1042,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn ended_calls_are_not_active_until_dismissed() {
+    fn a_broken_call_is_not_active_and_stays_until_dismissed() {
         let mut state = CallUiState::default();
         state.apply(CallEvent::Session(Some(session(
             "!a:x",
@@ -1051,7 +1163,7 @@ mod tests {
         assert!(state.in_call("!a:x") && state.active_room() == Some("!a:x"));
         state.apply(CallEvent::Session(Some(session(
             "!a:x",
-            CallStatus::Ended(Some("lost".into())),
+            CallStatus::Ended(CallEndReason::ConnectionLost),
         ))));
         assert!(!state.in_call("!a:x") && state.active_room().is_none());
         assert!(state.session.is_some(), "the notice stays visible");
@@ -1060,6 +1172,83 @@ mod tests {
         state.dismiss("!a:x");
         assert!(state.session.is_none());
         assert!(!state.shows_call_view("!a:x"), "back to the timeline");
+    }
+
+    #[test]
+    fn a_call_that_is_over_gives_the_room_back_to_its_messages() {
+        for reason in [
+            CallEndReason::EverybodyLeft,
+            CallEndReason::Declined,
+            CallEndReason::Unanswered,
+            CallEndReason::Closed,
+            CallEndReason::Over,
+        ] {
+            let mut state = CallUiState::default();
+            state.apply(CallEvent::Session(Some(session(
+                "!a:x",
+                CallStatus::Connected,
+            ))));
+            let end = CallEvent::Session(Some(session("!a:x", CallStatus::Ended(reason))));
+            state.apply(end.clone());
+            assert!(!state.shows_call_view("!a:x"), "{reason:?}");
+            let over = CallOver {
+                room_id: "!a:x".into(),
+                reason,
+            };
+            assert_eq!(state.take_over(), Some(over));
+            // The user is told once, even if the end is reported twice.
+            state.apply(end);
+            assert_eq!(state.take_over(), None);
+        }
+    }
+
+    #[test]
+    fn our_own_name_does_not_keep_the_call_view_after_we_left() {
+        let listed = |users: &[&str]| CallEvent::RoomCall {
+            room_id: "!a:x".into(),
+            participants: users.iter().map(|&user| user.to_owned()).collect(),
+        };
+        let mut up = session("!a:x", CallStatus::Connected);
+        up.participants = vec![person("@me:x", true)];
+        let mut state = CallUiState::default();
+        state.apply(listed(&["@a:x", "@me:x"]));
+        state.apply(CallEvent::Session(Some(up)));
+        state.apply(CallEvent::Session(None));
+        assert!(state.shows_call_view("!a:x"), "the others can be joined");
+        state.apply(listed(&["@me:x"]));
+        assert!(!state.shows_call_view("!a:x"));
+        // Once the room knows that we left, our name is another device again.
+        state.apply(listed(&[]));
+        state.apply(listed(&["@me:x"]));
+        assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn a_late_end_does_not_take_the_next_call_away() {
+        let mut state = CallUiState::default();
+        state.apply(CallEvent::Session(Some(session(
+            "!b:x",
+            CallStatus::Connecting,
+        ))));
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Ended(CallEndReason::EverybodyLeft),
+        ))));
+        assert_eq!(state.active_room(), Some("!b:x"));
+        assert_eq!(state.take_over(), None);
+    }
+
+    #[test]
+    fn a_toast_says_what_the_messages_on_screen_do_not() {
+        assert_eq!(over_text(CallEndReason::EverybodyLeft, true), None);
+        assert_eq!(
+            over_text(CallEndReason::EverybodyLeft, false),
+            Some("The call is over: everybody left.")
+        );
+        assert_eq!(
+            over_text(CallEndReason::Unanswered, true),
+            Some("Nobody answered.")
+        );
     }
 
     #[test]
@@ -1252,7 +1441,7 @@ mod tests {
         assert_eq!(state.error_in("!a:x"), None);
     }
 
-    fn person(user_id: &str, is_local: bool) -> CallParticipant {
+    pub(super) fn person(user_id: &str, is_local: bool) -> CallParticipant {
         CallParticipant {
             member_id: format!("{user_id}:{is_local}"),
             user_id: user_id.to_owned(),
@@ -1300,26 +1489,29 @@ mod tests {
         let up = session("!a:x", CallStatus::Connected);
         let lost = session("!a:x", CallStatus::Reconnecting);
         let ringing = session("!a:x", CallStatus::Ringing);
-        let ended = |reason: &str| session("!a:x", CallStatus::Ended(Some(reason.to_owned())));
+        let ended = |reason| session("!a:x", CallStatus::Ended(reason));
         let sounds =
             |old: &CallSessionView, new: &CallSessionView| session_sounds(Some(old), Some(new));
         assert_eq!(
-            sounds(&ringing, &ended(CALL_DECLINED)),
+            sounds(&ringing, &ended(CallEndReason::Declined)),
             [AppSound::CallDeclined]
         );
         assert_eq!(
-            sounds(&up, &ended(CONNECTION_LOST)),
+            sounds(&up, &ended(CallEndReason::ConnectionLost)),
             [AppSound::ConnectionLost]
         );
-        assert_eq!(sounds(&lost, &ended(CONNECTION_LOST)), []);
+        assert_eq!(sounds(&lost, &ended(CallEndReason::ConnectionLost)), []);
         assert_eq!(
-            sounds(&up, &ended("Everybody left.")),
+            sounds(&up, &ended(CallEndReason::EverybodyLeft)),
             [AppSound::CallLeave]
         );
         assert_eq!(sounds(&ringing, &up), [AppSound::CallJoin]);
         // A join that failed never was a call.
         assert_eq!(
-            sounds(&session("!a:x", CallStatus::Connecting), &ended("no")),
+            sounds(
+                &session("!a:x", CallStatus::Connecting),
+                &ended(CallEndReason::Refused)
+            ),
             []
         );
     }

@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "call-over-keeps-the-call-view"
+file = "call_state.rs"
+find = "end.is_failure()"
+plant = "true"
+rule = "the end of a call brings back the messages"
+
+[[bug]]
+name = "call-own-name-keeps-the-call-view"
+file = "call_state.rs"
+find = "left.is_none_or(|left| left.own_user != *user)"
+plant = "true"
+rule = "the end of a call brings back the messages"
+
+[[bug]]
+name = "call-over-told-again"
+file = "call_state.rs"
+find = "self.over.take()"
+plant = "self.over.clone()"
+rule = "the user is told once that a call is over"
