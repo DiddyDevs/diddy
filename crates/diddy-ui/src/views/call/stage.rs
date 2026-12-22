@@ -32,6 +32,8 @@ struct Tile {
     muted: bool,
     /// The person raised their hand (#87).
     hand_raised: bool,
+    /// The emoji they just reacted with.
+    reaction: Option<String>,
     image: Option<Arc<RenderImage>>,
     /// Label under a person's name, e.g. while ringing.
     waiting: bool,
@@ -207,6 +209,7 @@ impl CallView {
                 speaking: participant.speaking,
                 muted: participant.mic_muted,
                 hand_raised: participant.hand_raised,
+                reaction: participant.reaction.clone(),
                 image,
                 waiting: false,
                 key_problem: participant.key_problem,
@@ -226,6 +229,7 @@ impl CallView {
                 speaking: false,
                 muted: false,
                 hand_raised: false,
+                reaction: None,
                 image: self.frame(&stream.member_id, stream.source, &stream.slot, window),
                 waiting: false,
                 offer: None,
@@ -254,6 +258,7 @@ impl CallView {
                     .get(&(share.member_id, Sound::Stream))
                     .is_some_and(|volume| volume.is_silent()),
                 hand_raised: false,
+                reaction: None,
                 image,
                 waiting: false,
                 offer: (!share.watched).then(|| call_state::share_offer(&person.name)),
@@ -277,6 +282,7 @@ impl CallView {
                 speaking: false,
                 muted: false,
                 hand_raised: false,
+                reaction: None,
                 image: None,
                 waiting: true,
                 dictating: false,
@@ -666,6 +672,23 @@ impl CallView {
                         } else {
                             "LIVE"
                         }),
+                )
+            })
+            .when_some(tile.reaction.clone(), |el, emoji| {
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(if small { 8. } else { 10. }))
+                        .top(px(if small { 8. } else { 10. }))
+                        .size(px(if small { 32. } else { 48. }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(tag_bg)
+                        .text_color(tag_text)
+                        .text_size(px(if small { 18. } else { 28. }))
+                        .child(emoji),
                 )
             })
             .when(!controls_hidden, |el| {

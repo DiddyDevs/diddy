@@ -61,6 +61,11 @@ pub enum CallFailure {
     /// With the SDK's reason.
     RaiseHand(String),
     LowerHand(String),
+    ReactBeforeJoining,
+    ReactionsDisabled,
+    ReactionNotSent,
+    /// With the SDK's reason.
+    SendReaction(String),
 }
 
 impl fmt::Display for CallBlock {
@@ -132,6 +137,12 @@ impl fmt::Display for CallFailure {
             Self::HandsDisabled => "Raised hands are turned off in this call.",
             Self::RaiseHand(reason) => return write!(f, "Could not raise your hand: {reason}"),
             Self::LowerHand(reason) => return write!(f, "Could not lower your hand: {reason}"),
+            Self::ReactBeforeJoining => "You can react once you are in the call.",
+            Self::ReactionsDisabled => "Reactions are turned off in this call.",
+            Self::ReactionNotSent => "Your reaction could not be sent.",
+            Self::SendReaction(reason) => {
+                return write!(f, "Could not send your reaction: {reason}");
+            }
         };
         f.write_str(text)
     }

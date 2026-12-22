@@ -648,6 +648,12 @@ pub fn failure_text(failure: &CallFailure) -> String {
         F::LowerHand(reason) => {
             return diddy_i18n::t!("Could not lower your hand: {{reason}}", reason = reason);
         }
+        F::ReactBeforeJoining => diddy_i18n::t!("You can react once you are in the call."),
+        F::ReactionsDisabled => diddy_i18n::t!("Reactions are turned off in this call."),
+        F::ReactionNotSent => diddy_i18n::t!("Your reaction could not be sent."),
+        F::SendReaction(reason) => {
+            return diddy_i18n::t!("Could not send your reaction: {{reason}}", reason = reason);
+        }
     };
     text.to_owned()
 }
@@ -706,6 +712,14 @@ pub fn own_hand_raised(session: &CallSessionView) -> bool {
         .participants
         .iter()
         .any(|p| p.is_local && p.hand_raised)
+}
+
+/// Whether our own reaction still shows: the next one is ignored until then.
+pub fn own_reaction_showing(session: &CallSessionView) -> bool {
+    session
+        .participants
+        .iter()
+        .any(|p| p.is_local && p.reaction.is_some())
 }
 
 /// The row of the reactions menu that raises or lowers our hand.
@@ -1586,6 +1600,7 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             hand_raised: false,
+            reaction: None,
             key_problem: None,
         }
     }
@@ -1601,6 +1616,17 @@ mod tests {
         assert!(own_hand_raised(&call));
         assert_eq!(hand_label(false), "Raise hand");
         assert_eq!(hand_label(true), "Lower hand");
+    }
+
+    #[test]
+    fn our_reaction_is_read_from_our_own_entry() {
+        let mut call = session("!a:x", CallStatus::Connected);
+        let mut other = person("@b:x", false);
+        other.reaction = Some("\u{1f44f}".to_owned());
+        call.participants = vec![person("@a:x", true), other];
+        assert!(!own_reaction_showing(&call));
+        call.participants[0].reaction = Some("\u{1f389}".to_owned());
+        assert!(own_reaction_showing(&call));
     }
 
     #[test]
@@ -1783,6 +1809,7 @@ mod tests {
             camera_on: false,
             screen_sharing,
             hand_raised: false,
+            reaction: None,
             key_problem: None,
         };
         let mut call = session("!r:x", CallStatus::Connected);

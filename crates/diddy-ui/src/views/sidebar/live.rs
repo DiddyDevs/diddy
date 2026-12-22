@@ -260,6 +260,7 @@ mod tests {
             camera_on: false,
             screen_sharing: false,
             hand_raised: false,
+            reaction: None,
             key_problem: None,
         }
     }

@@ -32,6 +32,7 @@ use crate::microphone::{self, MicCommand};
 use crate::model::{self, Capturing, LocalFlags, SessionInputs};
 use crate::pcm;
 use crate::ping;
+use crate::reactions::{self, Reactions};
 use crate::screen::{self, ScreenCapture};
 use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
@@ -135,6 +136,10 @@ enum Command {
     /// Raise (`true`) or lower our hand.
     Hand {
         raised: bool,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    React {
+        emoji: String,
         reply: oneshot::Sender<Result<()>>,
     },
     Leave(oneshot::Sender<()>),
@@ -254,6 +259,11 @@ impl CallHandle {
     /// Raises or lowers our hand. The roster shows it once the SDK took it.
     pub async fn set_hand_raised(&self, raised: bool) -> Result<()> {
         self.request(|reply| Command::Hand { raised, reply }).await
+    }
+
+    /// Reacts with `emoji`. Our tile shows it once it comes back from the room.
+    pub async fn send_reaction(&self, emoji: String) -> Result<()> {
+        self.request(|reply| Command::React { emoji, reply }).await
     }
 
     /// Leaves and waits until the membership is gone from the room.
@@ -422,6 +432,7 @@ pub async fn join(
         key_notice,
         speaking: HashSet::new(),
         lingering: model::Lingering::default(),
+        reactions: Reactions::default(),
         encrypted,
         keyed: HashSet::new(),
         refused: HashMap::new(),
@@ -602,6 +613,8 @@ struct Actor {
     speaking: HashSet<String>,
     /// Remote members without a media connection, to leave out once gone.
     lingering: model::Lingering,
+    /// The emoji on the tiles.
+    reactions: Reactions,
     /// Whether the call's media is end-to-end encrypted.
     encrypted: bool,
     /// The members whose media key has reached us.
@@ -673,6 +686,7 @@ impl Actor {
         let mut leaving: Option<oneshot::Sender<()>> = None;
         loop {
             let gone_at = self.lingering.next_change(Instant::now());
+            let reaction_over_at = self.reactions.next_change();
             tokio::select! {
                 command = commands.recv() => match command {
                     Ok(Command::Leave(done)) => {
@@ -726,6 +740,15 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 } => self.publish(),
+                () = async move {
+                    match reaction_over_at {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.reactions.expire(Instant::now());
+                    self.publish();
+                }
                 result = async {
                     match self.system_sound.as_mut() {
                         Some(sound) => (&mut sound.task).await,
@@ -957,6 +980,9 @@ impl Actor {
             Command::Hand { raised, reply } => {
                 let _ = reply.send(self.set_hand(raised).await);
             }
+            Command::React { emoji, reply } => {
+                let _ = reply.send(self.react(&emoji).await);
+            }
             // Handled by the loop.
             Command::Leave(done) => {
                 let _ = done.send(());
@@ -979,6 +1005,23 @@ impl Actor {
             };
             model::hand_failure(raised, reaction, &error).into()
         })
+    }
+
+    async fn react(&self, emoji: &str) -> Result<()> {
+        let call = self.call.as_ref().context(CallFailure::CallEnded)?;
+        let name = reactions::reaction_name(emoji);
+        let Err(error) = call.send_reaction(emoji, name).await else {
+            return Ok(());
+        };
+        warn!("sending a reaction failed: {error}");
+        let reaction = match &error {
+            LiveKitCallError::Reaction(reaction) => Some(reaction),
+            _ => None,
+        };
+        match reactions::reaction_failure(reaction, &error) {
+            Some(failure) => Err(failure.into()),
+            None => Ok(()),
+        }
     }
 
     fn switch_input(&mut self, id: Option<String>) -> Result<()> {
@@ -1200,6 +1243,9 @@ impl Actor {
             SdkEvent::StreamStopped { member_id, kind } => {
                 self.stop_receiving(&member_id, kind);
             }
+            SdkEvent::Reaction {
+                member_id, emoji, ..
+            } => self.reactions.receive(&member_id, &emoji, Instant::now()),
             _ => {}
         }
         self.publish();
@@ -1436,6 +1482,7 @@ impl Actor {
             keyed: &self.keyed,
             refused: &self.refused,
             verified_only: self.verified_only,
+            reactions: &self.reactions,
         });
         view.camera_on = self.camera.is_some();
         view.mic_problem = self.mic_problem();

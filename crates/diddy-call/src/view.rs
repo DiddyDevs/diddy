@@ -116,6 +116,8 @@ pub struct CallParticipant {
     pub camera_on: bool,
     pub screen_sharing: bool,
     pub hand_raised: bool,
+    /// The emoji they just reacted with, while it shows.
+    pub reaction: Option<String>,
     /// Why we cannot hear or see them, if we cannot: the tile says so and
     /// shows the avatar instead of video.
     pub key_problem: Option<KeyProblem>,

@@ -16,7 +16,6 @@ use crate::call_state;
 use crate::companion_model::{LineButton, bar_line, button_label};
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::planned_ui::SHOW_PLANNED_FEATURES;
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
 /// Windows narrower than this drop the hairlines and the word "Leave".
@@ -134,6 +133,50 @@ impl CallView {
             this.menu = Some((BarMenu::Reactions, position));
             cx.notify();
         }))
+    }
+
+    /// Element Call's reactions, five to a row. Faded while ours still shows,
+    /// since another one would be ignored until it is gone.
+    fn reaction_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let showing = self
+            .state
+            .read(cx)
+            .calls
+            .session
+            .as_ref()
+            .is_some_and(call_state::own_reaction_showing);
+        let hover = cx.theme().list_hover;
+        div()
+            .flex()
+            .flex_wrap()
+            .children(
+                diddy_core::CALL_REACTIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, reaction)| {
+                        let emoji = reaction.emoji;
+                        div()
+                            .id(("reaction-emoji", index))
+                            .size(px(40.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(radius::CONTROL)
+                            .text_size(px(22.))
+                            .child(emoji)
+                            .when(showing, |el| el.opacity(0.4))
+                            .when(!showing, |el| {
+                                el.cursor_pointer().hover(move |el| el.bg(hover)).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.close_menu(cx);
+                                        run_command(&this.state, cx, |core| {
+                                            core.send_call_reaction(emoji.to_owned())
+                                        });
+                                    }),
+                                )
+                            })
+                    }),
+            )
     }
 
     /// Opens "Phone as camera & mic" (#90); lit while a phone is connected
@@ -649,6 +692,8 @@ impl CallView {
                     .session
                     .as_ref()
                     .is_some_and(call_state::own_hand_raised);
+                let picker = self.reaction_picker(cx);
+                let separator = cx.theme().border;
                 popover(
                     "call-reactions-menu",
                     position,
@@ -676,26 +721,8 @@ impl CallView {
                                 }
                             })),
                         )
-                        .when(SHOW_PLANNED_FEATURES, |el| {
-                            el.child(
-                                menu_row(
-                                    "reaction-thumbs-up",
-                                    None,
-                                    diddy_i18n::t!("\u{1f44d} Thumbs up"),
-                                    false,
-                                    false,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.close_menu(cx);
-                                        run_command(&state, cx, |core| {
-                                            core.send_call_reaction("\u{1f44d}".to_owned())
-                                        });
-                                    },
-                                )),
-                            )
-                        }),
+                        .child(div().h(px(1.)).my(px(6.)).bg(separator))
+                        .child(picker),
                 )
             }
             BarMenu::PluginChoice(index) => self.plugin_choice_menu(index, position, dismiss, cx),

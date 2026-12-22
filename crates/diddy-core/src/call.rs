@@ -275,6 +275,13 @@ impl Core {
         self.run(async move { core.set_hand_raised_inner(raised).await })
     }
 
+    /// Sends an emoji reaction in the call (#87). It shows on our tile for a
+    /// few seconds, as Element Call shows it.
+    pub fn send_call_reaction(&self, emoji: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move { core.send_reaction_inner(emoji).await })
+    }
+
     /// Loads the saved device preferences before calls can be started.
     pub fn initialize_call_devices(&self, preferences: CallDevicePreferences) {
         *self
@@ -1065,6 +1072,11 @@ impl Core {
         call.set_hand_raised(raised).await
     }
 
+    async fn send_reaction_inner(&self, emoji: String) -> Result<()> {
+        let call = self.calls().current().context(CallFailure::NotInCall)?;
+        call.send_reaction(emoji).await
+    }
+
     async fn switch_device(&self, kind: CallDeviceKind, id: Option<String>) -> Result<()> {
         let Some(call) = self.calls().current() else {
             return Ok(());
@@ -1158,6 +1170,10 @@ impl Core {
     }
 
     async fn set_hand_raised_inner(&self, _raised: bool) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    async fn send_reaction_inner(&self, _emoji: String) -> Result<()> {
         bail!(UNSUPPORTED)
     }
 

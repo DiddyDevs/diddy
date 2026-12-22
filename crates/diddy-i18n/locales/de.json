@@ -668,7 +668,6 @@
     "Show preview": "Vorschau anzeigen",
     "Hide preview": "Vorschau ausblenden",
     "Stop sharing": "Teilen beenden",
-    "👍 Thumbs up": "👍 Daumen hoch",
     "Spotlight view": "Spotlight-Ansicht",
     "Call settings": "Call-Einstellungen",
     "Default camera": "Standardkamera",
@@ -2450,6 +2449,10 @@
     "Raised hands are turned off in this call.": "Gehobene Hände sind in diesem Anruf ausgeschaltet.",
     "Could not raise your hand: {{reason}}": "Deine Hand konnte nicht gehoben werden: {{reason}}",
     "Could not lower your hand: {{reason}}": "Deine Hand konnte nicht gesenkt werden: {{reason}}",
+    "You can react once you are in the call.": "Du kannst reagieren, sobald du im Anruf bist.",
+    "Reactions are turned off in this call.": "Reaktionen sind in diesem Anruf ausgeschaltet.",
+    "Your reaction could not be sent.": "Deine Reaktion konnte nicht gesendet werden.",
+    "Could not send your reaction: {{reason}}": "Deine Reaktion konnte nicht gesendet werden: {{reason}}",
     "Loading suggestions…": "Vorschläge werden geladen…",
     "{{number}} Members": {
       "one": "{{number}} Mitglied",
