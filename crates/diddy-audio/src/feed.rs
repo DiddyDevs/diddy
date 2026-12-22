@@ -156,7 +156,7 @@ impl PcmFeed {
     }
 
     /// Adds decoded samples; refuses a change of format.
-    fn push(&self, rate: u32, channels: u16, piece: Vec<i16>) -> Result<()> {
+    pub(crate) fn push(&self, rate: u32, channels: u16, piece: Vec<i16>) -> Result<()> {
         if *self.0.format.get_or_init(|| (rate, channels)) != (rate, channels) {
             bail!("the sample rate or channels change within the audio");
         }

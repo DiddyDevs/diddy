@@ -139,7 +139,9 @@ pub enum Playback {
 pub fn playback(source: &TrackKey, cx: &mut App) -> Playback {
     let ui = cx.default_global::<TrackUi>();
     if let Some(current) = ui.active(source) {
-        return if current.handle.starting() {
+        // Paused while the output still opens, it shows as paused: the button
+        // then says what a click does.
+        return if current.handle.starting() && !current.handle.paused() {
             Playback::Loading
         } else {
             Playback::Active {
@@ -208,9 +210,8 @@ pub fn end_scrub(track: &Track, fraction: f32, cx: &mut App) {
 /// Plays, pauses or resumes the message's track.
 pub fn toggle(track: &Track, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
-    if let Some(current) = ui.active(&track.key)
-        && !current.handle.starting()
-    {
+    if let Some(current) = ui.active(&track.key) {
+        // Also while the output still opens: the handle keeps the choice.
         if current.handle.paused() {
             current.handle.resume();
             ensure_ticker(cx);
