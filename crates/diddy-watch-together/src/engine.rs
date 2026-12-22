@@ -16,6 +16,9 @@ use crate::session::WatchSession;
 use crate::sponsorblock::{SkipSegment, SponsorCategory};
 use crate::youtube::{PlayerMessage, VideoRef, player_error_text};
 
+/// So many messages of people who are not in the call (yet) are kept, the newest.
+const MAX_EARLY: usize = 16;
+
 /// How long a toast stays (ms).
 const TOAST_MS: u64 = 4000;
 
@@ -93,6 +96,9 @@ pub struct Engine {
     room: String,
     own: CallDevice,
     participants: Vec<CallDevice>,
+    /// Messages of people we do not see in the call yet, and when they came: the news that
+    /// somebody joined takes another way than their messages, so it may come second.
+    early: Vec<(Incoming, u64)>,
     prefs: WatchPrefs,
     session: WatchSession,
     controller: WatchController,
@@ -126,6 +132,7 @@ impl Engine {
                 device_id: own_device,
             },
             participants,
+            early: Vec::new(),
             prefs,
             session: WatchSession::default(),
             controller: WatchController::default(),
@@ -187,6 +194,13 @@ impl Engine {
         let mut out = Vec::new();
         self.request_state(&mut out);
         self.sync(now, &mut out);
+        for (incoming, came) in std::mem::take(&mut self.early) {
+            if is_call_participant(&self.participants, &incoming.sender) {
+                out.extend(self.receive(incoming, came, now));
+            } else {
+                self.early.push((incoming, came));
+            }
+        }
         out
     }
 
@@ -243,15 +257,24 @@ impl Engine {
         out
     }
 
-    /// A message of another call member.
+    /// A message of another call member. One of somebody else waits until they are in the call.
     pub fn on_incoming(&mut self, incoming: Incoming, now: u64) -> Vec<Effect> {
-        let mut out = Vec::new();
-        if !is_call_participant(&self.participants, &incoming.sender) {
-            return out;
+        if is_call_participant(&self.participants, &incoming.sender) {
+            return self.receive(incoming, now, now);
         }
+        if self.early.len() == MAX_EARLY {
+            self.early.remove(0);
+        }
+        self.early.push((incoming, now));
+        Vec::new()
+    }
+
+    /// A message of a call member that came at `at`.
+    fn receive(&mut self, incoming: Incoming, at: u64, now: u64) -> Vec<Effect> {
+        let mut out = Vec::new();
         match incoming.message {
             WatchMessage::State(message) => {
-                if self.session.receive_message(message, &incoming.sender, now) {
+                if self.session.receive_message(message, &incoming.sender, at) {
                     self.sync(now, &mut out);
                     self.follow_player(now, &mut out);
                 }
@@ -594,6 +617,38 @@ mod tests {
         stranger.sender = "@mallory:x".into();
         assert!(e.on_incoming(stranger, T0).is_empty());
         assert!(e.snapshot().shared.is_none());
+    }
+
+    #[test]
+    fn what_somebody_says_before_we_see_them_join_counts_once_we_do() {
+        let mut e = Engine::new(
+            "!room:x".into(),
+            "@me:x".into(),
+            "LAPTOP".into(),
+            vec![device("@me:x", "LAPTOP")],
+            WatchPrefs::default(),
+        );
+        let early = state_message(5, Playback::Playing, 100.0, T0);
+        assert!(e.on_incoming(early, T0).is_empty());
+        // Somebody else joins: that does not make it count.
+        e.set_participants(vec![device("@carol:x", "C")], T0 + 1000);
+        assert!(e.snapshot().shared.is_none());
+        let out = e.set_participants(call(), T0 + 2000);
+        let [PlayerCommand::Load { start, .. }] = players(&out)[..] else {
+            panic!("expected one load: {out:?}");
+        };
+        assert_eq!(*start, 102.0);
+    }
+
+    #[test]
+    fn strangers_cannot_fill_the_memory() {
+        let mut e = engine();
+        for seq in 0..100 {
+            let mut stranger = state_message(seq, Playback::Playing, 0.0, T0);
+            stranger.sender = "@mallory:x".into();
+            e.on_incoming(stranger, T0);
+        }
+        assert_eq!(e.early.len(), MAX_EARLY);
     }
 
     #[test]

@@ -38,8 +38,8 @@ rule = "pausing and stopping keep the place in the video"
 [[bug]]
 name = "watch-player-does-not-follow-the-others"
 file = "engine.rs"
-find = "self.session.receive_message(message, &incoming.sender, now)"
-plant = "{ self.session.receive_message(message, &incoming.sender, now); false }"
+find = "self.session.receive_message(message, &incoming.sender, at)"
+plant = "{ self.session.receive_message(message, &incoming.sender, at); false }"
 rule = "the player shows what is on"
 
 [[bug]]
@@ -89,4 +89,11 @@ name = "watch-two-devices-count-as-one"
 file = "protocol.rs"
 find = "next.author > current.author"
 plant = "next.author.user_id > current.author.user_id"
+rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-early-messages-are-dropped"
+file = "engine.rs"
+find = "std::mem::take(&mut self.early)"
+plant = "Vec::<(Incoming, u64)>::new()"
 rule = "everybody watches the same"

@@ -379,12 +379,6 @@ fn rules() -> Vec<Rule<Call>> {
     agrees.chain(other_rules()).collect()
 }
 
-/// [`rules`], but not everybody ends up with the same video yet.
-fn rules_until(gap: &'static str) -> Vec<Rule<Call>> {
-    let agrees = std::iter::once(everybody_agrees().known_gap(gap));
-    agrees.chain(other_rules()).collect()
-}
-
 #[test]
 fn three_people_in_a_call() {
     check(&Call {
@@ -422,8 +416,6 @@ fn one_joins_later() {
     });
 }
 
-/// The engine drops messages of people it does not see in the call yet, and nobody sends them
-/// again.
 #[test]
 fn a_message_overtakes_the_news_that_its_sender_joined() {
     check(&Call {
@@ -432,7 +424,7 @@ fn a_message_overtakes_the_news_that_its_sender_joined() {
         news_first: false,
         changes: 2,
         closes: false,
-        rules: || rules_until("messages before the news are dropped"),
+        rules,
     });
 }
 
