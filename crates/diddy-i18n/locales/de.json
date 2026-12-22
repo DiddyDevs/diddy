@@ -1258,6 +1258,12 @@
     "Next: {{time}}": "Nächster: {{time}}",
     "Edit: back into the composer": "Bearbeiten: zurück in den Composer",
     "Send now": "Jetzt senden",
+    "{{count}} scheduled messages were not sent": {
+      "one": "{{count}} geplante Nachricht wurde nicht gesendet",
+      "other": "{{count}} geplante Nachrichten wurden nicht gesendet"
+    },
+    "{{room}} · Not sent: {{reason}}": "{{room}} · Nicht gesendet: {{reason}}",
+    "Not sent: {{reason}}": "Nicht gesendet: {{reason}}",
     "You skipped Diddy {{version}}. Checking now shows it again.": "Du hast Diddy {{version}} übersprungen. Beim Prüfen erscheint es wieder.",
     "Look for a newer version right away.": "Sofort nach einer neueren Version suchen.",
     "Diddy is up to date.": "Diddy ist auf dem neuesten Stand.",

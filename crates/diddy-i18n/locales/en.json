@@ -441,6 +441,8 @@
     "This evening": "This evening",
     "Tomorrow morning": "Tomorrow morning",
     "Tomorrow": "Tomorrow",
+    "{{room}} · Not sent: {{reason}}": "{{room}} · Not sent: {{reason}}",
+    "Not sent: {{reason}}": "Not sent: {{reason}}",
     "{{time}} · {{route}}": "{{time}} · {{route}}",
     "{{time}} · {{route}} · encrypted now": "{{time}} · {{route}} · encrypted now",
     "{{time}} · {{route}} · scheduled on another device": "{{time}} · {{route}} · scheduled on another device",
@@ -1255,6 +1257,10 @@
     "Send Later": "Send Later",
     "Pick date and time": "Pick date and time",
     "Schedule": "Schedule",
+    "{{count}} scheduled messages were not sent": {
+      "one": "{{count}} scheduled message was not sent",
+      "other": "{{count}} scheduled messages were not sent"
+    },
     "Next: {{time}}": "Next: {{time}}",
     "Edit: back into the composer": "Edit: back into the composer",
     "Send now": "Send now",
