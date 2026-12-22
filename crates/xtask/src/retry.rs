@@ -49,8 +49,9 @@ impl Job {
         self.conclusion.as_deref().unwrap_or_default()
     }
 
+    /// Names what passes, not what fails: GitHub has more conclusions than it documents.
     fn did_not_pass(&self) -> bool {
-        matches!(self.conclusion(), "failure" | "cancelled" | "timed_out")
+        !matches!(self.conclusion(), "success" | "skipped" | "neutral")
     }
 
     fn infrastructure_failed(&self) -> bool {
@@ -84,7 +85,7 @@ pub fn retry_decision(attempt: u32, jobs: &[Job]) -> Retry {
     }
     let own: Vec<&str> = jobs
         .iter()
-        .filter(|job| matches!(job.conclusion(), "failure" | "timed_out"))
+        .filter(|job| job.did_not_pass() && job.conclusion() != "cancelled")
         .filter(|job| !job.infrastructure_failed() && job.name != SUMMARY_JOB)
         .map(|job| job.name.as_str())
         .collect();
@@ -259,6 +260,20 @@ mod tests {
             ),
         ];
         assert!(!retry_decision(1, &real).retry);
+    }
+
+    #[test]
+    fn an_abandoned_job_did_not_pass() {
+        // Run 50958458614: `needs` called the macOS job without a runner `abandoned`.
+        let no_runner = job("Checks / macos-latest", "abandoned", &[NO_RUNNER]);
+        let summary = job(SUMMARY_JOB, "failure", &[]);
+        assert!(retry_decision(1, &[no_runner, summary]).retry);
+        // Without the runner message a conclusion nobody knows may be a failure of its own.
+        let unknown = [
+            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job("Checks / windows-latest", "abandoned", &[]),
+        ];
+        assert!(!retry_decision(1, &unknown).retry);
     }
 
     #[test]
