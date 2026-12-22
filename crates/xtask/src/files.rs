@@ -26,9 +26,9 @@ pub fn with_workspace_version(manifest: &str, version: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// The lockfile with `version` for every package of this workspace. Those are the packages
-/// without a `source`: crates.io and git dependencies always have one.
-pub fn with_lock_version(lock: &str, version: &str) -> String {
+/// The lockfile with `version` for the packages `ours`. A missing `source` does not tell them:
+/// the vendored crates (vendor/) have none either, and keep the version of their upstream.
+pub fn with_lock_version(lock: &str, ours: &[String], version: &str) -> String {
     // Everything before the first `[[package]]` is the header; each block runs to the next one.
     let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
     for line in lock.split('\n') {
@@ -40,10 +40,11 @@ pub fn with_lock_version(lock: &str, version: &str) -> String {
     let lines: Vec<String> = blocks
         .into_iter()
         .flat_map(|block| {
-            let is_local = block.first() == Some(&"[[package]]")
-                && !block.iter().any(|line| line.starts_with("source = "));
+            let name = block.iter().find_map(|line| line.strip_prefix("name = "));
+            let is_ours =
+                name.is_some_and(|name| ours.iter().any(|our| our == name.trim_matches('"')));
             block.into_iter().map(move |line| {
-                if is_local && line.starts_with("version = ") {
+                if is_ours && line.starts_with("version = ") {
                     format!("version = \"{version}\"")
                 } else {
                     line.to_owned()
@@ -52,6 +53,14 @@ pub fn with_lock_version(lock: &str, version: &str) -> String {
         })
         .collect();
     lines.join("\n")
+}
+
+/// The packages that take their version from the workspace: those in crates/, each named like its
+/// directory.
+fn our_packages(root: &Path) -> Result<Vec<String>> {
+    let crates = fs::read_dir(root.join("crates")).context("Cannot read crates/")?;
+    let names = crates.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
+    names.collect()
 }
 
 /// Writes `version` into `Cargo.toml` and `Cargo.lock` of the workspace at `root`; with
@@ -69,7 +78,7 @@ pub fn set_version(root: &Path, version: &str, only_if_newer: bool) -> Result<bo
         return Ok(false);
     }
     let new_manifest = with_workspace_version(&manifest.text, version)?;
-    let new_lock = with_lock_version(&lock.text, version);
+    let new_lock = with_lock_version(&lock.text, &our_packages(root)?, version);
     if new_manifest == manifest.text && new_lock == lock.text {
         return Ok(false);
     }
@@ -152,6 +161,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "matrix-sdk"
+version = "0.19.1"
+
+[[package]]
 name = "serde"
 version = "1.0.200"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -161,6 +174,21 @@ checksum = "abc"
 name = "xtask"
 version = "0.1.0"
 "#;
+
+    fn ours() -> Vec<String> {
+        ["diddy", "xtask"].map(str::to_owned).into()
+    }
+
+    /// A workspace with [`MANIFEST`] and [`LOCK`], with these line endings.
+    fn workspace(name: &str, line_end: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        for package in ours() {
+            fs::create_dir_all(dir.join("crates").join(package)).unwrap();
+        }
+        fs::write(dir.join("Cargo.toml"), MANIFEST.replace('\n', line_end)).unwrap();
+        fs::write(dir.join("Cargo.lock"), LOCK.replace('\n', line_end)).unwrap();
+        dir
+    }
 
     #[test]
     fn reads_and_writes_the_workspace_version() {
@@ -180,7 +208,7 @@ version = "0.1.0"
 
     #[test]
     fn the_lockfile_changes_only_workspace_packages() {
-        let updated = with_lock_version(LOCK, "0.2.0-rc.1");
+        let updated = with_lock_version(LOCK, &ours(), "0.2.0-rc.1");
         assert!(
             updated.starts_with("version = 4\n"),
             "the lockfile format stays"
@@ -188,17 +216,18 @@ version = "0.1.0"
         assert!(updated.contains("name = \"diddy\"\nversion = \"0.2.0-rc.1\""));
         assert!(updated.contains("name = \"xtask\"\nversion = \"0.2.0-rc.1\""));
         assert!(updated.contains("name = \"serde\"\nversion = \"1.0.200\""));
+        assert!(
+            updated.contains("name = \"matrix-sdk\"\nversion = \"0.19.1\""),
+            "a vendored crate has no source either"
+        );
         // Idempotent, and it round-trips.
-        assert_eq!(with_lock_version(&updated, "0.2.0-rc.1"), updated);
-        assert_eq!(with_lock_version(&updated, "0.1.0"), LOCK);
+        assert_eq!(with_lock_version(&updated, &ours(), "0.2.0-rc.1"), updated);
+        assert_eq!(with_lock_version(&updated, &ours(), "0.1.0"), LOCK);
     }
 
     #[test]
     fn set_version_reports_whether_it_changed_anything() {
-        let dir = std::env::temp_dir().join(format!("diddy-xtask-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Cargo.toml"), MANIFEST).unwrap();
-        fs::write(dir.join("Cargo.lock"), LOCK).unwrap();
+        let dir = workspace("diddy-xtask", "\n");
         assert!(set_version(&dir, "0.2.0", false).unwrap());
         assert!(!set_version(&dir, "0.2.0", false).unwrap());
         let lock = || fs::read_to_string(dir.join("Cargo.lock")).unwrap();
@@ -214,13 +243,10 @@ version = "0.1.0"
 
     #[test]
     fn set_version_handles_windows_line_endings() {
-        let dir = std::env::temp_dir().join(format!("diddy-xtask-crlf-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Cargo.toml"), MANIFEST.replace('\n', "\r\n")).unwrap();
-        fs::write(dir.join("Cargo.lock"), LOCK.replace('\n', "\r\n")).unwrap();
+        let dir = workspace("diddy-xtask-crlf", "\r\n");
         assert!(set_version(&dir, "0.2.0-nightly7", false).unwrap());
         let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
-        let expected_lock = with_lock_version(LOCK, "0.2.0-nightly7");
+        let expected_lock = with_lock_version(LOCK, &ours(), "0.2.0-nightly7");
         // Every workspace package is bumped, and the file keeps its CRLF line endings.
         assert_eq!(read("Cargo.lock"), expected_lock.replace('\n', "\r\n"));
         assert_eq!(
