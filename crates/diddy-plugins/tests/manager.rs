@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use diddy_plugins::manager::{CommandOutcome, MAX_CONSECUTIVE_FAULTS, PluginManager, PluginStatus};
-use diddy_plugins::{Effect, Limits};
+use diddy_plugins::{CallInfo, CallPeople, Effect, Limits};
 
 /// A plugin folder as a user would pick it, holding `wasm`.
 fn source(parent: &Path, permissions: &str, wasm: &[u8]) -> PathBuf {
@@ -202,4 +202,34 @@ fn a_broken_plugin_file_is_reported_not_fatal() {
         }
     ));
     assert!(manager.commands().is_empty());
+}
+
+#[test]
+fn plugins_hear_when_the_people_of_the_call_or_the_language_change() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""call""#, &wasm),
+    );
+    let manager = manager(tmp.path());
+
+    // Not loaded yet: there is nobody to tell.
+    assert!(manager.language_changed().replies.is_empty());
+    assert!(manager.call_people_changed().replies.is_empty());
+
+    let call = CallInfo {
+        room_id: "!r:x".into(),
+        own_user_id: "@me:x".into(),
+        own_device_id: "ME".into(),
+        devices: Vec::new(),
+    };
+    assert_eq!(manager.set_call(Some(call)).replies.len(), 1);
+    manager.set_call_people(CallPeople::default());
+    // `call-devices` and `settings-changed` again, to the running plugin.
+    assert_eq!(manager.call_people_changed().replies.len(), 1);
+    assert_eq!(manager.language_changed().replies.len(), 1);
+
+    manager.set_call(None);
+    assert!(manager.call_people_changed().replies.is_empty());
 }

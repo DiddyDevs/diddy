@@ -11,6 +11,7 @@ pub mod audio;
 mod audio_model;
 pub mod avatar_motion_model;
 pub mod background_model;
+mod call_people_model;
 mod call_state;
 mod call_volume_model;
 mod companion;

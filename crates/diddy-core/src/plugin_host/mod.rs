@@ -1,18 +1,21 @@
 //! What Diddy does for plugins (`diddy-plugins`) that needs the Matrix client or the network:
-//! the to-device messages of a call ([`call_messages`]), HTTPS requests ([`http`]) and the
-//! local server of a plugin's page ([`page`]). The
+//! the to-device messages of a call ([`call_messages`]), the names and keys of its people
+//! ([`call_people`]), HTTPS requests ([`http`]) and the local server of a plugin's page
+//! ([`page`]). The
 //! plugin host has already checked that the plugin may (permissions, the manifest's event
 //! types and hosts, recipients in the call); these check again what they can, so a mistake on
 //! one side is not enough.
 
 pub mod call_messages;
+pub mod call_people;
 pub mod http;
 pub mod page;
 
 use anyhow::Context as _;
 use tokio::task::JoinHandle;
 
-pub use call_messages::{CallDevice, CallMessage};
+pub use call_messages::{CallDevice, CallMessage, SendMode};
+pub use call_people::{CallPeople, DeviceKeyChanges};
 pub use http::HttpAnswer;
 pub use page::{PageReport, PageServer};
 
@@ -56,12 +59,34 @@ impl Core {
         CallMessages { receiver, task }
     }
 
-    /// Sends a to-device message of `event_type` to `to`. `content` is a JSON object.
+    /// Sends a to-device message of `event_type` to `to`: encrypted where the keys are
+    /// known, plain to the other devices. `content` is a JSON object.
     pub fn send_call_message(
         &self,
         event_type: String,
         content: String,
         to: Vec<CallDevice>,
+    ) -> CoreFuture<()> {
+        self.send_to_call(event_type, content, to, SendMode::PreferEncrypted)
+    }
+
+    /// As [`Core::send_call_message`], but never in plain text: a device whose keys are not
+    /// known gets nothing.
+    pub fn send_encrypted_call_message(
+        &self,
+        event_type: String,
+        content: String,
+        to: Vec<CallDevice>,
+    ) -> CoreFuture<()> {
+        self.send_to_call(event_type, content, to, SendMode::EncryptedOnly)
+    }
+
+    fn send_to_call(
+        &self,
+        event_type: String,
+        content: String,
+        to: Vec<CallDevice>,
+        mode: SendMode,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -73,7 +98,7 @@ impl Core {
                 serde_json::from_str(&content).context("the content is no JSON")?;
             anyhow::ensure!(content.is_object(), "the content is no JSON object");
             let client = core.client().await?;
-            call_messages::send(&client, &event_type, &content, &to).await;
+            call_messages::send(&client, &event_type, &content, &to, mode).await;
             Ok(())
         })
     }

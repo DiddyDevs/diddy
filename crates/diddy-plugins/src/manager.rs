@@ -20,7 +20,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 
 use crate::api::{
-    CallInfo, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PluginEvent,
+    CallInfo, CallPeople, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent,
+    PluginEvent,
 };
 use crate::host::{HostConfig, RateLimiter};
 use crate::manifest::Permission;
@@ -277,6 +278,8 @@ struct Inner {
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     /// The user's call, shared with every instance's host state.
     call: Arc<Mutex<Option<CallInfo>>>,
+    /// Names and keys of the people in it, shared the same way.
+    people: Arc<Mutex<CallPeople>>,
 }
 
 #[derive(Clone)]
@@ -302,6 +305,7 @@ impl PluginManager {
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
                 call: Arc::new(Mutex::new(None)),
+                people: Arc::new(Mutex::new(CallPeople::default())),
             }),
         };
         manager.refresh();
@@ -650,6 +654,54 @@ impl PluginManager {
         dispatch
     }
 
+    /// What `display-name` and `encrypted-devices` answer from. Never waits for a plugin, so
+    /// the application calls it where it learns something, in that order; after a change
+    /// that no [`PluginManager::set_call`] announces it calls
+    /// [`PluginManager::call_people_changed`].
+    pub fn set_call_people(&self, people: CallPeople) {
+        *lock(&self.inner.people) = people;
+    }
+
+    /// Delivers `call-devices` again, with the list unchanged, to the plugins that know of
+    /// the call: what they can ask about its people changed.
+    pub fn call_people_changed(&self) -> Dispatch {
+        let mut dispatch = Dispatch::default();
+        for entry in self.entries() {
+            if !entry.info().may(Permission::Call) {
+                continue;
+            }
+            // Looked at with the instance lock: a `call-started` in flight has then set
+            // `told_call`, and it may have asked before the change.
+            let mut instance = lock(&entry.instance);
+            if !entry.info().told_call {
+                continue;
+            }
+            let Some(call) = lock(&self.inner.call).clone() else {
+                break;
+            };
+            let event = PluginEvent::CallDevices(call.devices);
+            dispatch.extend(self.call_entry(&entry, &mut instance, &event));
+        }
+        dispatch
+    }
+
+    /// The interface language changed: running plugins get `settings-changed`. One that is
+    /// loaded later asks for the language itself.
+    pub fn language_changed(&self) -> Dispatch {
+        let mut dispatch = Dispatch::default();
+        for entry in self.entries() {
+            let mut instance = lock(&entry.instance);
+            if instance.is_some() {
+                dispatch.extend(self.call_entry(
+                    &entry,
+                    &mut instance,
+                    &PluginEvent::SettingsChanged,
+                ));
+            }
+        }
+        dispatch
+    }
+
     /// Sets the user's value of the plugin's setting `key` and tells the plugin when it
     /// changed. Fails for a setting the manifest does not declare or a value of the wrong kind.
     pub fn set_setting(&self, plugin_id: &str, key: &str, value: SettingValue) -> Result<Dispatch> {
@@ -866,6 +918,7 @@ impl PluginManager {
             storage_path: plugin.data_dir().join("storage.json"),
             max_effects_per_call: MAX_EFFECTS_PER_CALL,
             call: self.inner.call.clone(),
+            people: self.inner.people.clone(),
             call_events: plugin.manifest.call_events.clone(),
             hosts: plugin.manifest.hosts.clone(),
             call_limit: entry.call_limit.clone(),
