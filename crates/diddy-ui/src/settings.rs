@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use diddy_core::settings::{self as store, Settings};
+use diddy_core::settings::Settings;
+use diddy_core::settings_file::{SettingsFile, SettingsProblem};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
 use crate::theme;
@@ -14,17 +15,14 @@ impl Global for GlobalSettings {}
 
 pub struct SettingsStore {
     settings: Settings,
-    path: PathBuf,
+    file: SettingsFile,
 }
 
 impl SettingsStore {
     fn new(path: PathBuf) -> Self {
-        let settings = store::load(&path).unwrap_or_else(|err| {
-            // Keep running with defaults; the next change overwrites the bad file.
-            tracing::warn!(error = %err, "ignoring settings file");
-            Settings::default()
-        });
-        Self { settings, path }
+        // With the defaults where the file cannot be used; `problem` says so.
+        let (file, settings) = SettingsFile::open(path);
+        Self { settings, file }
     }
 
     pub fn settings(&self) -> &Settings {
@@ -33,9 +31,19 @@ impl SettingsStore {
 
     fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         change(&mut self.settings);
-        if let Err(err) = store::save(&self.path, &self.settings) {
-            tracing::warn!(error = %err, "failed to save settings");
+        self.file.save(&self.settings);
+        self.redraw(cx);
+    }
+
+    /// Tries to save (or read) again what failed.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(stored) = self.file.retry(&self.settings) {
+            self.settings = stored;
         }
+        self.redraw(cx);
+    }
+
+    fn redraw(&self, cx: &mut Context<Self>) {
         theme::apply(cx.window_appearance(), &self.settings, cx);
         cx.refresh_windows();
         cx.notify();
@@ -69,6 +77,22 @@ pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     store.update(cx, |store, cx| store.change(change, cx));
 }
 
+/// What the user has to be told about the settings file.
+pub fn problem(cx: &App) -> Option<SettingsProblem> {
+    cx.global::<GlobalSettings>().0.read(cx).file.problem()
+}
+
+pub fn retry(cx: &mut App) {
+    let store = cx.global::<GlobalSettings>().0.clone();
+    store.update(cx, |store, cx| store.retry(cx));
+}
+
+pub fn dismiss_problem(cx: &mut App) {
+    let store = cx.global::<GlobalSettings>().0.clone();
+    store.update(cx, |store, _| store.file.dismiss());
+    cx.refresh_windows();
+}
+
 /// Shows the language the settings name, for instance after a language file
 /// was loaded or removed, and redraws.
 pub fn apply_language(cx: &mut App) {
@@ -82,7 +106,8 @@ pub fn sync_file(cx: &App) -> PathBuf {
     cx.global::<GlobalSettings>()
         .0
         .read(cx)
-        .path
+        .file
+        .path()
         .with_file_name(diddy_core::settings_sync::StampFile::FILE_NAME)
 }
 

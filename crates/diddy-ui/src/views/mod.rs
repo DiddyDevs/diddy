@@ -49,6 +49,7 @@ mod root;
 mod security;
 mod send_later;
 pub mod settings;
+mod settings_notice;
 mod sidebar;
 pub mod styled_name;
 mod sync_banner;
