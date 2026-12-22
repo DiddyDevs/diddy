@@ -52,6 +52,7 @@ mod nameplate_video;
 mod nameplate_video_model;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
+mod originals;
 mod pdf_model;
 mod pdf_render;
 mod planned_ui;

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::{FetchFormat, MediaContent, MediaKind};
+use diddy_core::{MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
@@ -17,6 +17,7 @@ use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
+use crate::originals;
 use crate::theme::ActiveTheme as _;
 use crate::video_model::{play_label, skip_fraction};
 use crate::video_player;
@@ -35,8 +36,10 @@ const ON_DARK_SOFT: Hsla = hsla(0., 0., 1., 0.62);
 
 pub struct ImageViewer {
     media: MediaContent,
-    /// Full-size originals belong to this overlay, not the session cache.
-    original: Option<Result<Arc<gpui::Image>, ()>>,
+    /// Decoded; belongs to this overlay, not the session cache.
+    original: Option<Result<Arc<gpui::RenderImage>, ()>>,
+    /// Closing the viewer drops it: nothing is decoded for a closed one.
+    _loading: Option<gpui::Task<()>>,
     focus: FocusHandle,
     /// Zoom relative to the fitted picture: 1 is "fit".
     zoom: f32,
@@ -58,42 +61,32 @@ impl ImageViewer {
     pub fn new(media: MediaContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let mut original = None;
+        let mut task = None;
         if media.kind != MediaKind::Video {
-            let request = crate::AppState::global(cx)
-                .read(cx)
-                .core()
-                .fetch_media_source(media.source.clone(), FetchFormat::File);
-            cx.spawn(async move |this, cx| {
-                let image = match request.await {
-                    // Up to 256 MB are looked through and hashed here.
-                    Ok(bytes) => {
-                        cx.background_spawn(async move { crate::images::encoded_image(bytes) })
-                            .await
-                    }
-                    Err(_) => None,
-                };
-                // If the viewer closed during the download, nothing decodes it.
-                let _ = this.update(cx, |this, cx| {
-                    let image = image.map(|image| {
-                        let image = Arc::new(image);
-                        image.claim_asset(cx);
-                        image
+            let loading = originals::load(&media.source, cx);
+            // Already there when the pointer rested on the picture.
+            original = originals::finished(&loading).map(|image| image.ok_or(()));
+            if original.is_none() {
+                task = Some(cx.spawn(async move |this, cx| {
+                    let image = loading.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.original = Some(image.ok_or(()));
+                        cx.notify();
                     });
-                    this.original = Some(image.ok_or(()));
-                    cx.notify();
-                });
-            })
-            .detach();
+                }));
+            }
             cx.on_release(|this, cx| {
                 if let Some(Ok(image)) = this.original.take() {
-                    image.release_asset(cx);
+                    cx.drop_image(image, None);
                 }
             })
             .detach();
         }
         Self {
             media,
-            original: None,
+            original,
+            _loading: task,
             focus,
             zoom: 1.,
             pan: (0., 0.),
@@ -238,8 +231,6 @@ impl Render for ImageViewer {
             _ => None,
         };
         let pixels = full
-            .clone()
-            .and_then(|image| image.use_render_image(window, cx))
             .as_deref()
             .map(pixels_of)
             .or(declared)
@@ -276,7 +267,7 @@ impl Render for ImageViewer {
         let frame = video.as_ref().and_then(|v| v.frame.clone());
         let picture = frame
             .map(ImageSource::Render)
-            .or(full.map(ImageSource::from))
+            .or(full.map(ImageSource::Render))
             .or(preview.map(ImageSource::Render))
             .map(|image| {
                 img(image)

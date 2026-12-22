@@ -23,6 +23,19 @@ pub fn fit_within(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
     ((w * scale).round().max(1.), (h * scale).round().max(1.))
 }
 
+/// Biggest original that is downloaded before its picture is clicked.
+const PREPARED_MAX: u64 = 20 * 1024 * 1024;
+
+/// Whether the original of a picture is loaded as soon as the pointer rests
+/// on it. Not one of unknown size, nor when the user keeps media from
+/// loading by itself (`auto_load` off).
+pub fn worth_preparing(media: &MediaContent, auto_load: bool) -> bool {
+    auto_load
+        && media.kind == MediaKind::Image
+        && media.upload.is_none()
+        && media.size.is_some_and(|size| size <= PREPARED_MAX)
+}
+
 /// The box for an inline picture or sticker with the dimensions the sender
 /// declared (which may be missing or nonsense).
 pub fn inline_box(media: &MediaContent) -> (f32, f32) {
@@ -436,6 +449,25 @@ mod tests {
         sticker.width = Some(512);
         sticker.height = Some(512);
         assert_eq!(inline_box(&sticker), (160., 160.));
+    }
+
+    #[test]
+    fn only_originals_worth_the_download_are_prepared() {
+        let mut image = media(MediaKind::Image, "a.png");
+        image.size = Some(4_000_000);
+        assert!(worth_preparing(&image, true));
+        assert!(!worth_preparing(&image, false));
+        image.size = Some(PREPARED_MAX + 1);
+        assert!(!worth_preparing(&image, true));
+        image.size = None;
+        assert!(!worth_preparing(&image, true));
+        let mut video = media(MediaKind::Video, "v.mp4");
+        video.size = Some(1000);
+        assert!(!worth_preparing(&video, true));
+        let mut sending = media(MediaKind::Image, "b.png");
+        sending.size = Some(1000);
+        sending.upload = Some(UploadProgress { sent: 1, total: 2 });
+        assert!(!worth_preparing(&sending, true));
     }
 
     #[test]

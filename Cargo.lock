@@ -2312,6 +2312,7 @@ dependencies = [
  "diddy-spell",
  "diddy-video",
  "emojis",
+ "futures-util",
  "global-hotkey",
  "gpui",
  "hayro",
