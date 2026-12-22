@@ -1368,11 +1368,16 @@ impl Render for Workspace {
             .children(self.pdf_viewer.clone())
             .children(self.quick_search_view())
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
-            // Painted last: hides a plugin page's webview when no page area was painted.
+            // Painted last: installs the single window-level text selection
+            // listeners and hides a plugin page's webview when no page area
+            // was painted.
             .child(
                 gpui::canvas(
                     |_, _, _| (),
-                    |_, _, _, cx| crate::plugin_page::end_frame(cx),
+                    |_, _, window, cx| {
+                        crate::rich_text::paint_selection_listeners(window);
+                        crate::plugin_page::end_frame(cx);
+                    },
                 )
                 .absolute()
                 .size_0(),

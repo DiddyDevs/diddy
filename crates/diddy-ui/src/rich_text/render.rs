@@ -27,7 +27,7 @@ use super::inline::{Env, InlineFlow, Palette};
 use super::parse::{
     Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
-use super::selectable::SelectionHandle;
+use super::selectable::{SelectionHandle, SelectionListener};
 
 /// The note after an edited message's text.
 pub const EDITED_NOTE: &str = diddy_i18n::t_mark!(" (edited)");
@@ -201,7 +201,11 @@ pub fn rich_text_element_in(
         code: rich_text.code.clone(),
         units: Cell::new(0),
     };
-    column(&rich_text.document.blocks, &ctx, &[])
+    div()
+        .flex()
+        .flex_col()
+        .child(column(&rich_text.document.blocks, &ctx, &[]))
+        .child(SelectionListener::new(rich_text.selection.clone()))
 }
 
 /// What every block needs to draw itself.

@@ -176,7 +176,7 @@ impl TimelineView {
 
     /// The summary of a run: User icon, the counts and Show/Hide.
     pub(super) fn render_run_summary(
-        &self,
+        &mut self,
         ix: usize,
         run: &UpdateRun,
         open: bool,
@@ -202,11 +202,12 @@ impl TimelineView {
                 run_toggle(ix, label, &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&key, cx))),
             );
+        let time = self.time_labels.header_label(timestamp_ms);
         let row = state_row_shell(
             ix,
             crate::icons::Icon::User,
             content.into_any_element(),
-            timestamp_ms,
+            time,
             &theme,
         );
         div()
@@ -218,9 +219,9 @@ impl TimelineView {
     }
 
     pub(super) fn render_state_event(
-        &self,
+        &mut self,
         ix: usize,
-        event: &EventItem,
+        event: Rc<EventItem>,
         content: &StateContent,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -243,53 +244,47 @@ impl TimelineView {
             .child(StyledText::new(text).with_highlights(highlights))
             .into_any_element();
 
-        let available = Available::for_event(event, self.permissions, false);
-        let context_event = Rc::new(event.clone());
-        let handler = self.action_handler(context_event.clone(), cx);
+        let available = Available::for_event(&event, self.permissions, false);
+        let handler = self.action_handler(event.clone(), cx);
         let group = SharedString::from(format!("message-{ix}"));
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = context_event.clone();
+            let event = event.clone();
             Rc::new(move |position, _, cx| {
                 view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
             })
         };
-        let row = state_row_shell(
-            ix,
-            rows::state_icon(content.kind),
-            line,
-            event.timestamp_ms,
-            &theme,
-        )
-        .group(group.clone())
-        .relative()
-        .on_hover(self.track_hover(ix, cx))
-        .when(available.any(), |row| {
-            row.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                    this.open_menu(down.position, context_event.clone(), cx)
-                }),
-            )
-        })
-        .when(available.any() && self.hovered_row == Some(ix), |row| {
-            row.child(
-                div()
-                    .absolute()
-                    .top(px(-16.))
-                    .right(px(8.))
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-                    .child(actions::hover_bar_with_more(
-                        ix,
-                        available,
-                        &handler,
-                        Some(more),
-                        &theme,
-                    )),
-            )
-        });
+        let time = self.time_labels.header_label(event.timestamp_ms);
+        let row = state_row_shell(ix, rows::state_icon(content.kind), line, time, &theme)
+            .group(group.clone())
+            .relative()
+            .when(available.any(), |row| {
+                let context_event = event.clone();
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                        this.open_menu(down.position, context_event.clone(), cx)
+                    }),
+                )
+            })
+            .when(available.any(), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top(px(-16.))
+                        .right(px(8.))
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                        .child(actions::hover_bar_with_more(
+                            ix,
+                            available,
+                            &handler,
+                            Some(more),
+                            &theme,
+                        )),
+                )
+            });
         div().w_full().px(px(8.)).child(row).into_any_element()
     }
 
@@ -452,7 +447,7 @@ fn state_row_shell(
     ix: usize,
     glyph: crate::icons::Icon,
     content: AnyElement,
-    timestamp_ms: u64,
+    time: SharedString,
     theme: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let hover_bg = theme.list_hover;
@@ -483,7 +478,7 @@ fn state_row_shell(
                 .flex_none()
                 .text_size(px(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
-                .child(model::local_message_time_label(timestamp_ms)),
+                .child(time),
         )
 }
 

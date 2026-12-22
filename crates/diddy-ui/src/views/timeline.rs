@@ -34,11 +34,11 @@ use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use crate::media_model::IMAGE_MAX;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, index_of_event,
-    is_for_me, last_editable, message_text, outgoing_text, shows_sender, thread_root_quote,
+    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
+    last_editable, message_text, outgoing_text, thread_root_quote_from_event,
 };
 
-use super::message_body::{Bodies, mention_context, message_body};
+use super::message_body::{Bodies, CachedBody, mention_context, message_body};
 use crate::components::{
     Avatar, Button, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, v_flex,
 };
@@ -48,8 +48,8 @@ use crate::rich_text::{MentionContext, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
-    self as model, LoadFailure, RowChange, apply_diff, is_group_start, jump_offset, neighbours,
-    unread_chips_visible, wants_newer_page,
+    self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
+    is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
@@ -90,6 +90,13 @@ pub struct TimelineView {
     /// The room whose items are shown; follows `AppState::selected_room`.
     room_id: Option<String>,
     items: Vec<TimelineItem>,
+    /// Shared handles to event items, populated lazily per rendered row so
+    /// frames clone an `Rc` instead of deep-cloning `EventItem`.
+    event_rcs: Vec<Option<Rc<EventItem>>>,
+    /// O(1) lookups for events, sender names and the unread marker.
+    index: TimelineIndex,
+    /// Formatted header and day labels cached for the active date/clock format.
+    time_labels: TimeLabelCache<SharedString>,
     list: ListState,
     /// The snapshot of the current room arrived.
     loaded: bool,
@@ -126,9 +133,6 @@ pub struct TimelineView {
     typing: Entity<TypingPill>,
     /// The first visible row, for the unread chips.
     first_visible: usize,
-    /// The row under the pointer: only it builds the hover toolbar and a
-    /// follow-up message's time (#578).
-    hovered_row: Option<usize>,
     /// "Jump to Unread" is loading older messages to find the marker.
     jumping_to_unread: bool,
     /// Parsed message bodies by item id, with the source they were parsed
@@ -190,7 +194,7 @@ impl TimelineView {
         .detach();
         redraw_on(&state, cx, |this: &Self, change, _| {
             matches!(change, StateChange::Profile(id)
-                if shows_sender(&this.items, id) || this.rich.mention(id))
+                if this.index.shows_sender(id) || this.rich.mention(id))
         });
         // The message menu reads whether a message is saved.
         let saved = crate::saved_store::store(cx);
@@ -236,6 +240,9 @@ impl TimelineView {
             state,
             room_id: None,
             items: Vec::new(),
+            event_rcs: Vec::new(),
+            index: TimelineIndex::default(),
+            time_labels: TimeLabelCache::default(),
             list,
             loaded: false,
             awaits_snapshot: false,
@@ -254,7 +261,6 @@ impl TimelineView {
             last_read_event: None,
             typing: cx.new(|_| TypingPill::default()),
             first_visible: 0,
-            hovered_row: None,
             jumping_to_unread: false,
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
@@ -418,7 +424,7 @@ impl TimelineView {
     /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
-        if let Some(ix) = index_of_event(&self.items, event_id) {
+        if let Some(ix) = self.index.event_at(event_id) {
             self.open_run_at(ix);
             self.list.scroll_to_reveal_item(ix);
             self.at_bottom = false;
@@ -713,7 +719,7 @@ impl TimelineView {
         self.menu = None;
         self.remeasure_event(previous.as_deref());
         self.remeasure_event(Some(&event_id));
-        if let Some(ix) = index_of_event(&self.items, &event_id) {
+        if let Some(ix) = self.index.event_at(&event_id) {
             self.list.scroll_to_reveal_item(ix);
         }
         cx.notify();
@@ -741,12 +747,13 @@ impl TimelineView {
         let event_id = edit.event_id.clone();
         let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
             if value.trim().is_empty() {
-                let event = index_of_event(&self.items, &event_id).and_then(|ix| {
-                    match &self.items[ix].kind {
-                        ItemKind::Event(event) => Some(event.clone()),
-                        _ => None,
-                    }
-                });
+                let event =
+                    self.index
+                        .event_at(&event_id)
+                        .and_then(|ix| match &self.items[ix].kind {
+                            ItemKind::Event(event) => Some(event.clone()),
+                            _ => None,
+                        });
                 if let Some(event) = event
                     .filter(|event| Available::for_event(event, self.permissions, false).delete)
                 {
@@ -806,7 +813,7 @@ impl TimelineView {
     }
 
     fn remeasure_event(&self, event_id: Option<&str>) {
-        if let Some(ix) = event_id.and_then(|id| index_of_event(&self.items, id)) {
+        if let Some(ix) = event_id.and_then(|id| self.index.event_at(id)) {
             self.list.remeasure_items(ix..ix + 1);
         }
     }
@@ -955,9 +962,7 @@ impl TimelineView {
     }
 
     fn marker_index(&self) -> Option<usize> {
-        self.items
-            .iter()
-            .position(|item| matches!(item.kind, ItemKind::ReadMarker))
+        self.index.marker_index()
     }
 
     /// Scrolls to the "New Messages" marker, loading older messages until it
@@ -1021,9 +1026,11 @@ impl TimelineView {
         }
         self.left_rooms.belong_to(account.as_deref());
         self.items.clear();
+        self.event_rcs.clear();
+        self.index.clear();
+        self.time_labels.clear();
         self.rich.clear();
         self.list.reset(0);
-        self.hovered_row = None;
         self.list.set_follow_mode(FollowMode::Tail);
         self.loaded = false;
         self.awaits_snapshot = false;
@@ -1108,13 +1115,15 @@ impl TimelineView {
             TimelineUpdate::Diffs(_) if self.awaits_snapshot => return,
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
+                self.event_rcs = vec![None; self.items.len()];
+                self.index.rebuild(&self.items);
                 self.list.reset(self.items.len());
                 self.loaded = true;
                 if self.focused {
                     self.list.set_follow_mode(FollowMode::Normal);
                     self.at_bottom = false;
                     if let Some(target) = self.jump_target.take()
-                        && let Some(ix) = index_of_event(&self.items, &target)
+                        && let Some(ix) = self.index.event_at(&target)
                     {
                         self.open_run_at(ix);
                         self.list.scroll_to(ListOffset {
@@ -1142,6 +1151,8 @@ impl TimelineView {
                             crate::state_rows_model::affects_runs(&self.items, diff, &self.filter);
                     }
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
+                        sync_event_rcs(&mut self.event_rcs, &change);
+                        self.index.on_change(&self.items, &change);
                         self.update_rows(&change);
                     }
                 }
@@ -1176,19 +1187,18 @@ impl TimelineView {
         }
     }
 
-    /// Keeps [`Self::hovered_row`] up to date for row `ix`.
-    fn track_hover(
-        &self,
-        ix: usize,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, hovered: &bool, _, cx| {
-            let next = model::hovered_row_after(this.hovered_row, ix, *hovered);
-            if next != this.hovered_row {
-                this.hovered_row = next;
-                cx.notify();
-            }
-        })
+    fn event_rc(&mut self, ix: usize) -> Option<Rc<EventItem>> {
+        if let Some(Some(cached)) = self.event_rcs.get(ix) {
+            return Some(cached.clone());
+        }
+        let ItemKind::Event(event) = &self.items.get(ix)?.kind else {
+            return None;
+        };
+        let rc = Rc::new(event.clone());
+        if let Some(slot) = self.event_rcs.get_mut(ix) {
+            *slot = Some(rc.clone());
+        }
+        Some(rc)
     }
 
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
@@ -1393,13 +1403,17 @@ impl TimelineView {
         }
         let theme = cx.theme().clone();
         match &item.kind {
-            ItemKind::Event(event) => {
+            ItemKind::Event(_) => {
                 let group_start = is_group_start(&self.items, ix, &self.filter);
-                let rich = self.rich.get(&item.id, event);
-                self.render_event(ix, event, group_start, rich, cx)
+                let Some(event) = self.event_rc(ix) else {
+                    return div().into_any_element();
+                };
+                let body = self.rich.get_cached(&self.items[ix].id, &event);
+                self.render_event(ix, event, group_start, body, cx)
             }
             ItemKind::DateDivider { timestamp_ms } => {
-                dividers::day_divider(model::local_day_label(*timestamp_ms), &theme)
+                let label = self.time_labels.day_label(*timestamp_ms);
+                dividers::day_divider(label, &theme)
             }
             ItemKind::ReadMarker if model::read_marker_visible(&self.items, ix) => {
                 dividers::new_messages_divider(&theme)
@@ -1410,33 +1424,37 @@ impl TimelineView {
     }
 
     fn render_event(
-        &self,
+        &mut self,
         ix: usize,
-        event: &EventItem,
+        event: Rc<EventItem>,
         group_start: bool,
-        rich: Option<Rc<RichText>>,
+        body: Option<CachedBody>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         if let EventContent::State(content) = &event.content {
-            return self.render_state_event(ix, event, content, cx);
+            let content = content.clone();
+            return self.render_state_event(ix, event, &content, cx);
         }
 
         let sending = event.send_state == SendState::Sending;
-        let hovered = self.hovered_row == Some(ix);
-        let time = || model::local_message_time_label(event.timestamp_ms);
+        let time_label = self.time_labels.header_label(event.timestamp_ms);
+        let group = SharedString::from(format!("message-{ix}"));
         let shape = model::row_layout(self.layout, group_start);
         let header_time = || {
+            let timestamp_ms = event.timestamp_ms;
             div()
                 .id(ElementId::named_usize("header-time", ix))
                 .flex_none()
                 .text_size(px(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
-                .tooltip({
-                    let full = SharedString::from(model::local_full_time_label(event.timestamp_ms));
-                    move |_, cx| Tooltip::text(full.clone(), cx)
+                .tooltip(move |_, cx| {
+                    Tooltip::text(
+                        SharedString::from(model::local_full_time_label(timestamp_ms)),
+                        cx,
+                    )
                 })
-                .child(model::local_header_time_label(event.timestamp_ms))
+                .child(time_label.clone())
         };
 
         let gutter = if !shape.avatar_column {
@@ -1467,10 +1485,8 @@ impl TimelineView {
                     .text_size(px(font_size::CAPTION2))
                     .text_color(theme.muted_foreground)
                     .invisible()
-                    .group_hover(SharedString::from(format!("message-{ix}")), |style| {
-                        style.visible()
-                    })
-                    .when(hovered, |column| column.child(time()))
+                    .group_hover(group.clone(), |style| style.visible())
+                    .child(time_label.clone())
             }
         } else if group_start {
             div().w(GUTTER).flex_none().pt(px(2.)).child(
@@ -1490,27 +1506,19 @@ impl TimelineView {
                 ),
             )
         } else {
-            div()
-                .w(GUTTER)
-                .flex_none()
-                .relative()
-                .when(hovered, |gutter| {
-                    gutter.child(
-                        div()
-                            .absolute()
-                            .top(px(3.))
-                            .left(px(0.))
-                            .whitespace_nowrap()
-                            .text_size(px(font_size::CAPTION2))
-                            .line_height(px(16.))
-                            .text_color(theme.muted_foreground)
-                            .invisible()
-                            .group_hover(SharedString::from(format!("message-{ix}")), |style| {
-                                style.visible()
-                            })
-                            .child(time()),
-                    )
-                })
+            div().w(GUTTER).flex_none().relative().child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(0.))
+                    .whitespace_nowrap()
+                    .text_size(px(font_size::CAPTION2))
+                    .line_height(px(16.))
+                    .text_color(theme.muted_foreground)
+                    .invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+                    .child(time_label.clone()),
+            )
         };
 
         let header = shape.header_above.then(|| {
@@ -1564,30 +1572,44 @@ impl TimelineView {
         });
 
         // A card replaces the text, links and all.
-        let link_cards = match event.card {
-            Some(_) => None,
-            None => link_cards::for_event(event, IMAGE_MAX.0, cx),
+        let link_cards = match (&event.card, &body) {
+            (None, Some(cached)) => {
+                link_cards::for_urls(&event, &cached.card_urls, IMAGE_MAX.0, cx)
+            }
+            _ => None,
         };
+        let rich = body.map(|cached| cached.rich);
 
         let editor = self
             .editing
             .as_ref()
             .filter(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()))
             .map(|edit| self.render_editor(edit, cx));
-        let mut available = self.available(event);
+        let mut available = self.available(&event);
         if editor.is_some() {
             // The hover bar and the menu would act on what the editor replaces.
             available = Available::default();
         }
-        let context_event = Rc::new(event.clone());
-        let handler = self.action_handler(context_event.clone(), cx);
+        let handler = self.action_handler(event.clone(), cx);
         // The quote sits above a message that starts a group.
         let quoted = match &event.relations.thread_root {
             _ if !group_start => None,
-            Some(root) => Some((
-                thread_root_quote(&self.items, root, event.relations.in_reply_to.as_ref()),
-                actions::QuoteKind::Thread,
-            )),
+            Some(root) => {
+                let loaded = self.index.event_at(root).and_then(|root_ix| {
+                    match self.items.get(root_ix).map(|item| &item.kind) {
+                        Some(ItemKind::Event(root_event)) => Some(root_event),
+                        _ => None,
+                    }
+                });
+                Some((
+                    thread_root_quote_from_event(
+                        loaded,
+                        root,
+                        event.relations.in_reply_to.as_ref(),
+                    ),
+                    actions::QuoteKind::Thread,
+                ))
+            }
             None => event
                 .relations
                 .in_reply_to
@@ -1621,16 +1643,20 @@ impl TimelineView {
             Some(cx.entity_id()),
             cx,
         );
-        let group = SharedString::from(format!("message-{ix}"));
         let highlighted = event.event_id.is_some() && event.event_id == self.highlight;
-        let mentions = rich
-            .as_ref()
-            .map(|rich| mention_context(rich, &self.items, self.room_id.as_deref(), cx));
+        let mentions = rich.as_ref().map(|rich| {
+            mention_context(
+                rich,
+                |id| self.index.sender_name(id),
+                self.room_id.as_deref(),
+                cx,
+            )
+        });
         let pills_me = match (&rich, &mentions) {
             (Some(rich), Some(mentions)) => rich.mentions().iter().any(|m| mentions.is_own(m)),
             _ => false,
         };
-        let for_me = is_for_me(event, self.state.read(cx).own_user_id(), pills_me);
+        let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
         let hover_bg = if for_me {
             theme.primary.opacity(0.12)
         } else {
@@ -1638,7 +1664,7 @@ impl TimelineView {
         };
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = context_event.clone();
+            let event = event.clone();
             Rc::new(move |position, _, cx| {
                 view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
@@ -1663,6 +1689,7 @@ impl TimelineView {
             .when(highlighted, |row| row.bg(theme.primary_container))
             .when(sending, |row| row.opacity(0.6))
             .when(available.any(), |row| {
+                let context_event = event.clone();
                 row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
@@ -1684,7 +1711,7 @@ impl TimelineView {
                             match (editor, &event.card, &event.content) {
                                 (Some(editor), _, _) => editor,
                                 (None, Some(card), _) => message_cards::render(
-                                    &card_key(ix, event),
+                                    &card_key(ix, &event),
                                     card,
                                     self.room_id.as_deref(),
                                     IMAGE_MAX.0,
@@ -1702,7 +1729,7 @@ impl TimelineView {
                                         .is_some_and(|id| self.failed_votes.contains(id)),
                                 }
                                 .render(&theme, handler.clone()),
-                                (None, _, _) => render_content(event, rich.zip(mentions), cx),
+                                (None, _, _) => render_content(&event, rich.zip(mentions), cx),
                             },
                             link_cards,
                         ))
@@ -1710,8 +1737,7 @@ impl TimelineView {
                         .children(actions),
                 ),
             )
-            .on_hover(self.track_hover(ix, cx))
-            .when(available.any() && hovered, |row| {
+            .when(available.any(), |row| {
                 row.child(
                     div()
                         .absolute()
@@ -1874,9 +1900,23 @@ fn detach_logged<T: Send + 'static>(
     .detach();
 }
 
+pub(super) fn sync_event_rcs(rcs: &mut Vec<Option<Rc<EventItem>>>, change: &RowChange) {
+    match change {
+        RowChange::Splice { range, count } => {
+            rcs.splice(range.clone(), std::iter::repeat_n(None, *count));
+        }
+        RowChange::Update(ix) => {
+            if let Some(slot) = rcs.get_mut(*ix) {
+                *slot = None;
+            }
+        }
+    }
+}
+
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        self.time_labels.sync(TimeContext::now());
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),

@@ -14,15 +14,15 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, DispatchPhase, EntityId, FocusHandle, Global, Hitbox, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    TextLayout, Window, actions,
+    App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, EntityId, FocusHandle, Global,
+    GlobalElementId, Hitbox, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextLayout, Window, actions,
 };
 
 use super::flow::{self, Flow};
 use super::select::{
     self, Edit, Granularity, Pos, Rect, Selection, dragged, extract, granularity_of, join_units,
-    nearest_unit, span_at,
+    nearest_unit_iter, span_at,
 };
 
 /// The key context of a message's text: where the copy and escape keys apply.
@@ -70,6 +70,7 @@ impl UnitText {
 
 struct Unit {
     bounds: Rect,
+    hitbox: Hitbox,
     layout: TextLayout,
     text: UnitText,
 }
@@ -156,6 +157,7 @@ impl SelectionHandle {
         &self,
         unit: usize,
         bounds: Bounds<Pixels>,
+        hitbox: Hitbox,
         layout: TextLayout,
         text: UnitText,
     ) {
@@ -165,6 +167,7 @@ impl SelectionHandle {
         }
         state.units[unit] = Some(Unit {
             bounds: rect_of(bounds),
+            hitbox,
             layout,
             text,
         });
@@ -237,14 +240,28 @@ impl SelectionHandle {
     }
 
     fn nearest(&self, position: Point<Pixels>) -> Option<usize> {
-        let rects: Vec<Option<Rect>> = self
-            .0
+        let state = self.0.borrow();
+        nearest_unit_iter(
+            state
+                .units
+                .iter()
+                .map(|unit| unit.as_ref().map(|unit| unit.bounds)),
+            f32::from(position.x),
+            f32::from(position.y),
+        )
+    }
+
+    fn hovered_unit(&self, position: Point<Pixels>, window: &Window) -> Option<usize> {
+        let (x, y) = (f32::from(position.x), f32::from(position.y));
+        self.0
             .borrow()
             .units
             .iter()
-            .map(|unit| unit.as_ref().map(|unit| unit.bounds))
-            .collect();
-        nearest_unit(&rects, f32::from(position.x), f32::from(position.y))
+            .enumerate()
+            .find_map(|(ix, unit)| {
+                let unit = unit.as_ref()?;
+                (unit.bounds.contains(x, y) && unit.hitbox.is_hovered(window)).then_some(ix)
+            })
     }
 
     /// The span a press or the pointer at `position` selects in `unit`.
@@ -349,57 +366,148 @@ impl SelectionHandle {
         cx.notify(view);
     }
 
-    /// Listens to the mouse for unit `unit`, whose text sits in `hitbox`.
-    /// Called from the element's paint.
-    pub fn listen(&self, unit: usize, hitbox: &Hitbox, window: &mut Window) {
+    /// Listens to left mouse presses across all registered units of this
+    /// message. Dragging, mouse-up and outside deselection are handled once
+    /// per window by [`paint_selection_listeners`].
+    pub fn listen_press(&self, window: &mut Window) {
         // Only the view with the text is redrawn while selecting in it.
         let view = window.current_view();
-        window.on_mouse_event({
-            let handle = self.clone();
-            let hitbox = hitbox.clone();
-            move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                    return;
-                }
-                if hitbox.is_hovered(window) {
-                    handle.begin(unit, event, view, window, cx);
-                } else if !handle.contains(event.position) && handle.clear() {
-                    // A click elsewhere deselects.
-                    cx.notify(view);
-                }
+        let handle = self.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                return;
             }
-        });
-        window.on_mouse_event({
-            let handle = self.clone();
-            move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || handle.0.borrow().press.is_none() {
-                    return;
-                }
-                if event.pressed_button != Some(MouseButton::Left) {
-                    // The button was let go where we did not see it.
-                    handle.0.borrow_mut().press = None;
-                    return;
-                }
-                // Every unit of the message listens; the first one that hears
-                // of the move acts for the closest.
-                if handle.0.borrow_mut().dragged_to.replace(event.position) == Some(event.position)
-                {
-                    return;
-                }
-                if let Some(nearest) = handle.nearest(event.position) {
-                    handle.drag(nearest, event.position, view, window, cx);
-                }
-            }
-        });
-        window.on_mouse_event({
-            let handle = self.clone();
-            move |event: &MouseUpEvent, phase, _, _| {
-                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                    handle.0.borrow_mut().press = None;
-                }
+            if let Some(unit) = handle.hovered_unit(event.position, window) {
+                handle.begin(unit, event, view, window, cx);
             }
         });
     }
+
+    fn on_mouse_move(
+        &self,
+        event: &MouseMoveEvent,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.0.borrow().press.is_none() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button was let go where we did not see it.
+            self.0.borrow_mut().press = None;
+            return;
+        }
+        if self.0.borrow_mut().dragged_to.replace(event.position) == Some(event.position) {
+            return;
+        }
+        if let Some(nearest) = self.nearest(event.position) {
+            self.drag(nearest, event.position, view, window, cx);
+        }
+    }
+
+    fn on_mouse_up(&self) {
+        self.0.borrow_mut().press = None;
+    }
+}
+
+/// Zero-size element painted alongside a message's text units so the message
+/// installs one press listener instead of three listeners per unit.
+pub(super) struct SelectionListener(SelectionHandle);
+
+impl SelectionListener {
+    pub(super) fn new(handle: SelectionHandle) -> Self {
+        Self(handle)
+    }
+}
+
+impl Element for SelectionListener {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (window.request_layout(Style::default(), [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        self.0.listen_press(window);
+    }
+}
+
+/// Installs one set of window-level mouse listeners for the active text
+/// selection (drag, release and outside-click deselection), avoiding hundreds
+/// of per-unit closures every frame.
+pub fn paint_selection_listeners(window: &mut Window) {
+    window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
+        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+            return;
+        }
+        let active = cx
+            .try_global::<Active>()
+            .and_then(|active| active.0.clone());
+        if let Some((handle, view)) = active
+            && !handle.contains(event.position)
+            && handle.clear()
+        {
+            cx.notify(view);
+        }
+    });
+    window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let active = cx
+            .try_global::<Active>()
+            .and_then(|active| active.0.clone());
+        if let Some((handle, view)) = active {
+            handle.on_mouse_move(event, view, window, cx);
+        }
+    });
+    window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
+        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+            return;
+        }
+        let active = cx
+            .try_global::<Active>()
+            .and_then(|active| active.0.clone());
+        if let Some((handle, _)) = active {
+            handle.on_mouse_up();
+        }
+    });
 }
 
 /// Copies the selected text. Returns whether there was any.

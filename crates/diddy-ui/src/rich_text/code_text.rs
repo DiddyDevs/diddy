@@ -89,9 +89,11 @@ impl Element for CodeText {
         self.styled
             .prepaint(None, inspector_id, bounds, &mut (), window, cx);
         let layout = self.styled.layout().clone();
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.selection.register(
             self.unit,
             bounds,
+            hitbox.clone(),
             layout.clone(),
             UnitText::Code(self.text.clone()),
         );
@@ -100,10 +102,7 @@ impl Element for CodeText {
             .range_in(self.unit)
             .map(|range| selection_quads(&Geometry::of(&layout), &range, self.color))
             .unwrap_or_default();
-        Painted {
-            selection,
-            hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        }
+        Painted { selection, hitbox }
     }
 
     fn paint(
@@ -125,6 +124,5 @@ impl Element for CodeText {
         self.styled
             .paint(None, inspector_id, bounds, &mut (), &mut (), window, cx);
         window.set_cursor_style(CursorStyle::IBeam, &painted.hitbox);
-        self.selection.listen(self.unit, &painted.hitbox, window);
     }
 }

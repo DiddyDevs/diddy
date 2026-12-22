@@ -31,15 +31,16 @@ use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, 
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, index_of_event,
-    is_for_me, last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
+    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
+    last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
     thread_reply_count_label,
 };
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 use crate::timeline_model::{
-    self as model, LoadFailure, RowChange, apply_diff, is_group_start, neighbours,
+    self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
+    is_group_start, neighbours,
 };
 
 const OVERDRAW: Pixels = px(400.);
@@ -61,6 +62,9 @@ pub struct ThreadPanel {
     root_event_id: String,
     at_edge: bool,
     items: Vec<TimelineItem>,
+    event_rcs: Vec<Option<Rc<EventItem>>>,
+    index: TimelineIndex,
+    time_labels: TimeLabelCache<SharedString>,
     list: ListState,
     loaded: bool,
     paginating: bool,
@@ -201,6 +205,9 @@ impl ThreadPanel {
             root_event_id,
             at_edge: false,
             items: Vec::new(),
+            event_rcs: Vec::new(),
+            index: TimelineIndex::default(),
+            time_labels: TimeLabelCache::default(),
             list,
             loaded: false,
             paginating: false,
@@ -333,6 +340,8 @@ impl ThreadPanel {
         match update {
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
+                self.event_rcs = vec![None; self.items.len()];
+                self.index.rebuild(&self.items);
                 self.list.reset(self.items.len());
                 self.list.set_follow_mode(FollowMode::Tail);
                 self.loaded = true;
@@ -340,6 +349,8 @@ impl ThreadPanel {
             TimelineUpdate::Diffs(diffs) => {
                 for diff in diffs {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
+                        timeline::sync_event_rcs(&mut self.event_rcs, &change);
+                        self.index.on_change(&self.items, &change);
                         match &change {
                             RowChange::Splice { range, count } => {
                                 self.list.splice(range.clone(), *count)
@@ -703,7 +714,7 @@ impl ThreadPanel {
                 });
             }
             MessageAction::ScrollTo(target) => {
-                if let Some(ix) = index_of_event(&self.items, &target) {
+                if let Some(ix) = self.index.event_at(&target) {
                     self.list.scroll_to_reveal_item(ix);
                     self.at_bottom = false;
                     cx.notify();
@@ -734,6 +745,20 @@ impl ThreadPanel {
         })
     }
 
+    fn event_rc(&mut self, ix: usize) -> Option<Rc<EventItem>> {
+        if let Some(Some(cached)) = self.event_rcs.get(ix) {
+            return Some(cached.clone());
+        }
+        let ItemKind::Event(event) = &self.items.get(ix)?.kind else {
+            return None;
+        };
+        let rc = Rc::new(event.clone());
+        if let Some(slot) = self.event_rcs.get_mut(ix) {
+            *slot = Some(rc.clone());
+        }
+        Some(rc)
+    }
+
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
@@ -742,12 +767,16 @@ impl ThreadPanel {
         match &item.kind {
             // A command a card's button typed for you; the card shows its effect.
             ItemKind::Event(event) if event.card_action => div().into_any_element(),
-            ItemKind::Event(event) => {
+            ItemKind::Event(_) => {
                 let group_start =
                     is_group_start(&self.items, ix, &diddy_core::TimelineFilter::SHOW_ALL);
-                let rich = self.rich.get(&item.id, event);
+                let Some(event) = self.event_rc(ix) else {
+                    return div().into_any_element();
+                };
+                let rich = self.rich.get(&self.items[ix].id, &event);
+                let is_root = event.event_id.as_deref() == Some(self.root_event_id.as_str());
                 let row = self.render_event(ix, event, group_start, rich, cx);
-                if event.event_id.as_deref() != Some(self.root_event_id.as_str()) {
+                if !is_root {
                     return row;
                 }
                 let replies = thread_panel_reply_count(&self.items, &self.root_event_id);
@@ -766,16 +795,17 @@ impl ThreadPanel {
                     .into_any_element()
             }
             ItemKind::DateDivider { timestamp_ms } => {
-                timeline::dividers::day_divider(model::local_day_label(*timestamp_ms), &theme)
+                let label = self.time_labels.day_label(*timestamp_ms);
+                timeline::dividers::day_divider(label, &theme)
             }
             ItemKind::ReadMarker | ItemKind::TimelineStart => div().into_any_element(),
         }
     }
 
     fn render_event(
-        &self,
+        &mut self,
         ix: usize,
-        event: &EventItem,
+        event: Rc<EventItem>,
         group_start: bool,
         rich: Option<Rc<RichText>>,
         cx: &mut Context<Self>,
@@ -792,15 +822,14 @@ impl ThreadPanel {
                 .into_any_element();
         }
 
-        let available = Available::for_event(event, self.permissions, true);
-        let context_event = Rc::new(event.clone());
-        let handler = self.action_handler(context_event.clone(), cx);
+        let available = Available::for_event(&event, self.permissions, true);
+        let handler = self.action_handler(event.clone(), cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
-        let time = model::local_message_time_label(event.timestamp_ms);
+        let time = self.time_labels.header_label(event.timestamp_ms);
 
         let content: AnyElement = if let Some(card) = &event.card {
             message_cards::render(
-                &message_cards::card_key(ix, event),
+                &message_cards::card_key(ix, &event),
                 card,
                 Some(&self.room_id),
                 MEDIA_WIDTH,
@@ -811,12 +840,17 @@ impl ThreadPanel {
             match &event.content {
                 EventContent::Message { body, .. } => match &rich {
                     Some(rich) => {
-                        let mentions = mention_context(rich, &self.items, Some(&self.room_id), cx);
-                        message_body(event, rich, mentions, &theme, cx)
+                        let mentions = mention_context(
+                            rich,
+                            |id| self.index.sender_name(id),
+                            Some(&self.room_id),
+                            cx,
+                        );
+                        message_body(&event, rich, mentions, &theme, cx)
                     }
                     None => body.clone().into_any_element(),
                 },
-                EventContent::Media(media) => render_media(event, media, MEDIA_WIDTH, cx),
+                EventContent::Media(media) => render_media(&event, media, MEDIA_WIDTH, cx),
                 EventContent::Poll(poll) => PollCard {
                     id: ElementId::named_usize("thread-poll", ix),
                     poll,
@@ -919,10 +953,14 @@ impl ThreadPanel {
                 .iter()
                 .any(|m| matches!(m, Mention::User(id) if Some(id) == own.as_ref()))
         });
-        let for_me = is_for_me(event, AppState::global(cx).read(cx).own_user_id(), pills_me);
+        let for_me = is_for_me(
+            &event,
+            AppState::global(cx).read(cx).own_user_id(),
+            pills_me,
+        );
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
-            let event = context_event.clone();
+            let event = event.clone();
             Rc::new(move |position, _, cx| {
                 view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
                     .ok();
@@ -979,6 +1017,7 @@ impl ThreadPanel {
                 row.opacity(0.6)
             })
             .when(available.any(), |row| {
+                let context_event = event.clone();
                 row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, down: &MouseDownEvent, _, cx| {
@@ -1034,6 +1073,7 @@ pub fn cached(panel: &Entity<ThreadPanel>) -> impl IntoElement {
 impl Render for ThreadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        self.time_labels.sync(TimeContext::now());
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),

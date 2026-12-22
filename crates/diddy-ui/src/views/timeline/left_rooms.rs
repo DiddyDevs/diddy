@@ -3,8 +3,9 @@
 //! what is new.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
-use diddy_core::{RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
+use diddy_core::{EventItem, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
 use gpui::{Context, ListOffset};
 
 use super::TimelineView;
@@ -20,6 +21,7 @@ const MAX_KEPT_ITEMS: usize = 600;
 /// What the timeline shows of a room.
 pub(super) struct LeftRoom {
     pub items: Vec<TimelineItem>,
+    pub event_rcs: Vec<Option<Rc<EventItem>>>,
     pub rich: Bodies,
     pub senders: RoomSenders,
     pub permissions: RoomPermissions,
@@ -87,6 +89,7 @@ impl TimelineView {
             room_id,
             LeftRoom {
                 items: std::mem::take(&mut self.items),
+                event_rcs: std::mem::take(&mut self.event_rcs),
                 rich: std::mem::take(&mut self.rich),
                 senders: std::mem::take(&mut self.senders),
                 permissions: self.permissions,
@@ -104,6 +107,11 @@ impl TimelineView {
             return;
         };
         self.items = room.items;
+        self.event_rcs = room.event_rcs;
+        if self.event_rcs.len() != self.items.len() {
+            self.event_rcs.resize(self.items.len(), None);
+        }
+        self.index.rebuild(&self.items);
         self.rich = room.rich;
         self.senders = room.senders;
         self.permissions = room.permissions;
@@ -132,6 +140,8 @@ impl TimelineView {
             .flatten()
             .and_then(|item| row_of(items, &item.id));
         self.items = items.to_vec();
+        self.event_rcs = vec![None; self.items.len()];
+        self.index.rebuild(&self.items);
         self.list.reset(self.items.len());
         if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset {
