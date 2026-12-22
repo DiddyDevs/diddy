@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use diddy_audio::{Clip, ClipId, Soundboard, prepare_download};
 use diddy_core::myinstants::sound_extension;
 use diddy_core::soundboard_sync::{
-    LocalSound, SoundList, SyncFile, SyncedSound, downloads_wanted, syncs_with,
+    LocalSound, SoundList, SyncFile, SyncedSound, download_wanted, syncs_with,
 };
 use diddy_core::{CoreEvent, SessionState, SyncState};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, Global, WeakEntity};
@@ -302,8 +302,6 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         cx.update(audio::library_changed);
     }
 
-    // The list syncs either way; downloading is for the user to allow.
-    let automatic = cx.update(|cx| crate::settings::current(cx).soundboard_auto_download);
     let requested = this.update(cx, |this, cx| {
         // Not for an account that has been left meanwhile.
         if this.state.read(cx).core_generation() != generation {
@@ -314,12 +312,16 @@ async fn reconcile(this: &WeakEntity<SoundboardSync>, cx: &mut AsyncApp) -> Resu
         std::mem::take(&mut this.requested)
     })?;
     cx.update(audio::library_changed);
-    for sound in downloads_wanted(&plan.download, automatic, &requested) {
+    for sound in plan.download {
         let asked = requested.contains(&sound.path);
         let wanted = this.update(cx, |this, cx| {
             // Another account is on screen now.
             let same_account = this.state.read(cx).core_generation() == generation;
-            let skip = !asked && this.failed.contains(&sound.path);
+            // The list syncs either way; downloading is for the user to
+            // allow, and they can turn it off between two downloads.
+            let automatic = crate::settings::current(cx).soundboard_auto_download;
+            let skip = !download_wanted(&sound, automatic, &requested)
+                || (!asked && this.failed.contains(&sound.path));
             if same_account && !skip {
                 this.downloading.insert(sound.path.clone());
                 cx.notify();

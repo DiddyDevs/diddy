@@ -70,18 +70,16 @@ fn stamps_of(file: &StampFile, user_id: &str, settings: &Settings) -> Stamps {
     })
 }
 
-/// Whether an answer that was fetched for `user_id` is still one to apply.
-///
-/// The account, the switch and the running sync are checked again after the
-/// answer arrives: a user can turn sync off, sign out or go offline while it
-/// was in flight.
-fn reconcile_still_wanted(
-    own_user_id: Option<&str>,
+/// Whether an answer fetched for `user_id` may still be applied. Asked again
+/// once it is there: the user can turn the switch off, sign out or switch
+/// accounts while it is on its way. Coming back starts a new run.
+fn answer_still_wanted(
     user_id: &str,
+    own_user_id: Option<&str>,
     sync: &SyncState,
     sync_settings: bool,
 ) -> bool {
-    sync_settings && own_user_id == Some(user_id) && matches!(sync, SyncState::Running)
+    sync_settings && own_user_id == Some(user_id) && *sync == SyncState::Running
 }
 
 impl SettingsSync {
@@ -198,12 +196,11 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or(Value::Null);
     let write = this.update(cx, |this, cx| {
-        // Switched accounts, went offline, or turned sync off while asking:
-        // the next run is for the new state, and this answer is discarded.
+        // Not wanted any more: nothing is applied, stamped or uploaded.
         let state = this.state.read(cx);
-        if !reconcile_still_wanted(
-            state.own_user_id(),
+        if !answer_still_wanted(
             &user_id,
+            state.own_user_id(),
             &state.sync,
             prefs::current(cx).sync_settings,
         ) {
@@ -232,66 +229,69 @@ async fn reconcile(this: &WeakEntity<SettingsSync>, cx: &mut AsyncApp) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use diddy_core::settings_sync::{StampFile, merge};
+    use serde_json::json;
 
-    const ACCOUNT: &str = "@alice:example.org";
+    use super::*;
+
+    const ALICE: &str = "@alice:example.org";
 
     #[test]
-    fn turning_sync_off_during_a_fetch_discards_the_answer() {
-        // The switch is turned off while the account's answer is in flight.
-        assert!(!reconcile_still_wanted(
-            Some(ACCOUNT),
-            ACCOUNT,
-            &SyncState::Running,
-            false,
-        ));
-        // Offline and another account also discard the answer.
-        assert!(!reconcile_still_wanted(
-            Some(ACCOUNT),
-            ACCOUNT,
-            &SyncState::Offline,
-            true,
-        ));
-        assert!(!reconcile_still_wanted(
-            Some("@bob:example.org"),
-            ACCOUNT,
-            &SyncState::Running,
-            true,
-        ));
-        // Turning sync back on reconciles again with the fresh timestamps.
-        assert!(reconcile_still_wanted(
-            Some(ACCOUNT),
-            ACCOUNT,
-            &SyncState::Running,
-            true,
-        ));
+    fn an_answer_is_applied_while_sync_is_on_and_running() {
+        let running = SyncState::Running;
+        assert!(answer_still_wanted(ALICE, Some(ALICE), &running, true));
     }
 
     #[test]
-    fn a_discarded_answer_leaves_the_local_stamps_ready_to_reconcile() {
-        // Local change made while sync was off: stamped when it was changed.
-        let changed_here = serde_json::json!({ "hour24_clock": false })
-            .as_object()
-            .cloned()
-            .expect("shared values");
-        let stamp_file = StampFile::decode(r#"{"@alice:example.org":{"hour24_clock":3000}}"#);
-        let stamps = stamp_file
-            .get(ACCOUNT)
-            .expect("the account has stamps")
-            .clone();
-        // The account went on and changed another key.
-        let account_values = serde_json::json!({
-            "values": { "date_format": "absolute" },
-            "at": { "date_format": 2500 }
+    fn an_answer_is_discarded_once_sync_was_turned_off() {
+        let running = SyncState::Running;
+        assert!(!answer_still_wanted(ALICE, Some(ALICE), &running, false));
+    }
+
+    #[test]
+    fn an_answer_is_discarded_after_signing_out_or_switching_accounts() {
+        let running = SyncState::Running;
+        assert!(!answer_still_wanted(ALICE, None, &running, true));
+        let bob = Some("@bob:example.org");
+        assert!(!answer_still_wanted(ALICE, bob, &running, true));
+    }
+
+    #[test]
+    fn an_answer_is_discarded_while_sync_is_not_running() {
+        for sync in [
+            SyncState::Idle,
+            SyncState::Offline,
+            SyncState::Error("gone".into()),
+        ] {
+            assert!(!answer_still_wanted(ALICE, Some(ALICE), &sync, true));
+        }
+    }
+
+    /// The run after turning sync back on: the change made while it was off
+    /// is shared, and the account's newer value for another setting is taken.
+    #[test]
+    fn turning_sync_back_on_reconciles_both_sides() {
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.hour24_clock = !before.hour24_clock;
+        let at = stamp_changes(
+            &synced_values(&before),
+            &synced_values(&after),
+            &stamps_of(&StampFile::default(), ALICE, &before),
+            3000,
+        );
+        let account = json!({
+            "values": { "date_format": "YYYY-MM-DD", "hour24_clock": before.hour24_clock },
+            "at": { "date_format": 2500, "hour24_clock": 2000 },
         });
-        let merged = merge(&changed_here, &stamps, &account_values);
-        assert_eq!(merged.apply["date_format"], serde_json::json!("absolute"));
-        assert_eq!(merged.at["hour24_clock"], 3000);
-        assert_eq!(merged.at["date_format"], 2500);
-        let write = merged
-            .write
-            .expect("the local change is newer than the account");
-        assert_eq!(write["values"]["hour24_clock"], serde_json::json!(false));
+
+        let merged = merge(&synced_values(&after), &at, &account);
+
+        let next = apply_values(&after, &merged.apply);
+        assert_eq!(next.date_format, "YYYY-MM-DD");
+        assert_eq!(next.hour24_clock, after.hour24_clock);
+        let write = merged.write.expect("the change made here is newer");
+        assert_eq!(write["values"]["hour24_clock"], json!(after.hour24_clock));
+        assert_eq!(write["at"]["hour24_clock"], json!(3000));
+        assert_eq!(write["values"]["date_format"], json!("YYYY-MM-DD"));
     }
 }
