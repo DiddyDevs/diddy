@@ -9,8 +9,8 @@ name: CI
 # Pull requests always start it, but run only the checks their files need (`changes`, the rule
 # is crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
 # everything but macOS and Windows. Pushes to main check everything. The "Protect main" ruleset
-# requires one check, `CI passed`, which fails when a needed job failed or was cancelled and
-# passes over skipped ones: keep its name.
+# requires one check, `CI passed`, which passes only when every job the change needs succeeded
+# (.github/scripts/ci_passed.py): keep its name.
 
 on:
   push:
@@ -130,6 +130,8 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+      - name: Tests of .github/scripts
+        run: python3 -m unittest discover -s .github/scripts
 
   # The notices and the Windows icon as a release makes them (release-inputs.yml).
   release-inputs:
@@ -160,9 +162,10 @@ jobs:
           arguments: --locked
           log-level: warn
 
-  # The one required check. `always()`: it also runs, and fails, when a needed job failed or was
-  # cancelled (GitHub cancels a job that finds no runner); a skipped job was not needed.
-  # retry.rs (SUMMARY_JOB) knows this name: its failure alone never stops a re-run.
+  # The one required check. `always()`: it also runs, and fails, when a needed job did not
+  # succeed, for whatever reason. A job may only be skipped when `changes` says the pull request
+  # does not need it. retry.rs (SUMMARY_JOB) knows this name: its failure alone never stops a
+  # re-run.
   summary:
     name: CI passed
     needs: [changes, checks, workflows, release-inputs, deny]
@@ -170,12 +173,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Every needed job passed
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          if echo "$RESULTS" | jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' > /dev/null; then
-            echo "::error::A needed job failed or was cancelled."
-            exit 1
-          fi
+        run: python3 .github/scripts/ci_passed.py
