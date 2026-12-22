@@ -7,7 +7,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Owner read and write, nothing for group and others.
 #[cfg(unix)]
@@ -85,9 +85,43 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     Ok(())
 }
 
+/// Renames a file whose contents cannot be used to `<name>.unreadable`
+/// (`.unreadable-2` and so on when that is taken), so that the next write
+/// does not replace it. Returns where it went.
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let named = |suffix: String| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let mut target = named(".unreadable".to_owned());
+    let mut number = 1;
+    while target.try_exists()? {
+        number += 1;
+        target = named(format!(".unreadable-{number}"));
+    }
+    std::fs::rename(path, &target)?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_set_aside_does_not_replace_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        write(&path, "one").unwrap();
+        let first = set_aside(&path).unwrap();
+        write(&path, "two").unwrap();
+        let second = set_aside(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(first, dir.path().join("settings.json.unreadable"));
+        assert_eq!(second, dir.path().join("settings.json.unreadable-2"));
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "two");
+    }
 
     #[test]
     fn only_owner_bits_are_private() {
