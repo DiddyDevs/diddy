@@ -241,7 +241,7 @@ fn two_devices_change_settings() {
         set_up_apart: false,
         rules: || {
             vec![
-                all_the_same().known_gap("a tie between two stamps is never settled"),
+                all_the_same(),
                 newest_wins(),
                 never_older(),
                 newer_than_replaced(),
@@ -258,7 +258,7 @@ fn two_devices_that_were_set_up_apart_share_for_the_first_time() {
         set_up_apart: true,
         rules: || {
             vec![
-                all_the_same().known_gap("a tie between two stamps is never settled"),
+                all_the_same(),
                 newest_wins(),
                 never_older(),
                 newer_than_replaced(),
