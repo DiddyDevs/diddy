@@ -2179,6 +2179,7 @@ name = "diddy-audio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "diddy-spec",
  "opus-pure",
  "rodio",
  "serde",
