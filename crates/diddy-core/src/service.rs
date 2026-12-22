@@ -239,6 +239,8 @@ struct Inner {
     scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
     clearing_cache: AtomicBool,
+    /// See [`crate::account_lists`].
+    account_lists: crate::account_lists::AccountLists,
     /// The direct chats the user closed, see [`Core::close_dm`].
     closed_dms: closed_dms::ClosedDmCache,
     /// Counts `SessionChange::TokensRefreshed` notifications seen by
@@ -384,6 +386,7 @@ impl Core {
                 stale_counts: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
+                account_lists: Default::default(),
                 closed_dms: Default::default(),
                 send_typing: AtomicBool::new(true),
                 public_receipts: AtomicBool::new(true),
@@ -810,6 +813,10 @@ impl Core {
             .forget();
     }
 
+    pub(crate) fn account_lists(&self) -> &crate::account_lists::AccountLists {
+        &self.inner.account_lists
+    }
+
     pub(crate) fn calls(&self) -> &crate::call::Calls {
         &self.inner.calls
     }
@@ -1031,6 +1038,7 @@ impl Core {
         );
 
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
+        self.watch_account_lists(&client);
         self.watch_closed_dms(&client);
         crate::soundboard_sync::watch(&client, self.inner.events.clone());
         crate::settings_sync::watch(&client, self.inner.events.clone());

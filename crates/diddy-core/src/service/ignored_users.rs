@@ -8,7 +8,10 @@ use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 use matrix_sdk::ruma::{OwnedUserId, UserId};
 
 use super::{Core, CoreFuture};
-use crate::ignored_users::{ignored_user_ids, with_user, without_user};
+use crate::account_lists::fetch;
+use crate::ignored_users::{
+    IGNORED_USERS_TYPE, change_content, ignored_user_ids, parse_list, with_user, without_user,
+};
 
 impl Core {
     /// Matrix IDs on the account's ignore list, sorted (#76).
@@ -16,7 +19,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            Ok(ignored_user_ids(&fetch_list(&client).await?))
+            let list = fetch(&client, IGNORED_USERS_TYPE)
+                .await
+                .context("Could not load the blocked users.")?;
+            Ok(ignored_user_ids(&parse_list(&list)?))
         })
     }
 
@@ -30,10 +36,8 @@ impl Core {
             if client.user_id() == Some(user.as_ref()) {
                 return Err(anyhow!("You cannot block yourself."));
             }
-            if let Some(list) = with_user(fetch_list(&client).await?, user) {
-                save_list(&client, list).await?;
-            }
-            Ok(())
+            core.change_ignored_users(&client, move |list| with_user(list, user.clone()))
+                .await
         })
     }
 
@@ -42,38 +46,29 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let user = parse_user(&user_id)?;
-            if let Some(list) = without_user(fetch_list(&client).await?, &user) {
-                save_list(&client, list).await?;
-            }
-            Ok(())
+            core.change_ignored_users(&client, move |list| without_user(list, &user))
+                .await
         })
+    }
+
+    async fn change_ignored_users(
+        &self,
+        client: &Client,
+        change: impl Fn(IgnoredUserListEventContent) -> Option<IgnoredUserListEventContent>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<()> {
+        self.change_account_list(client, IGNORED_USERS_TYPE, move |content| {
+            change_content(content, &change)
+        })
+        .await
+        .context("Could not save the blocked users.")?;
+        Ok(())
     }
 }
 
 fn parse_user(input: &str) -> Result<OwnedUserId> {
     UserId::parse(input.trim())
         .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))
-}
-
-async fn fetch_list(client: &Client) -> Result<IgnoredUserListEventContent> {
-    let raw = client
-        .account()
-        .fetch_account_data_static::<IgnoredUserListEventContent>()
-        .await
-        .context("Could not load the blocked users.")?;
-    Ok(match raw {
-        Some(raw) => raw
-            .deserialize()
-            .context("The list of blocked users is not readable.")?,
-        None => IgnoredUserListEventContent::default(),
-    })
-}
-
-async fn save_list(client: &Client, list: IgnoredUserListEventContent) -> Result<()> {
-    client
-        .account()
-        .set_account_data(list)
-        .await
-        .context("Could not save the blocked users.")?;
-    Ok(())
 }

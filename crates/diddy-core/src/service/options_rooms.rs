@@ -70,11 +70,14 @@ pub(super) async fn room_lists(client: &Client) -> Result<RoomLists> {
 
 /// Remembers that the user left `room_id`, an options room, on purpose:
 /// no device joins it by itself again.
-pub(super) async fn remember_left(client: &Client, room_id: &str) -> Result<()> {
-    let lists = room_lists(client).await?;
-    if let Some(next) = lists.after_leaving(room_id) {
-        set_account_data(client, ROOM_LISTS_EVENT, &next.to_json()).await?;
-    }
+pub(super) async fn remember_left(core: &Core, client: &Client, room_id: &str) -> Result<()> {
+    let room_id = room_id.to_owned();
+    let leave = move |content: &Value| {
+        let lists = RoomLists::parse(content).unwrap_or_default();
+        Ok(lists.after_leaving(&room_id).map(|next| next.to_json()))
+    };
+    core.change_account_list(client, ROOM_LISTS_EVENT, leave)
+        .await?;
     Ok(())
 }
 

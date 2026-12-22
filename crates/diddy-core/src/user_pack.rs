@@ -11,17 +11,12 @@
 
 use anyhow::{Context as _, Result, bail};
 use matrix_sdk::Client;
-use matrix_sdk::ruma::events::AnyGlobalAccountDataEventContent;
-use matrix_sdk::ruma::serde::Raw;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
 
+use crate::account_lists::fetch;
 use crate::profile::ImageUpload;
 use crate::service::{Core, CoreFuture};
 use crate::stickers::{PackUsage, StickerInfo, USER_EMOTES, complete_info};
-
-/// One read-change-write of the pack at a time.
-static WRITES: Mutex<()> = Mutex::const_new(());
 
 /// Shortcode used when a file name has no usable character.
 const FALLBACK_SHORTCODE: &str = "emoji";
@@ -182,29 +177,6 @@ pub fn without_image(content: &Value, shortcode: &str) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-/// The pack on the server; `Null` when there is none. A network error stays
-/// an error: never overwrite the pack after one.
-async fn fetch(client: &Client) -> Result<Value> {
-    let raw = client
-        .account()
-        .fetch_account_data(USER_EMOTES.into())
-        .await?;
-    Ok(match raw {
-        Some(raw) => raw.deserialize_as_unchecked().unwrap_or(Value::Null),
-        None => Value::Null,
-    })
-}
-
-async fn write(client: &Client, content: &Value) -> Result<()> {
-    let raw: Raw<AnyGlobalAccountDataEventContent> = Raw::new(content)?.cast_unchecked();
-    client
-        .account()
-        .set_account_data_raw(USER_EMOTES.into(), raw)
-        .await
-        .context("Could not save the emoji pack")?;
-    Ok(())
-}
-
 pub(crate) async fn upload_image(
     client: &Client,
     path: std::path::PathBuf,
@@ -230,7 +202,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            Ok(pack_images(&fetch(&client).await?))
+            Ok(pack_images(&fetch(&client, USER_EMOTES).await?))
         })
     }
 
@@ -248,16 +220,21 @@ impl Core {
             }
             let client = core.client().await?;
             // Checked before the upload, so a taken shortcode uploads nothing.
-            if fetch(&client).await?["images"].get(&shortcode).is_some() {
+            if fetch(&client, USER_EMOTES).await?["images"]
+                .get(&shortcode)
+                .is_some()
+            {
                 bail!("There is already an emoji called :{shortcode}:.");
             }
             let (uri, info) = upload_image(&client, path).await?;
-            let _guard = WRITES.lock().await;
-            let current = fetch(&client).await?;
-            let mut next =
-                with_image(&current, &shortcode, &uri, &info).map_err(anyhow::Error::msg)?;
-            next["images"][&shortcode]["usage"] = usage.json();
-            write(&client, &next).await
+            let add = move |current: &Value| {
+                let mut next =
+                    with_image(current, &shortcode, &uri, &info).map_err(anyhow::Error::msg)?;
+                next["images"][&shortcode]["usage"] = usage.json();
+                Ok(Some(next))
+            };
+            core.change_account_list(&client, USER_EMOTES, add).await?;
+            Ok(())
         })
     }
 
@@ -267,12 +244,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let _guard = WRITES.lock().await;
-            let current = fetch(&client).await?;
-            match without_image(&current, &shortcode) {
-                Some(next) => write(&client, &next).await,
-                None => Ok(()),
-            }
+            let remove = move |current: &Value| Ok(without_image(current, &shortcode));
+            core.change_account_list(&client, USER_EMOTES, remove)
+                .await?;
+            Ok(())
         })
     }
 }

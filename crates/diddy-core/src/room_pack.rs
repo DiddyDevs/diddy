@@ -10,12 +10,12 @@ use anyhow::{Context as _, Result, bail, ensure};
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::api::client::state::{get_state_event_for_key, get_state_events};
 use matrix_sdk::ruma::api::error::ErrorKind;
-use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, StateEventType};
-use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::account_lists::fetch;
 use crate::service::{Core, CoreFuture};
 use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, StickerInfo, global_pack_refs};
 use crate::user_pack::{
@@ -191,17 +191,6 @@ async fn can_edit(room: &Room) -> bool {
         .user_can_send_state(room.own_user_id(), StateEventType::from(ROOM_EMOTES))
 }
 
-async fn favourites(client: &Client) -> Result<Value> {
-    match client
-        .account()
-        .fetch_account_data(EMOTE_ROOMS.into())
-        .await?
-    {
-        Some(raw) => Ok(raw.deserialize_as_unchecked()?),
-        None => Ok(Value::Null),
-    }
-}
-
 fn cache_key(room: &Room) -> String {
     format!("diddy.room-packs.{}", room.room_id())
 }
@@ -322,7 +311,7 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let mut result = Vec::new();
-            for (room_id, state_key) in global_pack_refs(&favourites(&client).await?) {
+            for (room_id, state_key) in global_pack_refs(&fetch(&client, EMOTE_ROOMS).await?) {
                 let name = match joined_room(&client, &room_id) {
                     Ok(room) => {
                         let contents = cached_packs(&room).await;
@@ -353,16 +342,12 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let _guard = WRITES.lock().await;
-            let current = favourites(&client).await?;
-            let next = with_global_pack(&current, &room_id, &state_key, enabled)?;
-            if next != current {
-                let raw: Raw<AnyGlobalAccountDataEventContent> = Raw::new(&next)?.cast_unchecked();
-                client
-                    .account()
-                    .set_account_data_raw(EMOTE_ROOMS.into(), raw)
-                    .await?;
-            }
+            let change = move |current: &Value| {
+                let next = with_global_pack(current, &room_id, &state_key, enabled)?;
+                Ok((next != *current).then_some(next))
+            };
+            core.change_account_list(&client, EMOTE_ROOMS, change)
+                .await?;
             Ok(())
         })
     }

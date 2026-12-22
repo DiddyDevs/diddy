@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
-use matrix_sdk::Client;
-use matrix_sdk::ruma::{events::AnyGlobalAccountDataEventContent, serde::Raw};
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
 
+use crate::account_lists::fetch;
 use crate::service::{Core, CoreFuture};
 
 pub const SAVED_MESSAGES_TYPE: &str = "app.diddy.saved_messages";
@@ -171,14 +169,6 @@ fn parse(raw: &Value, now: u64) -> SavedList {
     entries.build(now)
 }
 
-/// The server's list and ours together.
-fn merge(remote: &Value, ours: &SavedList, now: u64) -> SavedList {
-    let mut entries = Entries::default();
-    entries.add_content(remote);
-    entries.add_list(ours);
-    entries.build(now)
-}
-
 /// The content to write: `list` over `base` (the content it was made from),
 /// so fields of newer formats or other clients survive.
 fn to_content(list: &SavedList, base: &Value) -> Value {
@@ -252,12 +242,6 @@ fn remove(list: &SavedList, room_id: &str, event_id: &str, now: u64) -> Option<S
     Some(entries.build(now))
 }
 
-/// Whether the server's list misses something of ours (another device's
-/// write crossed ours), so the merge has to be written again.
-fn needs_rewrite(remote: &Value, ours: &SavedList, now: u64) -> bool {
-    parse(remote, now) != merge(remote, ours, now)
-}
-
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -266,53 +250,15 @@ pub(crate) fn now_ms() -> u64 {
         })
 }
 
-/// One read-change-write at a time, so two quick clicks do not overwrite each
-/// other.
-static WRITES: Mutex<()> = Mutex::const_new(());
-
-/// The newest list on the server, not only what the last sync brought;
-/// `Null` when there is none. A network error stays an error: never
-/// overwrite server data after one.
-async fn fetch(client: &Client) -> Result<Value> {
-    let raw = client
-        .account()
-        .fetch_account_data(SAVED_MESSAGES_TYPE.into())
-        .await?;
-    Ok(match raw {
-        Some(raw) => raw.deserialize_as_unchecked()?,
-        None => Value::Null,
-    })
-}
-
-async fn write(client: &Client, content: &Value) -> Result<()> {
-    let raw: Raw<AnyGlobalAccountDataEventContent> = Raw::new(content)?.cast_unchecked();
-    client
-        .account()
-        .set_account_data_raw(SAVED_MESSAGES_TYPE.into(), raw)
-        .await?;
-    Ok(())
-}
-
-/// Applies `change` to the server's list and writes it. If another device
-/// wrote in between, the read afterwards shows it and the merge is written
-/// once more.
-async fn update(
-    client: &Client,
-    change: impl FnOnce(&SavedList, u64) -> Result<Option<SavedList>>,
-) -> Result<()> {
-    let _guard = WRITES.lock().await;
-    let remote = fetch(client).await?;
-    let base = parse(&remote, now_ms());
-    let Some(next) = change(&base, now_ms())? else {
-        return Ok(());
-    };
-    write(client, &to_content(&next, &remote)).await?;
-    let after = fetch(client).await?;
-    let now = now_ms();
-    if needs_rewrite(&after, &next, now) {
-        write(client, &to_content(&merge(&after, &next, now), &after)).await?;
+/// `change` as one of the content.
+fn changing(
+    change: impl Fn(&SavedList) -> Result<Option<SavedList>> + Send + Sync + 'static,
+    now: u64,
+) -> impl Fn(&Value) -> Result<Option<Value>> + Send + Sync + 'static {
+    move |content| {
+        let next = change(&parse(content, now))?;
+        Ok(next.map(|list| to_content(&list, content)))
     }
-    Ok(())
 }
 
 fn check_ids(room_id: &str, event_id: &str) -> Result<()> {
@@ -328,7 +274,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let content = match fetch(&client).await {
+            let content = match fetch(&client, SAVED_MESSAGES_TYPE).await {
                 Ok(content) => content,
                 // Offline: what the last sync stored is better than nothing.
                 Err(err) => match client
@@ -351,15 +297,18 @@ impl Core {
         self.run(async move {
             check_ids(&room_id, &event_id)?;
             let client = core.client().await?;
-            update(&client, |list, now| {
+            let now = now_ms();
+            let save = move |list: &SavedList| {
                 save(list, &room_id, &event_id, now).map_err(|SaveError::Full| {
                     anyhow::anyhow!(
                         "You can save up to {SAVED_MESSAGES_LIMIT} messages. \
                          Remove some from Inbox > Saved first."
                     )
                 })
-            })
-            .await
+            };
+            core.change_account_list(&client, SAVED_MESSAGES_TYPE, changing(save, now))
+                .await?;
+            Ok(())
         })
     }
 
@@ -370,10 +319,11 @@ impl Core {
         self.run(async move {
             check_ids(&room_id, &event_id)?;
             let client = core.client().await?;
-            update(&client, |list, now| {
-                Ok(remove(list, &room_id, &event_id, now))
-            })
-            .await
+            let now = now_ms();
+            let remove = move |list: &SavedList| Ok(remove(list, &room_id, &event_id, now));
+            core.change_account_list(&client, SAVED_MESSAGES_TYPE, changing(remove, now))
+                .await?;
+            Ok(())
         })
     }
 }
@@ -552,27 +502,6 @@ mod tests {
         assert_eq!(next.saved, vec![saved("!a:x", "$2", 1)]);
         assert_eq!(next.removed, vec![removed("!a:x", "$1", NOW + 51)]);
         assert_eq!(remove(&next, "!a:x", "$1", NOW), None);
-    }
-
-    #[test]
-    fn crossed_writes_merge_and_need_a_rewrite() {
-        // Device B saved $2 after we read; our write then replaced B's list.
-        let ours = SavedList {
-            saved: vec![saved("!a:x", "$1", NOW)],
-            removed: vec![],
-        };
-        let theirs = json!({ "version": 1, "saved": [
-            { "room_id": "!a:x", "event_id": "$2", "saved_ts": NOW - 1 },
-        ], "removed": [] });
-        assert!(needs_rewrite(&theirs, &ours, NOW));
-        let merged = merge(&theirs, &ours, NOW);
-        assert_eq!(
-            merged.saved,
-            vec![saved("!a:x", "$1", NOW), saved("!a:x", "$2", NOW - 1)]
-        );
-        // Once the server has everything of ours, nothing more to write.
-        let written = to_content(&merged, &theirs);
-        assert!(!needs_rewrite(&written, &ours, NOW));
     }
 
     #[test]

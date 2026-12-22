@@ -179,7 +179,8 @@ impl Core {
             room.leave().await.context("Could not leave the room.")?;
             // Left on purpose: no device joins it by itself again.
             if options_room
-                && let Err(err) = super::options_rooms::remember_left(&client, &room_id).await
+                && let Err(err) =
+                    super::options_rooms::remember_left(&core, &client, &room_id).await
             {
                 tracing::warn!("remembering the left options room failed: {err:#}");
             }

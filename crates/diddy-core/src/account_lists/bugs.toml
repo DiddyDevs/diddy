@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "lists-nobody-looks-for-lost-changes"
+file = "account_lists.rs"
+find = "from_before && !ids.contains(&written.id)"
+plant = "false"
+rule = "the list is as the last click left it"
+
+[[bug]]
+name = "lists-every-missing-id-is-a-loss"
+file = "account_lists.rs"
+find = "from_before && !ids.contains(&written.id)"
+plant = "!ids.contains(&written.id)"
+rule = "making a change again undoes nothing that was meant"
+
+[[bug]]
+name = "lists-a-known-change-is-made-again"
+file = "account_lists.rs"
+find = "from_before && !ids.contains(&written.id)"
+plant = "from_before"
+rule = "making a change again undoes nothing that was meant"
+
+[[bug]]
+name = "lists-made-again-under-no-name"
+file = "account_lists.rs"
+find = "self.0.push(write.written)"
+plant = "if write.again.is_empty() { self.0.push(write.written) }"
+rule = "the list is as the last click left it"
