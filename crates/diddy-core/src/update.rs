@@ -30,6 +30,8 @@ const RELEASES: &str = "https://github.com/DiddyDevs/diddy/releases";
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 const RELEASE_LIST_SIZE: u8 = 30;
+/// How many pages of the release list a channel looks through.
+const MAX_RELEASE_PAGES: u8 = 3;
 const CHECKSUMS: &str = "SHA256SUMS";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -128,7 +130,7 @@ pub fn is_nightly_version(version: &str) -> bool {
         .is_ok_and(|version| nightly_number(&version).is_some())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Release {
     tag_name: String,
     draft: bool,
@@ -136,7 +138,7 @@ struct Release {
     assets: Vec<ReleaseAsset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ReleaseAsset {
     name: String,
 }
@@ -247,8 +249,13 @@ fn releases_page_url(repository: &str) -> String {
     format!("https://github.com/{repository}/releases")
 }
 
-fn releases_api_url(repository: &str) -> String {
-    format!("https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_SIZE}")
+fn releases_api_url(repository: &str, page: u8) -> String {
+    let page = if page == 1 {
+        String::new()
+    } else {
+        format!("&page={}", page)
+    };
+    format!("https://api.github.com/repos/{repository}/releases?per_page={RELEASE_LIST_SIZE}{page}")
 }
 
 /// Whether the user chose to skip `version`; a leading `v` does not matter.
@@ -354,7 +361,7 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
         };
         let repository = config.repository();
         let channel = config.channel();
-        match releases(client, &repository).await {
+        match releases(client, &repository, channel).await {
             Ok(releases) => {
                 if config.repository() != repository
                     || config.channel() != channel
@@ -391,23 +398,66 @@ pub(crate) async fn check_now(config: &Config) -> Result<Option<CoreEvent>> {
     let client = http_client()?;
     let repository = config.repository();
     let channel = config.channel();
-    let releases = releases(&client, &repository)
+    let releases = releases(&client, &repository, channel)
         .await
         .map_err(|error| anyhow::anyhow!("Could not reach GitHub: {}", error.without_url()))?;
     Ok(highest_release(&releases, channel)
         .and_then(|release| release.update_for(VERSION, &this_install(), &repository, channel)))
 }
 
-async fn releases(client: &Client, repository: &str) -> reqwest::Result<Vec<Release>> {
-    client
-        .get(releases_api_url(repository))
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .timeout(METADATA_TIMEOUT)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await
+trait ReleaseSource {
+    fn fetch_page(
+        &self,
+        repository: &str,
+        page: u8,
+    ) -> impl Future<Output = reqwest::Result<Vec<Release>>> + Send;
+}
+
+struct GitHubReleaseSource<'a> {
+    client: &'a Client,
+}
+
+impl ReleaseSource for GitHubReleaseSource<'_> {
+    async fn fetch_page(&self, repository: &str, page: u8) -> reqwest::Result<Vec<Release>> {
+        self.client
+            .get(releases_api_url(repository, page))
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .timeout(METADATA_TIMEOUT)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+    }
+}
+
+/// Reads the release list of `repository` on `channel`, a page at a time
+/// while the channel has no candidate yet, up to [`MAX_RELEASE_PAGES`].
+async fn fetch_releases<S: ReleaseSource>(
+    source: &S,
+    repository: &str,
+    channel: UpdateChannel,
+) -> reqwest::Result<Vec<Release>> {
+    let mut all = Vec::new();
+    for page in 1..=MAX_RELEASE_PAGES {
+        let releases = source.fetch_page(repository, page).await?;
+        let more = releases.len() == usize::from(RELEASE_LIST_SIZE);
+        all.extend(releases);
+        // A page holds one channel's candidate: older pages cannot offer
+        // anything newer, so stop; a short page is the last one.
+        if highest_release(&all, channel).is_some() || !more {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+async fn releases(
+    client: &Client,
+    repository: &str,
+    channel: UpdateChannel,
+) -> reqwest::Result<Vec<Release>> {
+    fetch_releases(&GitHubReleaseSource { client }, repository, channel).await
 }
 
 #[cfg(test)]
@@ -669,11 +719,177 @@ mod tests {
         assert_eq!(effective_repository(""), DEFAULT_REPOSITORY);
     }
 
+    struct MockReleaseSource {
+        pages: Vec<Vec<Release>>,
+        calls: Mutex<Vec<(String, u8)>>,
+    }
+
+    impl MockReleaseSource {
+        fn new(pages: Vec<Vec<Release>>) -> Self {
+            Self {
+                pages,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, u8)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl ReleaseSource for MockReleaseSource {
+        async fn fetch_page(&self, repository: &str, page: u8) -> reqwest::Result<Vec<Release>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((repository.to_owned(), page));
+            Ok(self
+                .pages
+                .get(page as usize - 1)
+                .cloned()
+                .unwrap_or_default())
+        }
+    }
+
+    fn nightlies(count: usize) -> Vec<Release> {
+        (0..count)
+            .map(|index| Release {
+                tag_name: format!("v0.2.0-nightly{index}"),
+                draft: false,
+                prerelease: true,
+                assets: vec![],
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn stable_update_found_on_page_two_after_a_full_page_of_nightlies() {
+        let mut second = nightlies(29);
+        second.push(Release {
+            tag_name: "v0.1.5".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![],
+        });
+        let source = MockReleaseSource::new(vec![nightlies(30), second]);
+        let releases = fetch_releases(&source, "owner/repo", UpdateChannel::Stable)
+            .await
+            .unwrap();
+        assert_eq!(releases.len(), 60);
+        let update = highest_release(&releases, UpdateChannel::Stable)
+            .and_then(|release| {
+                release.update_for(
+                    "0.1.4",
+                    &InstallStrategy::ReleasePage,
+                    "owner/repo",
+                    UpdateChannel::Stable,
+                )
+            })
+            .expect("a stable update on page two");
+        let CoreEvent::UpdateAvailable {
+            version, notes_url, ..
+        } = update
+        else {
+            panic!("expected a stable update");
+        };
+        assert_eq!(version, "0.1.5");
+        assert_eq!(
+            notes_url,
+            "https://github.com/owner/repo/releases/tag/v0.1.5"
+        );
+        assert_eq!(
+            source.calls(),
+            vec![("owner/repo".to_owned(), 1), ("owner/repo".to_owned(), 2)]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_stable_release_after_nightlies_stops_at_the_page_limit() {
+        let source = MockReleaseSource::new(vec![
+            nightlies(30),
+            nightlies(30),
+            nightlies(30),
+            nightlies(30),
+        ]);
+        let releases = fetch_releases(&source, "owner/repo", UpdateChannel::Stable)
+            .await
+            .unwrap();
+        assert_eq!(releases.len(), 90);
+        assert!(highest_release(&releases, UpdateChannel::Stable).is_none());
+        let calls = source.calls();
+        assert_eq!(
+            calls,
+            vec![
+                ("owner/repo".to_owned(), 1),
+                ("owner/repo".to_owned(), 2),
+                ("owner/repo".to_owned(), 3),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn both_channels_select_from_their_first_eligible_page() {
+        // Nightly has a candidate on page one and does not ask for page two.
+        let mut first = nightlies(29);
+        first.push(Release {
+            tag_name: "v0.2.0-nightly100".into(),
+            draft: false,
+            prerelease: true,
+            assets: vec![],
+        });
+        let mut second = nightlies(29);
+        second.push(Release {
+            tag_name: "v0.1.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![],
+        });
+        let nightly_source = MockReleaseSource::new(vec![first.clone(), second.clone()]);
+        let nightly = fetch_releases(&nightly_source, "owner/repo", UpdateChannel::Nightly)
+            .await
+            .unwrap();
+        let latest = highest_release(&nightly, UpdateChannel::Nightly).unwrap();
+        assert_eq!(latest.tag_name, "v0.2.0-nightly100");
+        assert_eq!(nightly_source.calls(), vec![("owner/repo".to_owned(), 1)]);
+
+        let stable_source = MockReleaseSource::new(vec![first, second]);
+        let stable = fetch_releases(&stable_source, "owner/repo", UpdateChannel::Stable)
+            .await
+            .unwrap();
+        let latest = highest_release(&stable, UpdateChannel::Stable).unwrap();
+        assert_eq!(latest.tag_name, "v0.1.0");
+        assert_eq!(
+            stable_source.calls(),
+            vec![("owner/repo".to_owned(), 1), ("owner/repo".to_owned(), 2)]
+        );
+        // The fetched list is selected on that channel like the single page.
+        for (channel, releases) in [
+            (UpdateChannel::Nightly, nightly),
+            (UpdateChannel::Stable, stable),
+        ] {
+            let release = highest_release(&releases, channel).unwrap();
+            assert!(
+                release
+                    .update_for(
+                        "0.0.1",
+                        &InstallStrategy::ReleasePage,
+                        "owner/repo",
+                        channel
+                    )
+                    .is_some()
+            );
+        }
+    }
+
     #[test]
     fn builds_the_urls_of_a_repository() {
         assert_eq!(
-            releases_api_url("owner/name"),
+            releases_api_url("owner/name", 1),
             "https://api.github.com/repos/owner/name/releases?per_page=30"
+        );
+        assert_eq!(
+            releases_api_url("owner/name", 2),
+            "https://api.github.com/repos/owner/name/releases?per_page=30&page=2"
         );
         assert_eq!(
             releases_page_url("owner/name"),
