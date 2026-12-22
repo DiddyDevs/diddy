@@ -10,12 +10,13 @@ mod soundboard;
 mod synthesis;
 mod track;
 mod voice_encode;
+mod window;
 
 use std::collections::HashSet;
 
 pub use custom_sounds::{CustomSounds, MAX_CUSTOM_SOUND_BYTES};
 pub use decode::PcmClip;
-pub use feed::PcmFeed;
+pub use feed::{PcmFeed, SoundLength};
 pub use playback::AudioPlayer;
 pub use recorder::{Stopped, VoiceRecorder, VoiceRecording};
 pub use soundboard::{

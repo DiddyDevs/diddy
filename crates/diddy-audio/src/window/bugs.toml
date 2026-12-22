@@ -1,0 +1,50 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "window-never-jumps-back"
+file = "window.rs"
+find = "self.wanted < self.start || self.wanted > self.end.saturating_add(self.near)"
+plant = "self.wanted > self.end.saturating_add(self.near)"
+rule = "the playing reaches the end"
+
+[[bug]]
+name = "window-jumps-at-its-own-start"
+file = "window.rs"
+find = "self.wanted < self.start || self.wanted > self.end.saturating_add(self.near)"
+plant = "self.wanted <= self.start || self.wanted > self.end.saturating_add(self.near)"
+rule = "seeking within what is there needs no decoding again"
+
+[[bug]]
+name = "window-never-drops"
+file = "window.rs"
+find = "self.len() > self.capacity"
+plant = "false"
+rule = "the window stays bounded"
+
+[[bug]]
+name = "window-waits-whenever-it-is-full"
+file = "window.rs"
+find = "self.end.saturating_sub(self.wanted) >= self.capacity * 3 / 4"
+plant = "true"
+rule = "the playing reaches the end"
+
+[[bug]]
+name = "window-takes-a-piece-from-elsewhere"
+file = "window.rs"
+find = "at == self.end && self.job() == Job::Decode(at)"
+plant = "self.job() == Job::Decode(at)"
+rule = "the window holds the right sample at every index"
+
+[[bug]]
+name = "window-drops-what-plays"
+file = "window.rs"
+find = "self.pieces[0].0 + self.pieces[0].1.len() <= self.wanted"
+plant = "true"
+rule = "the playing reaches the end"
+
+[[bug]]
+name = "window-sound-does-not-end-at-its-end"
+file = "window.rs"
+find = "index >= ended"
+plant = "index > ended"
+rule = "the playing reaches the end"

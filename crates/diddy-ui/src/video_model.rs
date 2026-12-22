@@ -52,6 +52,13 @@ pub const RESUME_AHEAD: Duration = Duration::from_millis(1000);
 /// rather than stutter.
 pub const STALL_AHEAD: Duration = Duration::from_millis(250);
 
+/// Up to where the sound lets a video play, given how far it is `decoded`; `None` when the
+/// video need not wait for it. Without an audio output nothing plays the sound, so its decoder
+/// stops once enough is held and the video would wait for it forever (#816).
+pub fn sound_until(no_output: bool, finished: bool, decoded: Duration) -> Option<Duration> {
+    (!no_output && !finished).then_some(decoded)
+}
+
 /// Up to where a video can play: the least of what its file (`None`: all of
 /// it is there) and its decoded sound (`None`: all decoded, or none) reach.
 pub fn ready_until(file: Option<Duration>, sound: Option<Duration>) -> Option<Duration> {
@@ -107,6 +114,15 @@ pub fn skip_fraction(position: Duration, duration: Duration, forward: bool) -> f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_waits_for_its_sound_only_while_something_plays_it() {
+        let decoded = Duration::from_secs(180);
+        assert_eq!(sound_until(false, false, decoded), Some(decoded));
+        assert_eq!(sound_until(false, true, decoded), None);
+        // No audio output: the window of the sound stays where it is.
+        assert_eq!(sound_until(true, false, decoded), None);
+    }
 
     #[test]
     fn decode_sizes_round_up_and_stay_bounded() {

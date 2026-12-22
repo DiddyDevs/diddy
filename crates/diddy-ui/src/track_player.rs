@@ -15,7 +15,9 @@ use diddy_core::{MediaContent, MediaSourceRef};
 use gpui::{App, Global};
 
 use crate::audio::Audio;
-use crate::audio_model::{at_fraction, decode_hint, next_rate, start_position, track_length};
+use crate::audio_model::{
+    at_fraction, decode_hint, known_length, next_rate, start_position, start_target, track_length,
+};
 use crate::state::AppState;
 use crate::watchers::{self, Watched};
 
@@ -75,7 +77,7 @@ struct Current {
 
 impl Current {
     fn duration(&self) -> Duration {
-        track_length(self.length, self.feed.duration(), self.feed.finished())
+        track_length(self.length, self.feed.length(), self.feed.duration())
     }
 }
 
@@ -281,8 +283,9 @@ fn apply_volume(ui: &TrackUi) {
 }
 
 /// Starts the track, at `fraction` of its length if given. Only the player
-/// owns decoded samples. Replay decodes from the media cache on disk, so
-/// finished tracks cannot pin up to 128 MiB of PCM each.
+/// owns decoded samples, and only a window of them around the playing (at
+/// most 128 MiB for a file that does not say how long it is, 32 MiB else).
+/// Replay decodes from the media cache on disk, so finished tracks pin none.
 fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     let source = track.key.clone();
     let core = AppState::global(cx).read(cx).core();
@@ -325,7 +328,15 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                 (None, None) => anyhow::bail!("nothing to play"),
             };
             // Until enough is decoded to start (or decoding failed).
+            let mut prepared = false;
             loop {
+                // Starting far into a long track: the decoder goes there instead of decoding all
+                // that comes before, which for a track of an hour would take minutes.
+                let known = known_length(length, feed.length());
+                if !prepared && let Some(target) = start_target(fraction, known) {
+                    feed.prepare(target);
+                    prepared = true;
+                }
                 let (decoded, finished) = (feed.duration(), feed.finished());
                 if finished && feed.format().is_none() {
                     anyhow::bail!(
@@ -334,7 +345,8 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                             .unwrap_or_else(|| diddy_i18n::t!("the audio has no samples").into())
                     );
                 }
-                if let Some(start) = start_position(fraction, length, decoded, finished) {
+                if let Some(start) = start_position(fraction, known, decoded, finished, feed.full())
+                {
                     return anyhow::Ok((feed, start));
                 }
                 cx.background_executor().timer(START_POLL).await;
@@ -415,8 +427,8 @@ fn ensure_ticker(cx: &mut App) {
                         true
                     }
                     Some(_) => {
-                        // Drop the finished feed immediately so up to 128 MiB
-                        // of decoded PCM does not stay pinned in RAM.
+                        // Drop the finished feed immediately so what is held
+                        // of the decoded PCM does not stay pinned in RAM.
                         ui.current = None;
                         ui.ticking = false;
                         // One more redraw after the end shows the idle state.
