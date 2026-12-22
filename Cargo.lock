@@ -2270,6 +2270,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-games"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "diddy-i18n"
 version = "0.1.0"
 dependencies = [
