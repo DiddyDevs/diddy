@@ -10,8 +10,6 @@ const DELAY_MS: u16 = 200;
 struct Talking {
     /// How often the key goes down or up or the deafen button is pressed.
     clicks: u8,
-    /// Two requests to the call can overtake each other: each is a task of its own.
-    overtaking: bool,
     rules: fn() -> Vec<Rule<Talking>>,
 }
 
@@ -41,10 +39,9 @@ enum Action {
     Deafen(bool),
     /// By its place among the timers.
     Timer(usize),
-    /// The call carries out a request and reports its state; `late` if [`MIC_RESEND`] has passed
+    /// The call carries out the first request and reports its state; `late` if [`MIC_RESEND`] has passed
     /// since the last request.
     Call {
-        request: usize,
         late: bool,
     },
 }
@@ -97,14 +94,10 @@ impl Model for Talking {
             actions.push(Action::Deafen(!s.deafened));
         }
         actions.extend((0..s.timers.len()).map(Action::Timer));
-        let next = if self.overtaking {
-            s.requests.len()
-        } else {
-            s.requests.len().min(1)
-        };
-        actions.extend(
-            (0..next).flat_map(|request| [false, true].map(|late| Action::Call { request, late })),
-        );
+        // `Core::set_call_muted` sends them in order.
+        if !s.requests.is_empty() {
+            actions.extend([false, true].map(|late| Action::Call { late }));
+        }
         actions
     }
 
@@ -131,8 +124,8 @@ impl Model for Talking {
                 let (_, generation) = s.timers.remove(index);
                 s.ptt.release_elapsed(generation)
             }
-            Action::Call { request, late } => {
-                let muted = s.requests.remove(request);
+            Action::Call { late } => {
+                let muted = s.requests.remove(0);
                 s.call_open = !muted;
                 // The report runs `sync`, which may ask again.
                 let since = if late { MIC_RESEND } else { Duration::ZERO };
@@ -155,8 +148,8 @@ impl Model for Talking {
 
     fn describe(&self, s: &State, action: &Action) -> String {
         match *action {
-            Action::Call { request, late } => {
-                let muted = s.requests[request];
+            Action::Call { late } => {
+                let muted = s.requests[0];
                 format!("the call hears muted = {muted} (late = {late})")
             }
             action => format!("{action:?}"),
@@ -222,10 +215,9 @@ fn pressed_again_in_time() -> Rule<Talking> {
 }
 
 #[test]
-fn requests_arrive_in_order() {
+fn push_to_talk() {
     check(&Talking {
         clicks: 6,
-        overtaking: false,
         rules: || {
             vec![
                 opens_at_once(),
@@ -236,14 +228,5 @@ fn requests_arrive_in_order() {
                 pressed_again_in_time(),
             ]
         },
-    });
-}
-
-#[test]
-fn requests_overtake_each_other() {
-    check(&Talking {
-        clicks: 4,
-        overtaking: true,
-        rules: || vec![call_follows().known_gap("the call can hear an older request last")],
     });
 }

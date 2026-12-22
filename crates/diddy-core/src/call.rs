@@ -178,15 +178,22 @@ impl Core {
         let _ = (room, mask);
     }
 
+    /// Hands the call a command before returning, so that the call gets the
+    /// commands in the order the user gave them. A task for each could be
+    /// overtaken by the next one's, and leave the microphone open after push
+    /// to talk closed it.
+    fn call_at_once(&self, command: impl FnOnce(&CallHandle) -> Result<()>) -> CoreFuture<()> {
+        let sent = self.with_call(command);
+        Box::pin(async move { sent })
+    }
+
     pub fn set_call_muted(&self, muted: bool) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.with_call(|call| call.set_muted(muted)) })
+        self.call_at_once(|call| call.set_muted(muted))
     }
 
     /// Deafening silences everybody locally.
     pub fn set_call_deafened(&self, deafened: bool) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.with_call(|call| call.set_deafened(deafened)) })
+        self.call_at_once(|call| call.set_deafened(deafened))
     }
 
     /// Sets how loud `member_id`'s voice (or with `screen_share` their screen
@@ -198,10 +205,7 @@ impl Core {
         screen_share: bool,
         volume: f32,
     ) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move {
-            core.with_call(|call| call.set_participant_volume(member_id, screen_share, volume))
-        })
+        self.call_at_once(|call| call.set_participant_volume(member_id, screen_share, volume))
     }
 
     /// Plays a soundboard clip into the call we are in and to us. Fails with a
@@ -220,16 +224,14 @@ impl Core {
     }
 
     pub fn stop_call_screen_share(&self) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.with_call(|call| call.stop_screen_share()) })
+        self.call_at_once(|call| call.stop_screen_share())
     }
 
     /// Starts or stops watching `member_id`'s screen share. Until we watch it,
     /// it is neither downloaded nor played; the choice holds while that share
     /// runs.
     pub fn watch_call_screen_share(&self, member_id: String, watch: bool) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.with_call(|call| call.watch_screen_share(member_id, watch)) })
+        self.call_at_once(|call| call.watch_screen_share(member_id, watch))
     }
 
     pub fn set_call_camera(&self, on: bool) -> CoreFuture<()> {
