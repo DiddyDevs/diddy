@@ -20,6 +20,7 @@ diddy-core = { path = "crates/diddy-core" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
 diddy-i18n = { path = "crates/diddy-i18n" }
+diddy-spec = { path = "crates/diddy-spec" }
 diddy-spell = { path = "crates/diddy-spell" }
 diddy-ui = { path = "crates/diddy-ui" }
 diddy-video = { path = "crates/diddy-video" }
@@ -125,6 +126,8 @@ hybrid-array.opt-level = 3
 matrix-sdk-store-encryption.opt-level = 3
 cranelift-codegen.opt-level = 1
 regalloc2.opt-level = 1
+# Its specs go through a hundred thousand steps.
+diddy-watch-together.opt-level = 2
 
 # Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
 # of the spec-current call format that upstream still leaves out (#38), and call

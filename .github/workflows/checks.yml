@@ -127,6 +127,11 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       - run: cargo test --workspace --locked --profile ci
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+      # Whether the specs (crates/diddy-spec) notice bugs: the same on every platform, so one is
+      # enough. Compiles our crates once more, from a copy with the bugs in it (target/planted).
+      - name: Planted bugs (Linux)
+        if: runner.os == 'Linux'
+        run: cargo run --locked --profile ci --package xtask -- plant-bugs
       - name: Leave out of the cache what no later run can use
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' # it saves
         shell: bash

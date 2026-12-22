@@ -499,3 +499,6 @@ mod tests {
         assert_eq!(read.get("@c:x"), None);
     }
 }
+
+#[cfg(test)]
+mod spec;

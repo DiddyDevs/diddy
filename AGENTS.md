@@ -10,6 +10,7 @@ No code signing or notarisation for macOS and Windows for the foreseeable future
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.
 Every feature ships on Linux, macOS and Windows. If one platform is missing, say which and why in the commit.
 Put rules (wording, ordering, filtering, clamping) in pure functions with unit tests next to them and keep the GPUI and SDK glue thin: there is no test homeserver.
+State that messages, timers, other devices or clicks can change in any order gets a spec as well (`spec.rs` next to it): its rules as formulas, checked in every order (crates/diddy-spec says how), and planted bugs in `bugs.toml` that `cargo xtask plant-bugs` must find. A rule the code breaks today is marked `known_gap` with its issue; the fix deletes the mark.
 English for code, comments, commit messages and UI strings.
 
 Work is tracked in GitHub issues and pull requests, not in documents. Work you do right away needs no issue: open the pull request. Issues are for bugs, requests and work someone else may pick up.
