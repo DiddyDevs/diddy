@@ -5,9 +5,12 @@
 //! On Windows new files inherit the ACL of the user's profile folder, which
 //! is already private.
 
+use std::fmt::Display;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+
+use tracing::warn;
 
 /// Owner read and write, nothing for group and others.
 #[cfg(unix)]
@@ -128,9 +131,73 @@ pub fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// What [`read_stored`] found in a local store.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stored<T> {
+    /// No file yet: the store is empty.
+    Missing,
+    Found(T),
+    /// The contents do not parse. A copy is at this path, so the file may be
+    /// written over.
+    Damaged(PathBuf),
+    /// The file cannot be read, or its damaged contents cannot be copied. It
+    /// must not be written.
+    Blocked,
+}
+
+/// Reads a local store. A store that cannot be used is not an empty one:
+/// writing over it would lose what it holds.
+pub fn read_stored<T, E: Display>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Stored<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Stored::Missing,
+        Err(err) => {
+            warn!("reading {} failed: {err}", path.display());
+            return Stored::Blocked;
+        }
+    };
+    match parse(&bytes) {
+        Ok(value) => Stored::Found(value),
+        Err(err) => {
+            warn!("{} is damaged: {err}", path.display());
+            match keep_copy(path, &bytes) {
+                Ok(kept) => Stored::Damaged(kept),
+                Err(err) => {
+                    warn!("copying the damaged {} failed: {err}", path.display());
+                    Stored::Blocked
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_that_cannot_be_used_is_not_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("words.txt");
+        let number = |bytes: &[u8]| std::str::from_utf8(bytes).unwrap_or("").parse::<u32>();
+
+        assert_eq!(read_stored(&path, number), Stored::Missing);
+        write(&path, "7").unwrap();
+        assert_eq!(read_stored(&path, number), Stored::Found(7));
+
+        write(&path, "seven").unwrap();
+        let kept = dir.path().join("words.txt.unreadable");
+        assert_eq!(read_stored(&path, number), Stored::Damaged(kept.clone()));
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "seven");
+
+        // A directory in its place: there, but not to be read.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(read_stored(&path, number), Stored::Blocked);
+    }
 
     #[test]
     fn a_copy_is_made_once_per_content() {

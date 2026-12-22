@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::paths::AppPaths;
+use crate::private_file::{self, Stored};
 
 /// Id of the account that lives in the profile root.
 pub const ORIGINAL_ID: &str = "main";
@@ -395,26 +396,29 @@ pub fn display_server(server: &str) -> String {
     }
 }
 
-/// Reads the registry; a missing file is the original account alone, and an
-/// unreadable one is logged and treated the same (it holds no secrets and is
-/// rebuilt as accounts sign in).
+/// Reads the registry; a missing file is the original account alone. One
+/// that cannot be used is shown the same way, but it is not written over
+/// without a copy (see [`update`]).
 pub fn load(path: &Path) -> Registry {
-    match fs::read_to_string(path) {
-        Ok(text) => Registry::decode(&text).unwrap_or_else(|err| {
-            warn!("{err:#}; starting with the original account only");
-            Registry::default()
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Registry::default(),
-        Err(err) => {
-            warn!("failed to read {}: {err}", path.display());
-            Registry::default()
-        }
+    read(path).0
+}
+
+/// The registry, and whether the file may be replaced.
+fn read(path: &Path) -> (Registry, bool) {
+    let decode = |bytes: &[u8]| {
+        let text = std::str::from_utf8(bytes).context("the account list is not text")?;
+        Registry::decode(text)
+    };
+    match private_file::read_stored(path, decode) {
+        Stored::Found(registry) => (registry, true),
+        Stored::Missing | Stored::Damaged(_) => (Registry::default(), true),
+        Stored::Blocked => (Registry::default(), false),
     }
 }
 
 /// Writes the registry atomically (temporary file, then rename).
 pub fn save(path: &Path, registry: &Registry) -> Result<()> {
-    crate::private_file::write(path, registry.encode()?)
+    private_file::write(path, registry.encode()?)
         .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
@@ -423,10 +427,13 @@ pub fn save(path: &Path, registry: &Registry) -> Result<()> {
 /// returns `Ok` and changed something. Serialised within the process.
 pub fn update<T>(path: &Path, change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
     let _guard = REGISTRY_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-    let mut registry = load(path);
+    let (mut registry, replaceable) = read(path);
     let before = registry.clone();
     let result = change(&mut registry)?;
     if registry != before || !path.exists() {
+        if !replaceable {
+            bail!("The list of connections cannot be read, so it was not changed.");
+        }
         save(path, &registry)?;
     }
     Ok(result)
@@ -726,5 +733,33 @@ mod tests {
 
         fs::write(root.accounts_file(), "garbage").unwrap();
         assert_eq!(load(&root.accounts_file()), Registry::default());
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_used_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let add = |path: &Path| {
+            update(path, |registry| {
+                registry.add(A.to_owned(), "https://a.org".into()).map(drop)
+            })
+        };
+
+        // Damaged: a copy stays behind, then the file may be replaced.
+        fs::write(&path, "garbage").unwrap();
+        add(&path).unwrap();
+        assert!(load(&path).get(A).is_some());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("accounts.json.unreadable")).unwrap(),
+            "garbage"
+        );
+
+        // There but not to be read: the change is refused and says so.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(
+            add(&path).unwrap_err().to_string(),
+            "The list of connections cannot be read, so it was not changed."
+        );
     }
 }

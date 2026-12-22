@@ -4,9 +4,11 @@
 //! fill the disk: plugins are untrusted, and they get no other way to write.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
 
 pub const MAX_KEY_BYTES: usize = 128;
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
@@ -18,22 +20,28 @@ pub struct Storage {
     path: PathBuf,
     values: BTreeMap<String, String>,
     dirty: bool,
+    /// The file holds values that could not be read: it is not written.
+    blocked: bool,
 }
 
 impl Storage {
-    /// Opens the store at `path`. A missing file is an empty store; an
-    /// unreadable one is too, so one corrupt file cannot keep a plugin from
-    /// starting (the next write replaces it).
+    /// Opens the store at `path`. A missing file is an empty store. A damaged
+    /// one is too, after a copy of it was kept, so one corrupt file cannot keep
+    /// a plugin from starting. One that cannot be read takes no values.
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let values = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let (values, blocked) = match read_json(&path) {
+            Ok(values) => (values.unwrap_or_default(), false),
+            Err(err) => {
+                tracing::warn!("reading {} failed: {err}", path.display());
+                (BTreeMap::new(), true)
+            }
+        };
         Self {
             path,
             values,
             dirty: false,
+            blocked,
         }
     }
 
@@ -42,6 +50,9 @@ impl Storage {
     }
 
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        if self.blocked {
+            return Err("the saved values cannot be read, so nothing is stored".into());
+        }
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
             return Err(format!("keys must be 1 to {MAX_KEY_BYTES} bytes"));
         }
@@ -84,6 +95,47 @@ impl Storage {
     }
 }
 
+/// Reads a JSON file of this crate: `None` when there is none, or when it is
+/// damaged and a copy of it was kept, so that it may be written over. An error
+/// when it must not be written.
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) => {
+            tracing::warn!("{} is damaged: {err}", path.display());
+            keep_copy(path, &bytes)?;
+            Ok(None)
+        }
+    }
+}
+
+/// Writes `contents` of `path` to `<name>.unreadable` (`.unreadable-2` and so
+/// on), unless a copy of them is there already.
+fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<()> {
+    for number in 1..100 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".unreadable");
+        if number > 1 {
+            name.push(format!("-{number}"));
+        }
+        match OpenOptions::new().write(true).create_new(true).open(&name) {
+            Ok(mut copy) => return copy.write_all(contents),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&name)? == contents {
+                    return Ok(());
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 /// Replaces `path` through a temporary file, so a crash leaves the old or the
 /// new content and never half of one.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -102,6 +154,24 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_not_lost() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("storage.json");
+        fs::write(&path, "not json").expect("write");
+        let mut storage = Storage::open(&path);
+        storage.set("a", "1").expect("set");
+        storage.flush().expect("flush");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("storage.json.unreadable")).expect("copy"),
+            "not json"
+        );
+
+        fs::remove_file(&path).expect("remove");
+        fs::create_dir(&path).expect("directory");
+        assert!(Storage::open(&path).set("a", "1").is_err());
+    }
 
     #[test]
     fn values_persist_across_opens_after_flush() {

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::warn;
 
+use crate::private_file::{self, Stored};
 use crate::settings::{self, Settings};
 
 /// What the user has to know about the settings file.
@@ -41,30 +42,12 @@ pub struct SettingsFile {
 
 /// The stored settings, or the defaults where there are none to use.
 fn read(path: &Path) -> (Read, Settings) {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
+    match private_file::read_stored(path, settings::parse) {
+        Stored::Found(settings) => (Read::Fine, settings),
         // A first launch.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return (Read::Fine, Settings::default());
-        }
-        Err(err) => {
-            warn!("reading the settings failed: {err}");
-            return (Read::Unreadable, Settings::default());
-        }
-    };
-    match settings::parse(&bytes) {
-        Ok(settings) => (Read::Fine, settings),
-        Err(err) => {
-            warn!("the settings file is damaged: {err:#}");
-            let read = match crate::private_file::keep_copy(path, &bytes) {
-                Ok(kept) => Read::Damaged(kept),
-                Err(err) => {
-                    warn!("copying the damaged settings file failed: {err}");
-                    Read::Unreadable
-                }
-            };
-            (read, Settings::default())
-        }
+        Stored::Missing => (Read::Fine, Settings::default()),
+        Stored::Damaged(kept) => (Read::Damaged(kept), Settings::default()),
+        Stored::Blocked => (Read::Unreadable, Settings::default()),
     }
 }
 

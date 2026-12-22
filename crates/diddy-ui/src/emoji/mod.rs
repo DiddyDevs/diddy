@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use diddy_core::private_file::{self, Stored};
 use emojis::{Emoji, Group, SkinTone};
 use serde::{Deserialize, Serialize};
 
@@ -222,14 +223,14 @@ impl EmojiRecents {
 
     pub fn new(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let entries = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<UsageEntry>>(&bytes).ok())
-            .unwrap_or_default();
-        let mut recents = Self {
-            entries,
-            path: Some(path),
+        let parse = |bytes: &[u8]| serde_json::from_slice::<Vec<UsageEntry>>(bytes);
+        let (entries, path) = match private_file::read_stored(&path, parse) {
+            Stored::Found(entries) => (entries, Some(path)),
+            Stored::Missing | Stored::Damaged(_) => (Vec::new(), Some(path)),
+            // Left as it is: what is used now counts until Diddy closes.
+            Stored::Blocked => (Vec::new(), None),
         };
+        let mut recents = Self { entries, path };
         recents.sort_and_cap();
         recents
     }
@@ -421,6 +422,25 @@ mod tests {
         assert_eq!(loaded.ranked().next(), Some("🚀"));
         assert_ne!(first.as_deref(), Some("🚀"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_recents_file_that_cannot_be_used_is_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        fs::write(&file, "not json").unwrap();
+        assert!(EmojiRecents::new(&file).record("🚀").is_ok());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("recent.json.unreadable")).unwrap(),
+            "not json"
+        );
+
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut recents = EmojiRecents::new(&file);
+        assert!(recents.record("🚀").is_ok());
+        assert_eq!(recents.ranked().next(), Some("🚀"));
+        assert!(file.is_dir());
     }
 
     #[test]
