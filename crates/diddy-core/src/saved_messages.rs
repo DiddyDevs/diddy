@@ -193,11 +193,26 @@ fn to_content(list: &SavedList, base: &Value) -> Value {
     Value::Object(content)
 }
 
-/// Why saving did not change the list.
+/// Why saving did not change the list. Travels in an `anyhow::Error`; the
+/// interface words it, [`Display`](std::fmt::Display) is the English for the
+/// log.
 #[derive(Debug, PartialEq, Eq)]
-enum SaveError {
+pub enum SaveError {
     Full,
 }
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full => write!(
+                f,
+                "You can save up to {SAVED_MESSAGES_LIMIT} messages. Remove some from Inbox > Saved first."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
 
 /// Adds a message at the top; `Ok(None)` when it is already saved.
 fn save(
@@ -291,7 +306,7 @@ impl Core {
     }
 
     /// Saves a message at the top of the list. Saving a saved message does
-    /// nothing; a full list fails with the text the user sees.
+    /// nothing; a full list fails with [`SaveError::Full`].
     pub fn save_message(&self, room_id: String, event_id: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -299,12 +314,7 @@ impl Core {
             let client = core.client().await?;
             let now = now_ms();
             let save = move |list: &SavedList| {
-                save(list, &room_id, &event_id, now).map_err(|SaveError::Full| {
-                    anyhow::anyhow!(
-                        "You can save up to {SAVED_MESSAGES_LIMIT} messages. \
-                         Remove some from Inbox > Saved first."
-                    )
-                })
+                save(list, &room_id, &event_id, now).map_err(anyhow::Error::new)
             };
             core.change_account_list(&client, SAVED_MESSAGES_TYPE, changing(save, now))
                 .await?;

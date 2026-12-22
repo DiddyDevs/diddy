@@ -47,7 +47,7 @@ pub fn shows_pin_button(pins: usize, open: bool) -> bool {
 /// The text under a pinned message's sender, or `None` while it loads.
 pub fn pin_body(preview: Option<&Result<MessagePreview, ()>>) -> Option<PinBody> {
     Some(match preview? {
-        Ok(MessagePreview::Found { body, .. }) => PinBody::Text(body.clone()),
+        Ok(MessagePreview::Found { body, .. }) => PinBody::Text(body.to_plain()),
         Ok(MessagePreview::Gone) => PinBody::Note(diddy_i18n::t!("This message has been deleted")),
         Ok(MessagePreview::NotJoined) | Err(()) => PinBody::Failed,
     })
@@ -528,7 +528,7 @@ mod tests {
             sender_id: "@a:x".into(),
             sender_name: "Anna".into(),
             timestamp_ms: 0,
-            body: "Hello".into(),
+            body: diddy_core::PreviewText::Written("Hello".into()),
         });
         assert_eq!(pin_body(Some(&found)), Some(PinBody::Text("Hello".into())));
         assert_eq!(

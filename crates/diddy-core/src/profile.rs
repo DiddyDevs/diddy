@@ -1,5 +1,6 @@
 pub mod badges;
 
+use diddy_i18n::t;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -829,16 +830,16 @@ impl ImageUpload {
     /// Checks type and size; `Err` is a message for the user.
     pub fn from_bytes(data: Vec<u8>) -> Result<Self, String> {
         if data.is_empty() {
-            return Err("This file is empty.".into());
+            return Err(t!("This file is empty.").into());
         }
         let Some(mime) = sniff_image_mime(&data) else {
-            return Err("Please choose a PNG, JPG, GIF or WebP picture.".into());
+            return Err(t!("Please choose a PNG, JPG, GIF or WebP picture.").into());
         };
         if data.len() > MAX_IMAGE_BYTES {
-            return Err(format!(
-                "This picture is {} MB; the limit is {} MB.",
-                data.len().div_ceil(1024 * 1024),
-                MAX_IMAGE_BYTES / (1024 * 1024)
+            return Err(t!(
+                "This picture is {{size}} MB; the limit is {{max}} MB.",
+                size = data.len().div_ceil(1024 * 1024),
+                max = MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
         Ok(Self {

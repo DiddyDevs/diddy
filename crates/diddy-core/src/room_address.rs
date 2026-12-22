@@ -3,6 +3,7 @@
 //! published and local addresses a room's settings manage.
 
 use anyhow::{Context, Result, anyhow, bail};
+use diddy_i18n::t;
 use matrix_sdk::ruma::api::client::{room::aliases, state::get_state_event_for_key};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
@@ -274,15 +275,15 @@ pub fn local_address(input: &str, server: &str) -> Result<String, &'static str> 
         .unwrap_or(input);
     let local = input.split_whitespace().collect::<Vec<_>>().join("-");
     if local.is_empty() {
-        return Err("Enter a name for the address.");
+        return Err(t!("Enter a name for the address."));
     }
     if local.contains(':') {
-        return Err("Enter only the part before the colon.");
+        return Err(t!("Enter only the part before the colon."));
     }
     let alias = format!("#{local}:{server}");
     // The specification's limit, which the parser does not check.
     if alias.len() > MAX_ALIAS_BYTES {
-        return Err("That address is too long.");
+        return Err(t!("That address is too long."));
     }
     match RoomAliasId::parse(&alias) {
         Ok(_) => Ok(alias),
@@ -306,7 +307,7 @@ pub(crate) async fn change_published(
     room: &Room,
     change: &AddressChange,
 ) -> Result<()> {
-    let failed = "The change was not saved.";
+    let failed = t!("The change was not saved.");
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::RoomCanonicalAlias,

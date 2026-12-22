@@ -169,7 +169,10 @@ pub fn check_clip(clip: &VoiceClip) -> Result<()> {
         bail!(diddy_i18n::t!("The recording is empty."));
     }
     if kind_for_mime(&clip.mime_type) != MediaKind::Audio {
-        bail!("The recording is not audio ({}).", clip.mime_type);
+        bail!(diddy_i18n::t!(
+            "The recording is not audio ({{type}}).",
+            r#type = clip.mime_type
+        ));
     }
     if clip.duration_ms < VOICE_MIN_MS {
         bail!(diddy_i18n::t!("The recording is too short."));

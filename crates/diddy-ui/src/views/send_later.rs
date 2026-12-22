@@ -3,7 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use diddy_core::scheduled::{
-    MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, route_explanation,
+    MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, failure_reason,
+    route_explanation,
 };
 use diddy_core::{Delivery, Route, RoutePreview, ScheduledDraft, ScheduledRow};
 use gpui::prelude::*;
@@ -639,9 +640,10 @@ impl Render for ScheduledBar {
                         || row.delivery == Delivery::Sending;
                     let this_room = self.room_id.as_deref() == Some(row.room_id.as_str());
                     let (detail, failed) = match &row.delivery {
-                        Delivery::Failed { reason } => {
-                            (failed_detail(reason, row.room_name.as_deref()), true)
-                        }
+                        Delivery::Failed { reason } => (
+                            failed_detail(failure_reason(reason), row.room_name.as_deref()),
+                            true,
+                        ),
                         Delivery::Waiting | Delivery::Sending => (
                             queue_detail(
                                 &format_send_at(row.send_at_ms, now, hour24, &Local),

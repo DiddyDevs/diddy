@@ -9,6 +9,7 @@
 //! takes the *first* request on the port as the answer, so a browser probing
 //! `/favicon.ico` or a stray local connection would abort the login.
 
+use diddy_i18n::t;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -500,8 +501,8 @@ async fn handle_connection(
                 &mut stream,
                 "200 OK",
                 &page(
-                    "You are signed in",
-                    "You can close this tab and return to Diddy.",
+                    t!("You are signed in"),
+                    t!("You can close this tab and return to Diddy."),
                 ),
             )
             .await;
@@ -510,7 +511,7 @@ async fn handle_connection(
             respond(
                 &mut stream,
                 "200 OK",
-                &page("Sign-in cancelled", "Return to Diddy to try again."),
+                &page(t!("Sign-in cancelled"), t!("Return to Diddy to try again.")),
             )
             .await;
         }
