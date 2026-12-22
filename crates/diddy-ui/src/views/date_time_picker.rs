@@ -145,7 +145,7 @@ pub fn date_columns(
         .map(|month| {
             pick_chip(
                 ("month", month as usize),
-                month_name(month).to_owned(),
+                diddy_core::dates::short_month_name(month).to_owned(),
                 month == value.month(),
                 range.month_disabled(month),
                 &on_pick,
@@ -287,26 +287,4 @@ pub fn time_columns(
         );
     }
     row.into_any_element()
-}
-
-fn month_name(month: u32) -> &'static str {
-    const MONTHS: [&str; 12] = [
-        diddy_i18n::t_mark!("Jan"),
-        diddy_i18n::t_mark!("Feb"),
-        diddy_i18n::t_mark!("Mar"),
-        diddy_i18n::t_mark!("Apr"),
-        diddy_i18n::t_mark!("May"),
-        diddy_i18n::t_mark!("Jun"),
-        diddy_i18n::t_mark!("Jul"),
-        diddy_i18n::t_mark!("Aug"),
-        diddy_i18n::t_mark!("Sep"),
-        diddy_i18n::t_mark!("Oct"),
-        diddy_i18n::t_mark!("Nov"),
-        diddy_i18n::t_mark!("Dec"),
-    ];
-    MONTHS
-        .get(month.saturating_sub(1) as usize)
-        .copied()
-        .map(diddy_i18n::text)
-        .unwrap_or("")
 }

@@ -257,7 +257,7 @@ impl RoomSettingsDialog {
         let locked = roles.locked(current).filter(|_| may_edit);
         let label = |level: i64| match row {
             PickerRow::DefaultPower => {
-                let name = roles.tag(level).name;
+                let name = roles.tag(level).label();
                 format!("{name} ({level})")
             }
             PickerRow::Action(..) => roles.threshold_label(level),
@@ -551,7 +551,7 @@ fn menu_height(options: usize) -> f32 {
 
 /// "Moderator (50)".
 fn role_label(role: &Role) -> String {
-    format!("{} ({})", role.tag.name, role.level)
+    format!("{} ({})", role.tag.label(), role.level)
 }
 
 #[cfg(test)]
@@ -575,6 +575,7 @@ mod tests {
                 name: "Moderator".to_owned(),
                 color: None,
                 icon: None,
+                built_in: None,
             },
         };
         assert_eq!(role_label(&role), "Moderator (50)");

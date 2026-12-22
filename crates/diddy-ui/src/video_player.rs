@@ -23,7 +23,8 @@ use crate::audio::Audio;
 use crate::audio_model::{at_fraction, decode_hint};
 use crate::state::AppState;
 use crate::video_model::{
-    FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, waits,
+    FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, sound_until,
+    waits,
 };
 use crate::watchers::{self, Watched};
 
@@ -160,7 +161,9 @@ impl Current {
         } else {
             self.readiness.until(progress.received)
         };
-        let sound = (!self.feed.finished()).then(|| self.feed.duration());
+        // Until the rest of the sound is decoded, playing can go as far as it is decoded from the
+        // position on: where it is after a seek out of what is held, nothing.
+        let sound = sound_until(self.no_output, self.feed.finished(), self.feed.duration());
         ready_until(file, sound)
     }
 }
@@ -261,8 +264,10 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
             .is_some_and(|sound| sound.seek(target));
         if !seeked {
             // The sound had played to its end (or there is none): the next
-            // tick starts it again where the picture is, if it reaches.
+            // tick starts it again where the picture is, if it reaches. The
+            // decoder is to be there by then, if it is not.
             current.sound = None;
+            current.feed.prepare(target);
         }
         ensure_ticker(cx);
         cx.refresh_windows();
@@ -324,6 +329,10 @@ fn open(
     let readiness = file.readiness();
     let stream = VideoStream::start(file, start, size)?;
     let feed = PcmFeed::decode(download.reader(), Some(end), hint);
+    if !start.is_zero() {
+        // The sound is decoded from where the video starts, not from its start.
+        feed.prepare(start);
+    }
     Ok(Opened {
         stream,
         feed,
@@ -465,6 +474,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
             current.sound = None;
             current.no_output = true;
         } else if sound.finished() {
+            // The decoded sound reaches as far as the position if the sound ended there.
             lost = sound_lost(current.clock.position(now), current.feed.duration());
             current.sound = None;
         } else if !sound.starting() {
@@ -476,6 +486,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         ui.stop_current();
         return (true, false);
     }
+    current.no_output |= player.is_none();
     let position = current.position(now);
     current.stream.set_playing(position);
     let waiting = waits(current.waiting, position, current.ready(), current.duration);
@@ -485,7 +496,9 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         current.apply_halt(now);
     }
     // The sound joins in once some of it is decoded, and again after a
-    // seek past its end, as long as it reaches the position.
+    // seek past its end or out of what is held, as long as it reaches the
+    // position: either the rest of it is still to be decoded from there, or
+    // it is decoded and goes on beyond.
     let sound_reaches = !current.feed.finished() || position < current.feed.duration();
     if current.sound.is_none()
         && !current.no_output

@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use diddy_audio::SoundLength;
+
 /// Playback speeds of voice messages; the button steps through them in order.
 pub const VOICE_RATES: [f32; 3] = [1.0, 1.5, 2.0];
 /// Bars drawn in a voice message.
@@ -142,30 +144,53 @@ pub fn ring_points(progress: f32, steps: usize) -> Vec<(f32, f32)> {
 /// Sound decoded ahead of the start before an audio message plays (#640).
 pub const START_AHEAD: Duration = Duration::from_millis(500);
 
-/// The length of a track whose sound is still being decoded: what the
-/// message says it is, else what is decoded so far, and the real length
-/// once all of it is.
-pub fn track_length(known: Option<Duration>, decoded: Duration, finished: bool) -> Duration {
-    match known {
-        _ if finished => decoded,
-        Some(known) => known.max(decoded),
-        None => decoded,
+/// The length of a track whose sound is being decoded, as far as it is known: where the sound
+/// ended once the decoder came to the end of the file; else what the message says, else what the
+/// header of the file says.
+pub fn known_length(message: Option<Duration>, feed: Option<SoundLength>) -> Option<Duration> {
+    match (feed, message) {
+        (Some(exact @ SoundLength::Exact(_)), _) => Some(exact.duration()),
+        (stated, message) => message.or(stated.map(SoundLength::duration)),
     }
+}
+
+/// The length a track shows: [`known_length`], and never less than what is decoded.
+pub fn track_length(
+    message: Option<Duration>,
+    feed: Option<SoundLength>,
+    decoded: Duration,
+) -> Duration {
+    known_length(message, feed).unwrap_or_default().max(decoded)
+}
+
+/// Where a track starts at `fraction` of its length, if it does and the length is known: the
+/// place the decoder is to decode from, so that it does not decode all that comes before.
+pub fn start_target(fraction: Option<f32>, known: Option<Duration>) -> Option<Duration> {
+    Some(at_fraction(fraction?, known?))
 }
 
 /// Where a track starts playing at `fraction` of its length (from the
 /// start without one), or `None` while that is not known or too little is
-/// decoded there yet.
+/// decoded there yet. `known` is the length, `decoded` how far the sound
+/// reaches from where the playing is to start, `finished` that the rest of
+/// the sound up to its end is there and `full` that the decoder waits
+/// because enough is decoded: with no length known that is as long as the
+/// sound gets, so a start does not wait for it.
 pub fn start_position(
     fraction: Option<f32>,
     known: Option<Duration>,
     decoded: Duration,
     finished: bool,
+    full: bool,
 ) -> Option<Duration> {
     let start = match fraction {
         None => Duration::ZERO,
         Some(fraction) if finished => at_fraction(fraction, decoded),
-        Some(fraction) => at_fraction(fraction, known?),
+        Some(fraction) => match known {
+            Some(known) => at_fraction(fraction, known),
+            None if full => return Some(at_fraction(fraction, decoded)),
+            None => return None,
+        },
     };
     (finished || decoded >= start + START_AHEAD).then_some(start)
 }
@@ -255,32 +280,91 @@ mod tests {
     #[test]
     fn a_track_being_decoded_shows_the_length_it_will_have() {
         let s = Duration::from_secs;
-        assert_eq!(track_length(Some(s(30)), s(2), false), s(30));
-        assert_eq!(track_length(None, s(2), false), s(2));
-        // The message can be wrong; the sound decides once decoded.
-        assert_eq!(track_length(Some(s(30)), s(29), true), s(29));
-        assert_eq!(track_length(Some(s(30)), s(31), false), s(31));
+        let message = |length| Some(s(length));
+        let exact = |length| Some(SoundLength::Exact(s(length)));
+        let stated = |length| Some(SoundLength::Stated(s(length)));
+        assert_eq!(track_length(message(30), None, s(2)), s(30));
+        assert_eq!(track_length(None, None, s(2)), s(2));
+        // The message can be wrong; the header is better and the sound decides.
+        assert_eq!(track_length(message(30), stated(29), s(2)), s(30));
+        assert_eq!(track_length(None, stated(29), s(2)), s(29));
+        assert_eq!(track_length(message(30), exact(29), s(2)), s(29));
+        assert_eq!(track_length(None, exact(29), s(29)), s(29));
+        // Never less than what is decoded.
+        assert_eq!(track_length(message(30), None, s(31)), s(31));
+        assert_eq!(track_length(None, stated(30), s(31)), s(31));
+        // Of a long track only a window is decoded: the length stays what is known of it.
+        assert_eq!(track_length(None, stated(3600), s(180)), s(3600));
     }
 
     #[test]
     fn a_track_starts_once_some_sound_is_there() {
         let ms = Duration::from_millis;
-        assert_eq!(start_position(None, None, ms(100), false), None);
-        assert_eq!(start_position(None, None, ms(500), false), Some(ms(0)));
-        assert_eq!(start_position(None, None, ms(100), true), Some(ms(0)));
+        let start = |fraction, known, decoded, finished| {
+            start_position(fraction, known, decoded, finished, false)
+        };
+        assert_eq!(start(None, None, ms(100), false), None);
+        assert_eq!(start(None, None, ms(500), false), Some(ms(0)));
+        assert_eq!(start(None, None, ms(100), true), Some(ms(0)));
         // Starting halfway needs the length and sound up to there.
-        assert_eq!(start_position(Some(0.5), None, ms(9000), false), None);
+        assert_eq!(start(Some(0.5), None, ms(9000), false), None);
+        assert_eq!(start(Some(0.5), Some(ms(10_000)), ms(5200), false), None);
         assert_eq!(
-            start_position(Some(0.5), Some(ms(10_000)), ms(5200), false),
-            None
-        );
-        assert_eq!(
-            start_position(Some(0.5), Some(ms(10_000)), ms(5500), false),
+            start(Some(0.5), Some(ms(10_000)), ms(5500), false),
             Some(ms(5000))
         );
+        assert_eq!(start(Some(0.5), None, ms(8000), true), Some(ms(4000)));
+    }
+
+    #[test]
+    fn a_start_far_into_a_long_track_decodes_from_there() {
+        let (s, ms) = (Duration::from_secs, Duration::from_millis);
+        // Halfway into an hour: not before the length is known, then where the decoder is to go.
+        assert_eq!(start_target(Some(0.5), None), None);
+        assert_eq!(start_target(None, Some(s(3600))), None);
+        assert_eq!(start_target(Some(0.5), Some(s(3600))), Some(s(1800)));
+        // While it gets there nothing lies ahead of it, so the start waits.
+        let start =
+            |decoded, finished| start_position(Some(0.5), Some(s(3600)), decoded, finished, false);
+        assert_eq!(start(s(1800), false), None);
+        assert_eq!(start(s(1800) + ms(400), false), None);
+        assert_eq!(start(s(1800) + ms(600), false), Some(s(1800)));
+        // A file that turns out shorter than it said starts where its end really is.
+        assert_eq!(start(s(1000), true), Some(s(500)));
+    }
+
+    #[test]
+    fn a_start_in_a_track_of_unknown_length_does_not_wait_for_its_end() {
+        let s = Duration::from_secs;
+        // The window is full: it does not get longer, whatever the length is.
         assert_eq!(
-            start_position(Some(0.5), None, ms(8000), true),
-            Some(ms(4000))
+            start_position(Some(0.5), None, s(700), false, true),
+            Some(s(350))
+        );
+        assert_eq!(
+            start_position(Some(1.0), None, s(700), false, true),
+            Some(s(700))
+        );
+        // Not yet: it waits for the length, or for sound.
+        assert_eq!(start_position(Some(0.5), None, s(7), false, false), None);
+        assert_eq!(start_position(None, None, s(7), false, true), Some(s(0)));
+    }
+
+    #[test]
+    fn the_length_that_is_known_is_the_best_there_is() {
+        let s = Duration::from_secs;
+        assert_eq!(known_length(None, None), None);
+        assert_eq!(
+            known_length(Some(s(5)), Some(SoundLength::Stated(s(6)))),
+            Some(s(5))
+        );
+        assert_eq!(
+            known_length(None, Some(SoundLength::Stated(s(6)))),
+            Some(s(6))
+        );
+        assert_eq!(
+            known_length(Some(s(5)), Some(SoundLength::Exact(s(6)))),
+            Some(s(6))
         );
     }
 }

@@ -1,6 +1,6 @@
 pub mod badges;
 
-use diddy_i18n::t;
+use diddy_i18n::{t, tc};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -851,12 +851,13 @@ impl ImageUpload {
     /// Reads a picture the user picked; `Err` is a message for them.
     /// Blocking: call it off the UI thread.
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
-        let failed = |err: std::io::Error| format!("Could not read the file: {err}");
+        let failed =
+            |err: std::io::Error| diddy_i18n::t!("Could not read the file: {{error}}", error = err);
         // Checked first so that picking a video does not load it into memory.
         if std::fs::metadata(path).map_err(failed)?.len() > MAX_IMAGE_BYTES as u64 {
-            return Err(format!(
-                "This file is too large; the limit is {} MB.",
-                MAX_IMAGE_BYTES / (1024 * 1024)
+            return Err(diddy_i18n::t!(
+                "This file is too large; the limit is {{max}} MB.",
+                max = MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
         Self::from_bytes(std::fs::read(path).map_err(failed)?)
@@ -1060,6 +1061,66 @@ pub const GLOBAL_BADGES: [(&str, &str, &str, &str); 41] = [
     ("g.apple", "Apple", "🍎", "#E5604D"),
     ("g.opensource", "Open source", "🔓", "#6FCF97"),
 ];
+
+/// The name of a built-in badge in the interface language.
+fn global_badge_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "g.star" => tc!("badge", "Star"),
+        "g.heart" => tc!("badge", "Heart"),
+        "g.fire" => tc!("badge", "On fire"),
+        "g.crown" => tc!("badge", "Crown"),
+        "g.dev" => tc!("badge", "Developer"),
+        "g.og" => tc!("badge", "OG"),
+        "g.mod" => tc!("badge", "Moderator"),
+        "g.gamer" => tc!("badge", "Gamer"),
+        "g.music" => tc!("badge", "Music"),
+        "g.night" => tc!("badge", "Night owl"),
+        "g.founder" => tc!("badge", "Founder"),
+        "g.admin" => tc!("badge", "Admin"),
+        "g.helper" => tc!("badge", "Helper"),
+        "g.vip" => tc!("badge", "VIP"),
+        "g.supporter" => tc!("badge", "Supporter"),
+        "g.early" => tc!("badge", "Early bird"),
+        "g.designer" => tc!("badge", "Designer"),
+        "g.translator" => tc!("badge", "Translator"),
+        "g.artist" => tc!("badge", "Artist"),
+        "g.streamer" => tc!("badge", "Streamer"),
+        "g.reader" => tc!("badge", "Reader"),
+        "g.coder" => tc!("badge", "Coder"),
+        "g.photo" => tc!("badge", "Photographer"),
+        "g.coffee" => tc!("badge", "Coffee"),
+        "g.early_riser" => tc!("badge", "Early riser"),
+        "g.diamond" => tc!("badge", "Diamond"),
+        "g.rocket" => tc!("badge", "Rocket"),
+        "g.clover" => tc!("badge", "Clover"),
+        "g.skull" => tc!("badge", "Skull"),
+        "g.ghost" => tc!("badge", "Ghost"),
+        "g.cat" => tc!("badge", "Cat"),
+        "g.dog" => tc!("badge", "Dog"),
+        "g.pizza" => tc!("badge", "Pizza"),
+        "g.rainbow" => tc!("badge", "Rainbow"),
+        "g.sparkles" => tc!("badge", "Sparkles"),
+        "g.lightning" => tc!("badge", "Lightning"),
+        "g.trophy" => tc!("badge", "Trophy"),
+        "g.matrix" => tc!("badge", "Matrix"),
+        "g.linux" => tc!("badge", "Linux"),
+        "g.apple" => tc!("badge", "Apple"),
+        "g.opensource" => tc!("badge", "Open source"),
+        _ => return None,
+    })
+}
+
+impl Badge {
+    /// The name to show: a built-in badge's in the interface language, any
+    /// other as its creator wrote it. A badge id beginning `g.` that is not
+    /// built in is somebody's own.
+    pub fn label(&self) -> &str {
+        global_badge(&self.id)
+            .filter(|global| global.name == self.name)
+            .and_then(|_| global_badge_label(&self.id))
+            .unwrap_or(&self.name)
+    }
+}
 
 /// A built-in badge by id.
 pub fn global_badge(id: &str) -> Option<Badge> {
@@ -2095,5 +2156,12 @@ mod tests {
         assert_eq!(profile.name(), "alice");
         profile.display_name = Some("Alice A".into());
         assert_eq!(profile.name(), "Alice A");
+    }
+
+    #[test]
+    fn every_built_in_badge_has_a_label() {
+        for (id, name, ..) in GLOBAL_BADGES {
+            assert_eq!(global_badge_label(id), Some(name), "{id}");
+        }
     }
 }

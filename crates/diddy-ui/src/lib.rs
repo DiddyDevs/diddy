@@ -32,7 +32,7 @@ pub mod jump_to_time_model;
 mod language_model;
 mod licenses;
 mod link_cache;
-mod link_card_model;
+pub mod link_card_model;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
 pub mod list_menu;

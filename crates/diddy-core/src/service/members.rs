@@ -156,7 +156,7 @@ impl Core {
                 .await
                 .map_err(|err| {
                     warn!("loading the members failed: {err:#}");
-                    format!("Could not load the members: {err}")
+                    diddy_i18n::t!("Could not load the members: {{error}}", error = err)
                 });
             self.emit(CoreEvent::Members {
                 room_id: room_id.clone(),

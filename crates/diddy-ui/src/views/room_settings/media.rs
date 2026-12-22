@@ -348,7 +348,7 @@ impl RoomSettingsDialog {
                         div()
                             .truncate()
                             .text_size(fs(13.))
-                            .child(SharedString::from(item.media.filename.clone())),
+                            .child(SharedString::from(item.name().to_owned())),
                     )
                     .child(
                         div()

@@ -324,11 +324,11 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyEleme
     let tooltip: SharedString = match &badge.given_by {
         Some(giver) => diddy_i18n::t!(
             "{{name}}, given by {{giver}}",
-            name = badge.name,
+            name = badge.label(),
             giver = giver
         )
         .into(),
-        None => badge.name.clone().into(),
+        None => badge.label().to_owned().into(),
     };
     h_flex()
         .id(ElementId::named_usize("profile-badge", ix))
@@ -341,7 +341,7 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyEleme
         .text_xs()
         .children(picture.map(|picture| img(ImageSource::from(picture)).size(px(14.))))
         .children(emoji)
-        .child(badge.name.clone())
+        .child(badge.label().to_owned())
         .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
         .into_any_element()
 }

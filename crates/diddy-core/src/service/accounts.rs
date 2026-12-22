@@ -234,7 +234,7 @@ impl Core {
         let runtime = self.inner.runtime.clone();
         self.run(async move {
             if id == paths.account_id() || !accounts::is_valid_id(&id) {
-                bail!("Invalid connection id.");
+                bail!(diddy_i18n::t!("Invalid connection id."));
             }
             let paths = tokio::task::spawn_blocking(move || {
                 accounts::load(&paths.accounts_file())
@@ -296,7 +296,7 @@ impl Core {
                 ));
             }
             if !accounts::is_valid_id(&id) {
-                bail!("Invalid connection id.");
+                bail!(diddy_i18n::t!("Invalid connection id."));
             }
             tokio::task::spawn_blocking(move || {
                 accounts::update(&paths.accounts_file(), |registry| {

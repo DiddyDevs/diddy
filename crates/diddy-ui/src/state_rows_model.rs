@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use diddy_core::state_text::{StateContent, StateKind, StateSpan};
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem};
 
@@ -197,7 +197,7 @@ where
     diddy_i18n::t!(
         "Created by @{{creator}} on {{date}} {{clock}}",
         creator = creator,
-        date = time.format("%-d %B %Y"),
+        date = diddy_core::dates::long_date(time.year(), time.month(), time.day()),
         clock = clock_label(time)
     )
 }

@@ -286,9 +286,71 @@ pub fn webview_visible(shown: PlayerShown) -> bool {
     shown.video_visible && shown.area_present && !shown.covered
 }
 
+/// Open panels, least recently shown first. Updating an existing panel (e.g.
+/// every tick of a player) must never take the user away from another one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Panels(Vec<String>);
+
+impl Panels {
+    pub fn front(&self) -> Option<&str> {
+        self.0.last().map(String::as_str)
+    }
+
+    /// A new view, or the loss of a plugin (equivalent to no panel).
+    pub fn update(&mut self, plugin: &str, open: bool) {
+        if !open {
+            self.0.retain(|id| id != plugin);
+        } else if !self.0.iter().any(|id| id == plugin) {
+            self.0.push(plugin.to_owned());
+        }
+    }
+
+    /// Ignore a click on a tab whose plugin has since closed its panel.
+    pub fn select(&mut self, plugin: &str) {
+        if let Some(index) = self.0.iter().position(|id| id == plugin) {
+            self.0[index..].rotate_left(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod spec;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_and_stale_clicks_do_not_steal_the_front_panel() {
+        let mut panels = Panels::default();
+        panels.update("watch", true);
+        panels.update("games", true);
+        panels.update("watch", true);
+        assert_eq!(panels.front(), Some("games"));
+        panels.select("watch");
+        panels.update("games", false);
+        panels.select("games");
+        assert_eq!(panels.front(), Some("watch"));
+        panels.update("watch", false);
+        assert_eq!(panels.front(), None);
+    }
+
+    #[test]
+    fn closing_restores_the_most_recent_tab_including_manual_switches() {
+        let mut panels = Panels::default();
+        for plugin in ["c", "a", "b"] {
+            panels.update(plugin, true);
+            assert_eq!(panels.front(), Some(plugin));
+        }
+        panels.select("c");
+        panels.select("a");
+        panels.update("a", false);
+        assert_eq!(panels.front(), Some("c"));
+        panels.update("c", false);
+        assert_eq!(panels.front(), Some("b"));
+        panels.update("a", true);
+        assert_eq!(panels.front(), Some("a"));
+    }
 
     #[test]
     fn the_page_stays_on_its_own_and_the_named_sites() {

@@ -223,7 +223,7 @@ struct People {
 }
 
 /// Where a bar menu opens and which one it is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum BarMenu {
     Devices(CallDeviceKind),
     Soundboard,
@@ -231,7 +231,7 @@ pub(super) enum BarMenu {
     Reactions,
     More,
     /// The options of the plugin panel's choice control with this index.
-    PluginChoice(usize),
+    PluginChoice(String, usize),
 }
 
 /// The view of a room's call, in the place of its timeline.
@@ -534,6 +534,16 @@ impl Render for CallView {
             .soundboard_menu
             .as_ref()
             .is_some_and(|menu| !on_stage || menu.read(cx).done())
+        {
+            self.close_menu(cx);
+        }
+        if self.plugin_dialog.as_ref().is_some_and(|dialog| {
+            !crate::plugin_page::views(cx).any(|(id, _)| id == dialog.read(cx).plugin)
+        }) {
+            self.plugin_dialog = None;
+        }
+        if let Some((BarMenu::PluginChoice(plugin, _), _)) = &self.menu
+            && crate::plugin_page::front(cx).is_none_or(|(id, _)| id != plugin)
         {
             self.close_menu(cx);
         }

@@ -105,8 +105,9 @@ pub fn check(acl: &ServerAcl, own_server: &str) -> Result<(), String> {
     if acl.permits(own_server) {
         Ok(())
     } else {
-        Err(format!(
-            "That would block your own server, {own_server}. Nothing was changed."
+        Err(diddy_i18n::t!(
+            "That would block your own server, {{server}}. Nothing was changed.",
+            server = own_server
         ))
     }
 }

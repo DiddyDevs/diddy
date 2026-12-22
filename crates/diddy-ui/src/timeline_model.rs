@@ -651,7 +651,7 @@ pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     match today.signed_duration_since(date).num_days() {
         0 => diddy_i18n::t!("Today").to_owned(),
         1 => diddy_i18n::t!("Yesterday").to_owned(),
-        _ => date.format("%-d %B %Y").to_string(),
+        _ => diddy_core::dates::long_date(date.year(), date.month(), date.day()),
     }
 }
 

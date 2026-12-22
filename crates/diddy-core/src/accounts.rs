@@ -121,9 +121,9 @@ impl AccountEntry {
             .unwrap_or_default();
         let name = match (&self.user_id, self.is_original()) {
             (Some(user_id), _) => user_id.clone(),
-            (None, true) => "Original login".to_owned(),
+            (None, true) => diddy_i18n::t!("Original login").to_owned(),
             (None, false) if !server.is_empty() => server.clone(),
-            (None, false) => "New login".to_owned(),
+            (None, false) => diddy_i18n::t!("New login").to_owned(),
         };
         ConnectionProfile {
             id: self.id.clone(),
@@ -247,7 +247,7 @@ impl Registry {
     /// [`normalize_server`]) under the fresh id `id`.
     pub fn add(&mut self, id: String, server: String) -> Result<&AccountEntry> {
         if !is_valid_id(&id) || id == ORIGINAL_ID {
-            bail!("Invalid connection id.");
+            bail!(diddy_i18n::t!("Invalid connection id."));
         }
         if self.get(&id).is_some() {
             bail!(diddy_i18n::t!("This connection already exists."));

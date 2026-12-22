@@ -234,7 +234,7 @@ impl Core {
             let preview = client
                 .get_room_preview(&target, via.clone())
                 .await
-                .with_context(|| format!("Could not load {address}"))?;
+                .with_context(|| diddy_i18n::t!("Could not load {{address}}", address = address))?;
             let alias = preview.canonical_alias.map(|alias| alias.to_string());
             let route_alias = alias
                 .clone()

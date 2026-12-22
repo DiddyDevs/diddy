@@ -437,9 +437,11 @@ impl RoomRoles {
     /// What a permission's picker says for `level`: the role, and that those
     /// above it may too.
     pub fn threshold_label(&self, level: i64) -> String {
-        let name = self.tag(level).name;
+        let name = self.tag(level).label();
         match self.roles.first() {
-            Some(highest) if level < highest.level => format!("{name} & Above"),
+            Some(highest) if level < highest.level => {
+                diddy_i18n::t!("{{role}} & Above", role = name)
+            }
             _ => name,
         }
     }
@@ -551,7 +553,7 @@ pub fn check_new_role(
         return Err(diddy_i18n::t!(
             "Power {{level}} already is the role {{role}}.",
             level = level,
-            role = room.tag(level).name
+            role = room.tag(level).label()
         ));
     }
     if let Some(max) = room.max_new_level()

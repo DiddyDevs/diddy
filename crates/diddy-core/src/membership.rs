@@ -452,7 +452,11 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
 
 pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
     let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
-    format!("Server rate-limited your request for {minutes} minutes!")
+    diddy_i18n::tn!(
+        "Server rate-limited your request for {{count}} minute!",
+        "Server rate-limited your request for {{count}} minutes!",
+        minutes
+    )
 }
 
 #[cfg(test)]
@@ -477,11 +481,11 @@ mod tests {
         use std::time::Duration;
         assert_eq!(
             rate_limited_message(None),
-            "Server rate-limited your request for 1 minutes!"
+            "Server rate-limited your request for 1 minute!"
         );
         assert_eq!(
             rate_limited_message(Some(Duration::from_secs(5))),
-            "Server rate-limited your request for 1 minutes!"
+            "Server rate-limited your request for 1 minute!"
         );
         assert_eq!(
             rate_limited_message(Some(Duration::from_secs(61))),

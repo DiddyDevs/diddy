@@ -3,7 +3,7 @@
 
 use diddy_core::StickerPack;
 use diddy_core::room_pack::{GlobalPack, RoomPacks};
-use diddy_core::stickers::{PERSONAL_PACK, PackUsage};
+use diddy_core::stickers::PackUsage;
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -385,7 +385,14 @@ impl SettingsView {
                     rows.push(row(
                         cx,
                         pack.name.clone(),
-                        Some(format!("{} images", pack.images.len()).into()),
+                        Some(
+                            diddy_i18n::tn!(
+                                "{{count}} image",
+                                "{{count}} images",
+                                pack.images.len()
+                            )
+                            .into(),
+                        ),
                         Some(add.into_any_element()),
                     ));
                 }
@@ -553,9 +560,8 @@ impl SettingsView {
 /// once it has some), never "Unknown".
 fn default_pack_name(user_pack: Option<&StickerPack>) -> String {
     user_pack
-        .map(|pack| pack.name.trim())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(PERSONAL_PACK)
+        .map(|pack| pack.label().trim())
+        .unwrap_or_else(|| diddy_i18n::t!("Personal Pack"))
         .to_owned()
 }
 
