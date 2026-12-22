@@ -6,14 +6,14 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::StoreLimits;
 use wasmtime::component::ResourceTable;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-use crate::api::{CallDevice, CallInfo, Effect};
+use crate::api::{CallDevice, CallInfo, CallPeople, Effect};
 use crate::bindings::diddy::plugin::host::{Host, LogLevel};
 use crate::bindings::diddy::plugin::types::{self as wit, Host as TypesHost};
 use crate::call_view::{
@@ -36,6 +36,8 @@ const MAX_NOTIFICATION_BODY_BYTES: usize = 1024;
 pub const MAX_CALL_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 2048;
 const MIN_TICK_MS: u32 = 100;
+/// Longest display name a plugin gets, in characters.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
 /// Largest document of a plugin's page.
 pub const MAX_PAGE_BYTES: usize = 512 * 1024;
 /// Largest text a plugin posts to its page.
@@ -94,6 +96,8 @@ pub struct HostConfig {
     pub max_effects_per_call: usize,
     /// The user's call, if any: who a call message may go to.
     pub call: Arc<Mutex<Option<CallInfo>>>,
+    /// What the application knows about the people of the call.
+    pub people: Arc<Mutex<CallPeople>>,
     /// The manifest's `call-events`.
     pub call_events: Vec<String>,
     /// The manifest's `hosts`.
@@ -106,11 +110,12 @@ pub struct HostConfig {
     pub settings: Arc<Mutex<Vec<(String, SettingValue)>>>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn allowed(limit: &Mutex<RateLimiter>) -> bool {
-    limit
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .allow(Instant::now())
+    lock(limit).allow(Instant::now())
 }
 
 /// Whether `content` is a JSON object that fits in a call message.
@@ -136,6 +141,52 @@ pub fn check_recipients(call: Option<&CallInfo>, to: &[CallDevice]) -> Result<()
     match to.iter().find(|device| !call.devices.contains(device)) {
         Some(device) => Err(format!(
             "{} {} is not in the call",
+            device.user_id, device.device_id
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `name` as a plugin gets it: without control characters and line breaks, at most
+/// [`MAX_DISPLAY_NAME_CHARS`] long. `None` when nothing is left.
+pub fn clean_display_name(name: &str) -> Option<String> {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+        .collect();
+    let short: String = name.trim().chars().take(MAX_DISPLAY_NAME_CHARS).collect();
+    let short = short.trim_end();
+    (!short.is_empty()).then(|| short.to_owned())
+}
+
+/// The name of `user_id` for a plugin: only for people in the call.
+pub fn call_display_name(
+    call: Option<&CallInfo>,
+    people: &CallPeople,
+    user_id: &str,
+) -> Option<String> {
+    call?.devices.iter().find(|d| d.user_id == user_id)?;
+    clean_display_name(people.names.get(user_id)?)
+}
+
+/// The devices of the call, without the own one, that a message can reach encrypted.
+pub fn encrypted_devices(call: &CallInfo, people: &CallPeople) -> Vec<CallDevice> {
+    call.devices
+        .iter()
+        .filter(|d| (d.user_id != call.own_user_id) || (d.device_id != call.own_device_id))
+        .filter(|d| people.encrypted.contains(d))
+        .cloned()
+        .collect()
+}
+
+/// Whether every recipient can be reached encrypted (see [`encrypted_devices`]).
+pub fn check_encrypted_recipients(
+    reachable: &[CallDevice],
+    to: &[CallDevice],
+) -> Result<(), String> {
+    match to.iter().find(|device| !reachable.contains(device)) {
+        Some(device) => Err(format!(
+            "{} {} cannot be reached encrypted",
             device.user_id, device.device_id
         )),
         None => Ok(()),
@@ -317,6 +368,45 @@ impl HostState {
         }
     }
 
+    fn call_info(&self) -> Option<CallInfo> {
+        lock(&self.config.call).clone()
+    }
+
+    /// The checks every call message passes, whichever way it goes out: the permission, a
+    /// listed event type, a small JSON object and recipients that are in the call.
+    fn check_call_send(
+        &self,
+        event_type: &str,
+        content: &str,
+        to: Vec<wit::CallDevice>,
+    ) -> Result<Vec<CallDevice>, String> {
+        self.require(Permission::Call)?;
+        if !self.config.call_events.iter().any(|t| t == event_type) {
+            return Err(format!(
+                "{event_type} is not one of the plugin's call events"
+            ));
+        }
+        check_call_content(content)?;
+        let to: Vec<CallDevice> = to
+            .into_iter()
+            .map(|device| CallDevice {
+                user_id: device.user_id,
+                device_id: device.device_id,
+            })
+            .collect();
+        check_recipients(self.call_info().as_ref(), &to)?;
+        Ok(to)
+    }
+
+    /// Takes one call message out of the budget both ways of sending share.
+    fn take_call_budget(&self) -> Result<(), String> {
+        if allowed(&self.config.call_limit) {
+            Ok(())
+        } else {
+            Err("rate limited: the plugin sends too many call messages".into())
+        }
+    }
+
     fn queue(&mut self, effect: Effect) -> Result<(), String> {
         if self.effects.len() >= self.config.max_effects_per_call {
             return Err("too many actions in one call".into());
@@ -455,36 +545,58 @@ impl Host for HostState {
         content: String,
         to: Vec<wit::CallDevice>,
     ) -> Result<(), String> {
-        self.require(Permission::Call)?;
-        if !self.config.call_events.contains(&event_type) {
-            return Err(format!(
-                "{event_type} is not one of the plugin's call events"
-            ));
-        }
-        check_call_content(&content)?;
-        let to: Vec<CallDevice> = to
-            .into_iter()
-            .map(|device| CallDevice {
-                user_id: device.user_id,
-                device_id: device.device_id,
-            })
-            .collect();
-        check_recipients(
-            self.config
-                .call
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref(),
-            &to,
-        )?;
-        if !allowed(&self.config.call_limit) {
-            return Err("rate limited: the plugin sends too many call messages".into());
-        }
+        let to = self.check_call_send(&event_type, &content, to)?;
+        self.take_call_budget()?;
         self.queue(Effect::SendCallMessage {
             event_type,
             content,
             to,
         })
+    }
+
+    fn send_encrypted_call_message(
+        &mut self,
+        event_type: String,
+        content: String,
+        to: Vec<wit::CallDevice>,
+    ) -> Result<(), String> {
+        let to = self.check_call_send(&event_type, &content, to)?;
+        let call = self.call_info().ok_or("there is no call")?;
+        let reachable = encrypted_devices(&call, &lock(&self.config.people));
+        check_encrypted_recipients(&reachable, &to)?;
+        self.take_call_budget()?;
+        self.queue(Effect::SendEncryptedCallMessage {
+            event_type,
+            content,
+            to,
+        })
+    }
+
+    fn display_name(&mut self, user_id: String) -> Result<Option<String>, String> {
+        self.require(Permission::Call)?;
+        let call = self.call_info();
+        Ok(call_display_name(
+            call.as_ref(),
+            &lock(&self.config.people),
+            &user_id,
+        ))
+    }
+
+    fn encrypted_devices(&mut self) -> Result<Vec<wit::CallDevice>, String> {
+        self.require(Permission::Call)?;
+        let call = self.call_info().ok_or("there is no call")?;
+        let devices = encrypted_devices(&call, &lock(&self.config.people));
+        Ok(devices
+            .into_iter()
+            .map(|device| wit::CallDevice {
+                user_id: device.user_id,
+                device_id: device.device_id,
+            })
+            .collect())
+    }
+
+    fn language(&mut self) -> String {
+        diddy_i18n::active_language()
     }
 
     fn set_ticks(&mut self, interval_ms: Option<u32>) -> Result<(), String> {
@@ -569,6 +681,73 @@ mod tests {
         assert!(check_recipients(Some(&call), &[device("@al:x", "OTHER")]).is_err());
         assert!(check_recipients(Some(&call), &[]).is_err());
         assert!(check_recipients(None, &[device("@al:x", "AL")]).is_err());
+    }
+
+    fn call() -> CallInfo {
+        CallInfo {
+            room_id: "!r:x".into(),
+            own_user_id: "@me:x".into(),
+            own_device_id: "ME".into(),
+            devices: vec![
+                device("@me:x", "ME"),
+                device("@me:x", "PHONE"),
+                device("@al:x", "AL"),
+            ],
+        }
+    }
+
+    fn people() -> CallPeople {
+        CallPeople {
+            names: [("@al:x", "Alice"), ("@gone:x", "Gone")]
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+                .into(),
+            encrypted: [
+                device("@me:x", "ME"),
+                device("@me:x", "PHONE"),
+                device("@al:x", "OLD"),
+                device("@gone:x", "G"),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn display_names_are_bounded_and_without_control_characters() {
+        assert_eq!(
+            clean_display_name(" Al\u{0}i\nce\u{2028} ").as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(clean_display_name("\t\u{7}"), None);
+        // Joiners of scripts and emoji are not control characters.
+        let family = "\u{1F468}\u{200D}\u{1F469}";
+        assert_eq!(clean_display_name(family).as_deref(), Some(family));
+        let long = "é".repeat(MAX_DISPLAY_NAME_CHARS + 5);
+        assert_eq!(
+            clean_display_name(&long).map(|n| n.chars().count()),
+            Some(MAX_DISPLAY_NAME_CHARS)
+        );
+    }
+
+    #[test]
+    fn names_are_only_given_for_people_in_the_call() {
+        let (call, people) = (call(), people());
+        let name = |user| call_display_name(Some(&call), &people, user);
+        assert_eq!(name("@al:x").as_deref(), Some("Alice"));
+        assert_eq!(name("@gone:x"), None);
+        assert_eq!(name("@me:x"), None, "in the call, the name not known");
+        assert_eq!(call_display_name(None, &people, "@al:x"), None);
+    }
+
+    #[test]
+    fn only_other_devices_in_the_call_with_keys_are_reachable_encrypted() {
+        // Not the own device, not one that left and not one whose keys are unknown.
+        let reachable = encrypted_devices(&call(), &people());
+        assert_eq!(reachable, [device("@me:x", "PHONE")]);
+        assert!(check_encrypted_recipients(&reachable, &reachable).is_ok());
+        assert!(
+            check_encrypted_recipients(&reachable, &[device("@al:x", "AL")])
+                .is_err_and(|e| e.contains("cannot be reached encrypted"))
+        );
     }
 
     #[test]

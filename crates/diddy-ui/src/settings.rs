@@ -180,8 +180,12 @@ pub fn dismiss_problem(cx: &mut App) {
 /// Shows the language the settings name, for instance after a language file
 /// was loaded or removed, and redraws.
 pub fn apply_language(cx: &mut App) {
-    diddy_i18n::select(&get(cx).language);
+    let before = diddy_i18n::active_language();
+    let after = diddy_i18n::select(&get(cx).language);
     cx.refresh_windows();
+    if before != after {
+        crate::plugin_calls::language_changed(cx);
+    }
 }
 
 /// Where this device remembers when it changed the shared settings, next to

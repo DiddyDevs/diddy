@@ -1,0 +1,43 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "call-people-answer-of-earlier-call"
+file = "call_people_model.rs"
+find = "check.call != self.calls"
+plant = "false"
+rule = "an answer about an earlier call changes nothing"
+
+[[bug]]
+name = "call-people-overtaken-answer"
+file = "call_people_model.rs"
+find = "check.number <= self.applied"
+plant = "false"
+rule = "in the end every device with keys to be had is offered"
+
+[[bug]]
+name = "call-people-leaver-stays-offered"
+file = "call_people_model.rs"
+find = "self.devices.contains(stays)"
+plant = "true"
+rule = "only devices and names of the call are known"
+
+[[bug]]
+name = "call-people-looked-up-again"
+file = "call_people_model.rs"
+find = "self.looked_up.insert(device.clone())"
+plant = "true"
+rule = "nobody's keys are looked up twice while they stay"
+
+[[bug]]
+name = "call-people-no-check-after-lookup"
+file = "call_people_model.rs"
+find = "lookup.call == self.calls"
+plant = "false"
+rule = "in the end every device with keys to be had is offered"
+
+[[bug]]
+name = "call-people-change-not-announced"
+file = "call_people_model.rs"
+find = "before != self.known"
+plant = "false"
+rule = "in the end plugins have heard of what is known"

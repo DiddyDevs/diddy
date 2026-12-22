@@ -4,6 +4,8 @@
 //! so the application never depends on generated bindings and a change of the
 //! binding generator cannot reach it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::call_view::{CallView, UiAction};
 
 /// A message of a room the user has open.
@@ -64,6 +66,17 @@ pub struct CallInfo {
     pub devices: Vec<CallDevice>,
 }
 
+/// What the application knows about the people of the call, for `display-name` and
+/// `encrypted-devices`. The host only answers from it for who is in the call right now, so
+/// entries of people who left do no harm.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallPeople {
+    /// Display names by Matrix user id, as the call view shows them.
+    pub names: BTreeMap<String, String>,
+    /// Devices whose keys are known, so a message can reach them encrypted.
+    pub encrypted: BTreeSet<CallDevice>,
+}
+
 /// A to-device message from somebody in the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallMessage {
@@ -122,6 +135,12 @@ pub enum Effect {
     },
     /// A to-device message to devices of the call (checked to be in it).
     SendCallMessage {
+        event_type: String,
+        content: String,
+        to: Vec<CallDevice>,
+    },
+    /// A to-device message that must only go out encrypted, never in plain text.
+    SendEncryptedCallMessage {
         event_type: String,
         content: String,
         to: Vec<CallDevice>,

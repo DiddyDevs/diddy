@@ -114,8 +114,9 @@ pub const ON_MESSAGE_SLEEP: &str = r#"
 
 /// Builds a component binary from the three exports (plus any data/functions
 /// they bring along). Host imports are available as `$log`, `$own_user_id`,
-/// `$send`, `$notify`, `$get`, `$set` and `$del`, WASI timers as `$subscribe`
-/// and `$block`; memory is imported.
+/// `$send`, `$notify`, `$get`, `$set`, `$del`, `$language`, `$display_name`,
+/// `$encrypted_devices`, `$send_call` and `$send_encrypted`, WASI timers as
+/// `$subscribe` and `$block`; memory is imported.
 pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     let text = format!(
         r#"
@@ -145,6 +146,13 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     (export "storage-get" (func (param "key" string) (result (result (option string) (error string)))))
     (export "storage-set" (func (param "key" string) (param "value" string) (result (result (error string)))))
     (export "storage-delete" (func (param "key" string) (result (result (error string)))))
+    (type $d (record (field "user-id" string) (field "device-id" string)))
+    (export "call-device" (type $recipient (eq $d)))
+    (export "language" (func (result string)))
+    (export "display-name" (func (param "user-id" string) (result (result (option string) (error string)))))
+    (export "encrypted-devices" (func (result (result (list $recipient) (error string)))))
+    (export "send-call-message" (func (param "event-type" string) (param "content" string) (param "to" (list $recipient)) (result (result (error string)))))
+    (export "send-encrypted-call-message" (func (param "event-type" string) (param "content" string) (param "to" (list $recipient)) (result (result (error string)))))
   ))
   (alias export $host "log" (func $log_f))
   (alias export $host "own-user-id" (func $own_user_id_f))
@@ -153,6 +161,16 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
   (alias export $host "storage-get" (func $get_f))
   (alias export $host "storage-set" (func $set_f))
   (alias export $host "storage-delete" (func $del_f))
+  (alias export $host "language" (func $language_f))
+  (alias export $host "display-name" (func $display_name_f))
+  (alias export $host "encrypted-devices" (func $encrypted_devices_f))
+  (alias export $host "send-call-message" (func $send_call_f))
+  (alias export $host "send-encrypted-call-message" (func $send_encrypted_f))
+  (core func $language_c (canon lower (func $language_f) (memory $mem) (realloc $realloc)))
+  (core func $display_name_c (canon lower (func $display_name_f) (memory $mem) (realloc $realloc)))
+  (core func $encrypted_devices_c (canon lower (func $encrypted_devices_f) (memory $mem) (realloc $realloc)))
+  (core func $send_call_c (canon lower (func $send_call_f) (memory $mem) (realloc $realloc)))
+  (core func $send_encrypted_c (canon lower (func $send_encrypted_f) (memory $mem) (realloc $realloc)))
   (core func $log_c (canon lower (func $log_f) (memory $mem) (realloc $realloc)))
   (core func $own_user_id_c (canon lower (func $own_user_id_f) (memory $mem) (realloc $realloc)))
   (core func $send_c (canon lower (func $send_f) (memory $mem) (realloc $realloc)))
@@ -167,7 +185,12 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     (export "notify" (func $notify_c))
     (export "storage-get" (func $get_c))
     (export "storage-set" (func $set_c))
-    (export "storage-delete" (func $del_c)))
+    (export "storage-delete" (func $del_c))
+    (export "language" (func $language_c))
+    (export "display-name" (func $display_name_c))
+    (export "encrypted-devices" (func $encrypted_devices_c))
+    (export "send-call-message" (func $send_call_c))
+    (export "send-encrypted-call-message" (func $send_encrypted_c)))
 
   (import "wasi:io/poll@0.2.0" (instance $poll
     (export "pollable" (type $p (sub resource)))
@@ -196,6 +219,11 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     (import "host" "storage-get" (func $get (param i32 i32 i32)))
     (import "host" "storage-set" (func $set (param i32 i32 i32 i32 i32)))
     (import "host" "storage-delete" (func $del (param i32 i32 i32)))
+    (import "host" "language" (func $language (param i32)))
+    (import "host" "display-name" (func $display_name (param i32 i32 i32)))
+    (import "host" "encrypted-devices" (func $encrypted_devices (param i32)))
+    (import "host" "send-call-message" (func $send_call (param i32 i32 i32 i32 i32 i32 i32)))
+    (import "host" "send-encrypted-call-message" (func $send_encrypted (param i32 i32 i32 i32 i32 i32 i32)))
     {init}
     {on_message}
     {on_command}
@@ -280,6 +308,7 @@ pub fn host_config(
         storage_path,
         max_effects_per_call: 8,
         call: Arc::new(Mutex::new(None)),
+        people: Arc::new(Mutex::new(Default::default())),
         call_events: Vec::new(),
         hosts: Vec::new(),
         call_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
