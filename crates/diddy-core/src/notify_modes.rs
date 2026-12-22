@@ -210,9 +210,9 @@ pub fn target_change(
     mode: NotifyMode,
 ) -> Result<RuleChange> {
     let (kind, rule_id) = target.rule();
-    let rule = ruleset
-        .get(kind.clone(), rule_id)
-        .context("Your homeserver does not offer this setting.")?;
+    let rule = ruleset.get(kind.clone(), rule_id).context(diddy_i18n::t!(
+        "Your homeserver does not offer this setting."
+    ))?;
     Ok(RuleChange {
         kind,
         rule_id: rule_id.to_owned(),
@@ -253,7 +253,10 @@ impl Core {
             let settings = core.push_settings()?;
             let _write = core.notification_rules().writes.lock().await;
             let changes = keyword_changes(&settings.ruleset().await, &keyword, mode);
-            anyhow::ensure!(!changes.is_empty(), "This keyword is no longer there.");
+            anyhow::ensure!(
+                !changes.is_empty(),
+                diddy_i18n::t!("This keyword is no longer there.")
+            );
             core.write_rule_changes(changes).await
         })
     }
@@ -270,7 +273,7 @@ impl Core {
                     change.actions,
                 ))
                 .await
-                .context("Could not change the notification setting.")?;
+                .context(diddy_i18n::t!("Could not change the notification setting."))?;
             if change.enable {
                 client
                     .send(set_pushrule_enabled::v3::Request::enable(
@@ -278,7 +281,7 @@ impl Core {
                         change.rule_id,
                     ))
                     .await
-                    .context("Could not change the notification setting.")?;
+                    .context(diddy_i18n::t!("Could not change the notification setting."))?;
             }
         }
         Ok(())

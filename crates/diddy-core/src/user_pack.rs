@@ -37,11 +37,11 @@ pub struct PackImage {
 /// character and no colon or white space.
 pub fn shortcode_problem(shortcode: &str) -> Option<&'static str> {
     if shortcode.is_empty() {
-        Some("The shortcode is empty.")
+        Some(diddy_i18n::t!("The shortcode is empty."))
     } else if shortcode.contains(':') {
-        Some("A shortcode cannot contain a colon.")
+        Some(diddy_i18n::t!("A shortcode cannot contain a colon."))
     } else if shortcode.chars().any(char::is_whitespace) {
-        Some("A shortcode cannot contain spaces.")
+        Some(diddy_i18n::t!("A shortcode cannot contain spaces."))
     } else {
         None
     }
@@ -157,7 +157,10 @@ pub fn with_image(
         .and_then(Value::as_object_mut)
         .expect("editable makes images an object");
     if images.contains_key(shortcode) {
-        return Err(format!("There is already an emoji called :{shortcode}:."));
+        return Err(diddy_i18n::t!(
+            "There is already an emoji called :{{shortcode}}:.",
+            shortcode = shortcode
+        ));
     }
     images.insert(
         shortcode.to_owned(),
@@ -191,7 +194,7 @@ pub(crate) async fn upload_image(
         .media()
         .upload(&mime, image.data, None)
         .await
-        .context("Could not upload the picture.")?
+        .context(diddy_i18n::t!("Could not upload the picture."))?
         .content_uri;
     Ok((uri.to_string(), info))
 }
@@ -224,7 +227,10 @@ impl Core {
                 .get(&shortcode)
                 .is_some()
             {
-                bail!("There is already an emoji called :{shortcode}:.");
+                bail!(diddy_i18n::t!(
+                    "There is already an emoji called :{{shortcode}}:.",
+                    shortcode = shortcode
+                ));
             }
             let (uri, info) = upload_image(&client, path).await?;
             let add = move |current: &Value| {

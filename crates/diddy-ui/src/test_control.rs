@@ -19,7 +19,7 @@ use std::time::Duration;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
     CallAudio, CallParticipant, CallSessionView, CallStatus, EncryptionStatus, LoginRequest,
-    Outgoing, SessionState, SetupRecovery, SyncState, meter,
+    Outgoing, SessionState, SetupRecovery, SyncState, SystemSoundState, meter,
 };
 use gpui::{App, AsyncApp};
 use serde::Deserialize;
@@ -624,11 +624,14 @@ fn call_state(cx: &App) -> Value {
     let room = session.map(|s| s.room_id.as_str());
     let interruptions = session.map(|s| {
         json!({
-            "notice": s.notice,
+            "notice": s.notice.map(|notice| snake(&notice)),
             "mic_problem": s.mic_problem.map(|p| snake(&p)),
             "missing_keys": s.missing_keys,
             "ping_ms": s.ping_ms,
-            "system_sound": snake(&s.system_sound),
+            "system_sound": match &s.system_sound {
+                SystemSoundState::Failed { why, .. } => format!("failed: {why}"),
+                other => snake(other),
+            },
             "ended_reason": match &s.status {
                 CallStatus::Ended(reason) => Some(snake(&reason)),
                 _ => None,

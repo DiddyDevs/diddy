@@ -26,7 +26,7 @@ const HIGHLIGHT_MAX_BYTES: usize = 64 * 1024;
 pub fn label(language: Option<&str>) -> String {
     match language.map(str::trim).filter(|lang| !lang.is_empty()) {
         Some(lang) => lang.to_owned(),
-        None => "Code".to_owned(),
+        None => diddy_i18n::t!("Code").to_owned(),
     }
 }
 

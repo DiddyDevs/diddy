@@ -16,6 +16,7 @@
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
 pub mod event_types;
+mod failure;
 #[cfg(feature = "test-control")]
 pub mod meter;
 pub mod model;
@@ -75,6 +76,7 @@ pub fn system_audio_supported() -> bool {
     }
 }
 
+pub use failure::{CallBlock, CallFailure, CallNotice};
 pub use view::{
     AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallMember, CallParticipant,
     CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice, MicProblem,

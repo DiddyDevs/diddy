@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use matrix_rtc_transport::{AudioFrame, LocalTrackHandle};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -19,6 +19,7 @@ use tokio::time;
 use tracing::debug;
 
 use crate::audio::PlaybackMix;
+use crate::failure::CallFailure;
 use crate::pcm::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::soundboard::{PlayError, SoundboardMix, TrackQueue};
 use crate::view::CallAudio;
@@ -137,14 +138,14 @@ impl Microphone {
                 reply,
             } => {
                 let result = if self.deafened {
-                    Err(anyhow!("Undeafen to use the soundboard."))
+                    Err(anyhow::Error::new(CallFailure::SoundboardDeafened))
                 } else {
                     self.soundboard
                         .start(samples, local_gain, Instant::now())
                         .map_err(|error| match error {
-                            PlayError::Empty => anyhow!("The clip has no audio."),
-                            PlayError::Playing => anyhow!("A soundboard clip is already playing."),
-                            PlayError::Cooldown => anyhow!("Wait a second between clips."),
+                            PlayError::Empty => anyhow::Error::new(CallFailure::ClipEmpty),
+                            PlayError::Playing => anyhow::Error::new(CallFailure::ClipPlaying),
+                            PlayError::Cooldown => anyhow::Error::new(CallFailure::ClipCooldown),
                         })
                 };
                 let _ = reply.send(result);

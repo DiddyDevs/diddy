@@ -55,6 +55,8 @@ interruptions: { notice, mic_problem, missing_keys, ping_ms, system_sound,
 meters: { published_mic, playback_mix, remote: [{ member_id, meter }] }
 ```
 
+`notice` is a code, the same in every language: `no_speakers`, `camera_stopped`, `previous_camera_not_restarted`, `screen_share_ended` or `unverified_device`. `call_error` is the text as shown, in the interface's language.
+
 `ended_reason` is only there for a call that broke (`connection_lost`, `refused`, ...): one that is simply over, because everybody left for example, has no `session` any more.
 
 (The app has no single "interruptions" type; this object collects what the call view shows as problems.)

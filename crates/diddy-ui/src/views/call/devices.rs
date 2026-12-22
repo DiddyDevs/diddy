@@ -52,7 +52,9 @@ impl DeviceMenu {
             }
         };
         cx.spawn(async move |this, cx| {
-            let result = list.await.map_err(|error| format!("{error:#}"));
+            let result = list
+                .await
+                .map_err(|error| crate::call_state::error_text(&error));
             let _ = this.update(cx, |this, cx| {
                 this.devices = Some(result);
                 cx.notify();
@@ -82,7 +84,9 @@ impl DeviceMenu {
             }
             let _ = this.update(cx, |this, cx| {
                 this.switching = false;
-                this.error = result.err().map(|error| format!("{error:#}"));
+                this.error = result
+                    .err()
+                    .map(|error| crate::call_state::error_text(&error));
                 cx.notify();
             });
         })

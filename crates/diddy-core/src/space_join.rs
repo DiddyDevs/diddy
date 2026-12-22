@@ -140,7 +140,7 @@ async fn space_rooms(client: &Client, space_id: &RoomId) -> Result<Vec<Hierarchy
         request.from = from.take();
         let response = client.send(request).await.map_err(|err| {
             warn!("listing the space {space_id} failed: {err:#}");
-            anyhow!("Could not load the rooms of this space.")
+            anyhow!(diddy_i18n::t!("Could not load the rooms of this space."))
         })?;
         chunks.extend(response.rooms);
         from = response.next_batch;

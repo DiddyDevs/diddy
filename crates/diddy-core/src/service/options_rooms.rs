@@ -268,10 +268,9 @@ async fn create_options_room_if_missing(
                 event.to_string(),
             )?);
     }
-    let room = client
-        .create_room(request)
-        .await
-        .context("Could not create the options room of the space.")?;
+    let room = client.create_room(request).await.context(diddy_i18n::t!(
+        "Could not create the options room of the space."
+    ))?;
     let room_id = room.room_id().to_string();
     info!(space = %space_id, room = %room_id, "created the options room of a space");
     // The room works without the child entry, so this may fail.

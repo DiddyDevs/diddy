@@ -117,23 +117,25 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let emails = email_addresses(&fetch_ids(&client).await?);
-            let first = emails
-                .first()
-                .ok_or_else(|| anyhow!("Your account does not have any email attached."))?;
+            let first = emails.first().ok_or_else(|| {
+                anyhow!(diddy_i18n::t!(
+                    "Your account does not have any email attached."
+                ))
+            })?;
             let existing = matching_email_pushers(&emails, &fetch_email_pushers(&client).await?);
             if enabled {
                 if existing.is_empty() {
                     client
                         .send(set_pusher::v3::Request::post(email_pusher(first)))
                         .await
-                        .context("Could not turn on email notifications.")?;
+                        .context(diddy_i18n::t!("Could not turn on email notifications."))?;
                 }
             } else {
                 for ids in existing {
                     client
                         .send(set_pusher::v3::Request::delete(ids))
                         .await
-                        .context("Could not turn off email notifications.")?;
+                        .context(diddy_i18n::t!("Could not turn off email notifications."))?;
                 }
             }
             Ok(())
@@ -145,7 +147,7 @@ async fn fetch_ids(client: &Client) -> Result<Vec<ThirdPartyId>> {
     let response = client
         .send(get_3pids::v3::Request::new())
         .await
-        .context("Could not load the contact information.")?;
+        .context(diddy_i18n::t!("Could not load the contact information."))?;
     Ok(sorted_ids(
         response
             .threepids
@@ -163,7 +165,9 @@ async fn fetch_email_pushers(client: &Client) -> Result<Vec<PusherIds>> {
     let response = client
         .send(get_pushers::v3::Request::new())
         .await
-        .context("Could not load the email notification setting.")?;
+        .context(diddy_i18n::t!(
+            "Could not load the email notification setting."
+        ))?;
     Ok(response
         .pushers
         .into_iter()

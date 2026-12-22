@@ -139,10 +139,12 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let id = RoomId::parse(&room_id).context("Not a room ID.")?;
-            let room = client.get_room(&id).context("That room is not known.")?;
+            let room = client
+                .get_room(&id)
+                .context(diddy_i18n::t!("That room is not known."))?;
             room.report_room(reason)
                 .await
-                .context("Could not report the room.")?;
+                .context(diddy_i18n::t!("Could not report the room."))?;
             Ok(())
         })
     }

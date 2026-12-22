@@ -166,13 +166,13 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// Rejects clips that cannot be a voice message. The texts are shown to the user.
 pub fn check_clip(clip: &VoiceClip) -> Result<()> {
     if clip.bytes.is_empty() {
-        bail!("The recording is empty.");
+        bail!(diddy_i18n::t!("The recording is empty."));
     }
     if kind_for_mime(&clip.mime_type) != MediaKind::Audio {
         bail!("The recording is not audio ({}).", clip.mime_type);
     }
     if clip.duration_ms < VOICE_MIN_MS {
-        bail!("The recording is too short.");
+        bail!(diddy_i18n::t!("The recording is too short."));
     }
     Ok(())
 }

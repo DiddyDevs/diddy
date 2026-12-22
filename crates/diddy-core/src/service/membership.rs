@@ -71,21 +71,23 @@ impl Core {
                 let details = room
                     .invite_details()
                     .await
-                    .context("Could not tell who sent the invite.")?;
+                    .context(diddy_i18n::t!("Could not tell who sent the invite."))?;
                 Some(details.inviter_id)
             } else {
                 None
             };
             room.leave()
                 .await
-                .context("Could not decline the invite.")?;
+                .context(diddy_i18n::t!("Could not decline the invite."))?;
             core.emit_room_state(&client).await;
             if let Some(inviter) = inviter {
                 client
                     .account()
                     .ignore_user(&inviter)
                     .await
-                    .context("The invite was declined, but the sender could not be ignored.")?;
+                    .context(diddy_i18n::t!(
+                        "The invite was declined, but the sender could not be ignored."
+                    ))?;
             }
             Ok(())
         })
@@ -176,7 +178,9 @@ impl Core {
             let room = find_room(&client, &room_id)?;
             let options_room = core.is_own_options_room(&room);
             core.leave_call_in(&room_id).await;
-            room.leave().await.context("Could not leave the room.")?;
+            room.leave()
+                .await
+                .context(diddy_i18n::t!("Could not leave the room."))?;
             // Left on purpose: no device joins it by itself again.
             if options_room
                 && let Err(err) =
@@ -198,7 +202,7 @@ impl Core {
             let room = find_room(&client, &room_id)?;
             room.set_is_favourite(favourite, None)
                 .await
-                .context("Could not change the favourites.")?;
+                .context(diddy_i18n::t!("Could not change the favourites."))?;
             Ok(())
         })
     }
@@ -209,7 +213,9 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
-            room.forget().await.context("Could not forget the room.")?;
+            room.forget()
+                .await
+                .context(diddy_i18n::t!("Could not forget the room."))?;
             core.emit_room_state(&client).await;
             Ok(())
         })
@@ -234,7 +240,7 @@ impl Core {
                 .homeserver_capabilities()
                 .room_versions()
                 .await
-                .context("Could not ask for the room versions")?;
+                .context(diddy_i18n::t!("Could not ask for the room versions"))?;
             let mut available: Vec<String> =
                 versions.available.keys().map(ToString::to_string).collect();
             sort_versions(&mut available);
@@ -257,7 +263,7 @@ impl Core {
             client
                 .is_room_alias_available(&alias)
                 .await
-                .context("Could not check the address")
+                .context(diddy_i18n::t!("Could not check the address"))
         })
     }
 
@@ -272,7 +278,7 @@ impl Core {
                 .to_owned();
             let name = new.name.trim();
             if name.is_empty() {
-                bail!("Give the room a name.");
+                bail!(diddy_i18n::t!("Give the room a name."));
             }
             let public = new.access == RoomAccess::Public;
             let typed = new.alias.trim().replace(' ', "-");
@@ -287,7 +293,7 @@ impl Core {
                 .as_deref()
                 .map(RoomVersionId::try_from)
                 .transpose()
-                .context("That is not a room version.")?;
+                .context(diddy_i18n::t!("That is not a room version."))?;
             let space = match &new.space_id {
                 Some(id) => Some(find_room(&client, id)?),
                 None => None,
@@ -355,9 +361,11 @@ impl Core {
             let room = match client.create_room(request).await {
                 Ok(room) => room,
                 Err(err) if err.client_api_error_kind() == Some(&ErrorKind::RoomInUse) => {
-                    bail!("That address is already taken.")
+                    bail!(diddy_i18n::t!("That address is already taken."))
                 }
-                Err(err) => return Err(anyhow!(err).context("Could not create the room.")),
+                Err(err) => {
+                    return Err(anyhow!(err).context(diddy_i18n::t!("Could not create the room.")));
+                }
             };
 
             // The room exists from here on, so a failure is only reported.
@@ -370,7 +378,10 @@ impl Core {
                     .await
             {
                 warn!("adding the room to the space failed: {err:#}");
-                space_error = Some(format!("Could not add the room to the space: {err}"));
+                space_error = Some(diddy_i18n::t!(
+                    "Could not add the room to the space: {{error}}",
+                    error = err
+                ));
             }
             wait_for_room(&client, room.room_id(), false).await;
             core.emit_room_state(&client).await;
@@ -396,8 +407,11 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
-            let user_id = UserId::parse(user_id.trim())
-                .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))?;
+            let user_id = UserId::parse(user_id.trim()).map_err(|_| {
+                anyhow!(diddy_i18n::t!(
+                    "That is not a valid Matrix ID, e.g. @alice:example.org."
+                ))
+            })?;
             let reason = reason
                 .as_deref()
                 .map(str::trim)
@@ -409,7 +423,7 @@ impl Core {
                 reason,
             )
             .await
-            .context("Could not send the invite")?;
+            .context(diddy_i18n::t!("Could not send the invite"))?;
             core.reload_members(&room_id);
             Ok(())
         })
@@ -424,7 +438,7 @@ impl Core {
             let response = client
                 .search_users(&term, crate::user_directory::SUGGESTIONS)
                 .await
-                .context("Could not search the user directory")?;
+                .context(diddy_i18n::t!("Could not search the user directory"))?;
             Ok(response
                 .results
                 .into_iter()
@@ -488,7 +502,7 @@ pub(super) async fn create_dm(
             };
             return anyhow!(rate_limited_message(wait));
         }
-        anyhow::Error::new(err).context("Could not create the chat.")
+        anyhow::Error::new(err).context(diddy_i18n::t!("Could not create the chat."))
     })
 }
 

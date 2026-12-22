@@ -20,6 +20,7 @@ use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use rodio::{OutputStreamBuilder, Source};
 use tracing::{debug, warn};
 
+use crate::failure::CallFailure;
 use crate::microphone::diagnosis::OpenFailure;
 use crate::pcm::{
     self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
@@ -164,7 +165,7 @@ fn find_device<I: Iterator<Item = cpal::Device>>(
             return Ok(Some(device));
         }
         if !allow_fallback {
-            bail!("The selected audio device is no longer available.");
+            bail!(CallFailure::AudioDeviceGone);
         }
         warn!("audio device {wanted:?} not found, using the default");
     }

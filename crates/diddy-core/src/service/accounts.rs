@@ -57,7 +57,7 @@ impl Core {
                 })
             })
             .await
-            .context("The connection list could not be loaded.")
+            .context(diddy_i18n::t!("The connection list could not be loaded."))
         })
     }
 
@@ -71,7 +71,7 @@ impl Core {
                 let id = accounts::new_id();
                 // The directory marks the account as present for the next start.
                 fs::create_dir_all(paths.for_account(&id).data_dir())
-                    .context("The connection could not be saved.")?;
+                    .context(diddy_i18n::t!("The connection could not be saved."))?;
                 accounts::update(&paths.accounts_file(), |registry| {
                     let entry = registry.add(id, server)?;
                     Ok(entry.profile(paths.account_id(), false))
@@ -103,13 +103,13 @@ impl Core {
         self.run(async move {
             let current = core.account_id();
             if id == current {
-                bail!("This account is already open.");
+                bail!(diddy_i18n::t!("This account is already open."));
             }
             if running
                 .as_ref()
                 .is_some_and(|running| running.account_id() != id)
             {
-                bail!("This connection does not exist (any more).");
+                bail!(diddy_i18n::t!("This connection does not exist (any more)."));
             }
             let file = core.inner.paths.accounts_file();
             let check_file = file.clone();
@@ -120,7 +120,7 @@ impl Core {
             .await
             .context("reading the connection list was interrupted")?;
             if !exists {
-                bail!("This connection does not exist (any more).");
+                bail!(diddy_i18n::t!("This connection does not exist (any more)."));
             }
             info!(from = current, to = id, keep_running, "switching account");
             // Sign-ins in progress belong to this account.
@@ -219,7 +219,7 @@ impl Core {
                     } else if let Err(err) = core.apply_on_screen(true).await {
                         warn!("setting the presence after a failed switch failed: {err:#}");
                     }
-                    Err(err.context("The account could not be opened."))
+                    Err(err.context(diddy_i18n::t!("The account could not be opened.")))
                 }
             }
         })
@@ -242,7 +242,7 @@ impl Core {
                     .map(|_| paths.for_account(&id))
             })
             .await?
-            .context("This connection does not exist (any more).")?;
+            .context(diddy_i18n::t!("This connection does not exist (any more)."))?;
             let (core, events) = Core::with_shared_runtime(paths, runtime, false);
             core.set_update_checks(false);
             // Signs in as offline: it is not on screen.
@@ -291,7 +291,9 @@ impl Core {
         let paths = self.inner.paths.clone();
         self.run(async move {
             if id == paths.account_id() {
-                bail!("This account is open. Switch to another one before deleting it.");
+                bail!(diddy_i18n::t!(
+                    "This account is open. Switch to another one before deleting it."
+                ));
             }
             if !accounts::is_valid_id(&id) {
                 bail!("Invalid connection id.");
@@ -308,8 +310,11 @@ impl Core {
                     warn!("failed to remove the session of {id}: {err:#}");
                 }
                 match fs::remove_dir_all(account.data_dir()) {
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err)
-                        .context("The connection was removed, but its data could not be deleted."),
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                        Err(err).context(diddy_i18n::t!(
+                            "The connection was removed, but its data could not be deleted."
+                        ))
+                    }
                     _ => Ok(()),
                 }
             })

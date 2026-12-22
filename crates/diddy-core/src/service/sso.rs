@@ -140,7 +140,7 @@ impl Core {
         }
         let homeserver = request.homeserver.trim();
         if homeserver.is_empty() {
-            bail!("Enter a homeserver.");
+            bail!(diddy_i18n::t!("Enter a homeserver."));
         }
         // Replace an earlier attempt, and supersede a registration in progress.
         self.inner.oauth.lock().await.take();
@@ -159,7 +159,7 @@ impl Core {
                 request.provider.as_deref(),
             )
             .await
-            .context("Could not start signing in.")?;
+            .context(diddy_i18n::t!("Could not start signing in."))?;
 
         let mut pending = self.inner.sso.lock().await;
         if *self.inner.oauth_attempt.borrow() == attempt {
@@ -196,9 +196,11 @@ impl Core {
         };
         let query = match redirect {
             Ok(Ok(Redirect::Authorized { query })) => query,
-            Ok(Ok(Redirect::Denied { .. })) => bail!("Signing in was declined in the browser."),
+            Ok(Ok(Redirect::Denied { .. })) => {
+                bail!(diddy_i18n::t!("Signing in was declined in the browser."))
+            }
             Ok(Err(err)) => return Err(err),
-            Err(_) => bail!("Signing in took too long. Try again."),
+            Err(_) => bail!(diddy_i18n::t!("Signing in took too long. Try again.")),
         };
 
         // A password sign-in supersedes registration, and the activation of
@@ -212,11 +214,11 @@ impl Core {
         client
             .matrix_auth()
             .login_with_sso_callback(UrlOrQuery::Query(query))
-            .context("The server did not send a login token.")?
+            .context(diddy_i18n::t!("The server did not send a login token."))?
             .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
             .request_refresh_token()
             .await
-            .context("Signing in failed.")?;
+            .context(diddy_i18n::t!("Signing in failed."))?;
         let session = client
             .matrix_auth()
             .session()

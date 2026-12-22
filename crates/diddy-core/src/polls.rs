@@ -461,7 +461,7 @@ impl Core {
             timeline
                 .send(AnyMessageLikeEventContent::UnstablePollStart(content))
                 .await
-                .context("Could not send the poll. Please try again.")?;
+                .context(diddy_i18n::t!("Could not send the poll. Please try again."))?;
             Ok(())
         })
     }
@@ -518,7 +518,7 @@ impl Core {
             let item = timeline
                 .item_by_event_id(&event_id)
                 .await
-                .context("The poll is no longer loaded.")?;
+                .context(diddy_i18n::t!("The poll is no longer loaded."))?;
             if let Some(start) = crate::timeline::stable_poll_start(&item) {
                 let votes = crate::timeline::poll_relations(timeline.room(), &event_id)
                     .await
@@ -531,13 +531,13 @@ impl Core {
                         PollEndEventContent::with_plain_text(text, event_id),
                     ))
                     .await
-                    .context("Could not end the poll.")?;
+                    .context(diddy_i18n::t!("Could not end the poll."))?;
                 return Ok(());
             }
             let poll = item
                 .content()
                 .as_poll()
-                .context("This message is not a poll.")?;
+                .context(diddy_i18n::t!("This message is not a poll."))?;
             let poll = PollContent::from_result(poll.results());
             let text = end_text(&poll, &poll.tally(None));
             timeline
@@ -545,7 +545,7 @@ impl Core {
                     UnstablePollEndEventContent::new(text, event_id),
                 ))
                 .await
-                .context("Could not end the poll.")?;
+                .context(diddy_i18n::t!("Could not end the poll."))?;
             Ok(())
         })
     }

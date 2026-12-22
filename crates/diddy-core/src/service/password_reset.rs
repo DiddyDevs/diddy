@@ -47,12 +47,12 @@ impl Core {
         self.run(async move {
             let homeserver = homeserver.trim().to_owned();
             if homeserver.is_empty() {
-                bail!("Enter a homeserver.");
+                bail!(diddy_i18n::t!("Enter a homeserver."));
             }
             let email =
                 password_reset::normalize_reset_email(&email).map_err(anyhow::Error::msg)?;
             if core.inner.active.lock().await.is_some() {
-                bail!("You are already signed in.");
+                bail!(diddy_i18n::t!("You are already signed in."));
             }
 
             let mut pending = core.inner.password_reset.lock().await;
@@ -80,7 +80,7 @@ impl Core {
                         .server_name_or_homeserver_url(&homeserver)
                         .build()
                         .await
-                        .context("Homeserver not found.")?;
+                        .context(diddy_i18n::t!("Homeserver not found."))?;
                     if let Some(start) = account_page(&client).await {
                         return Ok(start);
                     }
@@ -124,12 +124,12 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             if new_password.is_empty() {
-                bail!("Enter a new password.");
+                bail!(diddy_i18n::t!("Enter a new password."));
             }
             let mut pending = core.inner.password_reset.lock().await;
-            let reset = pending
-                .as_ref()
-                .context("Request the email again: the reset was cancelled.")?;
+            let reset = pending.as_ref().context(diddy_i18n::t!(
+                "Request the email again: the reset was cancelled."
+            ))?;
 
             let mut session = None;
             loop {

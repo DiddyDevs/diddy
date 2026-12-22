@@ -95,8 +95,12 @@ impl DevicePicker {
         let audio = core.call_audio_devices();
         let cameras = core.call_camera_devices();
         cx.spawn(async move |this, cx| {
-            let audio = audio.await.map_err(|error| format!("{error:#}"));
-            let cameras = cameras.await.map_err(|error| format!("{error:#}"));
+            let audio = audio
+                .await
+                .map_err(|error| crate::call_state::error_text(&error));
+            let cameras = cameras
+                .await
+                .map_err(|error| crate::call_state::error_text(&error));
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.devices = Some(Devices { audio, cameras });
@@ -128,7 +132,9 @@ impl DevicePicker {
             }
             let _ = this.update(cx, |this, cx| {
                 this.switching = false;
-                this.error = result.err().map(|error| format!("{error:#}"));
+                this.error = result
+                    .err()
+                    .map(|error| crate::call_state::error_text(&error));
                 cx.notify();
             });
         })

@@ -171,7 +171,13 @@ pub fn millify(count: u64) -> String {
 
 /// "1.2K Members" under a card.
 pub fn members_label(count: u64) -> String {
-    format!("{} Members", millify(count))
+    // The number shown is rounded; the plural form goes by the exact one.
+    diddy_i18n::tn!(
+        "{{number}} Members",
+        "{{number}} Members",
+        count,
+        number = millify(count)
+    )
 }
 
 pub fn fallback_name(address: &str) -> String {

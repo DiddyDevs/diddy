@@ -54,7 +54,11 @@ const REPAINT_INTERVAL: Duration = Duration::from_millis(66);
 async fn report(
     result: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
 ) -> Option<String> {
-    result.await.err().map(|err| format!("{err:#}"))
+    result.await.err().map(|err| {
+        // The log stays in English, whatever the interface speaks.
+        tracing::warn!("call command failed: {err:#}");
+        call_state::error_text(&err)
+    })
 }
 
 /// Runs a call command and shows its failure above the control bar.
@@ -81,7 +85,6 @@ pub(super) fn run_command(
     let state = state.clone();
     cx.spawn(async move |cx| {
         if let Some(message) = report(future).await {
-            tracing::warn!("call command failed: {message}");
             state.update(cx, |state, cx| {
                 state.calls.fail(&room_id, message);
                 cx.notify();
