@@ -8,10 +8,9 @@ use std::sync::{Mutex as StdMutex, PoisonError};
 
 use anyhow::Result;
 use matrix_sdk::Client;
-use matrix_sdk::ruma::events::{AnyGlobalAccountDataEvent, AnyGlobalAccountDataEventContent};
+use matrix_sdk::ruma::events::AnyGlobalAccountDataEvent;
 use matrix_sdk::ruma::serde::Raw;
 use serde_json::Value;
-use tokio::sync::Mutex;
 use tracing::warn;
 
 use super::membership::find_room;
@@ -41,32 +40,6 @@ impl ClosedDmCache {
     pub(super) fn clear(&self) {
         *self.lock() = None;
     }
-}
-
-/// One read-change-write at a time, so closing two chats quickly does not
-/// lose one.
-static WRITES: Mutex<()> = Mutex::const_new(());
-
-/// The newest content on the server; `Null` when there is none. A network
-/// error stays an error: never overwrite server data after one.
-async fn fetch(client: &Client) -> Result<Value> {
-    let raw = client
-        .account()
-        .fetch_account_data(CLOSED_DMS_TYPE.into())
-        .await?;
-    Ok(match raw {
-        Some(raw) => raw.deserialize_as_unchecked()?,
-        None => Value::Null,
-    })
-}
-
-async fn write(client: &Client, content: &Value) -> Result<()> {
-    let raw: Raw<AnyGlobalAccountDataEventContent> = Raw::new(content)?.cast_unchecked();
-    client
-        .account()
-        .set_account_data_raw(CLOSED_DMS_TYPE.into(), raw)
-        .await?;
-    Ok(())
 }
 
 impl Core {
@@ -139,26 +112,20 @@ impl Core {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
             let recency = room.recency_stamp().map(u64::from);
-            let _guard = WRITES.lock().await;
-            let current = fetch(&client).await?;
+            let now = crate::saved_messages::now_ms();
+            let rooms = client.clone();
             // Chats that have had a message since they were closed are on
             // the list again: their marks can go.
-            let content = close_content(
-                &current,
-                &room_id,
-                recency,
-                crate::saved_messages::now_ms(),
-                |id, mark| {
+            let close = move |current: &Value| {
+                let content = close_content(current, &room_id, recency, now, |id, mark| {
                     id != room_id
-                        && find_room(&client, id).is_ok_and(|room| {
+                        && find_room(&rooms, id).is_ok_and(|room| {
                             !is_hidden(Some(mark), room.recency_stamp().map(u64::from))
                         })
-                },
-            );
-            write(&client, &content).await?;
-            core.inner.closed_dms.set(parse_closed_dms(&content));
-            core.emit_room_state(&client).await;
-            Ok(())
+                });
+                Ok((content != *current).then_some(content))
+            };
+            core.change_closed_dms(&client, close).await
         })
     }
 
@@ -168,15 +135,23 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let _guard = WRITES.lock().await;
-            let current = fetch(&client).await?;
-            let Some(content) = reopen_content(&current, &room_id) else {
-                return Ok(());
-            };
-            write(&client, &content).await?;
-            core.inner.closed_dms.set(parse_closed_dms(&content));
-            core.emit_room_state(&client).await;
-            Ok(())
+            let reopen = move |current: &Value| Ok(reopen_content(current, &room_id));
+            core.change_closed_dms(&client, reopen).await
         })
+    }
+
+    async fn change_closed_dms(
+        &self,
+        client: &Client,
+        change: impl Fn(&Value) -> Result<Option<Value>> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let written = self
+            .change_account_list(client, CLOSED_DMS_TYPE, change)
+            .await?;
+        if let Some(content) = written {
+            self.inner.closed_dms.set(parse_closed_dms(&content));
+            self.emit_room_state(client).await;
+        }
+        Ok(())
     }
 }

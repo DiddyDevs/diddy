@@ -2,8 +2,36 @@
 //! Users" in Settings > Account. The commands are in
 //! `service/ignored_users.rs`.
 
+use anyhow::{Context as _, Result};
 use matrix_sdk::ruma::OwnedUserId;
 use matrix_sdk::ruma::events::ignored_user_list::{IgnoredUser, IgnoredUserListEventContent};
+use serde_json::Value;
+
+pub const IGNORED_USERS_TYPE: &str = "m.ignored_user_list";
+
+/// Reads the account data (`Null` when there is none).
+pub fn parse_list(content: &Value) -> Result<IgnoredUserListEventContent> {
+    if content.is_null() {
+        return Ok(IgnoredUserListEventContent::default());
+    }
+    serde_json::from_value(content.clone()).context("The list of blocked users is not readable.")
+}
+
+/// The account data after `change`, or `None` if that changes nothing. Fields
+/// we do not know stay.
+pub fn change_content(
+    content: &Value,
+    change: impl Fn(IgnoredUserListEventContent) -> Option<IgnoredUserListEventContent>,
+) -> Result<Option<Value>> {
+    let Some(list) = change(parse_list(content)?) else {
+        return Ok(None);
+    };
+    let mut fields = content.as_object().cloned().unwrap_or_default();
+    if let Value::Object(changed) = serde_json::to_value(list)? {
+        fields.extend(changed);
+    }
+    Ok(Some(Value::Object(fields)))
+}
 
 /// The listed Matrix IDs, sorted so the list does not jump around.
 pub fn ignored_user_ids(list: &IgnoredUserListEventContent) -> Vec<String> {
@@ -37,6 +65,22 @@ pub fn without_user(
 mod tests {
     use super::*;
     use matrix_sdk::ruma::owned_user_id;
+    use serde_json::json;
+
+    #[test]
+    fn the_account_data_keeps_fields_we_do_not_know() {
+        let block = |list| with_user(list, owned_user_id!("@bob:x"));
+        let first = change_content(&Value::Null, block).unwrap().unwrap();
+        assert_eq!(first, json!({ "ignored_users": { "@bob:x": {} } }));
+        assert_eq!(change_content(&first, block).unwrap(), None);
+        let content = json!({ "ignored_users": { "@eve:x": {} }, "future": 1 });
+        assert_eq!(
+            change_content(&content, block).unwrap().unwrap(),
+            json!({ "ignored_users": { "@bob:x": {}, "@eve:x": {} }, "future": 1 })
+        );
+        // Never written over.
+        assert!(change_content(&json!({ "ignored_users": 4 }), block).is_err());
+    }
 
     #[test]
     fn blocking_and_unblocking_touch_only_that_user() {

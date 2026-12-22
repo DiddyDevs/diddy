@@ -4,6 +4,7 @@
 //! [`CoreEvent`]s, which carry plain data instead of matrix-sdk types.
 
 pub mod account_data;
+mod account_lists;
 pub mod accounts;
 pub mod agent_voice;
 pub mod bot_card;
