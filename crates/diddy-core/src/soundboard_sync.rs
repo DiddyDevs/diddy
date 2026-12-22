@@ -262,6 +262,15 @@ impl SoundList {
         next.merge(&Self::default(), now)
     }
 
+    /// What the account should have, given what it has: with everything it had
+    /// at the last sync (`known`), the `changes` made here since and the clips
+    /// `local` it has never heard of.
+    pub fn next(&self, known: &Self, changes: &Self, local: &[(String, String)], now: u64) -> Self {
+        self.merge(known, now)
+            .with_changes(changes, now)
+            .with_unknown(local, now)
+    }
+
     /// Adds the clips of this device the account has never heard of, such as
     /// those imported before there was a sync.
     pub fn with_unknown(&self, local: &[(String, String)], now: u64) -> Self {
@@ -354,6 +363,10 @@ pub struct SyncFile {
     pub owner: Option<String>,
     /// Changes made here that the account has not got yet.
     pub pending: SoundList,
+    /// The account's list after the last sync. Another device that read the
+    /// account before our write and wrote after it takes our change back:
+    /// the next sync puts it in again from here.
+    pub known: SoundList,
 }
 
 impl SyncFile {
@@ -366,11 +379,30 @@ impl SyncFile {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             pending: SoundList::from_content(value.get("pending").unwrap_or(&Value::Null), now),
+            known: SoundList::from_content(value.get("known").unwrap_or(&Value::Null), now),
         }
     }
 
     pub fn encode(&self) -> String {
-        json!({ "owner": self.owner, "pending": self.pending.to_content(&Value::Null) }).to_string()
+        json!({
+            "owner": self.owner,
+            "pending": self.pending.to_content(&Value::Null),
+            "known": self.known.to_content(&Value::Null),
+        })
+        .to_string()
+    }
+
+    /// The library syncs with the account `owner` from now on, of which this
+    /// device knows nothing yet.
+    pub fn follow(&mut self, owner: String) {
+        self.owner = Some(owner);
+        self.known = SoundList::default();
+    }
+
+    /// The account has the changes `sent`, and its list is `account`.
+    pub fn synced(&mut self, sent: &SoundList, account: &SoundList) {
+        self.pending = self.pending.without(sent);
+        self.known = account.clone();
     }
 }
 
@@ -421,11 +453,13 @@ pub(crate) fn watch(client: &Client, events: async_channel::Sender<CoreEvent>) {
 }
 
 impl Core {
-    /// Writes this device's `changes` and the clips the account does not know
-    /// (`local`: path and name) and returns the account's list afterwards. If
-    /// another device wrote in between, the merge is written once more.
+    /// Writes this device's `changes`, what the account lost of `known`
+    /// ([`SyncFile::known`]) and the clips the account does not know (`local`:
+    /// path and name) and returns the account's list afterwards. If another
+    /// device wrote in between, the merge is written once more.
     pub fn sync_soundboard(
         &self,
+        known: SoundList,
         changes: SoundList,
         local: Vec<(String, String)>,
     ) -> CoreFuture<SoundList> {
@@ -436,7 +470,7 @@ impl Core {
             let remote = fetch(&client).await?;
             let now = now_ms();
             let base = SoundList::from_content(&remote, now);
-            let next = base.with_changes(&changes, now).with_unknown(&local, now);
+            let next = base.next(&known, &changes, &local, now);
             if next == base {
                 return Ok(next);
             }
@@ -692,6 +726,34 @@ mod tests {
         assert!(account.plan(&local).download.is_empty());
     }
 
+    /// Another device read the account before our removal arrived and wrote
+    /// its own change after it.
+    #[test]
+    fn a_removal_the_account_lost_is_made_again() {
+        let account = list(&[sound("a", 10)], &[]);
+        let mut file = SyncFile::default();
+        file.pending.remove(&path("a"), NOW);
+        let sent = file.pending.clone();
+        let written = account.next(&file.known, &sent, &[], NOW);
+        file.synced(&sent, &written);
+        assert_eq!(file.pending, SoundList::default());
+
+        let overwritten = list(&[sound("a", 10), sound("b", NOW)], &[]);
+        let next = overwritten.next(&file.known, &file.pending, &[], NOW);
+        assert_eq!(next, list(&[sound("b", NOW)], &[marker("a", NOW)]));
+    }
+
+    #[test]
+    fn another_account_gets_nothing_of_the_last_one() {
+        let mut file = SyncFile {
+            known: list(&[sound("a", 10)], &[]),
+            ..SyncFile::default()
+        };
+        file.follow("@b:x".into());
+        assert_eq!(file.owner.as_deref(), Some("@b:x"));
+        assert_eq!(file.known, SoundList::default());
+    }
+
     #[test]
     fn the_sync_file_survives_a_round_trip() {
         let mut file = SyncFile {
@@ -699,6 +761,7 @@ mod tests {
             ..SyncFile::default()
         };
         file.pending.remove(&path("a"), NOW);
+        file.known.add(&path("b"), "b", NOW);
         assert_eq!(SyncFile::decode(&file.encode(), NOW), file);
         assert_eq!(SyncFile::decode("garbage", NOW), SyncFile::default());
     }
