@@ -36,8 +36,6 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          components: rustfmt
       - run: cargo fmt --all --check
 
   # The plugins that ship with Diddy are committed as built WebAssembly (assets/plugins), so that
@@ -81,8 +79,6 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          components: clippy
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps

@@ -3,13 +3,12 @@ description: >-
   Installs the Rust version that rust-toolchain.toml pins, the one place it is set (Dependabot
   moves it), and makes it the default. Run it after the checkout: it reads the checked-out file.
   rust-cache keys include the rustc version, so with `stable` every Rust release dropped all
-  caches at once; now that happens only in the commit that moves the pin.
+  caches at once; now that happens only in the commit that moves the pin. It also installs the
+  components that file lists: whatever is missing, rustup installs on the first `cargo` or
+  `rustup` call, and on macOS that second installation sometimes failed ("detected conflict:
+  'bin/cargo-fmt'") and took the nightly with it.
 
 inputs:
-  components:
-    description: Additional components, comma separated (rust-toolchain.toml lists rustfmt and clippy)
-    required: false
-    default: ''
   targets:
     description: Additional targets, comma separated
     required: false
@@ -28,9 +27,17 @@ runs:
           echo "::error file=rust-toolchain.toml::No channel in rust-toolchain.toml."
           exit 1
         fi
-        echo "value=$channel" >> "$GITHUB_OUTPUT"
+        components="$(sed -n 's/^components *= *\[\(.*\)\]/\1/p' rust-toolchain.toml | tr -d '" ')"
+        if [ -z "$components" ]; then
+          echo "::error file=rust-toolchain.toml::No components in rust-toolchain.toml."
+          exit 1
+        fi
+        {
+          echo "value=$channel"
+          echo "components=$components"
+        } >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
         toolchain: ${{ steps.channel.outputs.value }}
-        components: ${{ inputs.components }}
+        components: ${{ steps.channel.outputs.components }}
         targets: ${{ inputs.targets }}
