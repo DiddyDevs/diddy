@@ -21,12 +21,23 @@ pub struct VoiceRecording {
     pub levels: Vec<f32>,
 }
 
+/// Why the microphone was closed before the user sent or discarded the
+/// recording. What was recorded until then is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The longest recording is reached.
+    Limit,
+    /// The microphone failed, with what the system said.
+    Microphone(String),
+}
+
 /// What the UI shows while recording.
 #[derive(Debug, Default)]
 struct Progress {
     samples: u64,
     levels: Vec<f32>,
-    full: bool,
+    stopped: Option<Stopped>,
+    /// Encoding failed: there is no clip to keep.
     error: Option<String>,
 }
 
@@ -47,9 +58,10 @@ pub struct VoiceRecorder {
 
 impl VoiceRecorder {
     /// Opens `device` (the system default when `None` or when it is gone) and
-    /// starts recording; recording stops by itself after `max`: the microphone
-    /// is closed and what was recorded waits for [`Self::stop`]. Blocks until
-    /// the microphone is open, so call it off the UI thread.
+    /// starts recording; recording stops by itself after `max` or when the
+    /// microphone fails: it is closed and what was recorded waits for
+    /// [`Self::stop`]. Blocks until the microphone is open, so call it off the
+    /// UI thread.
     pub fn start(device: Option<&str>, max: Duration) -> Result<Self> {
         let wanted = device.map(str::to_owned);
         let progress = Arc::new(Mutex::new(Progress::default()));
@@ -89,10 +101,10 @@ impl VoiceRecorder {
         samples_to_duration(self.lock().samples)
     }
 
-    /// Whether the maximum length is reached: the microphone is closed and
-    /// nothing more is recorded.
-    pub fn is_full(&self) -> bool {
-        self.lock().full
+    /// Why the microphone is closed and nothing more is recorded; `None`
+    /// while the recording runs.
+    pub fn stopped(&self) -> Option<Stopped> {
+        self.lock().stopped.clone()
     }
 
     /// The last `count` loudness levels (0..1), oldest first.
@@ -138,7 +150,7 @@ fn samples_to_duration(samples: u64) -> Duration {
 
 /// The recording loop: runs until told to finish or cancel. Dropping
 /// `microphone` (the input stream) closes the device; that happens as soon as
-/// `max` is reached, not only at the end.
+/// `max` is reached or the device fails, not only at the end.
 fn record<M>(
     microphone: M,
     rate: u32,
@@ -161,7 +173,8 @@ fn record<M>(
                     continue;
                 };
                 let room = max_samples.saturating_sub(stream.samples()) as usize;
-                if room == 0 {
+                // What was still on its way when the recording stopped.
+                if microphone.is_none() || room == 0 {
                     continue;
                 }
                 resampled.clear();
@@ -172,24 +185,25 @@ fn record<M>(
                 let pushed = stream.push(&resampled);
                 let full = stream.samples() >= max_samples;
                 if full {
-                    // Before `full` is visible, so that the UI never says the
+                    // Before the UI can see it, so that it never says the
                     // recording has ended while the microphone is still open.
                     drop(microphone.take());
                 }
                 let mut progress = lock();
                 progress.samples = stream.samples();
                 progress.levels.extend_from_slice(&levels);
-                progress.full = full;
+                if full {
+                    progress.stopped = Some(Stopped::Limit);
+                }
                 if let Err(err) = pushed {
                     progress.error = Some(format!("{err:#}"));
                 }
             }
             Message::Failed(err) => {
                 warn!("microphone error while recording: {err}");
-                let mut progress = lock();
-                // A recording that is complete stays usable.
-                if !progress.full {
-                    progress.error.get_or_insert(err);
+                // A recording that already stopped stays as it is.
+                if microphone.take().is_some() {
+                    lock().stopped = Some(Stopped::Microphone(err));
                 }
             }
             Message::Finish(reply) => {
@@ -318,11 +332,8 @@ mod tests {
         };
         let second = vec![0.5; SAMPLE_RATE as usize];
         messages.send(Message::Samples(second.clone())).unwrap();
-        let started = Instant::now();
-        while !progress.lock().unwrap().full {
-            assert!(started.elapsed() < Duration::from_secs(30), "never full");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_until_stopped(&progress);
+        assert_eq!(progress.lock().unwrap().stopped, Some(Stopped::Limit));
         // Closed at once, while the recording still waits to be sent.
         assert!(closed.load(Ordering::SeqCst));
 
@@ -338,6 +349,53 @@ mod tests {
         assert_eq!(recording.levels.len(), 5);
         assert!(!recording.bytes.is_empty());
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_microphone_is_closed_at_once_and_the_clip_kept() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let (messages, inbox) = channel();
+        let thread = {
+            let microphone = Microphone(closed.clone());
+            let progress = progress.clone();
+            std::thread::spawn(move || {
+                record(
+                    microphone,
+                    SAMPLE_RATE,
+                    Duration::from_secs(10),
+                    &inbox,
+                    &progress,
+                )
+            })
+        };
+        let second = vec![0.5; SAMPLE_RATE as usize];
+        messages.send(Message::Samples(second.clone())).unwrap();
+        messages
+            .send(Message::Failed("unplugged".to_owned()))
+            .unwrap();
+        wait_until_stopped(&progress);
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(
+            progress.lock().unwrap().stopped,
+            Some(Stopped::Microphone("unplugged".to_owned()))
+        );
+
+        messages.send(Message::Samples(second)).unwrap();
+        let (reply, result) = channel();
+        messages.send(Message::Finish(reply)).unwrap();
+        let recording = result.recv().unwrap().unwrap();
+        assert_eq!(recording.duration, Duration::from_secs(1));
+        assert!(!recording.bytes.is_empty());
+        thread.join().unwrap();
+    }
+
+    fn wait_until_stopped(progress: &Mutex<Progress>) {
+        let started = Instant::now();
+        while progress.lock().unwrap().stopped.is_none() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

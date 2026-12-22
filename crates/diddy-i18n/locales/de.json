@@ -938,6 +938,8 @@
     "Create Poll": "Umfrage erstellen",
     "Sending…": "Wird gesendet …",
     "Time limit reached": "Zeitlimit erreicht",
+    "Microphone stopped": "Mikrofon ausgefallen",
+    "The microphone stopped: {{error}}. You can still send or discard what was recorded.": "Das Mikrofon ist ausgefallen: {{error}}. Du kannst das Aufgenommene noch senden oder verwerfen.",
     "Share": "Teilen",
     "More options": "Weitere Optionen",
     "Copy User ID": "Nutzer-ID kopieren",
