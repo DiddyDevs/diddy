@@ -283,6 +283,22 @@ struct Wanted {
     /// `None`: the volume the audio thread creates the sink with.
     volume: Option<f32>,
     speed: Option<f32>,
+    anchor: Anchor,
+}
+
+/// A point in the track and what the sink reports there. The sink counts the
+/// time the sound takes at the speed of the moment, from zero at the start of
+/// its source and from the point sought to after a seek.
+#[derive(Clone, Copy, Default)]
+struct Anchor {
+    track: Duration,
+    sink: Duration,
+}
+
+impl Wanted {
+    fn speed_factor(&self) -> f64 {
+        f64::from(self.speed.unwrap_or(1.0))
+    }
 }
 
 #[derive(Default)]
@@ -314,6 +330,13 @@ impl WeakTrack {
 }
 
 impl TrackHandle {
+    /// The handle of a track whose source starts at `start`.
+    pub(crate) fn starting_at(start: Duration) -> Self {
+        let handle = Self::default();
+        handle.wanted().anchor.track = start;
+        handle
+    }
+
     pub(crate) fn weak(&self) -> WeakTrack {
         WeakTrack(Arc::downgrade(&self.0))
     }
@@ -381,7 +404,10 @@ impl TrackHandle {
     /// Where in the track the playing is, in track time (the speed is taken
     /// into account).
     pub fn position(&self) -> Duration {
-        self.0.sink.get().map_or(Duration::ZERO, Sink::get_pos)
+        let wanted = self.wanted();
+        let reported = self.0.sink.get().map_or(Duration::ZERO, Sink::get_pos);
+        let played = reported.saturating_sub(wanted.anchor.sink);
+        wanted.anchor.track + played.mul_f64(wanted.speed_factor())
     }
 
     pub fn pause(&self) {
@@ -395,10 +421,20 @@ impl TrackHandle {
     /// Jumps to `position`. Returns whether the track could do it: a track
     /// that is over has to be started again.
     pub fn seek(&self, position: Duration) -> bool {
-        match self.0.sink.get() {
-            Some(sink) if !sink.empty() => sink.try_seek(position).is_ok(),
-            _ => false,
+        let Some(sink) = self.0.sink.get().filter(|sink| !sink.empty()) else {
+            return false;
+        };
+        // The sink takes a time at the speed it plays at. Not locked while it
+        // is asked: that waits for the output.
+        let at_speed = position.div_f64(self.wanted().speed_factor());
+        if sink.try_seek(at_speed).is_err() {
+            return false;
         }
+        self.wanted().anchor = Anchor {
+            track: position,
+            sink: at_speed,
+        };
+        true
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -548,6 +584,85 @@ mod tests {
             handle.attach(sink, source);
             assert!(handle.finished());
             assert_eq!(heard(&mut output), 0.0);
+        }
+    }
+
+    /// Ten seconds of mono sound at 1000 Hz, each sample its own index, from
+    /// `start`: as a feed and as decoded samples.
+    fn ramps(start: Duration) -> Vec<Box<dyn rodio::Source + Send>> {
+        let feed = PcmFeed::default();
+        feed.push(1000, 1, (0..10_000).collect()).expect("pushes");
+        vec![
+            Box::new(feed.source(start).expect("has a format")),
+            Box::new(TrackSource::new(pcm(10_000, 1), start)),
+        ]
+    }
+
+    #[track_caller]
+    fn assert_near(position: Duration, millis: u64) {
+        let off = position.abs_diff(Duration::from_millis(millis));
+        assert!(
+            off < Duration::from_millis(100),
+            "{position:?}, not {millis} ms"
+        );
+    }
+
+    /// Lets the device take `count` samples.
+    fn play(output: &mut impl Iterator<Item = f32>, count: usize) {
+        output.take(count).for_each(drop);
+    }
+
+    /// Seeks while the device goes on taking samples, which a seek waits for.
+    fn seek(handle: &TrackHandle, output: &mut impl Iterator<Item = f32>, to: Duration) -> bool {
+        let seeking = std::thread::spawn({
+            let handle = handle.clone();
+            move || handle.seek(to)
+        });
+        while !seeking.is_finished() {
+            play(output, 1);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        seeking.join().expect("seeks")
+    }
+
+    #[test]
+    fn the_position_counts_from_where_the_track_started() {
+        let start = Duration::from_secs(3);
+        for source in ramps(start) {
+            let handle = TrackHandle::starting_at(start);
+            assert_near(handle.position(), 3000);
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            play(&mut output, 1000);
+            assert_near(handle.position(), 4000);
+        }
+    }
+
+    #[test]
+    fn position_and_seeking_are_in_track_time_at_any_speed() {
+        for source in ramps(Duration::ZERO) {
+            let handle = TrackHandle::default();
+            let (sink, mut output) = Sink::new();
+            handle.attach(sink, source);
+            play(&mut output, 1000);
+            assert_near(handle.position(), 1000);
+
+            // Faster from here on: what was played stays played.
+            handle.set_speed(2.0);
+            play(&mut output, 100);
+            assert_near(handle.position(), 1100);
+
+            assert!(seek(&handle, &mut output, Duration::from_secs(8)));
+            assert_near(handle.position(), 8000);
+            let heard = output.next().expect("sound") * f32::from(i16::MAX);
+            assert!((7900.0..8100.0).contains(&heard), "sample {heard}");
+            play(&mut output, 500);
+            assert_near(handle.position(), 8500);
+
+            handle.set_speed(0.5);
+            assert!(seek(&handle, &mut output, Duration::from_secs(2)));
+            play(&mut output, 500);
+            assert_near(handle.position(), 2500);
         }
     }
 

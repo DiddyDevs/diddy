@@ -62,7 +62,7 @@ impl AudioPlayer {
     /// the track that plays now. The handle is the way to pause, seek and ask
     /// for the position.
     pub fn play_track(&self, pcm: TrackPcm, start: Duration, speed: f32) -> TrackHandle {
-        let handle = TrackHandle::default();
+        let handle = TrackHandle::starting_at(start);
         handle.set_speed(speed);
         let _ = self.0.send(Command::PlayTrack(handle.clone(), pcm, start));
         handle
@@ -71,7 +71,7 @@ impl AudioPlayer {
     /// Plays sound that is still being decoded as the one message track,
     /// like [`Self::play_track`]. The feed must know its format.
     pub fn play_feed(&self, feed: PcmFeed, start: Duration, speed: f32) -> TrackHandle {
-        let handle = TrackHandle::default();
+        let handle = TrackHandle::starting_at(start);
         handle.set_speed(speed);
         let _ = self.0.send(Command::PlayFeed(handle.clone(), feed, start));
         handle
@@ -80,7 +80,7 @@ impl AudioPlayer {
     /// Plays a video background independently of message playback and
     /// previews. The view owns the handle, so closing it stops the sound.
     pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
-        let handle = TrackHandle::default();
+        let handle = TrackHandle::starting_at(start);
         handle.set_volume(volume);
         let _ = self
             .0
