@@ -270,6 +270,43 @@ pub fn datetime_of<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
     tz.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
 }
 
+/// What a button of a scheduled message does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Edit,
+    SendNow,
+    Cancel,
+    /// Sends a message that was not sent.
+    Retry,
+    Copy,
+    Discard,
+}
+
+/// The buttons of a row. A message that was not sent can be copied, tried
+/// again or thrown away; it goes back into the composer only in its own room.
+pub fn row_actions(failed: bool, this_room: bool) -> &'static [RowAction] {
+    use RowAction::{Cancel, Copy, Discard, Edit, Retry, SendNow};
+    match (failed, this_room) {
+        (false, _) => &[Edit, SendNow, Cancel],
+        (true, true) => &[Copy, Edit, Retry, Discard],
+        (true, false) => &[Copy, Retry, Discard],
+    }
+}
+
+/// The line under a message that was not sent: why, and the room it was for
+/// when that is not the one on screen.
+pub fn failed_detail(reason: &str, room: Option<&str>) -> String {
+    match room {
+        Some(room) => diddy_i18n::t!(
+            "{{room}} · Not sent: {{reason}}",
+            room = room,
+            reason = reason
+        )
+        .to_owned(),
+        None => diddy_i18n::t!("Not sent: {{reason}}", reason = reason).to_owned(),
+    }
+}
+
 /// The line under the message of a scheduled send: when it goes out and how.
 pub fn queue_detail(time: &str, route: &str, encrypted: bool, own: bool) -> String {
     match (encrypted, own) {
@@ -302,6 +339,19 @@ mod tests {
     use chrono::{FixedOffset, Utc};
 
     use super::*;
+
+    #[test]
+    fn a_failed_message_offers_recovery_and_edit_only_in_its_room() {
+        use RowAction::{Cancel, Copy, Discard, Edit, Retry, SendNow};
+        assert_eq!(row_actions(false, true), [Edit, SendNow, Cancel]);
+        assert_eq!(row_actions(true, true), [Copy, Edit, Retry, Discard]);
+        assert_eq!(row_actions(true, false), [Copy, Retry, Discard]);
+        assert_eq!(failed_detail("offline", None), "Not sent: offline");
+        assert_eq!(
+            failed_detail("offline", Some("Lounge")),
+            "Lounge · Not sent: offline"
+        );
+    }
 
     #[test]
     fn a_scheduled_line_says_when_it_goes_out_and_through_what() {

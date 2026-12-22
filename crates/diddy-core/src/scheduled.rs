@@ -342,6 +342,35 @@ pub struct ScheduledDraft {
     pub reply: Option<ScheduledReply>,
 }
 
+/// How far a message of this device is on its way out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Delivery {
+    #[default]
+    Waiting,
+    /// Being handed to the send queue. Found in the file at start, Diddy
+    /// stopped in between.
+    Sending,
+    /// The send queue did not take it. It stays until the user decides.
+    Failed { reason: String },
+}
+
+/// Why a message found half sent counts as failed: it is not sent again on
+/// its own, as the send queue may already have it.
+pub const INTERRUPTED: &str =
+    "Diddy stopped while sending it. Check the room before you send it again.";
+
+/// What the records of a file that was just read mean: none is being sent.
+pub fn settle_interrupted(records: &mut [ScheduledMessage]) {
+    for record in records {
+        if record.delivery == Delivery::Sending {
+            record.delivery = Delivery::Failed {
+                reason: INTERRUPTED.to_owned(),
+            };
+        }
+    }
+}
+
 /// What this device keeps for every message it scheduled, on either route.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScheduledMessage {
@@ -362,13 +391,22 @@ pub struct ScheduledMessage {
     /// Why the server route was not used.
     #[serde(default)]
     pub reason: Option<RouteReason>,
+    /// Only the local route: the server sends the others.
+    #[serde(default)]
+    pub delivery: Delivery,
+}
+
+/// The records this device still has to send on its own.
+fn waiting(items: &[ScheduledMessage]) -> impl Iterator<Item = &ScheduledMessage> {
+    items
+        .iter()
+        .filter(|item| item.route == Route::Local && item.delivery == Delivery::Waiting)
 }
 
 /// Local messages whose time has come, the oldest first.
 pub fn due_messages(items: &[ScheduledMessage], now_ms: u64) -> Vec<&ScheduledMessage> {
-    let mut due: Vec<_> = items
-        .iter()
-        .filter(|item| item.route == Route::Local && item.send_at_ms <= now_ms)
+    let mut due: Vec<_> = waiting(items)
+        .filter(|item| item.send_at_ms <= now_ms)
         .collect();
     due.sort_by_key(|item| item.send_at_ms);
     due
@@ -376,9 +414,7 @@ pub fn due_messages(items: &[ScheduledMessage], now_ms: u64) -> Vec<&ScheduledMe
 
 /// Milliseconds until the next local message is due; `None` without one.
 pub fn next_due_in(items: &[ScheduledMessage], now_ms: u64) -> Option<u64> {
-    items
-        .iter()
-        .filter(|item| item.route == Route::Local)
+    waiting(items)
         .map(|item| item.send_at_ms.saturating_sub(now_ms))
         .min()
 }
@@ -454,9 +490,17 @@ pub struct ScheduledRow {
     pub encrypted_ahead: bool,
     /// Scheduled on this device; otherwise on another one.
     pub own: bool,
+    pub delivery: Delivery,
+    /// The whole text as it was typed, to copy it. Empty for a message of
+    /// another device.
+    pub text: String,
+    /// The name of the room, for a failed message of a room other than the
+    /// one the list is for. Filled in by the service.
+    pub room_name: Option<String>,
 }
 
-/// The rows of one room, the earliest first.
+/// The rows of one room, the earliest first. A message that was not sent is
+/// listed in every room, before the others: its own room may be gone.
 pub fn rows_in_room(
     items: &[ScheduledMessage],
     others: &[ServerDelayed],
@@ -464,7 +508,7 @@ pub fn rows_in_room(
 ) -> Vec<ScheduledRow> {
     let own = items
         .iter()
-        .filter(|item| item.room_id == room_id)
+        .filter(|item| item.room_id == room_id || matches!(item.delivery, Delivery::Failed { .. }))
         .map(|item| ScheduledRow {
             key: item.id.clone(),
             room_id: item.room_id.clone(),
@@ -473,6 +517,9 @@ pub fn rows_in_room(
             preview: message_preview(&item.content, PREVIEW_CHARS),
             encrypted_ahead: item.encrypted_ahead,
             own: true,
+            delivery: item.delivery.clone(),
+            text: item.draft.text.clone(),
+            room_name: None,
         });
     let elsewhere = others
         .iter()
@@ -485,9 +532,17 @@ pub fn rows_in_room(
             preview: message_preview(&event.content, PREVIEW_CHARS),
             encrypted_ahead: false,
             own: false,
+            delivery: Delivery::Waiting,
+            text: String::new(),
+            room_name: None,
         });
     let mut rows: Vec<_> = own.chain(elsewhere).collect();
-    rows.sort_by_key(|row| row.send_at_ms);
+    rows.sort_by_key(|row| {
+        (
+            !matches!(row.delivery, Delivery::Failed { .. }),
+            row.send_at_ms,
+        )
+    });
     rows
 }
 
@@ -594,7 +649,64 @@ mod tests {
             content: json!({"msgtype": "m.text", "body": id}),
             draft: ScheduledDraft::default(),
             reason: None,
+            delivery: Delivery::Waiting,
         }
+    }
+
+    fn failed(mut item: ScheduledMessage) -> ScheduledMessage {
+        item.delivery = Delivery::Failed {
+            reason: "no".into(),
+        };
+        item
+    }
+
+    #[test]
+    fn only_waiting_messages_are_sent_on_their_own() {
+        let mut sending = record("a", Route::Local, 10);
+        sending.delivery = Delivery::Sending;
+        let items = [
+            sending,
+            failed(record("b", Route::Local, 20)),
+            record("c", Route::Local, 3000),
+        ];
+        assert!(due_messages(&items, 100).is_empty());
+        assert_eq!(next_due_in(&items, 1000), Some(2000));
+    }
+
+    #[test]
+    fn a_message_found_half_sent_waits_for_the_user() {
+        let mut sending = record("a", Route::Local, 10);
+        sending.delivery = Delivery::Sending;
+        let mut items = [sending, record("b", Route::Local, 20)];
+        settle_interrupted(&mut items);
+        assert_eq!(
+            items[0].delivery,
+            Delivery::Failed {
+                reason: INTERRUPTED.into()
+            }
+        );
+        assert_eq!(items[1].delivery, Delivery::Waiting);
+    }
+
+    #[test]
+    fn failed_messages_are_listed_in_every_room_first() {
+        let mut gone = failed(record("gone", Route::Local, 90));
+        gone.room_id = "!gone:x".into();
+        let mut other = record("other", Route::Local, 1);
+        other.room_id = "!gone:x".into();
+        let items = [record("here", Route::Local, 10), gone, other];
+        let rows = rows_in_room(&items, &[], "!r:x");
+        let keys: Vec<_> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["gone", "here"]);
+    }
+
+    #[test]
+    fn a_file_from_before_the_delivery_state_still_loads() {
+        let text = r#"{"version":1,"user_id":"@me:x","messages":[{"id":"a","room_id":"!r:x",
+            "send_at_ms":1,"created_at_ms":1,"route":"local","content":{},
+            "draft":{"text":"hi"}}]}"#;
+        let records = StoredSchedule::decode(text.as_bytes(), "@me:x").unwrap();
+        assert_eq!(records[0].delivery, Delivery::Waiting);
     }
 
     fn server(delay_id: &str, room: &str, send_at_ms: u64) -> ServerDelayed {

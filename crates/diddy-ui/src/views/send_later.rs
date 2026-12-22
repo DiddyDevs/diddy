@@ -5,18 +5,19 @@ use chrono::Local;
 use diddy_core::scheduled::{
     MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, route_explanation,
 };
-use diddy_core::{Route, RoutePreview, ScheduledDraft, ScheduledRow};
+use diddy_core::{Delivery, Route, RoutePreview, ScheduledDraft, ScheduledRow};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FontWeight, SharedString,
+    Window, div, px,
 };
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
 use crate::components::{Button, Modal, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::send_later_model::{
-    PickerRange, QuickPick, default_custom_time, format_send_at, picked_ms, quick_picks,
-    send_at_parts,
+    PickerRange, QuickPick, RowAction, default_custom_time, failed_detail, format_send_at,
+    picked_ms, queue_detail, quick_picks, row_actions, send_at_parts,
 };
 use crate::settings;
 use crate::state::AppState;
@@ -420,7 +421,7 @@ pub enum ScheduledBarEvent {
 impl EventEmitter<ScheduledBarEvent> for ScheduledBar {}
 
 /// "1 scheduled message" above the composer, with edit, send now and cancel
-/// for each message.
+/// for each message. Messages that were not sent are listed in every room.
 pub struct ScheduledBar {
     state: Entity<AppState>,
     room_id: Option<String>,
@@ -435,13 +436,6 @@ pub struct ScheduledBar {
 /// How often the list is read again; it is only a look at what the core
 /// already knows.
 const REFRESH: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy)]
-enum RowAction {
-    Edit,
-    SendNow,
-    Cancel,
-}
 
 impl ScheduledBar {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
@@ -507,6 +501,12 @@ impl ScheduledBar {
     }
 
     fn act(&mut self, key: String, action: RowAction, cx: &mut Context<Self>) {
+        if action == RowAction::Copy {
+            if let Some(row) = self.rows.iter().find(|row| row.key == key) {
+                cx.write_to_clipboard(ClipboardItem::new_string(row.text.clone()));
+            }
+            return;
+        }
         if self.busy.is_some() {
             return;
         }
@@ -516,8 +516,14 @@ impl ScheduledBar {
         let edit = matches!(action, RowAction::Edit);
         let (cancel_or_send, take) = match action {
             RowAction::Edit => (None, Some(core.take_scheduled_for_edit(key.clone()))),
-            RowAction::SendNow => (Some(core.send_scheduled_now(key.clone())), None),
-            RowAction::Cancel => (Some(core.cancel_scheduled(key.clone())), None),
+            RowAction::SendNow | RowAction::Retry => {
+                (Some(core.send_scheduled_now(key.clone())), None)
+            }
+            RowAction::Cancel | RowAction::Discard => {
+                (Some(core.cancel_scheduled(key.clone())), None)
+            }
+            // Handled above.
+            RowAction::Copy => (None, None),
         };
         cx.spawn(async move |this, cx| {
             let mut draft = None;
@@ -551,6 +557,17 @@ impl Render for ScheduledBar {
         let hour24 = settings::current(cx).hour24_clock;
         let now = now_ms();
         let this = cx.entity();
+        // Failed messages come first, so the first one that is not is the next
+        // to go out here.
+        let failed = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.delivery, Delivery::Failed { .. }))
+            .count();
+        let next = self
+            .rows
+            .get(failed)
+            .map_or(next.send_at_ms, |row| row.send_at_ms);
         let header = {
             let this = this.clone();
             h_flex()
@@ -559,13 +576,30 @@ impl Render for ScheduledBar {
                 .py(px(4.))
                 .gap(px(8.))
                 .cursor_pointer()
-                .child(icon(Icon::RecentClock, px(16.)))
+                .child(icon(
+                    if failed > 0 {
+                        Icon::Warning
+                    } else {
+                        Icon::RecentClock
+                    },
+                    px(16.),
+                ))
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(font_size::BODY))
                         .font_weight(FontWeight::BOLD)
-                        .child(count_label(self.rows.len())),
+                        .when(failed > 0, |el| el.text_color(theme.danger))
+                        .child(if failed > 0 {
+                            diddy_i18n::tn!(
+                                "{{count}} scheduled message was not sent",
+                                "{{count}} scheduled messages were not sent",
+                                failed
+                            )
+                            .to_string()
+                        } else {
+                            count_label(self.rows.len())
+                        }),
                 )
                 .child(
                     div()
@@ -574,10 +608,10 @@ impl Render for ScheduledBar {
                         .truncate()
                         .text_size(px(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .when(!self.open, |el| {
+                        .when(!self.open && failed == 0, |el| {
                             el.child(diddy_i18n::t!(
                                 "Next: {{time}}",
-                                time = format_send_at(next.send_at_ms, now, hour24, &Local)
+                                time = format_send_at(next, now, hour24, &Local)
                             ))
                         }),
                 )
@@ -600,34 +634,65 @@ impl Render for ScheduledBar {
             v_flex()
                 .px(px(8.))
                 .pb(px(8.))
-                .children(self.rows.iter().map(|row| {
-                    let busy = self.busy.as_deref() == Some(row.key.as_str());
-                    let detail = crate::send_later_model::queue_detail(
-                        &format_send_at(row.send_at_ms, now, hour24, &Local),
-                        row.route.label(),
-                        row.encrypted_ahead,
-                        row.own,
-                    );
-                    let action_button =
-                        |id: &'static str, glyph: Icon, tip: &'static str, action: RowAction| {
-                            let this = this.clone();
-                            let key = row.key.clone();
-                            div()
-                                .id((id, row.send_at_ms as usize))
-                                .size(px(28.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .cursor_pointer()
-                                .hover(|el| el.bg(theme.list_hover))
-                                .tooltip(move |_, cx| crate::components::Tooltip::text(tip, cx))
-                                .child(icon(glyph, px(16.)))
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| this.act(key.clone(), action, cx));
-                                })
+                .children(self.rows.iter().enumerate().map(|(index, row)| {
+                    let busy = self.busy.as_deref() == Some(row.key.as_str())
+                        || row.delivery == Delivery::Sending;
+                    let this_room = self.room_id.as_deref() == Some(row.room_id.as_str());
+                    let (detail, failed) = match &row.delivery {
+                        Delivery::Failed { reason } => {
+                            (failed_detail(reason, row.room_name.as_deref()), true)
+                        }
+                        Delivery::Waiting | Delivery::Sending => (
+                            queue_detail(
+                                &format_send_at(row.send_at_ms, now, hour24, &Local),
+                                row.route.label(),
+                                row.encrypted_ahead,
+                                row.own,
+                            ),
+                            false,
+                        ),
+                    };
+                    let action_button = |action: RowAction| {
+                        let (id, glyph, tip) = match action {
+                            RowAction::Edit => (
+                                "scheduled-edit",
+                                Icon::Pencil,
+                                diddy_i18n::t!("Edit: back into the composer"),
+                            ),
+                            RowAction::SendNow => {
+                                ("scheduled-send", Icon::Send, diddy_i18n::t!("Send now"))
+                            }
+                            RowAction::Cancel => {
+                                ("scheduled-cancel", Icon::Cross, diddy_i18n::t!("Cancel"))
+                            }
+                            RowAction::Retry => {
+                                ("scheduled-retry", Icon::Reload, diddy_i18n::t!("Try again"))
+                            }
+                            RowAction::Copy => {
+                                ("scheduled-copy", Icon::File, diddy_i18n::t!("Copy text"))
+                            }
+                            RowAction::Discard => {
+                                ("scheduled-discard", Icon::Delete, diddy_i18n::t!("Discard"))
+                            }
                         };
+                        let this = this.clone();
+                        let key = row.key.clone();
+                        div()
+                            .id((id, index))
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|el| el.bg(theme.list_hover))
+                            .tooltip(move |_, cx| crate::components::Tooltip::text(tip, cx))
+                            .child(icon(glyph, px(16.)))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.act(key.clone(), action, cx));
+                            })
+                    };
                     h_flex()
                         .gap(px(8.))
                         .px(px(4.))
@@ -647,9 +712,15 @@ impl Render for ScheduledBar {
                                 ))
                                 .child(
                                     div()
-                                        .truncate()
                                         .text_size(px(font_size::CAPTION))
-                                        .text_color(theme.muted_foreground)
+                                        // The reason is read in full.
+                                        .map(|el| {
+                                            if failed {
+                                                el.text_color(theme.danger)
+                                            } else {
+                                                el.truncate().text_color(theme.muted_foreground)
+                                            }
+                                        })
                                         .child(detail),
                                 ),
                         )
@@ -657,24 +728,11 @@ impl Render for ScheduledBar {
                             Spinner::new().size(px(16.)).into_any_element()
                         } else {
                             h_flex()
-                                .child(action_button(
-                                    "scheduled-edit",
-                                    Icon::Pencil,
-                                    diddy_i18n::t!("Edit: back into the composer"),
-                                    RowAction::Edit,
-                                ))
-                                .child(action_button(
-                                    "scheduled-send",
-                                    Icon::Send,
-                                    diddy_i18n::t!("Send now"),
-                                    RowAction::SendNow,
-                                ))
-                                .child(action_button(
-                                    "scheduled-cancel",
-                                    Icon::Cross,
-                                    diddy_i18n::t!("Cancel"),
-                                    RowAction::Cancel,
-                                ))
+                                .children(
+                                    row_actions(failed, this_room)
+                                        .iter()
+                                        .map(|action| action_button(*action)),
+                                )
                                 .into_any_element()
                         })
                 }))

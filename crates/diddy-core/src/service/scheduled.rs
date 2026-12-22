@@ -22,11 +22,11 @@ use super::{Core, CoreFuture};
 use crate::events::CoreEvent;
 use crate::outgoing::Outgoing;
 use crate::scheduled::{
-    DELAYED_EVENTS_FEATURE, Route, RouteChoice, RouteInput, RouteReason, ScheduledDraft,
+    DELAYED_EVENTS_FEATURE, Delivery, Route, RouteChoice, RouteInput, RouteReason, ScheduledDraft,
     ScheduledMessage, ScheduledReply, ScheduledRow, ServerDelayed, StoredSchedule, check_send_at,
     choose_route, due_messages, max_delay_exceeded, max_delay_from_capabilities, message_content,
     next_due_in, parse_delayed_events, reconcile_with_server, rows_in_room, server_route_possible,
-    was_sent_late,
+    settle_interrupted, was_sent_late,
 };
 
 /// How often the server's list is read.
@@ -37,6 +37,8 @@ const MAX_WAIT: Duration = Duration::from_secs(30);
 /// What a message scheduled on the server may be answered with before the
 /// request counts as failed.
 const SCHEDULE_TIMEOUT: Duration = Duration::from_secs(20);
+/// What a second command on a message that is on its way out is told.
+const BEING_SENT: &str = "This message is being sent.";
 
 /// What the homeserver says about delayed events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +175,7 @@ impl Core {
             Err(err) => return Err(err).context(UNREADABLE),
         };
         data.records = records;
+        settle_interrupted(&mut data.records);
         data.others.clear();
         data.loaded_for = Some(user_id);
         drop(data);
@@ -231,57 +234,84 @@ impl Core {
     }
 
     /// Takes the record of this device with `key` out of the file and returns
-    /// it. `None` when there is no such record.
+    /// it, unless it is being sent. `None` when there is no such record.
     fn take_local(&self, key: &str) -> Result<Option<ScheduledMessage>> {
         let mut data = self.inner.scheduled.data();
-        let Some(record) = data
-            .records
-            .iter()
-            .find(|record| record.id == key && record.route == Route::Local)
-            .cloned()
-        else {
+        let Some(record) = local_record(&data.records, key) else {
             return Ok(None);
         };
+        if record.delivery == Delivery::Sending {
+            bail!(BEING_SENT);
+        }
         self.commit_scheduled(&mut data, |records| {
             records.retain(|record| record.id != key)
         })?;
         Ok(Some(record))
     }
 
-    /// Puts back a record taken with [`Self::take_local`] that was not sent.
-    /// It stays listed even if that cannot be written, so it is not lost while
-    /// Diddy runs.
-    fn put_back(&self, record: ScheduledMessage) -> Result<()> {
+    /// Notes in the file that the record of this device with `key` is being
+    /// handed to the send queue, and returns it. The record stays until
+    /// [`Self::finish_sending`], so that a message is never only in memory on
+    /// its way out. `None` when there is no such record.
+    fn start_sending(&self, key: &str) -> Result<Option<ScheduledMessage>> {
         let mut data = self.inner.scheduled.data();
-        let result = self.commit_scheduled(&mut data, |records| records.push(record.clone()));
-        if result.is_err() {
-            data.records.push(record);
+        let Some(record) = local_record(&data.records, key) else {
+            return Ok(None);
+        };
+        if record.delivery == Delivery::Sending {
+            bail!(BEING_SENT);
         }
-        result
+        self.commit_scheduled(&mut data, |records| {
+            set_delivery(records, key, Delivery::Sending);
+        })?;
+        Ok(Some(record))
     }
 
-    /// Takes the due messages out of the file before they are sent. When that
-    /// cannot be written, none is sent: a copy left in the file would be sent
-    /// again after a restart.
-    fn take_due(&self, due: &[ScheduledMessage]) -> Result<(), ()> {
-        let mut data = self.inner.scheduled.data();
-        let result = self.commit_scheduled(&mut data, |records| {
-            records.retain(|record| !due.iter().any(|sent| sent.id == record.id));
-        });
-        let Err(err) = result else {
-            return Ok(());
-        };
-        let tell = !std::mem::replace(&mut data.told_save_failed, true);
-        drop(data);
-        if tell {
-            self.notify_scheduled(
-                due.first()
-                    .map_or_else(String::new, |record| record.room_id.clone()),
-                "Scheduled message not sent yet".to_owned(),
-                format!("Diddy will try again. {err:#}"),
-            );
+    /// Like [`Self::start_sending`], for a message whose time has come:
+    /// `Ok(None)` when it was cancelled or taken in hand meanwhile, and `Err`
+    /// when the file cannot be written, which leaves it waiting.
+    fn start_due(&self, due: &ScheduledMessage) -> Result<Option<ScheduledMessage>, ()> {
+        let waits = local_record(&self.inner.scheduled.data().records, &due.id)
+            .is_some_and(|record| record.delivery == Delivery::Waiting);
+        if !waits {
+            return Ok(None);
         }
-        Err(())
+        match self.start_sending(&due.id) {
+            Ok(record) => Ok(record),
+            Err(err) => {
+                let tell =
+                    !std::mem::replace(&mut self.inner.scheduled.data().told_save_failed, true);
+                if tell {
+                    self.notify_scheduled(
+                        due.room_id.clone(),
+                        "Scheduled message not sent yet".to_owned(),
+                        format!("Diddy will try again. {err:#}"),
+                    );
+                }
+                Err(())
+            }
+        }
+    }
+
+    /// Records what came of handing over `key`: sent, it is forgotten; refused,
+    /// it is kept with the reason. Applied even when it cannot be written: the
+    /// file then still says "being sent", which the next start reads as
+    /// interrupted.
+    fn finish_sending(&self, key: &str, result: &Result<()>) {
+        let change = |records: &mut Vec<ScheduledMessage>| match result {
+            Ok(()) => records.retain(|record| record.id != key),
+            Err(err) => set_delivery(
+                records,
+                key,
+                Delivery::Failed {
+                    reason: format!("{err:#}"),
+                },
+            ),
+        };
+        let mut data = self.inner.scheduled.data();
+        if self.commit_scheduled(&mut data, change).is_err() {
+            change(&mut data.records);
+        }
     }
 
     /// Whether the homeserver has delayed events and how far ahead it lets
@@ -415,6 +445,7 @@ impl Core {
                     reply: request.reply,
                 },
                 reason: Some(reason),
+                delivery: Delivery::Waiting,
             };
             let saved = {
                 let mut data = core.inner.scheduled.data();
@@ -452,8 +483,14 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             core.load_scheduled(&client)?;
-            let data = core.inner.scheduled.data();
-            Ok(rows_in_room(&data.records, &data.others, &room_id))
+            let mut rows = {
+                let data = core.inner.scheduled.data();
+                rows_in_room(&data.records, &data.others, &room_id)
+            };
+            for row in rows.iter_mut().filter(|row| row.room_id != room_id) {
+                row.room_name = Some(room_label(&client, &row.room_id));
+            }
+            Ok(rows)
         })
     }
 
@@ -474,15 +511,11 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             core.load_scheduled(&client)?;
-            // Out of the file before it is handed over, so that a failed write
-            // cannot leave a copy that is sent a second time.
-            match core.take_local(&key)? {
+            match core.start_sending(&key)? {
                 Some(local) => {
-                    if let Err(err) = core.send_local(&client, &local).await {
-                        core.put_back(local)?;
-                        return Err(err);
-                    }
-                    Ok(())
+                    let result = core.send_local(&client, &local).await;
+                    core.finish_sending(&local.id, &result);
+                    result
                 }
                 None => {
                     core.finish_scheduled(&client, &key, UpdateAction::Send)
@@ -656,19 +689,14 @@ impl Core {
         if due.is_empty() {
             return Ok(());
         }
-        self.take_due(&due)?;
         for record in due {
-            let room_name = RoomId::parse(&record.room_id)
-                .ok()
-                .and_then(|id| client.get_room(&id))
-                .map_or_else(
-                    || "a room".to_owned(),
-                    |room| {
-                        room.cached_display_name()
-                            .map_or_else(|| room.room_id().to_string(), |name| name.to_string())
-                    },
-                );
-            match self.send_local(client, &record).await {
+            let Some(record) = self.start_due(&record)? else {
+                continue;
+            };
+            let room_name = room_label(client, &record.room_id);
+            let result = self.send_local(client, &record).await;
+            self.finish_sending(&record.id, &result);
+            match result {
                 Ok(()) if was_sent_late(record.send_at_ms, now) => {
                     self.notify_scheduled(
                         record.room_id.clone(),
@@ -727,6 +755,32 @@ impl Core {
     }
 }
 
+fn local_record(records: &[ScheduledMessage], key: &str) -> Option<ScheduledMessage> {
+    records
+        .iter()
+        .find(|record| record.id == key && record.route == Route::Local)
+        .cloned()
+}
+
+fn set_delivery(records: &mut [ScheduledMessage], key: &str, delivery: Delivery) {
+    if let Some(record) = records.iter_mut().find(|record| record.id == key) {
+        record.delivery = delivery;
+    }
+}
+
+fn room_label(client: &Client, room_id: &str) -> String {
+    RoomId::parse(room_id)
+        .ok()
+        .and_then(|id| client.get_room(&id))
+        .map_or_else(
+            || "a room".to_owned(),
+            |room| {
+                room.cached_display_name()
+                    .map_or_else(|| room.room_id().to_string(), |name| name.to_string())
+            },
+        )
+}
+
 /// The body of the homeserver's refusal as JSON, if there was one.
 fn error_body(err: &matrix_sdk::Error) -> Option<Value> {
     use matrix_sdk::ruma::api::error::ErrorBody;
@@ -771,6 +825,7 @@ mod tests {
             content: json!({"msgtype": "m.text", "body": id}),
             draft: ScheduledDraft::default(),
             reason: None,
+            delivery: Delivery::Waiting,
         }
     }
 
@@ -846,6 +901,60 @@ mod tests {
         assert_eq!(ids(&restarted), ["a", "b"]);
     }
 
+    fn delivery(core: &Core, id: &str) -> Delivery {
+        let data = core.inner.scheduled.data();
+        local_record(&data.records, id).unwrap().delivery
+    }
+
+    fn refused() -> Result<()> {
+        Err(anyhow!("You are no longer in this room."))
+    }
+
+    #[test]
+    fn of_a_batch_only_the_failed_message_needs_attention() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = core_in(dir.path());
+        add(&core, "a").unwrap();
+        add(&core, "b").unwrap();
+
+        let first = core.start_due(&local("a")).unwrap().unwrap();
+        core.finish_sending(&first.id, &Ok(()));
+        let second = core.start_due(&local("b")).unwrap().unwrap();
+        core.finish_sending(&second.id, &refused());
+
+        let (restarted, _events) = core_in(dir.path());
+        assert_eq!(ids(&restarted), ["b"]);
+        assert_eq!(
+            delivery(&restarted, "b"),
+            Delivery::Failed {
+                reason: "You are no longer in this room.".into()
+            }
+        );
+        // It is not sent again on its own, but the user can.
+        assert_eq!(restarted.start_due(&local("b")), Ok(None));
+        assert!(restarted.start_sending("b").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_message_stays_in_the_file_until_the_send_queue_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = core_in(dir.path());
+        add(&core, "a").unwrap();
+        core.start_sending("a").unwrap().unwrap();
+
+        assert_eq!(stored_ids(&core), ["a"]);
+        // Neither a second send nor a cancel gets hold of it meanwhile.
+        assert!(core.start_sending("a").is_err());
+        assert!(core.take_local("a").is_err());
+        assert_eq!(core.start_due(&local("a")), Ok(None));
+        // Diddy stops here: the next start asks instead of sending again.
+        let (restarted, _events) = core_in(dir.path());
+        assert!(matches!(
+            delivery(&restarted, "a"),
+            Delivery::Failed { reason } if reason == crate::scheduled::INTERRUPTED
+        ));
+    }
+
     #[test]
     fn due_messages_wait_while_the_file_cannot_be_written() {
         let dir = tempfile::tempdir().unwrap();
@@ -853,9 +962,9 @@ mod tests {
         add(&core, "a").unwrap();
 
         let unblock = block_writes(&core);
-        assert_eq!(core.take_due(&[local("a")]), Err(()));
-        assert_eq!(core.take_due(&[local("a")]), Err(()));
-        assert_eq!(ids(&core), ["a"]);
+        assert_eq!(core.start_due(&local("a")), Err(()));
+        assert_eq!(core.start_due(&local("a")), Err(()));
+        assert_eq!(delivery(&core, "a"), Delivery::Waiting);
         // The user is told once, not on every attempt.
         assert!(matches!(
             events.try_recv(),
@@ -864,20 +973,23 @@ mod tests {
         assert!(events.try_recv().is_err());
         unblock();
 
-        assert_eq!(core.take_due(&[local("a")]), Ok(()));
-        assert_eq!(stored_ids(&core), [] as [&str; 0]);
+        assert!(core.start_due(&local("a")).unwrap().is_some());
     }
 
     #[test]
-    fn a_message_that_was_not_sent_is_put_back_even_without_the_file() {
+    fn the_outcome_of_a_send_counts_even_without_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let (core, _events) = core_in(dir.path());
         add(&core, "a").unwrap();
-        let taken = core.take_local("a").unwrap().unwrap();
+        add(&core, "b").unwrap();
+        core.start_sending("a").unwrap();
+        core.start_sending("b").unwrap();
 
         let unblock = block_writes(&core);
-        assert!(core.put_back(taken).is_err());
-        assert_eq!(ids(&core), ["a"]);
+        core.finish_sending("a", &Ok(()));
+        core.finish_sending("b", &refused());
+        assert_eq!(ids(&core), ["b"]);
+        assert!(matches!(delivery(&core, "b"), Delivery::Failed { .. }));
         unblock();
     }
 
