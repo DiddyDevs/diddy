@@ -134,7 +134,9 @@ pub fn create(
         GameKind::LastCard => Ok(Box::new(LastCard::new(options, players, ctx)?)),
 
         // #833
-        GameKind::Blackjack => Err(Refusal::NotAvailable),
+        GameKind::Blackjack => Ok(Box::new(crate::blackjack::Blackjack::new(
+            options, players, ctx,
+        )?)),
 
         // #834
         GameKind::Roulette => Err(Refusal::NotAvailable),
@@ -306,10 +308,9 @@ mod tests {
 
     #[test]
     fn no_game_is_available_yet() {
-        for kind in [GameKind::Blackjack, GameKind::Roulette] {
-            let fewest = players(*kind.players().start() as u32);
-            assert_eq!(create_with(kind, &fewest), Some(Refusal::NotAvailable));
-        }
+        let kind = GameKind::Roulette;
+        let fewest = players(*kind.players().start() as u32);
+        assert_eq!(create_with(kind, &fewest), Some(Refusal::NotAvailable));
     }
 
     #[test]

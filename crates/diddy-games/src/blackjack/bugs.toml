@@ -1,0 +1,34 @@
+[[bug]]
+name = "blackjack-late-hit"
+file = "blackjack.rs"
+find = "seat.player != player || turn != self.turn"
+plant = "seat.player != player"
+rule = "a stale action changes nothing"
+
+[[bug]]
+name = "blackjack-late-bet"
+file = "blackjack.rs"
+find = "self.phase != Phase::Betting || round != self.round"
+plant = "self.phase != Phase::Betting"
+rule = "a stale action changes nothing"
+
+[[bug]]
+name = "blackjack-early-clock"
+file = "blackjack.rs"
+find = "ctx.now < self.deadline"
+plant = "false"
+rule = "an early tick changes nothing"
+
+[[bug]]
+name = "blackjack-no-refund"
+file = "blackjack.rs"
+find = "seat.state == State::Bet"
+plant = "false"
+rule = "leaving returns only an undealt stake"
+
+[[bug]]
+name = "blackjack-leaver-blocks-play"
+file = "blackjack.rs"
+find = "self.active().is_some_and(|(index, _)| index == i)"
+plant = "false"
+rule = "play has a live hand and time left"
