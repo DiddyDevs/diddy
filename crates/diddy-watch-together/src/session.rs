@@ -2,10 +2,9 @@
 //! session you closed for yourself (it keeps running for the others). Pure state; the actor in
 //! `mod.rs` feeds it and sends what it returns.
 
-use crate::protocol::StateMessage;
 use crate::protocol::{
-    Playback, SharedPatch, SharedWatch, expected_position, from_message, is_newer, next_change,
-    rebase, start_watch,
+    CallDevice, Playback, SharedPatch, SharedWatch, StateMessage, expected_position, from_message,
+    is_newer, next_change, rebase, start_watch,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,11 +49,11 @@ impl WatchSession {
         &mut self,
         video_id: &str,
         start: f64,
-        user: &str,
+        author: &CallDevice,
         now: u64,
         pick: impl FnMut(usize) -> usize,
     ) -> SharedWatch {
-        let shared = start_watch(video_id, start, self.shared.as_ref(), user, now, pick);
+        let shared = start_watch(video_id, start, self.shared.as_ref(), author, now, pick);
         self.shared = Some(shared.clone());
         self.closed = None;
         shared
@@ -62,15 +61,20 @@ impl WatchSession {
 
     /// A change you made in the player (play, pause, seek, speed, skip); the result is to be
     /// sent. Nothing is shared while nothing runs.
-    pub fn change(&mut self, patch: SharedPatch, user: &str, now: u64) -> Option<SharedWatch> {
+    pub fn change(
+        &mut self,
+        patch: SharedPatch,
+        author: &CallDevice,
+        now: u64,
+    ) -> Option<SharedWatch> {
         let current = self.shared.as_ref().filter(|s| s.is_running())?;
-        let next = next_change(current, patch, user, now);
+        let next = next_change(current, patch, author, now);
         self.shared = Some(next.clone());
         Some(next)
     }
 
-    pub fn stop_for_everyone(&mut self, user: &str, now: u64) -> Option<SharedWatch> {
-        self.change(SharedPatch::state(Playback::Stopped), user, now)
+    pub fn stop_for_everyone(&mut self, author: &CallDevice, now: u64) -> Option<SharedWatch> {
+        self.change(SharedPatch::state(Playback::Stopped), author, now)
     }
 
     pub fn close_for_me(&mut self) {
@@ -98,9 +102,16 @@ impl WatchSession {
 mod tests {
     use super::*;
 
+    fn me() -> CallDevice {
+        CallDevice {
+            user_id: "@me:x".into(),
+            device_id: "ME".into(),
+        }
+    }
+
     fn started(now: u64) -> (WatchSession, SharedWatch) {
         let mut session = WatchSession::default();
-        let shared = session.start("dQw4w9WgXcQ", 10.0, "@me:x", now, |_| 3);
+        let shared = session.start("dQw4w9WgXcQ", 10.0, &me(), now, |_| 3);
         (session, shared)
     }
 
@@ -111,7 +122,7 @@ mod tests {
         session.close_for_me();
         assert!(session.visible().is_none());
         assert_eq!(session.closed_session(), Some(shared.session.as_str()));
-        session.start("dQw4w9WgXcQ", 0.0, "@me:x", 2000, |_| 4);
+        session.start("dQw4w9WgXcQ", 0.0, &me(), 2000, |_| 4);
         assert!(session.visible().is_some());
         assert_eq!(session.closed_session(), None);
     }
@@ -127,7 +138,7 @@ mod tests {
         session.close_for_me();
         let mut change = shared.clone();
         change.seq += 1;
-        change.sender = "@other:x".into();
+        change.author.user_id = "@other:x".into();
         assert!(session.receive(change));
         assert!(session.visible().is_none());
         // a new session of somebody else shows up
@@ -156,28 +167,28 @@ mod tests {
     fn changes_are_numbered_and_stopping_ends_the_video() {
         let (mut session, shared) = started(1000);
         let paused = session
-            .change(SharedPatch::state(Playback::Paused), "@me:x", 3000)
+            .change(SharedPatch::state(Playback::Paused), &me(), 3000)
             .unwrap();
         assert_eq!((paused.seq, paused.position), (shared.seq + 1, 12.0));
-        let stopped = session.stop_for_everyone("@me:x", 4000).unwrap();
+        let stopped = session.stop_for_everyone(&me(), 4000).unwrap();
         assert_eq!(stopped.state, Playback::Stopped);
         assert!(session.visible().is_none());
         // nothing to change or stop any more
         assert!(
             session
-                .change(SharedPatch::rate(2.0), "@me:x", 5000)
+                .change(SharedPatch::rate(2.0), &me(), 5000)
                 .is_none()
         );
-        assert!(session.stop_for_everyone("@me:x", 5000).is_none());
+        assert!(session.stop_for_everyone(&me(), 5000).is_none());
         // the next video continues the numbering, so the others take it
-        let next = session.start("dQw4w9WgXcQ", 0.0, "@me:x", 6000, |_| 1);
+        let next = session.start("dQw4w9WgXcQ", 0.0, &me(), 6000, |_| 1);
         assert_eq!(next.seq, stopped.seq + 1);
     }
 
     #[test]
     fn nothing_changes_without_a_video() {
         let mut session = WatchSession::default();
-        assert!(session.change(SharedPatch::rate(2.0), "@me:x", 1).is_none());
+        assert!(session.change(SharedPatch::rate(2.0), &me(), 1).is_none());
         assert!(session.answer_request(1).is_none());
         session.close_for_me();
         assert_eq!(session.closed_session(), None);
@@ -204,9 +215,10 @@ mod tests {
             rate: 1.0,
             ts: 1,
             seq: 2,
+            author: None,
         };
         assert!(session.receive_message(message, "@a:x", 10_000_000));
         assert_eq!(session.shared().unwrap().ts, 10_000_000);
-        assert_eq!(session.shared().unwrap().sender, "@a:x");
+        assert_eq!(session.shared().unwrap().author.user_id, "@a:x");
     }
 }

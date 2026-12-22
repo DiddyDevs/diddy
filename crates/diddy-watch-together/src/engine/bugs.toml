@@ -3,7 +3,7 @@
 [[bug]]
 name = "watch-tie-keeps-both"
 file = "protocol.rs"
-find = "next.sender > current.sender"
+find = "next.author > current.author"
 plant = "false"
 rule = "everybody watches the same"
 
@@ -76,3 +76,17 @@ file = "engine.rs"
 find = "key != self.segments_key"
 plant = "false"
 rule = "the segments of the video on screen are there"
+
+[[bug]]
+name = "watch-tie-goes-by-who-tells-us"
+file = "protocol.rs"
+find = "message.author"
+plant = "None"
+rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-two-devices-count-as-one"
+file = "protocol.rs"
+find = "next.author > current.author"
+plant = "next.author.user_id > current.author.user_id"
+rule = "everybody watches the same"

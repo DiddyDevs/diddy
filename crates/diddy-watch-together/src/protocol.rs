@@ -57,10 +57,10 @@ pub struct SharedWatch {
     pub rate: f64,
     /// The sender's wall clock (ms since the epoch) at which `position` was right.
     pub ts: u64,
-    /// Grows with every change; the highest wins (ties: the larger sender id).
+    /// Grows with every change; the highest wins (ties: the larger author).
     pub seq: u64,
-    /// Who made this change.
-    pub sender: String,
+    /// Who made this change, whoever passed it on.
+    pub author: CallDevice,
 }
 
 impl SharedWatch {
@@ -119,6 +119,8 @@ pub struct StateMessage {
     pub rate: f64,
     pub ts: u64,
     pub seq: u64,
+    /// Who made the change; the previous client does not say.
+    pub author: Option<CallDevice>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +207,8 @@ pub fn parse_watch_message(content: &Value) -> Option<WatchMessage> {
         return None;
     }
     let seq = whole(content.get("seq"), MAX_SEQ)?;
+    let text = |key: &str| content.get(key).and_then(Value::as_str).map(str::to_owned);
+    let author = text("author").zip(text("author_device"));
     Some(WatchMessage::State(StateMessage {
         room,
         session: session.to_owned(),
@@ -214,10 +218,12 @@ pub fn parse_watch_message(content: &Value) -> Option<WatchMessage> {
         rate,
         ts: ts as u64,
         seq,
+        author: author.map(|(user_id, device_id)| CallDevice { user_id, device_id }),
     }))
 }
 
-/// The wire format of a shared state (the to-device content).
+/// The wire format of a shared state (the to-device content). The previous client skips the
+/// author.
 pub fn state_content(room: &str, shared: &SharedWatch) -> Value {
     json!({
         "v": WATCH_VERSION,
@@ -230,6 +236,8 @@ pub fn state_content(room: &str, shared: &SharedWatch) -> Value {
         "rate": shared.rate,
         "ts": shared.ts,
         "seq": shared.seq,
+        "author": shared.author.user_id,
+        "author_device": shared.author.device_id,
     })
 }
 
@@ -238,6 +246,7 @@ pub fn request_content(room: &str) -> Value {
 }
 
 /// Turns a received state message into the shared state; a clock far off is replaced by `now`.
+/// A message that names no author is by its sender, on a device we do not know.
 pub fn from_message(message: StateMessage, sender: &str, now: u64) -> SharedWatch {
     let skewed = message.ts > now || now - message.ts > MAX_CLOCK_SKEW_MS;
     SharedWatch {
@@ -248,11 +257,15 @@ pub fn from_message(message: StateMessage, sender: &str, now: u64) -> SharedWatc
         rate: message.rate,
         ts: if skewed { now } else { message.ts },
         seq: message.seq,
-        sender: sender.to_owned(),
+        author: message.author.unwrap_or_else(|| CallDevice {
+            user_id: sender.to_owned(),
+            device_id: String::new(),
+        }),
     }
 }
 
-/// Last writer wins: a higher seq, or the same seq from the larger sender id.
+/// Last writer wins: a higher seq, or the same seq from the larger author (user, then device).
+/// Everybody has to decide a tie the same way, so nothing counts that depends on who tells us.
 pub fn is_newer(next: &SharedWatch, current: Option<&SharedWatch>) -> bool {
     let Some(current) = current else {
         return true;
@@ -260,8 +273,8 @@ pub fn is_newer(next: &SharedWatch, current: Option<&SharedWatch>) -> bool {
     if next.seq != current.seq {
         return next.seq > current.seq;
     }
-    // Same writer, same seq: a repeated message is no change.
-    next.sender > current.sender
+    // Same author, same seq: a repeated message is no change.
+    next.author > current.author
 }
 
 /// Where the video should be now (seconds).
@@ -286,7 +299,7 @@ pub fn rebase(shared: &SharedWatch, now: u64) -> SharedWatch {
 pub fn next_change(
     current: &SharedWatch,
     patch: SharedPatch,
-    sender: &str,
+    author: &CallDevice,
     now: u64,
 ) -> SharedWatch {
     let rebased = rebase(current, now);
@@ -299,7 +312,7 @@ pub fn next_change(
         rate: patch.rate.unwrap_or(current.rate).clamp(MIN_RATE, MAX_RATE),
         ts: now,
         seq: current.seq + 1,
-        sender: sender.to_owned(),
+        author: author.clone(),
         ..rebased
     }
 }
@@ -315,7 +328,7 @@ pub fn start_watch(
     video_id: &str,
     start: f64,
     previous: Option<&SharedWatch>,
-    sender: &str,
+    author: &CallDevice,
     now: u64,
     pick: impl FnMut(usize) -> usize,
 ) -> SharedWatch {
@@ -327,7 +340,7 @@ pub fn start_watch(
         rate: 1.0,
         ts: now,
         seq: previous.map_or(0, |p| p.seq) + 1,
-        sender: sender.to_owned(),
+        author: author.clone(),
     }
 }
 
@@ -365,14 +378,10 @@ pub fn is_call_participant(participants: &[CallDevice], sender: &str) -> bool {
 
 /// The devices a message goes to: the call's devices except this very one (other devices of
 /// the same user do get it).
-pub fn recipients(
-    participants: &[CallDevice],
-    own_user: &str,
-    own_device: &str,
-) -> Vec<CallDevice> {
+pub fn recipients(participants: &[CallDevice], own: &CallDevice) -> Vec<CallDevice> {
     let mut devices: Vec<CallDevice> = participants
         .iter()
-        .filter(|d| !(d.user_id == own_user && d.device_id == own_device))
+        .filter(|device| *device != own)
         .cloned()
         .collect();
     devices.sort();
@@ -393,8 +402,12 @@ mod tests {
             rate: 1.0,
             ts: 1_000_000,
             seq: 3,
-            sender: "@a:x".into(),
+            author: by("@a:x"),
         }
+    }
+
+    fn by(user: &str) -> CallDevice {
+        device(user, "A")
     }
 
     fn content() -> Value {
@@ -410,14 +423,15 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_format_is_the_old_clients() {
+    fn the_wire_format_is_the_old_clients_plus_the_author() {
         let mut state = shared();
         state.position = 1.23456;
         assert_eq!(
             state_content("!r:x", &state),
             json!({"v":1,"kind":"state","room_id":"!r:x","session":"AbCdEfGh12345678",
                    "video_id":"dQw4w9WgXcQ","state":"playing","position":1.235,"rate":1.0,
-                   "ts":1_000_000,"seq":3})
+                   "ts":1_000_000,"seq":3,
+                   "author":"@a:x","author_device":"A"})
         );
         assert_eq!(
             request_content("!r:x"),
@@ -472,6 +486,20 @@ mod tests {
         assert!(broken("seq", json!(4.0)).is_some());
     }
 
+    /// Who passes a state on must not matter, or a late joiner decides a tie differently.
+    #[test]
+    fn the_author_stays_whoever_passes_it_on() {
+        let author = |content: &Value, sender| match parse_watch_message(content) {
+            Some(WatchMessage::State(message)) => from_message(message, sender, 1_000_500).author,
+            other => panic!("not a state: {other:?}"),
+        };
+        assert_eq!(author(&content(), "@b:x"), by("@a:x"));
+        // The previous client names none.
+        let mut old = content();
+        old.as_object_mut().unwrap().remove("author");
+        assert_eq!(author(&old, "@b:x"), device("@b:x", ""));
+    }
+
     #[test]
     fn a_far_off_clock_is_replaced_by_the_receive_time() {
         let msg = |ts| StateMessage {
@@ -483,6 +511,7 @@ mod tests {
             rate: 1.0,
             ts,
             seq: 1,
+            author: None,
         };
         let now = 10_000_000;
         assert_eq!(
@@ -498,14 +527,16 @@ mod tests {
         let a = shared();
         let mut higher = a.clone();
         higher.seq = 4;
-        higher.sender = "@a:x".into();
+        higher.author = by("@a:x");
         assert!(is_newer(&a, None));
         assert!(is_newer(&higher, Some(&a)));
         assert!(!is_newer(&a, Some(&higher)));
         let mut tie = a.clone();
-        tie.sender = "@b:x".into();
-        assert!(is_newer(&tie, Some(&a)));
-        assert!(!is_newer(&a, Some(&tie)));
+        for author in [by("@b:x"), device("@a:x", "B")] {
+            tie.author = author;
+            assert!(is_newer(&tie, Some(&a)));
+            assert!(!is_newer(&a, Some(&tie)));
+        }
         assert!(!is_newer(&a, Some(&a)));
     }
 
@@ -538,28 +569,38 @@ mod tests {
     #[test]
     fn a_change_is_one_higher_and_clamped() {
         let s = shared();
-        let paused = next_change(&s, SharedPatch::state(Playback::Paused), "@b:x", 1_003_000);
+        let paused = next_change(
+            &s,
+            SharedPatch::state(Playback::Paused),
+            &by("@b:x"),
+            1_003_000,
+        );
         assert_eq!(paused.state, Playback::Paused);
         assert_eq!(paused.position, 13.0);
         assert_eq!(
-            (paused.seq, paused.ts, paused.sender.as_str()),
-            (4, 1_003_000, "@b:x")
+            (paused.seq, paused.ts, paused.author),
+            (4, 1_003_000, by("@b:x"))
         );
-        let seeked = next_change(&s, SharedPatch::position(50.0), "@b:x", 1_003_000);
+        let seeked = next_change(&s, SharedPatch::position(50.0), &by("@b:x"), 1_003_000);
         assert_eq!((seeked.position, seeked.state), (50.0, Playback::Playing));
         assert_eq!(
-            next_change(&s, SharedPatch::rate(9.0), "@b:x", 1).rate,
+            next_change(&s, SharedPatch::rate(9.0), &by("@b:x"), 1).rate,
             MAX_RATE
         );
         assert_eq!(
-            next_change(&s, SharedPatch::rate(0.0), "@b:x", 1).rate,
+            next_change(&s, SharedPatch::rate(0.0), &by("@b:x"), 1).rate,
             MIN_RATE
         );
         assert_eq!(
-            next_change(&s, SharedPatch::position(-4.0), "@b:x", 1).position,
+            next_change(&s, SharedPatch::position(-4.0), &by("@b:x"), 1).position,
             0.0
         );
-        let stopped = next_change(&s, SharedPatch::state(Playback::Stopped), "@b:x", 1_003_000);
+        let stopped = next_change(
+            &s,
+            SharedPatch::state(Playback::Stopped),
+            &by("@b:x"),
+            1_003_000,
+        );
         assert!(!stopped.is_running());
     }
 
@@ -578,12 +619,19 @@ mod tests {
 
     #[test]
     fn starting_a_video_begins_a_new_session() {
-        let first = start_watch("dQw4w9WgXcQ", 30.0, None, "@a:x", 5, |_| 1);
+        let first = start_watch("dQw4w9WgXcQ", 30.0, None, &by("@a:x"), 5, |_| 1);
         assert_eq!(
             (first.seq, first.state, first.position, first.rate),
             (1, Playback::Playing, 30.0, 1.0)
         );
-        let second = start_watch("dQw4w9WgXcQ", 999_999.0, Some(&shared()), "@a:x", 5, |_| 2);
+        let second = start_watch(
+            "dQw4w9WgXcQ",
+            999_999.0,
+            Some(&shared()),
+            &by("@a:x"),
+            5,
+            |_| 2,
+        );
         assert_eq!(second.seq, 4);
         assert_eq!(second.position, MAX_START);
         assert_ne!(first.session, second.session);
@@ -629,7 +677,7 @@ mod tests {
             device("@b:x", "2"),
         ];
         assert_eq!(
-            recipients(&devices, "@me:x", "LAPTOP"),
+            recipients(&devices, &device("@me:x", "LAPTOP")),
             [device("@b:x", "2"), device("@me:x", "PHONE")]
         );
     }

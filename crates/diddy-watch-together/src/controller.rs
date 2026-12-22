@@ -350,7 +350,10 @@ mod tests {
             rate: 1.0,
             ts: T0,
             seq: 1,
-            sender: "@a:x".into(),
+            author: crate::protocol::CallDevice {
+                user_id: "@a:x".into(),
+                device_id: "A".into(),
+            },
         }
     }
 
