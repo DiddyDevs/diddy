@@ -2,6 +2,7 @@
 //! page.
 
 use anyhow::{Context, anyhow};
+use diddy_i18n::t;
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -77,7 +78,7 @@ impl PublicRoom {
         self.name
             .as_deref()
             .or(self.alias.as_deref())
-            .unwrap_or("Unnamed room")
+            .unwrap_or_else(|| t!("Unnamed room"))
     }
 }
 
@@ -104,7 +105,7 @@ fn directory_server(input: &str, own_server: &str) -> Result<Option<OwnedServerN
     }
     ServerName::parse(input)
         .map(Some)
-        .map_err(|_| "That is not a server name, e.g. matrix.org.".to_owned())
+        .map_err(|_| t!("That is not a server name, e.g. matrix.org.").to_owned())
 }
 
 /// One line without the line breaks and runs of spaces topics often have.
@@ -222,8 +223,9 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let target = RoomOrAliasId::parse(address.trim())
-                .map_err(|_| anyhow!("{address} is not a room address."))?;
+            let target = RoomOrAliasId::parse(address.trim()).map_err(|_| {
+                anyhow!(t!("{{address}} is not a room address.", address = address))
+            })?;
             let via: Vec<OwnedServerName> = target
                 .server_name()
                 .into_iter()

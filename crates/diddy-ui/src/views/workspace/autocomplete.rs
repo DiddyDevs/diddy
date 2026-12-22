@@ -430,7 +430,7 @@ impl Workspace {
                         rank,
                         Candidate {
                             label: format!("/{}", command.name),
-                            detail: Some(command.description.to_owned()),
+                            detail: Some(diddy_i18n::text(command.description).to_owned()),
                             insert: format!("/{} ", command.name),
                             mention: None,
                             visual: Visual::Glyph("/".to_owned()),

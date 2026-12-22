@@ -1,15 +1,16 @@
 use anyhow::Context as _;
+use diddy_i18n::t_mark;
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::MessageLikeEventType;
 
 use crate::service::{Core, CoreFuture};
 
 /// Shown when the tombstone event brings no message of its own.
-pub const REPLACED_MESSAGE: &str = "This room has been replaced and is no longer active.";
+pub const REPLACED_MESSAGE: &str = t_mark!("This room has been replaced and is no longer active.");
 /// Shown in place of the composer for someone who may not write.
-pub const NO_PERMISSION_MESSAGE: &str = "You do not have permission to post in this room";
+pub const NO_PERMISSION_MESSAGE: &str = t_mark!("You do not have permission to post in this room");
 /// "Failed to join replacement room!"
-pub const JOIN_FAILED_MESSAGE: &str = "Failed to join replacement room!";
+pub const JOIN_FAILED_MESSAGE: &str = t_mark!("Failed to join replacement room!");
 
 /// The `m.room.tombstone` event of an upgraded room.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +28,7 @@ impl Tombstone {
             .as_deref()
             .map(str::trim)
             .filter(|body| !body.is_empty())
-            .unwrap_or(REPLACED_MESSAGE)
+            .unwrap_or_else(|| diddy_i18n::text(REPLACED_MESSAGE))
     }
 }
 

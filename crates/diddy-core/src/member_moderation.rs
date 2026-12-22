@@ -6,6 +6,7 @@
 
 use crate::moderation::ModerationAction;
 use crate::senders::{PowerTag, RoomSenders};
+use diddy_i18n::{t, tc};
 
 /// Where the member stands in the room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,48 +56,70 @@ impl Default for ActionLevels {
 /// The menu entry of the card's options for `action`.
 pub fn menu_label(action: ModerationAction) -> &'static str {
     match action {
-        ModerationAction::Invite => "Invite to Room",
-        ModerationAction::Kick => "Kick from Room",
-        ModerationAction::Ban => "Ban from Room",
-        ModerationAction::Unban => "Unban",
-        ModerationAction::Disinvite => "Cancel Invite",
+        ModerationAction::Invite => t!("Invite to Room"),
+        ModerationAction::Kick => t!("Kick from Room"),
+        ModerationAction::Ban => t!("Ban from Room"),
+        ModerationAction::Unban => tc!("button", "Unban"),
+        ModerationAction::Disinvite => t!("Cancel Invite"),
     }
 }
 
 /// The button that confirms `action`.
 pub fn button_label(action: ModerationAction) -> &'static str {
     match action {
-        ModerationAction::Invite => "Invite",
-        ModerationAction::Kick => "Kick",
-        ModerationAction::Ban => "Ban",
-        ModerationAction::Unban => "Unban",
-        ModerationAction::Disinvite => "Cancel Invite",
+        ModerationAction::Invite => tc!("button", "Invite"),
+        ModerationAction::Kick => tc!("button", "Kick"),
+        ModerationAction::Ban => tc!("button", "Ban"),
+        ModerationAction::Unban => tc!("button", "Unban"),
+        ModerationAction::Disinvite => t!("Cancel Invite"),
     }
 }
 
 /// The question of the confirmation, e.g. "Kick Alice?".
 pub fn confirm_title(action: ModerationAction, name: &str) -> String {
     match action {
-        ModerationAction::Disinvite => format!("Cancel the invite of {name}?"),
-        action => format!("{} {name}?", button_label(action)),
+        ModerationAction::Invite => t!("Invite {{name}}?", name = name),
+        ModerationAction::Kick => t!("Kick {{name}}?", name = name),
+        ModerationAction::Ban => t!("Ban {{name}}?", name = name),
+        ModerationAction::Unban => t!("Unban {{name}}?", name = name),
+        ModerationAction::Disinvite => t!("Cancel the invite of {{name}}?", name = name),
     }
 }
 
 /// What happens, e.g. "Alice will be removed from this room. …".
 pub fn confirm_text(action: ModerationAction, name: &str, space: bool) -> String {
-    let place = if space { "space" } else { "room" };
-    match action {
-        ModerationAction::Invite => format!("{name} will be invited back to this {place}."),
-        ModerationAction::Kick => format!(
-            "{name} will be removed from this {place}. They can rejoin if the {place} allows it."
+    use ModerationAction as A;
+    match (action, space) {
+        (A::Invite, false) => t!("{{name}} will be invited back to this room.", name = name),
+        (A::Invite, true) => t!("{{name}} will be invited back to this space.", name = name),
+        (A::Kick, false) => t!(
+            "{{name}} will be removed from this room. They can rejoin if the room allows it.",
+            name = name
         ),
-        ModerationAction::Ban => {
-            format!("{name} will be removed from this {place} and cannot rejoin until unbanned.")
-        }
-        ModerationAction::Unban => format!("{name} will be able to join this {place} again."),
-        ModerationAction::Disinvite => {
-            format!("{name} will no longer be able to join with the invite.")
-        }
+        (A::Kick, true) => t!(
+            "{{name}} will be removed from this space. They can rejoin if the space allows it.",
+            name = name
+        ),
+        (A::Ban, false) => t!(
+            "{{name}} will be removed from this room and cannot rejoin until unbanned.",
+            name = name
+        ),
+        (A::Ban, true) => t!(
+            "{{name}} will be removed from this space and cannot rejoin until unbanned.",
+            name = name
+        ),
+        (A::Unban, false) => t!(
+            "{{name}} will be able to join this room again.",
+            name = name
+        ),
+        (A::Unban, true) => t!(
+            "{{name}} will be able to join this space again.",
+            name = name
+        ),
+        (A::Disinvite, _) => t!(
+            "{{name}} will no longer be able to join with the invite.",
+            name = name
+        ),
     }
 }
 
@@ -119,16 +142,18 @@ impl PowerChange {
     pub fn confirmation(self) -> Option<(&'static str, &'static str, &'static str)> {
         match self {
             Self::ConfirmSelfDemotion => Some((
-                "Self Demotion",
-                "You are about to demote yourself! You will not be able to regain this power \
-                 yourself. Are you sure?",
-                "Demote",
+                t!("Self Demotion"),
+                t!(
+                    "You are about to demote yourself! You will not be able to regain this power yourself. Are you sure?"
+                ),
+                t!("Demote"),
             )),
             Self::ConfirmSharedPower => Some((
-                "Shared Power",
-                "You are promoting the user to have the same power as yourself! You will not be \
-                 able to change their power afterward. Are you sure?",
-                "Promote",
+                t!("Shared Power"),
+                t!(
+                    "You are promoting the user to have the same power as yourself! You will not be able to change their power afterward. Are you sure?"
+                ),
+                t!("Promote"),
             )),
             _ => None,
         }
@@ -272,17 +297,17 @@ impl MemberModeration {
         let by = |label| change.by.clone().map(|by| (label, by));
         let (title, by, action, positive) = match self.standing {
             MemberStanding::Banned => (
-                "Banned User",
-                by("Banned by:"),
+                t!("Banned User"),
+                by(t!("Banned by:")),
                 self.may_unban().then_some(ModerationAction::Unban),
                 false,
             ),
             MemberStanding::Left if change.by.as_ref().is_some_and(|by| *by != self.user_id) => {
-                ("Kicked User", by("Kicked by:"), None, false)
+                (t!("Kicked User"), by(t!("Kicked by:")), None, false)
             }
             MemberStanding::Invited => (
-                "Invited User",
-                by("Invited by:"),
+                t!("Invited User"),
+                by(t!("Invited by:")),
                 self.may_cancel_invite()
                     .then_some(ModerationAction::Disinvite),
                 true,

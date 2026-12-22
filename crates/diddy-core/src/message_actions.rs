@@ -5,6 +5,7 @@
 //! reactions are grouped and ordered, what a quoted message looks like, who may
 //! edit or delete) are small pure functions so they can be unit-tested.
 
+use diddy_i18n::t;
 use matrix_sdk::ruma::UserId;
 use matrix_sdk_ui::timeline::{
     EmbeddedEvent, EventTimelineItem, InReplyToDetails, MsgLikeKind, TimelineDetails,
@@ -416,19 +417,19 @@ pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
                         quote_snippet(&media_summary(&media), SNIPPET_CHARS)
                     }
                     EventContent::Placeholder(text) => text,
-                    EventContent::Location { .. } => "Location".to_owned(),
-                    EventContent::Unsupported => "Unsupported message".to_owned(),
+                    EventContent::Location { .. } => t!("Location").to_owned(),
+                    EventContent::Unsupported => t!("Unsupported message").to_owned(),
                     _ => String::new(),
                 }
             }
-            MsgLikeKind::Redacted => "Message deleted".to_owned(),
-            MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".to_owned(),
-            MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
+            MsgLikeKind::Redacted => t!("Message deleted").to_owned(),
+            MsgLikeKind::UnableToDecrypt(_) => t!("Unable to decrypt this message").to_owned(),
+            MsgLikeKind::Sticker(_) => t!("Sticker").to_owned(),
             MsgLikeKind::Poll(poll) => {
                 quote_snippet(&format!("📊 {}", poll.results().question), SNIPPET_CHARS)
             }
-            MsgLikeKind::LiveLocation(_) => "Live location".to_owned(),
-            MsgLikeKind::Other(_) => "Unsupported message".into(),
+            MsgLikeKind::LiveLocation(_) => t!("Live location").to_owned(),
+            MsgLikeKind::Other(_) => t!("Unsupported message").into(),
         },
         _ => String::new(),
     }

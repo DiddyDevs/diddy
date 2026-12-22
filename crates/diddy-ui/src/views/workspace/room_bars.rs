@@ -104,7 +104,7 @@ impl Workspace {
                     Ok(room_id) => JoinState::Joined(room_id),
                     Err(err) => {
                         tracing::warn!("joining the replacement room failed: {err:#}");
-                        JoinState::Failed(JOIN_FAILED_MESSAGE.into())
+                        JoinState::Failed(diddy_i18n::text(JOIN_FAILED_MESSAGE).into())
                     }
                 };
                 cx.notify();
@@ -126,7 +126,7 @@ impl Workspace {
                 .child(
                     div()
                         .text_size(px(font_size::CALLOUT))
-                        .child(NO_PERMISSION_MESSAGE),
+                        .child(diddy_i18n::text(NO_PERMISSION_MESSAGE)),
                 )
                 .into_any_element(),
             ComposerSlot::Replaced(tombstone) => self.replaced_bar(&tombstone, cx),

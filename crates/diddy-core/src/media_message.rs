@@ -4,6 +4,7 @@
 //! pure functions (caption rules, MIME → kind, preview choice) so it can be
 //! tested without a homeserver. Fetching and uploading live at the bottom.
 
+use diddy_i18n::t;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -470,11 +471,11 @@ pub(crate) fn set_upload_progress(content: &mut EventContent, current: usize, to
 /// A short label for lists and notifications, e.g. "Photo".
 pub fn kind_label(kind: MediaKind) -> &'static str {
     match kind {
-        MediaKind::Image => "Photo",
-        MediaKind::Sticker => "Sticker",
-        MediaKind::Video => "Video",
-        MediaKind::Audio => "Audio",
-        MediaKind::File => "File",
+        MediaKind::Image => t!("Photo"),
+        MediaKind::Sticker => t!("Sticker"),
+        MediaKind::Video => t!("Video"),
+        MediaKind::Audio => t!("Audio"),
+        MediaKind::File => t!("File"),
     }
 }
 
@@ -507,7 +508,7 @@ pub fn media_summary(media: &MediaContent) -> String {
         return caption.body.clone();
     }
     if media.voice.is_some() {
-        return "Voice message".to_owned();
+        return t!("Voice message").to_owned();
     }
     match media.kind {
         MediaKind::File | MediaKind::Audio if !media.filename.trim().is_empty() => {
@@ -545,25 +546,31 @@ pub(crate) fn send_failure_text(error: &str, file: Option<(&str, Option<u64>)>) 
         return error.to_owned();
     }
     let Some((name, size)) = file else {
-        return "The message is larger than your homeserver accepts.".to_owned();
+        return t!("The message is larger than your homeserver accepts.").to_owned();
     };
     let max = number_after(error, "Maximum upload length is ");
     let size = number_after(error, "tried to upload ").or(size);
     match (size, max) {
-        (Some(size), Some(max)) => format!(
-            "{name} is {}, your homeserver accepts at most {}.",
-            format_size(size),
-            format_size(max)
+        (Some(size), Some(max)) => diddy_i18n::t!(
+            "{{name}} is {{size}}, your homeserver accepts at most {{max}}.",
+            name = name,
+            size = format_size(size),
+            max = format_size(max)
         ),
-        (None, Some(max)) => format!(
-            "{name} is larger than your homeserver accepts (at most {}).",
-            format_size(max)
+        (None, Some(max)) => diddy_i18n::t!(
+            "{{name}} is larger than your homeserver accepts (at most {{max}}).",
+            name = name,
+            max = format_size(max)
         ),
-        (Some(size), None) => format!(
-            "{name} ({}) is larger than your homeserver accepts.",
-            format_size(size)
+        (Some(size), None) => diddy_i18n::t!(
+            "{{name}} ({{size}}) is larger than your homeserver accepts.",
+            name = name,
+            size = format_size(size)
         ),
-        (None, None) => format!("{name} is larger than your homeserver accepts."),
+        (None, None) => diddy_i18n::t!(
+            "{{name}} is larger than your homeserver accepts.",
+            name = name
+        ),
     }
 }
 

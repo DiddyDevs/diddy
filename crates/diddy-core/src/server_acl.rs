@@ -2,6 +2,7 @@
 //! `/acl`; reading and writing the event is in `service/slash.rs`.
 
 use crate::slash_commands::AclChange;
+use diddy_i18n::t;
 
 /// The content of the event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,15 +26,15 @@ impl ServerAcl {
     pub fn summary(&self) -> String {
         let list = |servers: &[String]| {
             if servers.is_empty() {
-                "none".to_owned()
+                t!("none").to_owned()
             } else {
                 servers.join(", ")
             }
         };
-        format!(
-            "Allowed servers: {}. Denied servers: {}.",
-            list(&self.allow),
-            list(&self.deny)
+        t!(
+            "Allowed servers: {{allowed}}. Denied servers: {{denied}}.",
+            allowed = list(&self.allow),
+            denied = list(&self.deny)
         )
     }
 

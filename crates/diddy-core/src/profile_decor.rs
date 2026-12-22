@@ -3,6 +3,7 @@ mod video;
 pub use pack::{Decorations, ImportedDecoration, NameplateEdit, Slot};
 pub use video::{MAX_NAMEPLATE_VIDEO, MAX_NAMEPLATE_VIDEO_PIXELS};
 
+use diddy_i18n::{t, t_mark};
 use serde_json::{Map, Value};
 
 use crate::profile::{DiddyProfile, ImagePos, safe_color, safe_mxc};
@@ -22,52 +23,52 @@ pub struct NameplatePreset {
 pub const NAMEPLATE_PRESETS: [NameplatePreset; 10] = [
     NameplatePreset {
         id: "aurora",
-        label: "Aurora",
+        label: t_mark!("Aurora"),
         stops: ["#1fa2ff", "#12d8fa", "#a6ffcb"],
     },
     NameplatePreset {
         id: "sunset",
-        label: "Sunset",
+        label: t_mark!("Sunset"),
         stops: ["#ff5f6d", "#ff9966", "#ffc371"],
     },
     NameplatePreset {
         id: "ocean",
-        label: "Ocean",
+        label: t_mark!("Ocean"),
         stops: ["#1a2a6c", "#2c5fa8", "#3ab0d8"],
     },
     NameplatePreset {
         id: "forest",
-        label: "Forest",
+        label: t_mark!("Forest"),
         stops: ["#134e5e", "#3f8f6b", "#9bd27a"],
     },
     NameplatePreset {
         id: "ember",
-        label: "Ember",
+        label: t_mark!("Ember"),
         stops: ["#8e1b2b", "#e2462f", "#f8b500"],
     },
     NameplatePreset {
         id: "lavender",
-        label: "Lavender",
+        label: t_mark!("Lavender"),
         stops: ["#6a3fd0", "#b06ee8", "#f0c6ff"],
     },
     NameplatePreset {
         id: "candy",
-        label: "Candy",
+        label: t_mark!("Candy"),
         stops: ["#ff6fd8", "#a259ff", "#4f3ee0"],
     },
     NameplatePreset {
         id: "mint",
-        label: "Mint",
+        label: t_mark!("Mint"),
         stops: ["#00a693", "#4cc9a4", "#b5e88a"],
     },
     NameplatePreset {
         id: "midnight",
-        label: "Midnight",
+        label: t_mark!("Midnight"),
         stops: ["#1c1d2b", "#3b3f72", "#7b6cf6"],
     },
     NameplatePreset {
         id: "gold",
-        label: "Gold",
+        label: t_mark!("Gold"),
         stops: ["#8a6418", "#d4a537", "#f7e08a"],
     },
 ];
@@ -243,11 +244,11 @@ impl FramePreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Glow => "Soft glow",
-            Self::Gold => "Gold",
-            Self::Vines => "Vines",
-            Self::Neon => "Neon",
-            Self::Pixel => "Pixel",
+            Self::Glow => t!("Soft glow"),
+            Self::Gold => t!("Gold"),
+            Self::Vines => t!("Vines"),
+            Self::Neon => t!("Neon"),
+            Self::Pixel => t!("Pixel"),
         }
     }
 
@@ -470,12 +471,12 @@ impl EffectPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Sparkles => "Sparkles",
-            Self::Petals => "Petals",
-            Self::Embers => "Embers",
-            Self::Snow => "Snow",
-            Self::Hearts => "Hearts",
-            Self::Aurora => "Aurora",
+            Self::Sparkles => t!("Sparkles"),
+            Self::Petals => t!("Petals"),
+            Self::Embers => t!("Embers"),
+            Self::Snow => t!("Snow"),
+            Self::Hearts => t!("Hearts"),
+            Self::Aurora => t!("Aurora"),
         }
     }
 

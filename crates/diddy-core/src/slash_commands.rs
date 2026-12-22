@@ -1,7 +1,10 @@
+use diddy_i18n::{t, t_mark};
+
 /// One entry of the `/` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
     pub name: &'static str,
+    /// English; shown with [`diddy_i18n::text`].
     pub description: &'static str,
 }
 
@@ -12,87 +15,99 @@ pub const UNFLIP: &str = "┬─┬ノ( º_ºノ)";
 pub const COMMANDS: [CommandSpec; 21] = [
     CommandSpec {
         name: "me",
-        description: "Send action message",
+        description: t_mark!("Send action message"),
     },
     CommandSpec {
         name: "notice",
-        description: "Send notice message",
+        description: t_mark!("Send notice message"),
     },
     CommandSpec {
         name: "shrug",
-        description: "Send ¯\\_(ツ)_/¯ as message",
+        description: t_mark!("Send ¯\\_(ツ)_/¯ as message"),
     },
     CommandSpec {
         name: "startdm",
-        description: "Start direct message with user. Example: /startdm userId1",
+        description: t_mark!("Start direct message with user. Example: /startdm userId1"),
     },
     CommandSpec {
         name: "join",
-        description: "Join room with address. Example: /join address1 address2",
+        description: t_mark!("Join room with address. Example: /join address1 address2"),
     },
     CommandSpec {
         name: "leave",
-        description: "Leave current room.",
+        description: t_mark!("Leave current room."),
     },
     CommandSpec {
         name: "invite",
-        description: "Invite user to room. Example: /invite userId1 userId2 [-r reason]",
+        description: t_mark!("Invite user to room. Example: /invite userId1 userId2 [-r reason]"),
     },
     CommandSpec {
         name: "disinvite",
-        description: "Disinvite user to room. Example: /disinvite userId1 userId2 [-r reason]",
+        description: t_mark!(
+            "Disinvite user to room. Example: /disinvite userId1 userId2 [-r reason]"
+        ),
     },
     CommandSpec {
         name: "kick",
-        description: "Kick user from room. Example: /kick userId1 userId2 servername [-r reason]",
+        description: t_mark!(
+            "Kick user from room. Example: /kick userId1 userId2 servername [-r reason]"
+        ),
     },
     CommandSpec {
         name: "ban",
-        description: "Ban user from room. Example: /ban userId1 userId2 servername [-r reason]",
+        description: t_mark!(
+            "Ban user from room. Example: /ban userId1 userId2 servername [-r reason]"
+        ),
     },
     CommandSpec {
         name: "unban",
-        description: "Unban user from room. Example: /unban userId1 userId2",
+        description: t_mark!("Unban user from room. Example: /unban userId1 userId2"),
     },
     CommandSpec {
         name: "ignore",
-        description: "Ignore user. Example: /ignore userId1 userId2",
+        description: t_mark!("Ignore user. Example: /ignore userId1 userId2"),
     },
     CommandSpec {
         name: "unignore",
-        description: "Unignore user. Example: /unignore userId1 userId2",
+        description: t_mark!("Unignore user. Example: /unignore userId1 userId2"),
     },
     CommandSpec {
         name: "myroomnick",
-        description: "Change nick in current room.",
+        description: t_mark!("Change nick in current room."),
     },
     CommandSpec {
         name: "myroomavatar",
-        description: "Change profile picture in current room. Example /myroomavatar mxc://xyzabc",
+        description: t_mark!(
+            "Change profile picture in current room. Example /myroomavatar mxc://xyzabc"
+        ),
     },
     CommandSpec {
         name: "converttodm",
-        description: "Convert room to direct message",
+        description: t_mark!("Convert room to direct message"),
     },
     CommandSpec {
         name: "converttoroom",
-        description: "Convert direct message to room",
+        description: t_mark!("Convert direct message to room"),
     },
     CommandSpec {
         name: "tableflip",
-        description: "Send (╯°□°)╯︵ ┻━┻ as message",
+        description: t_mark!("Send (╯°□°)╯︵ ┻━┻ as message"),
     },
     CommandSpec {
         name: "unflip",
-        description: "Send ┬─┬ノ( º_ºノ) as message",
+        description: t_mark!("Send ┬─┬ノ( º_ºノ) as message"),
     },
     CommandSpec {
         name: "delete",
-        description: "Delete messages from users. Example: /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]",
+        description: t_mark!(
+            "Delete messages from users. Example: /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]"
+        ),
     },
     CommandSpec {
         name: "acl",
-        description: "Manage server access control list. Example /acl [-a servername1] [-d servername2] [-ra servername1] [-rd servername2]",
+        description: t_mark!(
+            "Manage server access control list. Example /acl [-a servername1] [-d servername2] [-ra servername1] [-rd servername2]"
+        ),
     },
 ];
 
@@ -299,7 +314,12 @@ pub fn parse_slash_command(text: &str) -> Option<Result<SlashCommand, String>> {
         // Not one of ours: a text command or something unknown.
         _ => return None,
     };
-    Some(command.ok_or_else(|| format!("Nothing to do. {}", description(name))))
+    Some(command.ok_or_else(|| {
+        t!(
+            "Nothing to do. {{usage}}",
+            usage = diddy_i18n::text(description(name))
+        )
+    }))
 }
 
 fn users_only(
