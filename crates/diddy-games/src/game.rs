@@ -6,6 +6,8 @@ use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::last_card::LastCard;
+
 /// A player of a table. The lobby gives it out and it stays theirs as long as the table is
 /// open; it says nothing about where they sit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -123,15 +125,13 @@ pub fn create(
     if !players.iter().all(|player| seen.insert(player)) {
         return Err(Refusal::AlreadySeated);
     }
-    // For the arms of the games to come.
-    let _ = (options, ctx);
     // The lines between the arms let the games be added side by side without merge conflicts.
     match kind {
         // #831
         GameKind::Poker => Err(Refusal::NotAvailable),
 
         // #832
-        GameKind::LastCard => Err(Refusal::NotAvailable),
+        GameKind::LastCard => Ok(Box::new(LastCard::new(options, players, ctx)?)),
 
         // #833
         GameKind::Blackjack => Err(Refusal::NotAvailable),
@@ -307,6 +307,9 @@ mod tests {
     #[test]
     fn no_game_is_available_yet() {
         for kind in GameKind::ALL {
+            if kind == GameKind::LastCard {
+                continue;
+            }
             let fewest = players(*kind.players().start() as u32);
             assert_eq!(create_with(kind, &fewest), Some(Refusal::NotAvailable));
         }
