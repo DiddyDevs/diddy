@@ -27,7 +27,7 @@
 //! [`MIN_HIDE_AFTER_MS`], so a broken or hostile event cannot blank a room, and
 //! a clock that is a few minutes off hardly shows.
 
-use diddy_i18n::t;
+use diddy_i18n::tn;
 use serde_json::Value;
 
 /// The state event, with an empty state key.
@@ -176,23 +176,38 @@ pub fn choices(current: Retention) -> Vec<Retention> {
 
 /// A duration in the largest unit that says it exactly: "7 days", "36 hours".
 pub fn lifetime_label(ms: u64) -> String {
-    // The texts of the `/delete` command, which picks singular or plural itself.
-    let (unit, one) = [DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS, 1]
+    let unit = [DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS]
         .into_iter()
         .find(|unit| ms.is_multiple_of(*unit))
-        .map_or((1, ms == 1), |unit| (unit, ms == unit));
-    let count = ms / unit;
-    match (unit, one) {
-        (DAY_MS, true) => t!("{{count}} day", count = count),
-        (DAY_MS, false) => t!("{{count}} days", count = count),
-        (HOUR_MS, true) => t!("{{count}} hour", count = count),
-        (HOUR_MS, false) => t!("{{count}} hours", count = count),
-        (MINUTE_MS, true) => t!("{{count}} minute", count = count),
-        (MINUTE_MS, false) => t!("{{count}} minutes", count = count),
-        (SECOND_MS, true) => t!("{{count}} second", count = count),
-        (SECOND_MS, false) => t!("{{count}} seconds", count = count),
-        (_, true) => t!("{{count}} millisecond", count = count),
-        (_, false) => t!("{{count}} milliseconds", count = count),
+        .unwrap_or(1);
+    let number = ms / unit;
+    // `{{number}}`, as `/delete` has "{{count}} days" as a text of its own.
+    match unit {
+        DAY_MS => tn!("{{number}} day", "{{number}} days", number, number = number),
+        HOUR_MS => tn!(
+            "{{number}} hour",
+            "{{number}} hours",
+            number,
+            number = number
+        ),
+        MINUTE_MS => tn!(
+            "{{number}} minute",
+            "{{number}} minutes",
+            number,
+            number = number
+        ),
+        SECOND_MS => tn!(
+            "{{number}} second",
+            "{{number}} seconds",
+            number,
+            number = number
+        ),
+        _ => tn!(
+            "{{number}} millisecond",
+            "{{number}} milliseconds",
+            number,
+            number = number
+        ),
     }
 }
 

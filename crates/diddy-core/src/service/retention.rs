@@ -120,7 +120,10 @@ fn read_answer(status: StatusCode, body: Value) -> Result<Value> {
     if status == StatusCode::NOT_FOUND && body["errcode"] == "M_NOT_FOUND" {
         return Ok(Value::Null);
     }
-    bail!("the server answered {status}")
+    bail!(diddy_i18n::t!(
+        "The server answered {{status}}.",
+        status = status
+    ))
 }
 
 /// Where the last answer is kept across restarts.
@@ -229,7 +232,7 @@ impl Core {
 
     /// Sends a new limit, or none, keeping what else the event holds.
     pub(crate) async fn set_retention(&self, room: &Room, max: Option<u64>) -> Result<()> {
-        let failed = "The change was not saved.";
+        let failed = diddy_i18n::t!("The change was not saved.");
         // From the server, so a change that has not arrived is not overwritten.
         let current = fetch(self.retention_cache(), room).await.context(failed)?;
         let next = retention::content_with_max_lifetime(&current, max);

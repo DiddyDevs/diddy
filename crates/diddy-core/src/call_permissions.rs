@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use diddy_call::event_types;
+use diddy_call::{CallBlock, event_types};
 use matrix_sdk::ruma::events::room::power_levels::{RoomPowerLevels, UserPowerLevel};
 use matrix_sdk::ruma::events::{MessageLikeEventType, StateEventType, TimelineEventType};
 use matrix_sdk::ruma::{Int, RoomVersionId, UserId};
@@ -79,16 +79,16 @@ pub(crate) fn call_denial(
     levels: &RoomPowerLevels,
     user: &UserId,
     plan: JoinPlan,
-) -> Option<&'static str> {
+) -> Option<CallBlock> {
     if needed_events(plan)
         .iter()
         .all(|event| event.may_send(levels, user))
     {
         None
     } else if plan.announce {
-        Some("You need permission to start calls in this room.")
+        Some(CallBlock::Start)
     } else {
-        Some("You need permission to join calls in this room.")
+        Some(CallBlock::Join)
     }
 }
 
@@ -281,8 +281,8 @@ mod tests {
     #[test]
     fn a_member_of_a_default_room_can_only_join_calls_in_the_current_format() {
         let levels = levels();
-        let start = Some("You need permission to start calls in this room.");
-        let join = Some("You need permission to join calls in this room.");
+        let start = Some(CallBlock::Start);
+        let join = Some(CallBlock::Join);
         assert_eq!(call_denial(&levels, me(), plan(true, true)), start);
         assert_eq!(call_denial(&levels, me(), plan(true, false)), join);
         assert_eq!(call_denial(&levels, me(), plan(false, true)), start);

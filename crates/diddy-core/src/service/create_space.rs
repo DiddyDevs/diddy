@@ -36,7 +36,9 @@ impl Core {
             if let Some(parent) = &parent
                 && !may_add_children(parent).await
             {
-                bail!("You are not allowed to add spaces to this space.");
+                bail!(diddy_i18n::t!(
+                    "You are not allowed to add spaces to this space."
+                ));
             }
             let mut request =
                 create_space_request(&space, request.parent_id.as_deref(), &request.options)?;
@@ -50,9 +52,11 @@ impl Core {
             let room = match client.create_room(request).await {
                 Ok(room) => room,
                 Err(err) if err.client_api_error_kind() == Some(&ErrorKind::RoomInUse) => {
-                    bail!("That address is already taken.")
+                    bail!(diddy_i18n::t!("That address is already taken."))
                 }
-                Err(err) => return Err(anyhow!(err).context("Could not create the space.")),
+                Err(err) => {
+                    return Err(anyhow!(err).context(diddy_i18n::t!("Could not create the space.")));
+                }
             };
             // The space exists from here on, so a failure is only reported.
             let mut space_error = None;
@@ -65,7 +69,10 @@ impl Core {
                     .await
             {
                 warn!("adding the space to its parent failed: {err:#}");
-                space_error = Some(format!("Could not add the new space: {err}"));
+                space_error = Some(diddy_i18n::t!(
+                    "Could not add the new space: {{error}}",
+                    error = err
+                ));
             }
             // Until sync describes the room, it is not known to be a space and
             // would show up as a room.

@@ -514,9 +514,9 @@ struct Tap {
 impl Tap {
     /// Starts recording everything except `diddy` and its helpers.
     fn start(sender: &SyncSender<Vec<f32>>, diddy: i32) -> Result<Self> {
-        let api = tap_api().context("Sharing the system sound needs macOS 14.2 or later.")?;
+        let api = tap_api().context(crate::CallFailure::SystemSoundNeedsMacos)?;
         let class = AnyClass::get(c"CATapDescription")
-            .context("Sharing the system sound needs macOS 14.2 or later.")?;
+            .context(crate::CallFailure::SystemSoundNeedsMacos)?;
         let excluded = our_processes(diddy)?;
         let list = number_array(&excluded);
         // SAFETY: `initStereoGlobalTapButExcludeProcesses:` takes an array of

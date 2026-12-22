@@ -44,11 +44,15 @@ pub struct MoveRights {
 /// Why a move is refused, worded for the user.
 pub fn move_refusal(rights: MoveRights) -> Option<&'static str> {
     if !rights.edit_to {
-        Some("You are not allowed to change this space.")
+        Some(diddy_i18n::t!("You are not allowed to change this space."))
     } else if !rights.edit_from {
-        Some("You are not allowed to take this out of its space.")
+        Some(diddy_i18n::t!(
+            "You are not allowed to take this out of its space."
+        ))
     } else if rights.needs_join_rules && !rights.edit_join_rules {
-        Some("Access to this room depends on its space, and you may not change it.")
+        Some(diddy_i18n::t!(
+            "Access to this room depends on its space, and you may not change it."
+        ))
     } else {
         None
     }

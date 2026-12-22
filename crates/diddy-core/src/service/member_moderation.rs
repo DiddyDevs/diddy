@@ -90,10 +90,11 @@ impl Core {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
             let user_id = parse_user(&user_id)?;
-            let power = Int::new(power).context("That power level is out of range.")?;
+            let power =
+                Int::new(power).context(diddy_i18n::t!("That power level is out of range."))?;
             room.update_power_levels(vec![(&user_id, power)])
                 .await
-                .context("Could not change the power level")?;
+                .context(diddy_i18n::t!("Could not change the power level"))?;
             core.reload_members(&room_id);
             Ok(())
         })
@@ -120,8 +121,11 @@ impl Core {
 }
 
 fn parse_user(user_id: &str) -> Result<OwnedUserId> {
-    UserId::parse(user_id.trim())
-        .map_err(|_| anyhow!("That is not a valid Matrix ID, e.g. @alice:example.org."))
+    UserId::parse(user_id.trim()).map_err(|_| {
+        anyhow!(diddy_i18n::t!(
+            "That is not a valid Matrix ID, e.g. @alice:example.org."
+        ))
+    })
 }
 
 fn standing_of(membership: &MembershipState) -> MemberStanding {

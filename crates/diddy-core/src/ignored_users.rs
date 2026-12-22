@@ -14,7 +14,8 @@ pub fn parse_list(content: &Value) -> Result<IgnoredUserListEventContent> {
     if content.is_null() {
         return Ok(IgnoredUserListEventContent::default());
     }
-    serde_json::from_value(content.clone()).context("The list of blocked users is not readable.")
+    serde_json::from_value(content.clone())
+        .context(diddy_i18n::t!("The list of blocked users is not readable."))
 }
 
 /// The account data after `change`, or `None` if that changes nothing. Fields

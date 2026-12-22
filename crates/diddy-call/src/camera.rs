@@ -4,7 +4,7 @@
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, ensure};
 use camera::{
     CameraError, CameraErrorKind, CameraSystem, Capture, CaptureFormat, CaptureRequest, ColorInfo,
     ColorMatrix, ColorRange, ConversionRequest, DeviceId, DeviceSelector, FrameLayout, PixelFormat,
@@ -14,18 +14,17 @@ use image::{ImageFormat, ImageReader, Limits};
 use livekit::webrtc::native::yuv_helper;
 use matrix_rtc_transport::{I420Buffer, VideoFrame, VideoRotation};
 
+use crate::failure::CallFailure;
 use crate::view::MediaDevice;
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SOURCE_DIMENSION: u32 = 4096;
-/// What the user sees when there is no camera to turn on.
-const NO_CAMERA: &str = "No camera found.";
 
 pub async fn list_devices() -> Result<Vec<MediaDevice>> {
     Ok(CameraSystem::new()
         .devices()
         .await
-        .context("Could not list cameras")?
+        .context(CallFailure::CameraList)?
         .into_iter()
         .map(|device| MediaDevice {
             id: device.id.to_persistent_string(),
@@ -47,10 +46,7 @@ pub async fn request_permission() -> Result<()> {
             PermissionStatus::NotDetermined => system.request_permission(&backend).await?,
             _ => false,
         };
-        ensure!(
-            granted,
-            "Allow Diddy to use the camera in System Settings → Privacy & Security → Camera."
-        );
+        ensure!(granted, CallFailure::CameraPermission);
     }
     Ok(())
 }
@@ -59,9 +55,9 @@ pub async fn request_permission() -> Result<()> {
 /// own wording; other failures keep the backend's reason after the prefix.
 fn start_error(error: CameraError) -> anyhow::Error {
     if error.kind() == CameraErrorKind::DeviceNotFound {
-        anyhow!(NO_CAMERA)
+        CallFailure::NoCamera.into()
     } else {
-        anyhow::Error::new(error).context("Could not start the camera")
+        anyhow::Error::new(error).context(CallFailure::CameraStart)
     }
 }
 
@@ -75,7 +71,7 @@ impl CameraInput {
     pub async fn open(id: Option<&str>) -> Result<Self> {
         let selector = match id {
             Some(id) => {
-                DeviceSelector::Id(DeviceId::parse(id).context("Invalid camera selection")?)
+                DeviceSelector::Id(DeviceId::parse(id).context(CallFailure::CameraSelection)?)
             }
             None => DeviceSelector::Default,
         };
@@ -118,7 +114,7 @@ impl CameraInput {
             }
         })
         .await
-        .context("The camera stopped delivering usable video")?
+        .context(CallFailure::CameraVideo)?
     }
 
     pub async fn close(&self) {

@@ -42,14 +42,22 @@ pub enum AddressError {
 impl AddressError {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Empty => "Enter a room address, like #room:example.org.",
+            Self::Empty => diddy_i18n::t!("Enter a room address, like #room:example.org."),
             Self::IsUser => {
-                "That is a person, not a room. Start a direct message with them instead."
+                diddy_i18n::t!(
+                    "That is a person, not a room. Start a direct message with them instead."
+                )
             }
-            Self::MissingServer => "Add the server to the address, like #room:example.org.",
-            Self::UnsupportedLink => "Only matrix.to links can be used to join a room.",
+            Self::MissingServer => {
+                diddy_i18n::t!("Add the server to the address, like #room:example.org.")
+            }
+            Self::UnsupportedLink => {
+                diddy_i18n::t!("Only matrix.to links can be used to join a room.")
+            }
             Self::Invalid => {
-                "That is not a room address. Use #room:example.org, a room ID or a matrix.to link."
+                diddy_i18n::t!(
+                    "That is not a room address. Use #room:example.org, a room ID or a matrix.to link."
+                )
             }
         }
     }
@@ -278,12 +286,17 @@ pub fn local_address(input: &str, server: &str) -> Result<String, &'static str> 
     }
     match RoomAliasId::parse(&alias) {
         Ok(_) => Ok(alias),
-        Err(_) => Err("That is not a valid address."),
+        Err(_) => Err(diddy_i18n::t!("That is not a valid address.")),
     }
 }
 
 fn parse_alias(alias: &str) -> Result<OwnedRoomAliasId> {
-    RoomAliasId::parse(alias).map_err(|_| anyhow!("{alias} is not a valid address."))
+    RoomAliasId::parse(alias).map_err(|_| {
+        anyhow!(diddy_i18n::t!(
+            "{{alias}} is not a valid address.",
+            alias = alias
+        ))
+    })
 }
 
 /// Writes a change to the published addresses. Starts from the server's
@@ -338,7 +351,7 @@ impl Core {
             let response = client
                 .send(request)
                 .await
-                .context("Could not read the addresses.")?;
+                .context(diddy_i18n::t!("Could not read the addresses."))?;
             let mut aliases: Vec<String> =
                 response.aliases.iter().map(ToString::to_string).collect();
             aliases.sort();
@@ -363,9 +376,9 @@ impl Core {
                         .as_client_api_error()
                         .is_some_and(|err| err.status_code.as_u16() == 409);
                 if taken {
-                    bail!("Address is already in use!");
+                    bail!(diddy_i18n::t!("Address is already in use!"));
                 }
-                return Err(err).context("The server did not accept the address.");
+                return Err(err).context(diddy_i18n::t!("The server did not accept the address."));
             }
             Ok(())
         })
@@ -380,7 +393,9 @@ impl Core {
                 client
                     .remove_room_alias(&parse_alias(&alias)?)
                     .await
-                    .with_context(|| format!("Could not delete {alias}."))?;
+                    .with_context(|| {
+                        diddy_i18n::t!("Could not delete {{alias}}.", alias = alias)
+                    })?;
             }
             Ok(())
         })

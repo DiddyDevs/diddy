@@ -277,14 +277,14 @@ impl Core {
             };
             let matrix = matrix_profile(&client, &own)
                 .await
-                .context("Could not load your profile.")?;
+                .context(diddy_i18n::t!("Could not load your profile."))?;
             profile.display_name = crate::visible_text::clean_name(matrix.display_name.as_deref());
             profile.avatar_url = matrix.avatar_url;
             profile.matrix_loaded = true;
             profile.diddy = core
                 .read_own_diddy(&client, own.as_str())
                 .await
-                .context("Could not load your profile.")?;
+                .context(diddy_i18n::t!("Could not load your profile."))?;
             Ok(profile)
         })
     }
@@ -297,7 +297,7 @@ impl Core {
             let own = client.user_id().context("not logged in")?.to_owned();
             matrix_profile(&client, &own)
                 .await
-                .context("Could not load your profile.")
+                .context(diddy_i18n::t!("Could not load your profile."))
         })
     }
 
@@ -385,7 +385,7 @@ impl Core {
             let room = client
                 .create_room(options_room_request(&name)?)
                 .await
-                .context("Could not create the room.")?;
+                .context(diddy_i18n::t!("Could not create the room."))?;
             match stored {
                 Ok(Some(profile)) => {
                     if let Err(err) = write_to_room(&client, &room, &own, &profile.to_json()).await
@@ -623,7 +623,7 @@ impl Core {
             account
                 .set_display_name((!name.is_empty()).then_some(name))
                 .await
-                .context("Could not change the display name.")?;
+                .context(diddy_i18n::t!("Could not change the display name."))?;
         }
         match update.avatar {
             Some(AvatarUpdate::Set(avatar)) => {
@@ -631,12 +631,12 @@ impl Core {
                 account
                     .upload_avatar(&mime, avatar.data)
                     .await
-                    .context("Could not upload the profile picture.")?;
+                    .context(diddy_i18n::t!("Could not upload the profile picture."))?;
             }
             Some(AvatarUpdate::Remove) => account
                 .set_avatar_url(None)
                 .await
-                .context("Could not remove the profile picture.")?,
+                .context(diddy_i18n::t!("Could not remove the profile picture."))?,
             None => {}
         }
         let mut diddy = update.diddy;
@@ -650,7 +650,7 @@ impl Core {
                 .media()
                 .upload(&mime, banner.data, None)
                 .await
-                .context("Could not upload the banner.")?;
+                .context(diddy_i18n::t!("Could not upload the banner."))?;
             diddy
                 .get_or_insert_with(DiddyProfile::default)
                 .set_banner(Some(uploaded.content_uri.as_str()));
@@ -665,9 +665,11 @@ impl Core {
         let content = diddy.to_json();
         let size = serde_json::to_string(&content)?.len() + KEY_FIELD.len() + own.len() + 8;
         if size > MAX_CONTENT_CHARS {
-            bail!(
-                "Too much data to save ({size} of {MAX_CONTENT_CHARS} characters). Shorten the texts."
-            );
+            bail!(diddy_i18n::t!(
+                "Too much data to save ({{size}} of {{max}} characters). Shorten the texts.",
+                size = size,
+                max = MAX_CONTENT_CHARS
+            ));
         }
 
         // The account data first: every device of the account reads it, also
@@ -696,11 +698,16 @@ impl Core {
         if !backup_saved && shared_rooms == 0 {
             bail!(last_error.map_or_else(
                 || "Could not save your profile.".to_owned(),
-                |err| format!("Could not save your profile: {err:#}")
+                |err| diddy_i18n::t!(
+                    "Could not save your profile: {{error}}",
+                    error = format!("{err:#}")
+                )
             ));
         }
         if !rooms.is_empty() && shared_rooms == 0 {
-            bail!("Saved to your account, but no Diddy Options room accepted it.");
+            bail!(diddy_i18n::t!(
+                "Saved to your account, but no Diddy Options room accepted it."
+            ));
         }
         Ok(SaveOutcome { shared_rooms })
     }

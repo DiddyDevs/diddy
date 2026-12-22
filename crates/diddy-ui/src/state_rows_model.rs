@@ -37,12 +37,12 @@ pub fn state_icon(kind: StateKind) -> Icon {
 pub fn bold_ranges(content: &StateContent) -> (String, Vec<Range<usize>>) {
     let mut text = String::new();
     let mut bold = Vec::new();
-    for span in &content.spans {
+    for span in content.spans() {
         match span {
-            StateSpan::Text(part) => text.push_str(part),
+            StateSpan::Text(part) => text.push_str(&part),
             StateSpan::Name(name) => {
                 bold.push(text.len()..text.len() + name.len());
-                text.push_str(name);
+                text.push_str(&name);
             }
         }
     }
@@ -65,7 +65,8 @@ pub struct UpdateRun {
     pub range: Range<usize>,
     /// Id of the first item; stable while older history is loaded.
     pub key: String,
-    pub summary: String,
+    /// The updates it counts, for [`summarize_updates`] when it is drawn.
+    pub kinds: Vec<StateKind>,
 }
 
 /// What an item means for folding: an update of this kind, an event the
@@ -119,7 +120,7 @@ pub fn find_update_runs(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<
             runs.push(UpdateRun {
                 range: start..end,
                 key: items[start].id.clone(),
-                summary: summarize_updates(kinds),
+                kinds: kinds.clone(),
             });
         }
         kinds.clear();
@@ -297,6 +298,7 @@ pub fn skeleton_row(n: usize) -> SkeletonRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::state_text::StateSentence;
     use diddy_core::{EventItem, SendState, UserRef};
 
     fn item(id: &str, kind: ItemKind) -> TimelineItem {
@@ -309,7 +311,7 @@ mod tests {
     fn state(id: &str, kind: StateKind) -> TimelineItem {
         let content = EventContent::State(StateContent {
             kind,
-            spans: vec![StateSpan::Text("x".into())],
+            sentence: StateSentence::NoChange,
         });
         item(id, ItemKind::Event(event(content)))
     }
@@ -406,7 +408,10 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..3);
         assert_eq!(runs[0].key, "1");
-        assert_eq!(runs[0].summary, "1 joined · 1 invited · 1 change");
+        assert_eq!(
+            summarize_updates(&runs[0].kinds),
+            "1 joined · 1 invited · 1 change"
+        );
     }
 
     #[test]
@@ -453,7 +458,7 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 1..5);
         assert_eq!(runs[0].key, "1");
-        assert_eq!(runs[0].summary, "2 joined · 1 invited");
+        assert_eq!(summarize_updates(&runs[0].kinds), "2 joined · 1 invited");
 
         // Two shown updates are no run, whatever hides between them.
         assert!(find_update_runs(&items[..4], &filter).is_empty());
@@ -479,11 +484,10 @@ mod tests {
     fn names_are_bold_ranges() {
         let content = StateContent {
             kind: StateKind::Invite,
-            spans: vec![
-                StateSpan::Name("Ava".into()),
-                StateSpan::Text(" invited ".into()),
-                StateSpan::Name("Leo".into()),
-            ],
+            sentence: StateSentence::Invited {
+                actor: "Ava".into(),
+                target: "Leo".into(),
+            },
         };
         let (text, bold) = bold_ranges(&content);
         assert_eq!(text, "Ava invited Leo");

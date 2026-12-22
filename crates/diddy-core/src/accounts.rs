@@ -250,7 +250,7 @@ impl Registry {
             bail!("Invalid connection id.");
         }
         if self.get(&id).is_some() {
-            bail!("This connection already exists.");
+            bail!(diddy_i18n::t!("This connection already exists."));
         }
         self.accounts.push(AccountEntry::new(id, Some(server)));
         Ok(self.accounts.last().expect("just pushed"))
@@ -260,22 +260,24 @@ impl Registry {
     /// root and the active one is in use, so neither can be removed.
     pub fn remove(&mut self, id: &str) -> Result<AccountEntry> {
         if id == ORIGINAL_ID {
-            bail!("The original login cannot be removed.");
+            bail!(diddy_i18n::t!("The original login cannot be removed."));
         }
         if id == self.active {
-            bail!("This account is open. Switch to another one before deleting it.");
+            bail!(diddy_i18n::t!(
+                "This account is open. Switch to another one before deleting it."
+            ));
         }
         let index = self
             .accounts
             .iter()
             .position(|entry| entry.id == id)
-            .context("This connection does not exist (any more).")?;
+            .context(diddy_i18n::t!("This connection does not exist (any more)."))?;
         Ok(self.accounts.remove(index))
     }
 
     pub fn set_active(&mut self, id: &str) -> Result<()> {
         if self.get(id).is_none() {
-            bail!("This connection does not exist (any more).");
+            bail!(diddy_i18n::t!("This connection does not exist (any more)."));
         }
         self.active = id.to_owned();
         Ok(())
@@ -340,19 +342,22 @@ pub fn new_id() -> String {
 pub fn normalize_server(input: &str) -> Result<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_SERVER_BYTES {
-        bail!("Please enter a homeserver address.");
+        bail!(diddy_i18n::t!("Please enter a homeserver address."));
     }
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_owned()
     } else {
         format!("https://{trimmed}")
     };
-    let url = Url::parse(&with_scheme).context("The homeserver address is not valid.")?;
+    let url =
+        Url::parse(&with_scheme).context(diddy_i18n::t!("The homeserver address is not valid."))?;
     let loopback = url.host_str().is_some_and(is_loopback);
     match url.scheme() {
         "https" => {}
         "http" if loopback => {}
-        _ => bail!("Please use HTTPS; HTTP is only allowed for local test servers."),
+        _ => bail!(diddy_i18n::t!(
+            "Please use HTTPS; HTTP is only allowed for local test servers."
+        )),
     }
     if !url.username().is_empty()
         || url.password().is_some()
@@ -360,11 +365,13 @@ pub fn normalize_server(input: &str) -> Result<String> {
         || url.fragment().is_some()
         || url.host_str().is_none_or(str::is_empty)
     {
-        bail!("Enter only the server address, without password, query or fragment.");
+        bail!(diddy_i18n::t!(
+            "Enter only the server address, without password, query or fragment."
+        ));
     }
     let normalized = url.as_str().trim_end_matches('/').to_owned();
     if normalized.len() > MAX_SERVER_BYTES {
-        bail!("The homeserver address is too long.");
+        bail!(diddy_i18n::t!("The homeserver address is too long."));
     }
     Ok(normalized)
 }
@@ -431,7 +438,9 @@ pub fn update<T>(path: &Path, change: impl FnOnce(&mut Registry) -> Result<T>) -
     let result = change(&mut registry)?;
     if registry != before || !path.exists() {
         if !replaceable {
-            bail!("The list of connections cannot be read, so it was not changed.");
+            bail!(diddy_i18n::t!(
+                "The list of connections cannot be read, so it was not changed."
+            ));
         }
         save(path, &registry)?;
     }

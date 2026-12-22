@@ -72,7 +72,7 @@ pub(crate) fn sort_devices(devices: &mut [DeviceInfo]) {
 pub(crate) fn device_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
-        bail!("Enter a device name.");
+        bail!(diddy_i18n::t!("Enter a device name."));
     }
     Ok(name.to_owned())
 }
@@ -83,14 +83,16 @@ pub(crate) fn devices_to_sign_out(ids: &[String], current: Option<&str>) -> Resu
     let mut out: Vec<String> = Vec::new();
     for id in ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
         if current == Some(id) {
-            bail!("This device cannot be signed out here. Use Logout instead.");
+            bail!(diddy_i18n::t!(
+                "This device cannot be signed out here. Use Logout instead."
+            ));
         }
         if !out.iter().any(|known| known == id) {
             out.push(id.to_owned());
         }
     }
     if out.is_empty() {
-        bail!("Select the devices to log out.");
+        bail!(diddy_i18n::t!("Select the devices to log out."));
     }
     Ok(out)
 }
@@ -105,7 +107,7 @@ pub(crate) fn password_flow_offered(info: &UiaaInfo) -> bool {
 
 /// The message for a challenge Diddy cannot answer with a password.
 const UNSUPPORTED_AUTH: &str =
-    "Authentication steps to perform this action are not supported by client.";
+    diddy_i18n::t_mark!("Authentication steps to perform this action are not supported by client.");
 
 impl Core {
     /// The account's devices, the current one included (#75). The current
@@ -177,7 +179,9 @@ impl Core {
                 .map(OwnedDeviceId::from)
                 .collect();
             if oauth {
-                bail!("Your account is managed by an OAuth provider. Log devices out on its page.");
+                bail!(diddy_i18n::t!(
+                    "Your account is managed by an OAuth provider. Log devices out on its page."
+                ));
             }
             let err = match client.delete_devices(&ids, None).await {
                 Ok(_) => return Ok(()),
@@ -187,7 +191,7 @@ impl Core {
                 return Err(err.into());
             };
             if !password_flow_offered(info) {
-                bail!(UNSUPPORTED_AUTH);
+                bail!(diddy_i18n::text(UNSUPPORTED_AUTH));
             }
             let Some(password) = password.filter(|p| !p.is_empty()) else {
                 return Err(PasswordRequired.into());
@@ -198,11 +202,11 @@ impl Core {
                 Err(err) => match err.as_uiaa_response() {
                     // A wrong password comes back as a fresh challenge.
                     Some(info) => match &info.auth_error {
-                        Some(error) => Err(anyhow!(
-                            "The server did not accept the password: {}",
-                            error.message
-                        )),
-                        None => Err(anyhow!(UNSUPPORTED_AUTH)),
+                        Some(error) => Err(anyhow!(diddy_i18n::t!(
+                            "The server did not accept the password: {{reason}}",
+                            reason = error.message
+                        ))),
+                        None => Err(anyhow!(diddy_i18n::text(UNSUPPORTED_AUTH))),
                     },
                     None => Err(err.into()),
                 },

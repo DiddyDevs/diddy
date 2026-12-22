@@ -247,11 +247,19 @@ impl SearchFailure {
 
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::EmptyQuery => "Enter something to search for.".into(),
-            Self::BadRoom => "That room cannot be searched: its ID is not valid.".into(),
-            Self::RateLimited => "The server asks you to slow down. Try again in a moment.".into(),
-            Self::Unsupported => "Your homeserver does not support message search.".into(),
-            Self::Forbidden => "You cannot search this room. You may have left it.".into(),
+            Self::EmptyQuery => diddy_i18n::t!("Enter something to search for.").into(),
+            Self::BadRoom => {
+                diddy_i18n::t!("That room cannot be searched: its ID is not valid.").into()
+            }
+            Self::RateLimited => {
+                diddy_i18n::t!("The server asks you to slow down. Try again in a moment.").into()
+            }
+            Self::Unsupported => {
+                diddy_i18n::t!("Your homeserver does not support message search.").into()
+            }
+            Self::Forbidden => {
+                diddy_i18n::t!("You cannot search this room. You may have left it.").into()
+            }
             Self::Other(description) => format!("Message search failed: {description}"),
         }
     }
