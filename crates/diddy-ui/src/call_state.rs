@@ -66,7 +66,7 @@ pub struct CallUiState {
     blocked: HashMap<String, String>,
     /// Our call, including one that broke, until its message is closed.
     pub session: Option<CallSessionView>,
-    /// The call we were in last, while the room's list still has us in it.
+    /// The call we were in last, while the room's list still has its people.
     left: Option<LeftCall>,
     /// A call of ours that just ended by itself, until the user is told.
     over: Option<CallOver>,
@@ -94,7 +94,9 @@ struct CallError {
 #[derive(Clone, Debug)]
 struct LeftCall {
     room_id: String,
-    own_user: String,
+    /// Whose names do not make it a call to join: ours, and in a one-to-one
+    /// call the other person's, whose device ends it a moment after us.
+    users: Vec<String>,
 }
 
 /// A call of ours that ended without us leaving it and without a failure.
@@ -224,10 +226,9 @@ impl CallUiState {
                 room_id,
                 participants,
             } => {
-                if self.left.as_ref().is_some_and(|left| {
-                    left.room_id == room_id && !participants.contains(&left.own_user)
-                }) {
-                    self.left = None;
+                // Whoever is off the list is somebody new when they come back.
+                if let Some(left) = self.left.as_mut().filter(|left| left.room_id == room_id) {
+                    left.users.retain(|user| participants.contains(user));
                 }
                 if participants.is_empty() {
                     self.room_calls.remove(&room_id);
@@ -319,12 +320,15 @@ impl CallUiState {
             return;
         }
         let own_user = old.participants.iter().find(|p| p.is_local);
-        self.left = own_user
-            .filter(|own| self.participants_in(&old.room_id).contains(&own.user_id))
-            .map(|own| LeftCall {
-                room_id: old.room_id.clone(),
-                own_user: own.user_id.clone(),
-            });
+        let own_user = own_user.map(|own| own.user_id.as_str());
+        let listed = self.participants_in(&old.room_id).iter();
+        self.left = Some(LeftCall {
+            room_id: old.room_id.clone(),
+            users: listed
+                .filter(|user| old.direct || Some(user.as_str()) == own_user)
+                .cloned()
+                .collect(),
+        });
         if let Some(CallStatus::Ended(reason)) = next.map(|next| &next.status)
             && !reason.is_failure()
         {
@@ -383,12 +387,12 @@ impl CallUiState {
     /// Whether `room_id` shows its call (prescreen, stage) instead of the
     /// timeline: somebody is in it, we are or are getting in, our call there
     /// broke, or joining it failed. After we leave, our own name in its list
-    /// does not count.
+    /// does not count, and in a one-to-one call neither does the other's.
     pub fn shows_call_view(&self, room_id: &str) -> bool {
         let left = self.left.as_ref().filter(|left| left.room_id == room_id);
         self.participants_in(room_id)
             .iter()
-            .any(|user| left.is_none_or(|left| left.own_user != *user))
+            .any(|user| left.is_none_or(|left| !left.users.contains(user)))
             || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
             || self.joining(room_id)
             || self.error_in(room_id).is_some()
@@ -1063,6 +1067,7 @@ mod tests {
             notice: None,
             mic_problem: None,
             missing_keys: 0,
+            direct: false,
             unverified_device: false,
             ping_ms: None,
         }
@@ -1220,6 +1225,29 @@ mod tests {
         // Once the room knows that we left, our name is another device again.
         state.apply(listed(&[]));
         state.apply(listed(&["@me:x"]));
+        assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn hanging_up_a_one_to_one_call_brings_the_messages_back() {
+        let listed = |users: &[&str]| CallEvent::RoomCall {
+            room_id: "!a:x".into(),
+            participants: users.iter().map(|&user| user.to_owned()).collect(),
+        };
+        let mut up = session("!a:x", CallStatus::Connected);
+        up.direct = true;
+        up.participants = vec![person("@me:x", true), person("@a:x", false)];
+        let mut state = CallUiState::default();
+        state.apply(listed(&["@a:x", "@me:x"]));
+        state.apply(CallEvent::Session(Some(up)));
+        state.apply(CallEvent::Session(None));
+        assert!(!state.shows_call_view("!a:x"));
+        // The other person's device takes a moment to notice.
+        state.apply(listed(&["@a:x"]));
+        assert!(!state.shows_call_view("!a:x"));
+        // They call again.
+        state.apply(listed(&[]));
+        state.apply(listed(&["@a:x"]));
         assert!(state.shows_call_view("!a:x"));
     }
 

@@ -307,6 +307,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
     let ours = participants.iter().find(|p| p.is_local);
     CallSessionView {
         room_id: inputs.room_id.to_owned(),
+        direct: false,
         status: status(inputs.status),
         muted: inputs.local.muted,
         deafened: inputs.local.deafened,

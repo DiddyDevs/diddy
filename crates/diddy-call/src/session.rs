@@ -317,6 +317,7 @@ pub async fn join(
     };
     let _ = events.try_send(CallEvent::Session(Some(connecting_view(
         &room_id,
+        options.direct,
         options.audio,
     ))));
 
@@ -409,6 +410,7 @@ pub async fn join(
     let (commands_tx, commands_rx) = async_channel::unbounded();
     let actor = Actor {
         room_id: room_id.clone(),
+        direct: options.direct,
         call: Some(call),
         events,
         local_member,
@@ -464,9 +466,10 @@ pub async fn join(
     })
 }
 
-fn connecting_view(room_id: &str, audio: CallAudio) -> CallSessionView {
+fn connecting_view(room_id: &str, direct: bool, audio: CallAudio) -> CallSessionView {
     CallSessionView {
         room_id: room_id.to_owned(),
+        direct,
         status: crate::view::CallStatus::Connecting,
         muted: audio.muted,
         deafened: audio.deafened,
@@ -587,6 +590,8 @@ fn dictation_masks_audio_without_overwriting_user_choices() {
 struct Actor {
     room_id: String,
     /// Taken when leaving, since leaving consumes the call.
+    /// See [`CallSessionView::direct`].
+    direct: bool,
     call: Option<LiveKitCall>,
     events: EventSink,
     local_member: String,
@@ -1450,6 +1455,7 @@ impl Actor {
             view.missing_keys = model::missing_keys(&participants, &self.keyed);
         }
         view.ping_ms = self.ping_ms;
+        view.direct = self.direct;
         view.unverified_device = self.unverified_device;
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
             local.camera_on = view.camera_on;
@@ -1503,7 +1509,7 @@ impl Actor {
         }
         let ended_by_server = leaving.is_none();
         let event = if ended_by_server {
-            let mut view = connecting_view(&self.room_id, CallAudio::default());
+            let mut view = connecting_view(&self.room_id, self.direct, CallAudio::default());
             view.status = crate::view::CallStatus::Ended(reason);
             CallEvent::Session(Some(view))
         } else {

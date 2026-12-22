@@ -10,7 +10,7 @@ rule = "the end of a call brings back the messages"
 [[bug]]
 name = "call-own-name-keeps-the-call-view"
 file = "call_state.rs"
-find = "left.is_none_or(|left| left.own_user != *user)"
+find = "left.is_none_or(|left| !left.users.contains(user))"
 plant = "true"
 rule = "the end of a call brings back the messages"
 
@@ -20,3 +20,17 @@ file = "call_state.rs"
 find = "self.over.take()"
 plant = "self.over.clone()"
 rule = "the user is told once that a call is over"
+
+[[bug]]
+name = "call-friend-keeps-the-call-view"
+file = "call_state.rs"
+find = "old.direct || Some(user.as_str()) == own_user"
+plant = "Some(user.as_str()) == own_user"
+rule = "the end of a call brings back the messages"
+
+[[bug]]
+name = "call-friend-is-never-new-again"
+file = "call_state.rs"
+find = "participants.contains(user)"
+plant = "true"
+rule = "a friend who calls again is shown"
