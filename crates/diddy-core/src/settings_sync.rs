@@ -176,7 +176,8 @@ pub struct Merge {
 }
 
 /// Joins this device's settings (`local`, changed at `local_at`) with the
-/// account's `content` (`Null` when there is none).
+/// account's `content` (`Null` when there is none). The newer change wins, and
+/// of two with the same stamp the account's: the one thing all devices see.
 pub fn merge(local: &Values, local_at: &Stamps, content: &Value) -> Merge {
     let remote = Shared::from_content(content);
     let mut out = content.as_object().cloned().unwrap_or_default();
@@ -198,7 +199,7 @@ pub fn merge(local: &Values, local_at: &Stamps, content: &Value) -> Merge {
     for key in SYNCED_KEYS {
         let mine = local_at.get(key).copied().unwrap_or(0);
         let theirs = remote.at.get(key).copied().unwrap_or(0);
-        if theirs > mine {
+        if theirs > 0 && theirs >= mine {
             let value = &remote.values[key];
             if local.get(key) != Some(value) {
                 merge.apply.insert(key.to_owned(), value.clone());
@@ -451,6 +452,21 @@ mod tests {
         assert_eq!(write["values"]["theme"], json!("light"));
         assert_eq!(write["values"]["app.other"], json!("kept"));
         assert_eq!(write["future"], json!(true));
+    }
+
+    /// Two devices that were set up differently before their first share both
+    /// have the stamp 1.
+    #[test]
+    fn of_two_changes_with_the_same_stamp_the_accounts_wins() {
+        let content = json!({
+            "values": { "hour24_clock": true, "date_format": "YYYY-MM-DD" },
+            "at": { "hour24_clock": 1, "date_format": 1 },
+        });
+        let local = values(json!({ "hour24_clock": false, "date_format": "YYYY-MM-DD" }));
+        let at = stamps(&[("hour24_clock", 1), ("date_format", 1)]);
+        let merge = merge(&local, &at, &content);
+        assert_eq!(merge.apply, values(json!({ "hour24_clock": true })));
+        assert_eq!((merge.at, merge.write), (at, None));
     }
 
     #[test]

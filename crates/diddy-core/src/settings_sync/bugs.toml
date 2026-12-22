@@ -10,7 +10,7 @@ rule = "no device goes back to an older change"
 [[bug]]
 name = "settings-account-always-wins"
 file = "settings_sync.rs"
-find = "theirs > mine"
+find = "theirs > 0 && theirs >= mine"
 plant = "theirs > 0"
 rule = "the newest change of each setting wins"
 
@@ -34,3 +34,10 @@ file = "settings_sync.rs"
 find = "at.insert(key.to_owned(), json!(mine))"
 plant = "at.insert(key.to_owned(), json!(theirs.max(1)))"
 rule = "the newest change of each setting wins"
+
+[[bug]]
+name = "settings-tie-keeps-both"
+file = "settings_sync.rs"
+find = "theirs > 0 && theirs >= mine"
+plant = "theirs > mine"
+rule = "all devices have the same settings"
