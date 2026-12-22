@@ -21,6 +21,8 @@ const LIVE_BARS: usize = 26;
 pub enum VoiceEvent {
     /// The user started a recording.
     Started,
+    /// The user threw the recording away.
+    Discarded,
     /// A finished recording to send to `room_id`.
     Recorded { room_id: String, clip: VoiceClip },
     /// Shown to the user under the composer.
@@ -207,6 +209,7 @@ impl VoiceRecorderButton {
             return;
         }
         self.generation += 1;
+        cx.emit(VoiceEvent::Discarded);
         if let Phase::Recording(recorder) = std::mem::replace(&mut self.phase, Phase::Idle) {
             // Joins the recording thread; keep that off the UI thread.
             cx.background_spawn(async move { drop(recorder) }).detach();
