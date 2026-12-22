@@ -23,6 +23,13 @@ pub const TILE: u32 = 720;
 const STEP_PX: u32 = 2;
 const STEP: Duration = Duration::from_millis(250);
 
+/// Edge of the picture of the shapes in physical pixels: as many as the tile
+/// covers on this screen, at most two per logical pixel. `img` would always
+/// rasterise two, 8 MiB in RAM and again on the GPU.
+fn tile_pixels(scale_factor: f32) -> u32 {
+    (TILE as f32 * scale_factor.clamp(1., 2.)).round() as u32
+}
+
 /// `0xRRGGBB` as an SVG colour.
 fn hex(color: u32) -> String {
     format!("#{color:06x}")
@@ -35,9 +42,10 @@ fn percent(fraction: f32) -> f32 {
 
 /// The two glows as an SVG of 100 × 100 units stretched to the window
 /// (`preserveAspectRatio="none"`), so one unit is 1 % of its width or height.
+/// Soft gradients need few pixels, whatever the size of the window.
 pub fn glow_svg(glows: &[Glow]) -> String {
     let mut svg = String::from(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100" preserveAspectRatio="none"><defs>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 100 100" preserveAspectRatio="none"><defs>"#,
     );
     for (ix, glow) in glows.iter().enumerate() {
         let (cx, cy) = (percent(glow.at.0), percent(glow.at.1));
@@ -96,10 +104,12 @@ fn shape_svg(svg: &mut String, layer: &ShapeLayer, x: f32, y: f32, gradient: &st
 }
 
 /// The shape layers as one [`TILE`] px square SVG that repeats without a
-/// seam: every layer repeats `TILE / layer.tile` times each way.
-pub fn shapes_svg(layers: &[ShapeLayer]) -> String {
+/// seam: every layer repeats `TILE / layer.tile` times each way. `img`
+/// rasterises it `pixels` wide, twice the size written into it.
+pub fn shapes_svg(layers: &[ShapeLayer], pixels: u32) -> String {
+    let edge = pixels as f32 / 2.;
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{TILE}" height="{TILE}" viewBox="0 0 {TILE} {TILE}"><defs>"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{edge}" height="{edge}" viewBox="0 0 {TILE} {TILE}"><defs>"#
     );
     for (ix, layer) in layers.iter().enumerate() {
         if let Shape::Dot { radius, edge } = layer.shape {
@@ -159,15 +169,16 @@ pub fn tile_origins(size: Size<f32>, offset: f32) -> Vec<(f32, f32)> {
     origins
 }
 
-/// The pictures of one theme, built once.
+/// The pictures of one theme, built once per screen scale.
 struct Pictures {
     theme: &'static str,
+    tile_pixels: u32,
     glows: Arc<Image>,
     shapes: Option<Arc<Image>>,
 }
 
 impl Pictures {
-    fn new(backdrop: &Backdrop, cx: &mut App) -> Self {
+    fn new(backdrop: &Backdrop, tile_pixels: u32, cx: &mut App) -> Self {
         let svg = |source: String, cx: &mut App| {
             let image = Arc::new(Image::from_bytes(ImageFormat::Svg, source.into()));
             image.claim_asset(cx);
@@ -175,8 +186,10 @@ impl Pictures {
         };
         Self {
             theme: backdrop.theme,
+            tile_pixels,
             glows: svg(glow_svg(&backdrop.glows), cx),
-            shapes: (!backdrop.shapes.is_empty()).then(|| svg(shapes_svg(backdrop.shapes), cx)),
+            shapes: (!backdrop.shapes.is_empty())
+                .then(|| svg(shapes_svg(backdrop.shapes, tile_pixels), cx)),
         }
     }
 
@@ -299,11 +312,13 @@ impl Render for BackdropView {
             self.ticker = None;
             return div().into_any_element();
         };
-        if self.pictures.as_ref().map(|pictures| pictures.theme) != Some(theme_id) {
+        let pixels = tile_pixels(window.scale_factor());
+        let shown = self.pictures.as_ref().map(|p| (p.theme, p.tile_pixels));
+        if shown != Some((theme_id, pixels)) {
             if let Some(old) = self.pictures.take() {
                 old.release(cx);
             }
-            self.pictures = Some(Pictures::new(backdrop, cx));
+            self.pictures = Some(Pictures::new(backdrop, pixels, cx));
         }
         let moving = backdrop.motion != Motion::Still;
         self.tick(moving, window, cx);
@@ -383,12 +398,23 @@ mod tests {
 
     #[test]
     fn every_layer_fills_the_tile() {
-        let svg = shapes_svg(backdrop("valentine").unwrap().shapes);
+        let svg = shapes_svg(backdrop("valentine").unwrap().shapes, TILE);
         // 3 × 3 + 4 × 4 + 2 × 2 + 6 × 6 hearts.
         assert_eq!(svg.matches("<path").count(), 9 + 16 + 4 + 36);
-        let snow = shapes_svg(backdrop("christmas").unwrap().shapes);
+        let snow = shapes_svg(backdrop("christmas").unwrap().shapes, TILE);
         assert_eq!(snow.matches("<circle").count(), 9 + 16 + 4 + 36);
         assert_eq!(snow.matches("<radialGradient").count(), 4);
+    }
+
+    #[test]
+    fn shapes_get_the_pixels_of_the_screen() {
+        assert_eq!(tile_pixels(1.), 720);
+        assert_eq!(tile_pixels(1.25), 900);
+        assert_eq!(tile_pixels(2.), 1440);
+        assert_eq!(tile_pixels(3.), 1440);
+        assert_eq!(tile_pixels(0.), 720);
+        let svg = shapes_svg(&[], tile_pixels(1.));
+        assert!(svg.contains(r#"width="360" height="360" viewBox="0 0 720 720""#));
     }
 
     #[test]

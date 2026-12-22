@@ -121,6 +121,41 @@ const FILES: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// The size, in logical pixels, that full-colour SVGs are drawn at (at most).
+/// `img` rasterises an SVG at twice the size written in the file, however
+/// small it is drawn, and keeps those pixels in RAM and again on the GPU: the
+/// 1024 px app icon took 16 MiB twice for a 70 px logo. Icons drawn with
+/// `svg` are rasterised at their drawn size and need no entry.
+const DRAWN_SIZES: &[(&str, u32, u32)] = &[
+    (APP_ICON, 96, 96),
+    (VINE_CORNER, 300, 200),
+    (VINE_CORNER_FLIPPED, 300, 200),
+];
+
+/// `svg` with another `width` and `height` on its root element; the `viewBox`
+/// scales the drawing. `None` if the root element lacks one of them.
+fn with_size(svg: &str, width: u32, height: u32) -> Option<String> {
+    let root_end = svg.find('>')?;
+    let (root, rest) = svg.split_at(root_end);
+    let mut root = root.to_owned();
+    for (name, value) in [("width", width), ("height", height)] {
+        let attribute = format!(" {name}=\"");
+        let start = root.find(&attribute)? + attribute.len();
+        let end = start + root[start..].find('"')?;
+        root.replace_range(start..end, &value.to_string());
+    }
+    Some(root + rest)
+}
+
+/// The file as the renderer should see it, see [`DRAWN_SIZES`].
+fn sized(path: &str, data: &'static [u8]) -> Cow<'static, [u8]> {
+    DRAWN_SIZES
+        .iter()
+        .find(|(name, ..)| *name == path)
+        .and_then(|&(_, width, height)| with_size(std::str::from_utf8(data).ok()?, width, height))
+        .map_or(Cow::Borrowed(data), |svg| Cow::Owned(svg.into_bytes()))
+}
+
 fn all_files() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
     FILES.iter().chain(crate::icons::ICON_FILES)
 }
@@ -156,7 +191,7 @@ impl AssetSource for DiddyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         Ok(all_files()
             .find(|(name, _)| *name == path)
-            .map(|(_, data)| Cow::Borrowed(*data)))
+            .map(|(name, data)| sized(name, data)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -181,6 +216,19 @@ mod tests {
                 .any(|window| window == MONO_FONT.as_bytes())
         });
         assert_eq!(mono.count(), 2);
+    }
+
+    #[test]
+    fn full_colour_svgs_are_rasterised_at_their_drawn_size() {
+        for &(path, width, height) in DRAWN_SIZES {
+            let data = DiddyAssets.load(path).unwrap().expect(path);
+            let svg = std::str::from_utf8(&data).unwrap();
+            let root = &svg[..svg.find('>').unwrap()];
+            assert!(root.contains(&format!(" width=\"{width}\"")), "{root}");
+            assert!(root.contains(&format!(" height=\"{height}\"")), "{root}");
+            assert!(root.contains(" viewBox=\""), "{root}");
+        }
+        assert_eq!(with_size("<svg viewBox=\"0 0 1 1\"></svg>", 1, 1), None);
     }
 
     #[test]
