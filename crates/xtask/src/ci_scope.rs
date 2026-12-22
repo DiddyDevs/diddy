@@ -55,8 +55,9 @@ pub fn file_scope(path: &str) -> Scope {
     if is_documentation(path) {
         return Scope::Nothing;
     }
-    // The checks themselves and the composite actions every job uses.
+    // The checks themselves, their cache and the composite actions every job uses.
     if path.starts_with(".github/actions/")
+        || path == ".github/scripts/rust_cache.py"
         || path == ".github/workflows/checks.yml"
         || path == ".github/workflows/ci.yml"
     {
@@ -178,6 +179,7 @@ mod tests {
         assert_eq!(scope(&["Cargo.lock"]), Scope::All);
         assert_eq!(scope(&["packaging/windows/diddy.ico"]), Scope::All);
         assert_eq!(scope(&[".github/workflows/checks.yml"]), Scope::All);
+        assert_eq!(scope(&[".github/scripts/rust_cache.py"]), Scope::All);
         assert_eq!(
             scope(&[".github/actions/linux-deps/action.yml"]),
             Scope::All
