@@ -122,16 +122,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/rust-toolchain
-      # Plan runs many times a day; a small cache of the xtask build (shared with `finalize`)
-      # saves fetching the git dependencies and compiling it every time.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: xtask
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/xtask
 
       - id: plan
-        run: cargo run --quiet --profile ci --package xtask -- plan
+        run: xtask plan
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -367,16 +361,12 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: xtask
-          save-if: false
+      - uses: ./.github/actions/xtask
 
       - name: Commit and push the branch
         run: |
           # Only forwards: a re-run of an older release leaves a newer version alone.
-          changed="$(cargo run --quiet --profile ci --package xtask -- set-version "$NEXT_VERSION" --if-newer | sed -n 's/^changed=//p')"
+          changed="$(xtask set-version "$NEXT_VERSION" --if-newer | sed -n 's/^changed=//p')"
           if [ "$changed" != true ]; then
             echo "main is already at $NEXT_VERSION or newer." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0

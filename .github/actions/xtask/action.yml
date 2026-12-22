@@ -1,0 +1,34 @@
+name: cargo xtask, prebuilt
+description: >-
+  Puts `xtask` (crates/xtask) on the PATH, for the many short jobs that only need its decisions.
+  The binary comes from the cache, keyed by everything it is built from, so those jobs install no
+  toolchain and compile nothing. Without a cached one it is built here, and saved on main. Pull
+  requests read main's cache and never write one. Every caller runs on ubuntu-24.04, where the
+  binary was built: an older image may lack its glibc.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the binary
+      id: binary
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/diddy-xtask
+        # diddy-i18n is compiled in, language files included.
+        key: xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/xtask/Cargo.toml', 'crates/xtask/src/**', 'crates/diddy-i18n/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
+    - if: steps.binary.outputs.cache-hit != 'true'
+      uses: ./.github/actions/rust-toolchain
+    - name: Build it
+      if: steps.binary.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cargo build --locked --profile ci --package xtask
+        install -D -t ~/.cache/diddy-xtask target/ci/xtask
+    - name: Save the binary
+      if: steps.binary.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/diddy-xtask
+        key: ${{ steps.binary.outputs.cache-primary-key }}
+    - shell: bash
+      run: echo "$HOME/.cache/diddy-xtask" >> "$GITHUB_PATH"
