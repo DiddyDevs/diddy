@@ -6,6 +6,7 @@
 //! adds what a desktop app has to bring itself:
 //!
 //! * [`model`] and [`view`]: the roster and session as plain data for the UI;
+//!   [`reactions`]: the emoji on the tiles;
 //! * [`video`]: I420 to BGRA conversion for painting; [`pcm`]: resampling and
 //!   mixing of call audio;
 //! * [`session`] (feature `livekit`, on by default): joins a call, runs the
@@ -20,6 +21,7 @@ pub mod event_types;
 pub mod meter;
 pub mod model;
 pub mod pcm;
+pub mod reactions;
 pub mod share_quality;
 #[cfg(any(feature = "livekit", test))]
 mod share_watch;

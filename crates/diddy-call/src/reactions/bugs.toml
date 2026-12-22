@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "reaction-newer-replaces-the-one-showing"
+file = "reactions.rs"
+find = "self.showing.get(member).is_some_and(|old| old.until > now)"
+plant = "false"
+rule = "a tile shows the first reaction for its whole time"
+
+[[bug]]
+name = "reaction-blocks-the-next-until-the-timer"
+file = "reactions.rs"
+find = "self.showing.get(member).is_some_and(|old| old.until > now)"
+plant = "self.showing.contains_key(member)"
+rule = "a tile shows the first reaction for its whole time"
+
+[[bug]]
+name = "reaction-timer-takes-everything-down"
+file = "reactions.rs"
+find = "showing.until > now"
+plant = "false"
+rule = "a tile shows the first reaction for its whole time"
+
+[[bug]]
+name = "reaction-never-goes"
+file = "reactions.rs"
+find = "showing.until > now"
+plant = "true"
+rule = "in the end no reaction is left"

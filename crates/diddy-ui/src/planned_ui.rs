@@ -4,7 +4,8 @@
 //! wired, so a feature comes back by flipping [`SHOW_PLANNED_FEATURES`] (to
 //! work on it) or by dropping its check once its backend lands.
 //!
-//! Covers: the call reaction "Thumbs up" (#87).
+//! No control is behind it at the moment; the settings search still asks it
+//! (`views::settings::search_index`).
 
 /// Shows the controls of the planned features listed above.
 pub const SHOW_PLANNED_FEATURES: bool = false;

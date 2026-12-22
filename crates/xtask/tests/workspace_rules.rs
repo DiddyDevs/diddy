@@ -22,7 +22,9 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Direct dependencies (any kind, any target) of a workspace crate, by package name.
+/// Direct dependencies (any kind, any target) of a workspace crate, by package name. The spec
+/// checker (`diddy-spec`) as a dev-dependency is left out: it is part of no build of the app, and
+/// every crate with state has specs.
 fn direct_dependencies(krate: &str) -> Vec<String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let output = Command::new(cargo)
@@ -53,6 +55,7 @@ fn direct_dependencies(krate: &str) -> Vec<String> {
         .as_array()
         .expect("dependencies")
         .iter()
+        .filter(|dependency| !(dependency["kind"] == "dev" && dependency["name"] == "diddy-spec"))
         .map(|dependency| dependency["name"].as_str().expect("name").to_owned())
         .collect()
 }

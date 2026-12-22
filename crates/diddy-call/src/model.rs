@@ -18,6 +18,7 @@ use matrix_rtc_transport::{
     ConnectionState, FrameEncryptionState, MediaConstraints, MediaStreamKind, VideoDetail,
 };
 
+use crate::reactions::Reactions;
 use crate::view::{
     CallEndReason, CallParticipant, CallSessionView, CallStatus, KeyProblem, SystemSoundState,
     VideoStream,
@@ -133,6 +134,7 @@ pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant
         camera_on: stream(participant, MediaStreamKind::Camera) == Some(false),
         screen_sharing: stream(participant, MediaStreamKind::ScreenShare) == Some(false),
         hand_raised: participant.hand_raised_at_ms.is_some(),
+        reaction: None,
         key_problem: None,
     }
 }
@@ -280,10 +282,15 @@ pub struct SessionInputs<'a> {
     pub refused: &'a HashMap<String, KeyRejection>,
     /// Calls only exchange keys with verified devices.
     pub verified_only: bool,
+    /// The emoji on the tiles.
+    pub reactions: &'a Reactions,
 }
 
 pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
     let mut participants = roster(inputs.participants, inputs.speaking);
+    for row in &mut participants {
+        row.reaction = inputs.reactions.of(&row.member_id).map(str::to_owned);
+    }
     if inputs.encrypted {
         for row in &mut participants {
             if let Some(member) = inputs
@@ -703,6 +710,7 @@ mod tests {
         let refused = HashMap::from([("b".to_owned(), KeyRejection::SenderNotConfirmed)]);
         let (local, none) = (LocalFlags::default(), HashSet::new());
         let status = RtcStatus::Connecting;
+        let quiet = Reactions::default();
         let inputs = |encrypted| SessionInputs {
             room_id: "!r:x",
             status: &status,
@@ -715,6 +723,7 @@ mod tests {
             keyed: &none,
             refused: &refused,
             verified_only: true,
+            reactions: &quiet,
         };
         let view = session_view(inputs(true));
         let problems: Vec<_> = view.participants.iter().map(|p| p.key_problem).collect();
@@ -773,6 +782,7 @@ mod tests {
             keyed: &HashSet::new(),
             refused: &HashMap::new(),
             verified_only: false,
+            reactions: &Reactions::default(),
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
@@ -801,6 +811,7 @@ mod tests {
             keyed: &HashSet::new(),
             refused: &HashMap::new(),
             verified_only: false,
+            reactions: &Reactions::default(),
         });
         assert!(!view.screen_sharing && !view.camera_on);
         let row = view.participants.first().expect("our row");
@@ -835,8 +846,41 @@ mod tests {
             keyed: &HashSet::new(),
             refused: &HashMap::new(),
             verified_only: false,
+            reactions: &Reactions::default(),
         });
         assert!(view.participants.first().expect("a row").screen_sharing);
+    }
+
+    #[test]
+    fn a_reaction_is_on_its_members_row() {
+        let call = [
+            member("me", "@me:x", true, &[]),
+            member("b", "@b:x", false, &[]),
+        ];
+        let mut reactions = Reactions::default();
+        reactions.receive("b", "\u{1f44f}", Instant::now());
+        // Somebody who is not on the roster gets no row.
+        reactions.receive("stranger", "\u{1f389}", Instant::now());
+        let view = session_view(SessionInputs {
+            room_id: "!r:x",
+            status: &RtcStatus::Connecting,
+            local: &LocalFlags::default(),
+            capturing: Capturing::default(),
+            participants: &call,
+            speaking: &HashSet::new(),
+            video: Vec::new(),
+            encrypted: false,
+            keyed: &HashSet::new(),
+            refused: &HashMap::new(),
+            verified_only: false,
+            reactions: &reactions,
+        });
+        let shown: Vec<_> = view
+            .participants
+            .iter()
+            .map(|p| p.reaction.as_deref())
+            .collect();
+        assert_eq!(shown, [None, Some("\u{1f44f}")]);
     }
 
     #[test]

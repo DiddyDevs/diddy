@@ -113,6 +113,7 @@ pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 #[cfg(feature = "test-control")]
 pub use diddy_call::meter;
+pub use diddy_call::reactions::KNOWN_REACTIONS as CALL_REACTIONS;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallParticipant,
     CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice, MicProblem,

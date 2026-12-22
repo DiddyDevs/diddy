@@ -1,14 +1,11 @@
 use anyhow::anyhow;
 
-use crate::service::{Core, CoreFuture};
-
 /// Issue numbers of the open backends.
 pub mod issue {
     pub const DEVICES: u32 = 75;
     pub const CONTACT_INFO: u32 = 77;
     pub const PUSH_TO_TALK: u32 = 84;
     pub const SETTINGS_SYNC: u32 = 85;
-    pub const CALL_REACTIONS: u32 = 87;
     /// Voices are in (the call menu sets them); screen shares have no sound yet.
     pub const CALL_VOLUMES: u32 = 88;
     /// Settings that are stored but not applied yet.
@@ -18,11 +15,6 @@ pub mod issue {
 /// The error every planned command returns. The text is shown to the user.
 pub fn not_implemented(feature: &str, issue: u32) -> anyhow::Error {
     anyhow!("{feature} is not implemented yet (#{issue}).")
-}
-
-/// The body of a planned command.
-fn planned<T: Send + 'static>(feature: &'static str, issue: u32) -> CoreFuture<T> {
-    Box::pin(async move { Err(not_implemented(feature, issue)) })
 }
 
 /// One of the account's devices (sessions).
@@ -36,13 +28,6 @@ pub struct DeviceInfo {
     /// `None` while the server's key query has not answered.
     pub verified: Option<bool>,
     pub is_current: bool,
-}
-
-impl Core {
-    /// Sends an emoji reaction in the call (#87).
-    pub fn send_call_reaction(&self, _emoji: String) -> CoreFuture<()> {
-        planned("Call reactions", issue::CALL_REACTIONS)
-    }
 }
 
 #[cfg(test)]
