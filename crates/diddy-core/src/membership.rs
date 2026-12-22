@@ -166,18 +166,22 @@ pub struct MemberSummary {
     pub bot: bool,
 }
 
+/// The name a member is shown with: the profile name, or the local part of the ID without one.
+pub(crate) fn shown_name<'a>(display_name: Option<&'a str>, user_id: &'a str) -> &'a str {
+    match display_name {
+        Some(name) if !name.trim().is_empty() => name,
+        _ => user_id
+            .trim_start_matches('@')
+            .split(':')
+            .next()
+            .unwrap_or(user_id),
+    }
+}
+
 impl MemberSummary {
     /// The profile name, or the local part of the ID without one.
     pub fn name(&self) -> &str {
-        match self.display_name.as_deref() {
-            Some(name) if !name.trim().is_empty() => name,
-            _ => self
-                .user_id
-                .trim_start_matches('@')
-                .split(':')
-                .next()
-                .unwrap_or(&self.user_id),
-        }
+        shown_name(self.display_name.as_deref(), &self.user_id)
     }
 
     pub fn role(&self) -> MemberRole {

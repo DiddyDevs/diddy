@@ -2296,6 +2296,7 @@ name = "diddy-plugins"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "diddy-i18n",
  "semver",
  "serde",
  "serde_json",

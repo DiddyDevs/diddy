@@ -1,19 +1,22 @@
-//! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call, changes
-//! plugins' settings, listens for the to-device messages of the types the plugins listed,
-//! runs their timers and HTTP requests, and hands the page, its messages and the watch view to
-//! [`crate::plugin_page`]. The rules are in `diddy-plugins` and `plugin_page_model`;
-//! this is the glue, and plugin code never runs on the UI thread here either.
+//! Calls for plugins (`diddy-plugins`): tells the plugin host about the user's call and the
+//! names and keys of the people in it, changes plugins' settings, listens for the to-device
+//! messages of the types the plugins listed, runs their timers and HTTP requests, and hands
+//! the page, its messages and the watch view to [`crate::plugin_page`]. The rules are in
+//! `diddy-plugins`, `call_people_model` and `plugin_page_model`; this is the glue, and plugin
+//! code never runs on the UI thread here either.
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
-use diddy_core::plugin_host::{CallDevice as CoreDevice, CallMessages};
+use diddy_core::plugin_host::{CallDevice as CoreDevice, CallMessages, DeviceKeyChanges};
 use diddy_plugins::manager::{Dispatch, PluginManager};
 use diddy_plugins::{
-    CallInfo, CallMessage, Effect, HttpResponse, Permission, PluginEvent, SettingValue,
+    CallDevice, CallInfo, CallMessage, CallPeople, Effect, HttpResponse, Permission, PluginEvent,
+    SettingValue,
 };
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 
+use crate::call_people_model::{Check, Lookup, People};
 use crate::plugin_page_model::call_info;
 use crate::plugins::legacy_watch_settings;
 use crate::plugins::{self, Plugins};
@@ -27,6 +30,9 @@ struct PluginCalls {
     /// The account of the call.
     account: Option<String>,
     listener: Option<Listener>,
+    /// Names and keys of the people in the call, while a plugin may ask for them.
+    people: People,
+    keys: Option<KeyWatch>,
     /// The timer of each plugin that asked for ticks.
     ticks: HashMap<String, Task<()>>,
 }
@@ -35,6 +41,13 @@ struct Listener {
     types: BTreeSet<String>,
     account: String,
     _messages: CallMessages,
+    _task: Task<()>,
+}
+
+/// Asks the people of the call again when device keys arrive.
+struct KeyWatch {
+    account: String,
+    _changes: DeviceKeyChanges,
     _task: Task<()>,
 }
 
@@ -135,6 +148,17 @@ fn current_call(cx: &App) -> Option<(CallInfo, String)> {
     Some((call, state.core().account_id()))
 }
 
+/// Whether an enabled plugin has the `call` permission.
+fn any_call_plugin(cx: &App) -> bool {
+    Plugins::try_global(cx).is_some_and(|plugins| {
+        plugins
+            .read(cx)
+            .summaries()
+            .iter()
+            .any(|p| p.enabled && p.permissions.contains(&Permission::Call))
+    })
+}
+
 /// The to-device types the enabled plugins with `call` listed.
 fn listened_types(cx: &App) -> BTreeSet<String> {
     Plugins::try_global(cx)
@@ -184,9 +208,157 @@ fn sync(cx: &mut App) {
         }
         changed.then_some(call)
     });
+    // Before `set_call`: what plugins can ask is in place when they hear of the call.
+    sync_people(cx);
     if let Some(call) = changed {
         plugin_page::call_changed(call.as_ref(), cx);
         run(cx, move |manager| manager.set_call(call)).detach();
+    }
+}
+
+/// Brings the names and keys plugins can ask about in line with the call. Nothing is looked
+/// up while no plugin may ask.
+fn sync_people(cx: &mut App) {
+    let wanted = any_call_plugin(cx);
+    let calls = cx.global::<PluginCalls>();
+    let call = calls
+        .call
+        .clone()
+        .zip(calls.account.clone())
+        .filter(|_| wanted);
+    let watched = calls.keys.as_ref().map(|keys| keys.account.clone());
+    let account = call.as_ref().map(|(_, account)| account.clone());
+    if watched != account {
+        let keys = account.map(|account| watch_keys(account, cx));
+        cx.global_mut::<PluginCalls>().keys = keys;
+    }
+    let check = cx.update_global::<PluginCalls, _>(|calls, _| {
+        calls.people.set_call(
+            call.as_ref()
+                .map(|(call, account)| (account.as_str(), call)),
+        )
+    });
+    store_people(cx);
+    if let Some(check) = check {
+        ask(check, cx);
+    }
+}
+
+/// Hands what is known about the people to the plugin host. Here on the UI thread, so that it
+/// arrives in order.
+fn store_people(cx: &mut App) {
+    let Some(plugins) = Plugins::try_global(cx) else {
+        return;
+    };
+    let known = cx.global::<PluginCalls>().people.known().clone();
+    plugins.read(cx).manager().set_call_people(known);
+}
+
+fn ask(check: Check, cx: &mut App) {
+    let Some(room_id) = cx
+        .global::<PluginCalls>()
+        .call
+        .as_ref()
+        .map(|call| call.room_id.clone())
+    else {
+        return;
+    };
+    let request = AppState::global(cx).read(cx).core().call_people(
+        room_id,
+        check.users.clone(),
+        check.devices.iter().map(core_device).collect(),
+    );
+    cx.spawn(async move |cx| match request.await {
+        Ok(found) => {
+            let answer = CallPeople {
+                names: found.names.into_iter().collect(),
+                encrypted: found
+                    .reachable
+                    .into_iter()
+                    .map(|device| CallDevice {
+                        user_id: device.user_id,
+                        device_id: device.device_id,
+                    })
+                    .collect(),
+            };
+            cx.update(|cx| answered(&check, answer, cx));
+        }
+        Err(err) => tracing::warn!("cannot look at the people of the call: {err:#}"),
+    })
+    .detach();
+}
+
+fn answered(check: &Check, answer: CallPeople, cx: &mut App) {
+    let (changed, lookup) =
+        cx.update_global::<PluginCalls, _>(|calls, _| calls.people.answered(check, answer));
+    store_people(cx);
+    if changed {
+        run(cx, PluginManager::call_people_changed).detach();
+    }
+    if let Some(lookup) = lookup {
+        look_up(lookup, cx);
+    }
+}
+
+fn look_up(lookup: Lookup, cx: &mut App) {
+    let request = AppState::global(cx)
+        .read(cx)
+        .core()
+        .fetch_device_keys(lookup.users.iter().cloned().collect());
+    cx.spawn(async move |cx| {
+        if let Err(err) = request.await {
+            tracing::warn!("cannot fetch the keys of people in the call: {err:#}");
+        }
+        cx.update(|cx| {
+            let check =
+                cx.update_global::<PluginCalls, _>(|calls, _| calls.people.looked_up(&lookup));
+            if let Some(check) = check {
+                ask(check, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn watch_keys(account: String, cx: &mut App) -> KeyWatch {
+    let changes = AppState::global(cx).read(cx).core().device_key_changes();
+    let receiver = changes.receiver();
+    let task = cx.spawn(async move |cx| {
+        while let Ok(users) = receiver.recv().await {
+            cx.update(|cx| {
+                let in_call = cx
+                    .global::<PluginCalls>()
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.devices.iter().any(|d| users.contains(&d.user_id)));
+                if !in_call {
+                    return;
+                }
+                let check = cx.update_global::<PluginCalls, _>(|calls, _| calls.people.recheck());
+                if let Some(check) = check {
+                    ask(check, cx);
+                }
+            });
+        }
+    });
+    KeyWatch {
+        account,
+        _changes: changes,
+        _task: task,
+    }
+}
+
+/// The interface language changed: plugins hear `settings-changed`.
+pub(crate) fn language_changed(cx: &mut App) {
+    if cx.has_global::<PluginCalls>() {
+        run(cx, PluginManager::language_changed).detach();
+    }
+}
+
+fn core_device(device: &CallDevice) -> CoreDevice {
+    CoreDevice {
+        user_id: device.user_id.clone(),
+        device_id: device.device_id.clone(),
     }
 }
 
@@ -261,23 +433,24 @@ pub(crate) fn perform(plugin_id: &str, effect: Effect, cx: &mut App) {
             content,
             to,
         } => {
-            let to = to
-                .into_iter()
-                .map(|device| CoreDevice {
-                    user_id: device.user_id,
-                    device_id: device.device_id,
-                })
-                .collect();
+            let to = to.iter().map(core_device).collect();
             let send = AppState::global(cx)
                 .read(cx)
                 .core()
                 .send_call_message(event_type, content, to);
-            cx.background_spawn(async move {
-                if let Err(err) = send.await {
-                    tracing::warn!("sending a plugin's call message failed: {err:#}");
-                }
-            })
-            .detach();
+            sent(send, cx);
+        }
+        Effect::SendEncryptedCallMessage {
+            event_type,
+            content,
+            to,
+        } => {
+            let to = to.iter().map(core_device).collect();
+            let send = AppState::global(cx)
+                .read(cx)
+                .core()
+                .send_encrypted_call_message(event_type, content, to);
+            sent(send, cx);
         }
         Effect::SetTicks(interval) => set_ticks(plugin_id, interval, cx),
         Effect::HttpGet { id, url } => fetch(plugin_id, id, url, cx),
@@ -286,6 +459,15 @@ pub(crate) fn perform(plugin_id: &str, effect: Effect, cx: &mut App) {
         Effect::SetCallView(view) => plugin_page::set_view(plugin_id, *view, cx),
         Effect::SendMessage { .. } | Effect::Notify { .. } => {}
     }
+}
+
+fn sent(send: diddy_core::CoreFuture<()>, cx: &mut App) {
+    cx.background_spawn(async move {
+        if let Err(err) = send.await {
+            tracing::warn!("sending a plugin's call message failed: {err:#}");
+        }
+    })
+    .detach();
 }
 
 fn set_ticks(plugin_id: &str, interval: Option<u32>, cx: &mut App) {

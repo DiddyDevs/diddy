@@ -1,7 +1,7 @@
 //! Call messages of plugins: to-device events of the types a plugin's manifest lists
 //! (`call-events`, e.g. `app.diddy.watch_together`) to and from the devices of the call,
 //! encrypted for the devices whose keys we know and in the clear for the rest, as the previous
-//! client did. Thin glue; what may be sent to whom is checked by `diddy-plugins`.
+//! client did, or only encrypted ([`SendMode`]). Thin glue; what may be sent to whom is checked by `diddy-plugins`.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -53,14 +53,30 @@ pub(crate) fn parse_event(event: &Value, types: &[String]) -> Option<CallMessage
     })
 }
 
-/// Splits call devices into those the crypto module knows (they get the encrypted message) and
-/// the rest (they get it plain). Encrypting skips unknown devices without an error, so in a
-/// call room whose members' keys are not tracked nothing at all would go out.
-pub(crate) fn split_by_known_devices(
+/// Whether a message may reach a device in plain text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    /// Devices whose keys are not known get the message in plain text.
+    PreferEncrypted,
+    /// Only encrypted: a device whose keys are not known gets nothing.
+    EncryptedOnly,
+}
+
+/// Splits call devices into those that get the message encrypted (the crypto module knows
+/// them) and those that get it plain. Encrypting skips unknown devices without an error, so
+/// with [`SendMode::PreferEncrypted`] the rest get it plain: in a call room whose members'
+/// keys are not tracked nothing at all would go out otherwise. With
+/// [`SendMode::EncryptedOnly`] nothing is ever plain.
+pub(crate) fn plan(
     devices: &[CallDevice],
     known: impl Fn(&CallDevice) -> bool,
+    mode: SendMode,
 ) -> (Vec<CallDevice>, Vec<CallDevice>) {
-    devices.iter().cloned().partition(known)
+    let (encrypted, mut rest): (Vec<_>, Vec<_>) = devices.iter().cloned().partition(known);
+    if mode == SendMode::EncryptedOnly {
+        rest.clear();
+    }
+    (encrypted, rest)
 }
 
 /// Listens for to-device messages of `types`; dropping the guard stops it.
@@ -83,14 +99,15 @@ pub(crate) fn listen(
     (client.event_handler_drop_guard(handle), receiver)
 }
 
-/// Sends `content` to `recipients`: encrypted for the devices we know the keys of (an unknown
-/// device is skipped by the encryption without an error, so it would get nothing), plain to
-/// the others.
+/// Sends `content` to `recipients`: encrypted for the devices we know the keys of; what the
+/// others get is up to `mode` (see [`plan`]). The keys are looked at here, when sending, so
+/// that a device whose keys went away since anybody asked is treated as unknown.
 pub(crate) async fn send(
     client: &Client,
     event_type: &str,
     content: &Value,
     recipients: &[CallDevice],
+    mode: SendMode,
 ) {
     if recipients.is_empty() {
         return;
@@ -113,7 +130,13 @@ pub(crate) async fn send(
             devices.push(device);
         }
     }
-    let (_, plain) = split_by_known_devices(recipients, |device| known.contains(device));
+    let (_, plain) = plan(recipients, |device| known.contains(device), mode);
+    if mode == SendMode::EncryptedOnly && devices.len() < recipients.len() {
+        tracing::warn!(
+            "call message: no keys for {} device(s), which get nothing",
+            recipients.len() - devices.len()
+        );
+    }
 
     if !devices.is_empty() {
         match encryption
@@ -189,15 +212,29 @@ mod tests {
         assert!(parse_event(&event(WATCH, big), &types).is_none());
     }
 
-    #[test]
-    fn devices_are_split_by_known_keys() {
-        let devices = [
+    fn three() -> [CallDevice; 3] {
+        [
             device("@a:x", "1"),
             device("@b:x", "2"),
             device("@b:x", "3"),
-        ];
-        let (encrypted, plain) = split_by_known_devices(&devices, |d| d.device_id != "3");
+        ]
+    }
+
+    #[test]
+    fn devices_are_split_by_known_keys() {
+        let (encrypted, plain) = plan(&three(), |d| d.device_id != "3", SendMode::PreferEncrypted);
         assert_eq!(encrypted, [device("@a:x", "1"), device("@b:x", "2")]);
         assert_eq!(plain, [device("@b:x", "3")]);
+    }
+
+    #[test]
+    fn nothing_goes_out_plain_when_only_encrypted() {
+        let (encrypted, plain) = plan(&three(), |d| d.device_id != "3", SendMode::EncryptedOnly);
+        assert_eq!(encrypted, [device("@a:x", "1"), device("@b:x", "2")]);
+        assert!(plain.is_empty());
+        // Also when the keys of everybody went away since the plugin asked.
+        let (encrypted, plain) = plan(&three(), |_| false, SendMode::EncryptedOnly);
+        assert!(encrypted.is_empty());
+        assert!(plain.is_empty());
     }
 }

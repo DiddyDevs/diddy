@@ -26,8 +26,8 @@ mod bindings {
 }
 
 pub use api::{
-    CallDevice, CallInfo, CallMessage, CommandInvocation, CommandReply, CommandSpec, Effect,
-    HttpResponse, MessageEvent, PageReport, PluginEvent,
+    CallDevice, CallInfo, CallMessage, CallPeople, CommandInvocation, CommandReply, CommandSpec,
+    Effect, HttpResponse, MessageEvent, PageReport, PluginEvent,
 };
 pub use host::{HostConfig, RateLimiter};
 pub use manifest::{Manifest, ManifestError, Permission};

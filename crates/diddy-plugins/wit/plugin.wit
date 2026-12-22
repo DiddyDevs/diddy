@@ -258,7 +258,9 @@ interface types {
         /// The user's call started or this plugin was loaded during one
         /// (`call`).
         call-started(call-info),
-        /// Somebody joined or left the call (`call`).
+        /// Somebody joined or left the call (`call`). Comes again with an
+        /// unchanged list when what `encrypted-devices` or `display-name`
+        /// answer changed, e.g. once a newcomer's keys were fetched.
         call-devices(list<call-device>),
         /// The call ended (`call`).
         call-ended,
@@ -270,8 +272,9 @@ interface types {
         http-response(tuple<u64, result<http-response, string>>),
         /// The plugin's page in the call view (`page`).
         page(page-report),
-        /// The user changed one of the plugin's settings; `settings` has the
-        /// new values. Needs no permission.
+        /// The user changed one of the plugin's settings (`settings` has the
+        /// new values) or the interface language (`language`). Needs no
+        /// permission.
         settings-changed,
         /// The user pressed something of the plugin's call view (`page`).
         ui-action(ui-action),
@@ -295,6 +298,10 @@ interface host {
     /// values, or the defaults, in the manifest's order. Needs no permission.
     settings: func() -> list<tuple<string, setting-value>>;
 
+    /// The language of Diddy's interface as a tag such as `en`, `de` or
+    /// `pt-BR`. Needs no permission. A change comes as `settings-changed`.
+    language: func() -> string;
+
     /// Permission `user-id`.
     own-user-id: func() -> result<string, string>;
 
@@ -317,6 +324,29 @@ interface host {
     /// be one of the manifest's `call-events`, `content` a JSON object of at
     /// most 16 KiB, and every recipient in the call. Rate limited.
     send-call-message: func(event-type: string, content: string, to: list<call-device>) -> result<_, string>;
+
+    /// The display name of a person in the user's current call, as the call
+    /// view shows it, without control characters and at most 64 characters.
+    /// None for anybody who is not in the call and while the name is not
+    /// known. Answers from what Diddy already holds, without waiting for the
+    /// network: names are looked up in the background, and `call-devices`
+    /// comes again when one arrives or changes. Permission `call`.
+    display-name: func(user-id: string) -> result<option<string>, string>;
+
+    /// The devices of the current call, without the own one, that a message
+    /// can reach encrypted: their keys are known and they are not blocked.
+    /// Keys that are not known yet are fetched once in the background;
+    /// `call-devices` comes again when this set changes. Permission `call`;
+    /// an error while there is no call.
+    encrypted-devices: func() -> result<list<call-device>, string>;
+
+    /// Like `send-call-message`, with the same checks and the same rate limit
+    /// budget, but only ever encrypted: an error if a recipient is not in
+    /// `encrypted-devices`, and a device whose keys are gone by the time the
+    /// message is sent gets nothing. For what only its recipient may read,
+    /// such as the cards in someone's hand. Success means the message was
+    /// accepted for sending, not that it arrived. Permission `call`.
+    send-encrypted-call-message: func(event-type: string, content: string, to: list<call-device>) -> result<_, string>;
 
     /// Asks for `tick` events every `interval-ms` (at least 100) while the
     /// user is in a call; none stops them. Permission `call`.
