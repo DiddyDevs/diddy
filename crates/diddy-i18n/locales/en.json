@@ -1958,6 +1958,8 @@
     "Unmute": "Unmute",
     "The recording was too short to send. Record a little longer.": "The recording was too short to send. Record a little longer.",
     "Time limit reached": "Time limit reached",
+    "Microphone stopped": "Microphone stopped",
+    "The microphone stopped: {{error}}. You can still send or discard what was recorded.": "The microphone stopped: {{error}}. You can still send or discard what was recorded.",
     "Could not start the recording: {{error}}": "Could not start the recording: {{error}}",
     "Record voice message": "Record voice message",
     "Emojis": "Emojis",
