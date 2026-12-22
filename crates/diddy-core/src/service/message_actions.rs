@@ -511,16 +511,31 @@ impl Core {
     }
 
     /// Asks the SDK for the messages that replies in `timeline` quote and that
-    /// it has not loaded; they arrive as ordinary item updates.
+    /// it has not loaded; they arrive as ordinary item updates. Concurrency is
+    /// bounded so opening a reply-heavy room does not flood the homeserver.
     pub(super) fn fetch_reply_details(&self, timeline: &Arc<Timeline>, names: &mut NameCache) {
-        for event_id in names.take_wanted_replies() {
-            let timeline = timeline.clone();
-            self.spawn(async move {
-                if let Err(err) = timeline.fetch_details_for_event(&event_id).await {
-                    warn!(%event_id, "loading the quoted message failed: {err:#}");
-                }
-            });
+        let wanted = names.take_wanted_replies();
+        if wanted.is_empty() {
+            return;
         }
+        let timeline = timeline.clone();
+        let semaphore = self.inner.reply_fetches.clone();
+        self.spawn(async move {
+            futures_util::stream::iter(wanted)
+                .for_each_concurrent(4, |event_id| {
+                    let timeline = timeline.clone();
+                    let semaphore = semaphore.clone();
+                    async move {
+                        let Ok(_permit) = semaphore.acquire_owned().await else {
+                            return;
+                        };
+                        if let Err(err) = timeline.fetch_details_for_event(&event_id).await {
+                            warn!(%event_id, "loading the quoted message failed: {err:#}");
+                        }
+                    }
+                })
+                .await;
+        });
     }
 }
 

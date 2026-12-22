@@ -346,8 +346,17 @@ impl TimelineView {
         .detach();
     }
 
-    /// Reads the room's pinned events again. Called when the room opens and
-    /// before the message menu shows, so a pin set by someone else is known.
+    /// Updates the room's pinned event ids from a shared load (such as the
+    /// header's pin button) so the timeline does not query them a second time.
+    pub fn set_pinned_ids(&mut self, room_id: &str, pinned: Vec<String>, cx: &mut Context<Self>) {
+        if self.is_current(room_id) && self.pinned != pinned {
+            self.pinned = pinned;
+            cx.notify();
+        }
+    }
+
+    /// Reads the room's pinned events again before the message menu shows, so
+    /// a pin set by someone else is known.
     fn load_pinned(&self, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
@@ -1107,7 +1116,6 @@ impl TimelineView {
             }
             self.load_permissions(new, cx);
         }
-        self.load_pinned(cx);
         cx.notify();
     }
 

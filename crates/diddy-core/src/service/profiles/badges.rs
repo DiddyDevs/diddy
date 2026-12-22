@@ -61,7 +61,8 @@ impl Core {
                     }
                 }
                 // A definition may have succeeded even if its award failed.
-                let _scan = profiles.badge_scan.lock().await;
+                let scan_lock = profiles.badge_scan_lock(room.room_id().as_str());
+                let _scan = scan_lock.lock().await;
                 if let Ok(mut cache) = profiles.badges.lock() {
                     cache.remove(room.room_id().as_str());
                 }

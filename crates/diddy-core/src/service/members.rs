@@ -20,7 +20,9 @@ use super::membership::power_level;
 use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
 use crate::membership::{MemberSummary, Membership, RoomMembers};
-use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
+use crate::room_settings::{
+    RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
+};
 use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
 
 /// A busy room changes many members at once; they are reported together.
@@ -111,7 +113,7 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let tags = role_tags(&room).await;
+            let tags = role_tags(&core.inner.role_tags, &room).await;
             load_members(&room, true, &tags).await
         })
     }
@@ -147,7 +149,7 @@ impl Core {
                 return;
             }
         };
-        let mut updates = MemberUpdates::new(&room).await;
+        let mut updates = MemberUpdates::new(&room, &self.inner.role_tags).await;
         loop {
             let tags = updates.tags();
             let result = load_members(&room, include_historic, &tags)
@@ -175,10 +177,10 @@ pub(super) struct MemberUpdates {
 }
 
 impl MemberUpdates {
-    pub(super) async fn new(room: &Room) -> Self {
+    pub(super) async fn new(room: &Room, role_tags: &RoleTagCache) -> Self {
         Self {
             room: room.client().subscribe_to_room_updates(room.room_id()),
-            roles: watch_role_tags(room).await,
+            roles: watch_role_tags(role_tags, room).await,
         }
     }
 

@@ -63,8 +63,9 @@ type BadgeCache = HashMap<String, (Instant, Arc<RoomBadges>)>;
 pub(crate) struct Profiles {
     cache: std::sync::Mutex<ProfileCache>,
     badges: std::sync::Mutex<BadgeCache>,
-    /// Held while scanning badges, so parallel loads do not all scan a room.
-    badge_scan: AsyncMutex<()>,
+    /// Per-room locks held while scanning badges, so parallel loads for the
+    /// same options room coalesce without blocking scans of other rooms.
+    badge_scans: std::sync::Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     // Slow options-room scans must not block other users' Matrix pictures.
     matrix_loads: Semaphore,
     extra_loads: Semaphore,
@@ -80,7 +81,7 @@ impl Default for Profiles {
         Self {
             cache: Default::default(),
             badges: Default::default(),
-            badge_scan: Default::default(),
+            badge_scans: Default::default(),
             matrix_loads: Semaphore::new(PARALLEL_LOADS),
             extra_loads: Semaphore::new(PARALLEL_LOADS),
             writing: Default::default(),
@@ -99,6 +100,20 @@ impl Profiles {
         if let Ok(mut badges) = self.badges.lock() {
             badges.clear();
         }
+        if let Ok(mut scans) = self.badge_scans.lock() {
+            scans.clear();
+        }
+    }
+
+    fn badge_scan_lock(&self, room_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut scans = self
+            .badge_scans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        scans
+            .entry(room_id.to_owned())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
     }
 
     pub(crate) fn clear(&self) {
@@ -485,21 +500,40 @@ impl Core {
         let _slot = profiles.extra_loads.acquire().await?;
         anyhow::ensure!(current(), "superseded profile request");
         let rooms = options_rooms(&client, &self.inner.profiles.light_rooms());
-        let mut stored = Vec::new();
-        for room in &rooms {
-            match scan_profile(room, &user).await {
-                Ok(found) => stored.push(found),
-                Err(err) => {
-                    warn!(room_id = %room.room_id(), "reading the profile failed: {err:#}");
-                    stored.push(None);
+        let scan_rooms = futures_util::stream::iter(rooms.iter().cloned())
+            .map(|room| {
+                let user = user.clone();
+                async move {
+                    match scan_profile(&room, &user).await {
+                        Ok(found) => found,
+                        Err(err) => {
+                            warn!(
+                                room_id = %room.room_id(),
+                                "reading the profile failed: {err:#}"
+                            );
+                            None
+                        }
+                    }
                 }
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>();
+        let backup_fut = async {
+            if client.user_id() == Some(&*user) {
+                match read_backup(&client).await {
+                    Ok(backup) => Some(backup),
+                    Err(err) => {
+                        warn!("reading the profile from the account data failed: {err:#}");
+                        None
+                    }
+                }
+            } else {
+                None
             }
-        }
-        if client.user_id() == Some(&*user) {
-            match read_backup(&client).await {
-                Ok(backup) => stored.push(backup),
-                Err(err) => warn!("reading the profile from the account data failed: {err:#}"),
-            }
+        };
+        let (mut stored, backup) = tokio::join!(scan_rooms, backup_fut);
+        if let Some(backup) = backup {
+            stored.push(backup);
         }
         profile.diddy = profile::pick_newest_profile(&stored);
 
@@ -508,10 +542,11 @@ impl Core {
             .as_ref()
             .map(|d| d.shown_badges.clone())
             .unwrap_or_default();
-        let mut badge_rooms = Vec::new();
-        for room in &rooms {
-            badge_rooms.push(self.room_badges(room).await);
-        }
+        let badge_rooms: Vec<Arc<RoomBadges>> = futures_util::stream::iter(rooms.iter().cloned())
+            .map(|room| async move { self.room_badges(&room).await })
+            .buffer_unordered(4)
+            .collect()
+            .await;
         let badge_refs: Vec<RoomBadges> = badge_rooms.iter().map(|b| (**b).clone()).collect();
         profile.badges = profile::badges_for_user(user_id, &shown, &badge_refs);
         Ok(profile)
@@ -520,18 +555,31 @@ impl Core {
     /// The own profile as stored right now: rooms and account data.
     async fn read_own_diddy(&self, client: &Client, own: &str) -> Result<Option<DiddyProfile>> {
         let user = UserId::parse(own)?;
-        let mut stored = Vec::new();
-        for room in options_rooms(client, &self.inner.profiles.light_rooms()) {
-            stored.push(scan_profile(&room, &user).await?);
+        let rooms = options_rooms(client, &self.inner.profiles.light_rooms());
+        let scan_rooms = futures_util::stream::iter(rooms)
+            .map(|room| {
+                let user = user.clone();
+                async move { scan_profile(&room, &user).await }
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>();
+        let (room_results, backup) = tokio::join!(scan_rooms, read_backup(client));
+        let mut stored = Vec::with_capacity(room_results.len() + 1);
+        for result in room_results {
+            stored.push(result?);
         }
-        stored.push(read_backup(client).await?);
+        stored.push(backup?);
         Ok(profile::pick_newest_profile(&stored))
     }
 
     /// Badge definitions and awards of one options room, cached for a while.
     async fn room_badges(&self, room: &Room) -> Arc<RoomBadges> {
         let key = room.room_id().to_string();
-        let _scanning = self.inner.profiles.badge_scan.lock().await;
+        if let Some(data) = self.inner.profiles.cached_badges(&key) {
+            return data;
+        }
+        let scan_lock = self.inner.profiles.badge_scan_lock(&key);
+        let _scanning = scan_lock.lock().await;
         if let Some(data) = self.inner.profiles.cached_badges(&key) {
             return data;
         }

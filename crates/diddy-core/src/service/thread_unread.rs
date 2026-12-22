@@ -60,12 +60,23 @@ use crate::timeline::{NameCache, distinct_users};
 /// Changes are collected this long before the state is computed again; one
 /// sync touches several of the sources at once.
 const SETTLE: Duration = Duration::from_millis(150);
+/// Keep recent rooms' thread lists warm across room switches so hopping back
+/// and forth does not re-issue `GET /threads` every time.
+const THREAD_LIST_CACHE_LIMIT: usize = 10;
+const THREAD_LIST_TTL: Duration = Duration::from_secs(5 * 60);
+
+struct CachedThreadList {
+    list: Arc<ThreadListService>,
+    loaded_at: Option<std::time::Instant>,
+    last_used: std::time::Instant,
+}
 
 /// The way to the watchers of the open rooms. One entry per room, so that a
 /// room that finishes opening late does not take another one's place.
 #[derive(Default)]
 pub(super) struct ThreadWatch {
     senders: Mutex<HashMap<OwnedRoomId, mpsc::UnboundedSender<Command>>>,
+    lists: Mutex<HashMap<OwnedRoomId, CachedThreadList>>,
 }
 
 enum Command {
@@ -80,10 +91,66 @@ impl ThreadWatch {
         self.senders.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn lists(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, CachedThreadList>> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn start(&self, room_id: OwnedRoomId) -> mpsc::UnboundedReceiver<Command> {
         let (sender, receiver) = mpsc::unbounded_channel();
         self.lock().insert(room_id, sender);
         receiver
+    }
+
+    /// Returns a cached [`ThreadListService`] for `room` along with whether its
+    /// first page is still fresh and whether an existing list needs a reset
+    /// before reloading.
+    fn get_or_create_list(&self, room: &Room) -> (Arc<ThreadListService>, bool, bool) {
+        let now = std::time::Instant::now();
+        let mut lists = self.lists();
+        if let Some(entry) = lists.get_mut(room.room_id()) {
+            entry.last_used = now;
+            let fresh = entry
+                .loaded_at
+                .is_some_and(|at| now.saturating_duration_since(at) < THREAD_LIST_TTL);
+            return (entry.list.clone(), fresh, !fresh);
+        }
+        if lists.len() >= THREAD_LIST_CACHE_LIMIT
+            && let Some(oldest) = lists
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(id, _)| id.clone())
+        {
+            lists.remove(&oldest);
+        }
+        let list = Arc::new(ThreadListService::new(room.clone()));
+        lists.insert(
+            room.room_id().to_owned(),
+            CachedThreadList {
+                list: list.clone(),
+                loaded_at: None,
+                last_used: now,
+            },
+        );
+        (list, false, false)
+    }
+
+    fn mark_loaded(&self, room_id: &RoomId) {
+        let now = std::time::Instant::now();
+        if let Some(entry) = self.lists().get_mut(room_id) {
+            entry.loaded_at = Some(now);
+            entry.last_used = now;
+        }
+    }
+
+    /// Drops the cached thread list for `room_id` when sync brings a thread
+    /// reply or a gap while the room is closed.
+    pub(super) fn invalidate_room(&self, room_id: &RoomId) {
+        self.lists().remove(room_id);
+    }
+
+    /// Drops all cached thread lists (e.g. after a lagged sync stream).
+    pub(super) fn invalidate_lists(&self) {
+        self.lists().clear();
     }
 
     /// Does nothing if the room is not watched.
@@ -94,10 +161,18 @@ impl ThreadWatch {
         }
     }
 
-    /// Ends the watchers.
+    /// Ends the watchers and clears cached thread lists.
     pub(super) fn clear(&self) {
         self.lock().clear();
+        self.lists().clear();
     }
+}
+
+/// Whether any timeline event in a sync batch belongs to a thread.
+pub(super) fn brings_thread_reply(events: &[TimelineEvent]) -> bool {
+    events
+        .iter()
+        .any(|event| extract_thread_root(event.raw()).is_some())
 }
 
 impl Core {
@@ -143,7 +218,8 @@ impl Core {
         let Some(mut watch) = Watch::new(room).await else {
             return;
         };
-        let list = Arc::new(ThreadListService::new(watch.room.clone()));
+        let (list, list_fresh, reset_first) =
+            self.inner.thread_watch.get_or_create_list(&watch.room);
         let (_, list_changes) = list.subscribe_to_items_updates();
         let mut list_changes = Box::pin(list_changes);
         let mut page_changes = list.subscribe_to_pagination_state_updates();
@@ -155,8 +231,9 @@ impl Core {
         }
 
         // The first page, so the "Threads" button knows about unread threads
-        // whose root is not loaded in the timeline.
-        let mut loading = Some(load_page(list.clone(), false));
+        // whose root is not loaded in the timeline. Skip re-fetching when the
+        // room's list was already loaded recently and no thread reply arrived.
+        let mut loading = (!list_fresh).then(|| load_page(list.clone(), reset_first));
         let mut error = None;
         // Threads that got a reply; the list may not have them yet.
         let mut replied = BTreeSet::new();
@@ -222,6 +299,9 @@ impl Core {
                     }
                 } => {
                     loading = None;
+                    if result.is_ok() {
+                        self.inner.thread_watch.mark_loaded(watch.room.room_id());
+                    }
                     error = result.err();
                 }
                 () = tokio::time::sleep_until(update_at.unwrap_or_else(Instant::now)),
@@ -470,11 +550,14 @@ impl Watch {
     /// Time of the newest event our receipts in `thread` cover.
     async fn receipt_time(&self, thread: &ReceiptThread) -> Option<u64> {
         let own = self.room.own_user_id();
+        let (public, private) = tokio::join!(
+            self.room.load_user_receipt(ReceiptType::Read, thread, own),
+            self.room
+                .load_user_receipt(ReceiptType::ReadPrivate, thread, own),
+        );
         let mut newest = None;
-        for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-            let Ok(Some((event_id, receipt))) =
-                self.room.load_user_receipt(kind, thread, own).await
-            else {
+        for loaded in [public, private] {
+            let Ok(Some((event_id, receipt))) = loaded else {
                 continue;
             };
             let event = self.room_cache.find_event(&event_id).await.ok().flatten();
@@ -489,14 +572,20 @@ impl Watch {
     /// Events our unthreaded and main-timeline receipts point at.
     async fn room_receipt_targets(&self) -> HashSet<OwnedEventId> {
         let own = self.room.own_user_id();
+        let (u_pub, u_priv, m_pub, m_priv) = tokio::join!(
+            self.room
+                .load_user_receipt(ReceiptType::Read, &ReceiptThread::Unthreaded, own),
+            self.room
+                .load_user_receipt(ReceiptType::ReadPrivate, &ReceiptThread::Unthreaded, own),
+            self.room
+                .load_user_receipt(ReceiptType::Read, &ReceiptThread::Main, own),
+            self.room
+                .load_user_receipt(ReceiptType::ReadPrivate, &ReceiptThread::Main, own),
+        );
         let mut targets = HashSet::new();
-        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
-            for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
-                if let Ok(Some((event_id, _))) =
-                    self.room.load_user_receipt(kind, &thread, own).await
-                {
-                    targets.insert(event_id);
-                }
+        for loaded in [u_pub, u_priv, m_pub, m_priv] {
+            if let Ok(Some((event_id, _))) = loaded {
+                targets.insert(event_id);
             }
         }
         targets
@@ -663,10 +752,15 @@ impl Watch {
 
         let unthreaded_ms = self.receipt_time(&ReceiptThread::Unthreaded).await;
         let mut unread = HashMap::new();
-        for (root, thread) in &self.threads {
-            if let Some(state) = self.unread_of(root, thread, unthreaded_ms).await {
-                unread.insert(root.to_string(), state);
-            }
+        let entries: Vec<(&OwnedEventId, &Tracked)> = self.threads.iter().collect();
+        for chunk in entries.chunks(8) {
+            let batch = futures_util::future::join_all(chunk.iter().map(|&(root, thread)| async {
+                self.unread_of(root, thread, unthreaded_ms)
+                    .await
+                    .map(|state| (root.to_string(), state))
+            }))
+            .await;
+            unread.extend(batch.into_iter().flatten());
         }
 
         let unnamed = items
@@ -748,5 +842,32 @@ fn sdk_name(event: &ThreadListItemEvent) -> Option<String> {
             crate::visible_text::clean_name(profile.display_name.as_deref())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matrix_sdk::ruma::serde::Raw;
+
+    #[test]
+    fn thread_replies_are_detected_in_sync_timeline_events() {
+        let plain = TimelineEvent::from_plaintext(
+            Raw::from_json_string(
+                r#"{"type":"m.room.message","content":{"msgtype":"m.text","body":"hi"}}"#
+                    .to_owned(),
+            )
+            .unwrap(),
+        );
+        let reply = TimelineEvent::from_plaintext(
+            Raw::from_json_string(
+                r#"{"type":"m.room.message","content":{"msgtype":"m.text","body":"hi","m.relates_to":{"rel_type":"m.thread","event_id":"$root"}}}"#
+                    .to_owned(),
+            )
+            .unwrap(),
+        );
+        assert!(!brings_thread_reply(&[]));
+        assert!(!brings_thread_reply(std::slice::from_ref(&plain)));
+        assert!(brings_thread_reply(&[plain, reply]));
     }
 }

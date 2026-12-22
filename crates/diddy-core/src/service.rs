@@ -204,6 +204,10 @@ struct Inner {
     timelines: timelines::Timelines,
     threads: message_actions::Threads,
     thread_watch: thread_unread::ThreadWatch,
+    /// Cached `in.cinny.room.power_level_tags` per room across room switches.
+    role_tags: crate::room_settings::RoleTagCache,
+    /// Caps concurrent reply-quote fetches when opening or paginating timelines.
+    reply_fetches: Arc<tokio::sync::Semaphore>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
     /// Cached DM partners and space children shared across sync and ad-hoc
@@ -368,6 +372,8 @@ impl Core {
                 timelines: Default::default(),
                 threads: Default::default(),
                 thread_watch: Default::default(),
+                role_tags: Default::default(),
+                reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 stale_counts: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
@@ -813,6 +819,10 @@ impl Core {
         &self.inner.space_listings
     }
 
+    pub(crate) fn role_tags(&self) -> &crate::room_settings::RoleTagCache {
+        &self.inner.role_tags
+    }
+
     pub(crate) async fn client(&self) -> Result<Client> {
         let active = self.inner.active.lock().await;
         Ok(active.as_ref().context("not logged in")?.client.clone())
@@ -1108,9 +1118,18 @@ impl Core {
                 update = updates.recv() => match update {
                     Ok(update) => {
                         let mut reads = self.inner.room_reads.lock().await;
-                        forget_rooms(&mut reads, &update);
+                        forget_rooms(
+                            &mut reads,
+                            &self.inner.role_tags,
+                            &self.inner.thread_watch,
+                            &update,
+                        );
                     }
-                    Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
+                    Err(RecvError::Lagged(_)) => {
+                        self.inner.room_reads.lock().await.clear();
+                        self.inner.role_tags.clear();
+                        self.inner.thread_watch.invalidate_lists();
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
@@ -1136,8 +1155,17 @@ impl Core {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
-                        Ok(update) => forget_rooms(&mut reads, &update),
-                        Err(TryRecvError::Lagged(_)) => reads.clear(),
+                        Ok(update) => forget_rooms(
+                            &mut reads,
+                            &self.inner.role_tags,
+                            &self.inner.thread_watch,
+                            &update,
+                        ),
+                        Err(TryRecvError::Lagged(_)) => {
+                            reads.clear();
+                            self.inner.role_tags.clear();
+                            self.inner.thread_watch.invalidate_lists();
+                        }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
@@ -1229,6 +1257,7 @@ impl Core {
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.thread_watch.clear();
+        self.inner.role_tags.clear();
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
@@ -1405,15 +1434,39 @@ fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
 }
 
 /// Makes `reads` read the rooms again whose state a sync response may have
-/// changed.
-fn forget_rooms(reads: &mut room_state::RoomReads, update: &matrix_sdk::sync::RoomUpdates) {
+/// changed, and drops cached role tags / thread lists touched by the update.
+fn forget_rooms(
+    reads: &mut room_state::RoomReads,
+    role_tags: &crate::room_settings::RoleTagCache,
+    thread_watch: &thread_unread::ThreadWatch,
+    update: &matrix_sdk::sync::RoomUpdates,
+) {
     for room_id in update.iter_all_room_ids() {
-        let unchanged = update
-            .joined
-            .get(room_id)
-            .is_some_and(|joined| !room_state::state_may_have_changed(joined));
+        let joined = update.joined.get(room_id);
+        let unchanged = joined.is_some_and(|joined| !room_state::state_may_have_changed(joined));
         if !unchanged {
             reads.forget(room_id);
+        }
+        match joined {
+            Some(joined) => {
+                if joined.timeline.limited
+                    || crate::room_settings::brings_role_tags(
+                        &joined.state,
+                        &joined.timeline.events,
+                    )
+                {
+                    role_tags.invalidate(room_id);
+                }
+                if joined.timeline.limited
+                    || thread_unread::brings_thread_reply(&joined.timeline.events)
+                {
+                    thread_watch.invalidate_room(room_id);
+                }
+            }
+            None => {
+                role_tags.invalidate(room_id);
+                thread_watch.invalidate_room(room_id);
+            }
         }
     }
 }
