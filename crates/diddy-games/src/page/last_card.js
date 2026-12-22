@@ -1,5 +1,5 @@
 "use strict";
-// Last Card (#832). A placeholder until the game's page is written; the contract is in shell.js.
+// Last Card (#832): the table, the hand and an own card design. The contract is in shell.js.
 (() => {
   I18n.add("last_card", /*messages*/{
     "blurb": ["Match colour or number", "Farbe oder Zahl bedienen"],
