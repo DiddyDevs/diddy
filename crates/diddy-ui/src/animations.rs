@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::{App, Context, EntityId, Global, ImageFormat, RenderImage};
+use image::codecs::png::PngDecoder;
 use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
 use crate::animation_model::{frame_at, played_delay};
@@ -103,7 +104,7 @@ pub fn moving(
             return;
         }
         let decoded = match (result, decoder) {
-            (Ok(bytes), Some(worker)) => worker.run(move || decode(&bytes)).await,
+            (Ok(bytes), Some(worker)) => worker.run(move || Some(decode(&bytes))).await,
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading {} failed: {err:#}", key.0.uri());
@@ -113,25 +114,32 @@ pub fn moving(
         cx.update(|cx| {
             let animations = cx.default_global::<Animations>();
             let redraw = animations.waiting.arrived(&key);
-            if let Some((frames, delays_ms)) = decoded {
-                let bytes = frames
-                    .iter()
-                    .map(|frame| frame.buffer().as_raw().len())
-                    .sum();
-                let animation = Arc::new(Animation {
-                    frames: frames
-                        .into_iter()
-                        .map(|frame| Arc::new(RenderImage::new(vec![frame])))
-                        .collect(),
-                    delays_ms,
-                    started: Instant::now(),
-                });
-                animations
-                    .entries
-                    .insert(key.clone(), Entry::Ready(animation));
-                media_budget::ready(Key::Animation(key), bytes, cx);
-            } else {
-                animations.entries.insert(key, Entry::Still);
+            match decoded {
+                Some(Decoded::Moving(frames, delays_ms)) => {
+                    let bytes = frames
+                        .iter()
+                        .map(|frame| frame.buffer().as_raw().len())
+                        .sum();
+                    let animation = Arc::new(Animation {
+                        frames: frames
+                            .into_iter()
+                            .map(|frame| Arc::new(RenderImage::new(vec![frame])))
+                            .collect(),
+                        delays_ms,
+                        started: Instant::now(),
+                    });
+                    animations
+                        .entries
+                        .insert(key.clone(), Entry::Ready(animation));
+                    media_budget::ready(Key::Animation(key), bytes, cx);
+                }
+                Some(Decoded::Still(frame)) => {
+                    animations.entries.insert(key.clone(), Entry::Still);
+                    crate::media_cache::store_preview(key, frame, cx);
+                }
+                None => {
+                    animations.entries.insert(key, Entry::Still);
+                }
             }
             waiting::redraw(redraw, cx);
         });
@@ -196,11 +204,27 @@ pub(crate) fn wake_view(view: EntityId, wait: Duration, cx: &mut App) {
     .detach();
 }
 
-/// The BGRA frames and played delays of a moving picture, or `None` if it
-/// has a single frame, is not a GIF, WebP or PNG, or its frames would take
-/// more than `crate::apng::MAX_FRAME_BYTES`.
-fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
-    let mut frames = decode_frames(bytes)?;
+/// The most the frames of one moving picture in a timeline may take; the
+/// frames of a bigger one are scaled down.
+const INLINE_FRAME_BUDGET: usize = 12 * 1024 * 1024;
+
+/// What the bytes of a picture that may move turned out to be.
+enum Decoded {
+    /// The BGRA frames and their played delays.
+    Moving(Vec<Frame>, Vec<u32>),
+    /// A single frame, a format not played here, or frames that would take
+    /// more than `crate::apng::MAX_FRAME_BYTES`: the picture as
+    /// [`crate::media_cache::preview`] shows it, `None` if it cannot be read.
+    /// Decoded right away, so a still WebP is fetched and queued once.
+    Still(Option<Frame>),
+}
+
+fn decode(bytes: &[u8]) -> Decoded {
+    // Several animations can be on screen at once. Preserve all frames
+    // and their timing, scaling only the inline copy of large animations.
+    let Some(frames) = decode_frames(bytes, INLINE_FRAME_BUDGET) else {
+        return Decoded::Still(crate::preview_shrink::decode(bytes));
+    };
     let delays = frames
         .iter()
         .map(|frame| {
@@ -208,70 +232,76 @@ fn decode(bytes: &[u8]) -> Option<(Vec<Frame>, Vec<u32>)> {
             played_delay(numer.checked_div(denom).unwrap_or(0))
         })
         .collect();
-    // Several animations can be on screen at once. Preserve all frames
-    // and their timing, scaling only the inline copy of large animations.
-    fit_frames(&mut frames, 12 * 1024 * 1024);
-    Some((frames, delays))
+    Decoded::Moving(frames, delays)
 }
 
 /// The BGRA frames of a GIF, animated WebP or animated PNG, with their own
-/// delays. `None` for a still picture, another format, or frames that would
-/// take more than `crate::apng::MAX_FRAME_BYTES`.
-pub(crate) fn decode_frames(bytes: &[u8]) -> Option<Vec<Frame>> {
+/// delays, scaled down if they would take more than `budget` bytes. `None`
+/// for a still picture, another format, or frames that would take more than
+/// `crate::apng::MAX_FRAME_BYTES` at their own size.
+pub(crate) fn decode_frames(bytes: &[u8], budget: usize) -> Option<Vec<Frame>> {
     let format = sniff_format(bytes)?;
     // Measured from the headers before decoding, so a picture that claims
     // huge frames or thousands of them is shown still instead.
-    if !crate::apng::fits(bytes, crate::apng::MAX_FRAME_BYTES) {
+    let measure = diddy_core::image_limits::measure(bytes)?;
+    if !measure.fits(crate::apng::MAX_FRAME_BYTES as u64) {
         return None;
     }
+    let fitted = fitted_size(
+        (measure.width, measure.height),
+        measure.decoded_bytes(),
+        budget as u64,
+    );
+    let limits = diddy_core::image_limits::limits;
     let frames = match format {
         ImageFormat::Gif => {
             let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
-            decoder
-                .set_limits(diddy_core::image_limits::limits())
-                .ok()?;
-            collect(decoder.into_frames())?
+            decoder.set_limits(limits()).ok()?;
+            collect(decoder.into_frames(), fitted)?
         }
         ImageFormat::Webp => {
             let mut decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if !decoder.has_animation() {
                 return None;
             }
-            decoder
-                .set_limits(diddy_core::image_limits::limits())
-                .ok()?;
-            collect(decoder.into_frames())?
+            decoder.set_limits(limits()).ok()?;
+            collect(decoder.into_frames(), fitted)?
         }
-        // Already in BGRA.
-        ImageFormat::Png => crate::apng::frames(bytes, crate::apng::MAX_FRAME_BYTES)?,
+        ImageFormat::Png if crate::apng::is_apng(bytes) => {
+            let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits())
+                .ok()?
+                .apng()
+                .ok()?;
+            collect(decoder.into_frames(), fitted)?
+        }
         _ => return None,
     };
     (frames.len() >= 2).then_some(frames)
 }
 
-pub(crate) fn fit_frames(frames: &mut [Frame], limit: usize) {
-    let bytes: usize = frames
-        .iter()
-        .map(|frame| frame.buffer().as_raw().len())
-        .sum();
-    if bytes <= limit {
-        return;
+/// The size to scale frames of `size` to so that all of them, `bytes` at
+/// their own size, take about `budget`; `None` if they fit already.
+fn fitted_size(size: (u32, u32), bytes: u64, budget: u64) -> Option<(u32, u32)> {
+    if bytes <= budget {
+        return None;
     }
-    let scale = (limit as f64 / bytes as f64).sqrt();
-    for frame in frames {
-        let (w, h) = frame.buffer().dimensions();
-        let scaled = |n| ((f64::from(n) * scale) as u32).max(1);
-        *frame.buffer_mut() = image::imageops::thumbnail(frame.buffer(), scaled(w), scaled(h));
-    }
+    let scale = (budget as f64 / bytes as f64).sqrt();
+    let scaled = |side| ((f64::from(side) * scale) as u32).max(1);
+    Some((scaled(size.0), scaled(size.1)))
 }
 
-/// All frames in GPUI's BGRA order, or `None` if one fails or they would
-/// take more than `crate::apng::MAX_FRAME_BYTES`.
-fn collect(frames: image::Frames<'_>) -> Option<Vec<Frame>> {
+/// All frames in GPUI's BGRA order, scaled to `fitted` if given, or `None`
+/// if one fails or they would take more than `crate::apng::MAX_FRAME_BYTES`.
+/// Each frame is scaled as it is decoded: holding all of them at full size
+/// first took eight times the memory and colour conversion of what is kept.
+fn collect(frames: image::Frames<'_>, fitted: Option<(u32, u32)>) -> Option<Vec<Frame>> {
     let mut out = Vec::new();
     let mut total = 0usize;
     for frame in frames {
         let mut frame = frame.ok()?;
+        if let Some((width, height)) = fitted {
+            *frame.buffer_mut() = image::imageops::thumbnail(frame.buffer(), width, height);
+        }
         total = total.saturating_add(frame.buffer().as_raw().len());
         if total > crate::apng::MAX_FRAME_BYTES {
             return None;
@@ -309,18 +339,35 @@ mod tests {
         out
     }
 
+    fn moving(decoded: Decoded) -> (Vec<Frame>, Vec<u32>) {
+        match decoded {
+            Decoded::Moving(frames, delays) => (frames, delays),
+            Decoded::Still(_) => panic!("a still picture"),
+        }
+    }
+
     #[test]
     fn inline_frames_share_the_limit_and_keep_their_delays() {
-        let (mut frames, _) = decode(&gif(&[50, 100, 200])).expect("gif");
-        let delays: Vec<_> = frames.iter().map(Frame::delay).collect();
-        fit_frames(&mut frames, 3 * 2 * 2 * 4);
+        let bytes = gif(&[50, 100, 200]);
+        let own = decode_frames(&bytes, 3 * 4 * 4 * 4).expect("gif");
+        assert!(own.iter().all(|f| f.buffer().dimensions() == (4, 4)));
+        let delays: Vec<_> = own.iter().map(Frame::delay).collect();
+        let frames = decode_frames(&bytes, 3 * 2 * 2 * 4).expect("gif");
         assert!(frames.iter().all(|f| f.buffer().dimensions() == (2, 2)));
         assert_eq!(frames.iter().map(Frame::delay).collect::<Vec<_>>(), delays);
     }
 
     #[test]
+    fn frames_are_scaled_only_past_the_budget() {
+        assert_eq!(fitted_size((400, 200), 1000, 1000), None);
+        assert_eq!(fitted_size((400, 200), 4000, 1000), Some((200, 100)));
+        // Never to nothing.
+        assert_eq!(fitted_size((400, 1), 4_000_000, 1), Some((1, 1)));
+    }
+
+    #[test]
     fn a_gif_is_split_into_frames_with_played_delays() {
-        let (frames, delays) = decode(&gif(&[50, 0, 200])).expect("animated");
+        let (frames, delays) = moving(decode(&gif(&[50, 0, 200])));
         assert_eq!(frames.len(), 3);
         assert_eq!(delays, [50, 100, 200]);
         // BGRA: the red of frame 1 moved to the third byte.
@@ -332,13 +379,17 @@ mod tests {
     fn the_frame_budget_is_checked_from_the_headers() {
         let bytes = gif(&[50, 100, 200]);
         // Three frames of 4 × 4 RGBA pixels.
-        assert!(crate::apng::fits(&bytes, 3 * 4 * 4 * 4));
-        assert!(!crate::apng::fits(&bytes, 3 * 4 * 4 * 4 - 1));
+        assert!(diddy_core::image_limits::fits(&bytes, 3 * 4 * 4 * 4));
+        assert!(!diddy_core::image_limits::fits(&bytes, 3 * 4 * 4 * 4 - 1));
     }
 
     #[test]
     fn a_single_frame_or_unknown_bytes_stand_still() {
-        assert!(decode(&gif(&[50])).is_none());
-        assert!(decode(b"not a picture").is_none());
+        // The one frame is there already, to show without another download.
+        let Decoded::Still(Some(frame)) = decode(&gif(&[50])) else {
+            panic!("a still picture");
+        };
+        assert_eq!(frame.buffer().dimensions(), (4, 4));
+        assert!(matches!(decode(b"not a picture"), Decoded::Still(None)));
     }
 }

@@ -23,30 +23,41 @@ pub fn played_delay(delay_ms: u32) -> u32 {
 /// how many milliseconds it stays. `delays_ms` are the frames' played delays
 /// ([`played_delay`]); an empty list shows frame 0 for good.
 pub fn frame_at(delays_ms: &[u32], elapsed_ms: u64) -> (usize, u64) {
-    let total: u64 = delays_ms.iter().map(|&d| u64::from(d)).sum();
+    frame_of(delays_ms.iter().copied(), elapsed_ms)
+}
+
+/// [`frame_at`] without a list of the delays: it runs in every paint of every
+/// moving avatar and nameplate.
+fn frame_of(delays_ms: impl Iterator<Item = u32> + Clone, elapsed_ms: u64) -> (usize, u64) {
+    let total: u64 = delays_ms.clone().map(u64::from).sum();
     if total == 0 {
         return (0, u64::MAX);
     }
     let mut into = elapsed_ms % total;
-    for (ix, &delay) in delays_ms.iter().enumerate() {
-        let delay = u64::from(delay);
+    for (ix, delay) in delays_ms.map(u64::from).enumerate() {
         if into < delay {
             return (ix, delay - into);
         }
         into -= delay;
     }
-    (0, u64::from(delays_ms[0]))
+    // Not reached: `into` is less than all delays together.
+    (0, u64::MAX)
 }
 
-/// The frame of a picture whose frames the file delays by `raw_delays_ms`
-/// that shows `elapsed_ms` after a shared start, and how many milliseconds
-/// until the next render. A single frame stands still: no next render.
-pub fn playing_frame(raw_delays_ms: &[u32], elapsed_ms: u64) -> (usize, Option<u64>) {
-    if raw_delays_ms.len() < 2 {
+/// The frame of a picture of `frames` frames, which the file delays by
+/// `raw_delay_ms`, that shows `elapsed_ms` after a shared start, and how many
+/// milliseconds until the next render. A single frame stands still: no next
+/// render.
+pub fn playing_frame(
+    frames: usize,
+    raw_delay_ms: impl Fn(usize) -> u32,
+    elapsed_ms: u64,
+) -> (usize, Option<u64>) {
+    if frames < 2 {
         return (0, None);
     }
-    let played: Vec<u32> = raw_delays_ms.iter().map(|&d| played_delay(d)).collect();
-    let (ix, wait) = frame_at(&played, elapsed_ms);
+    let delays = (0..frames).map(|ix| played_delay(raw_delay_ms(ix)));
+    let (ix, wait) = frame_of(delays, elapsed_ms);
     (ix, (wait != u64::MAX).then_some(wait))
 }
 
@@ -105,6 +116,8 @@ mod tests {
 
     #[test]
     fn a_playing_picture_uses_played_delays_and_a_still_one_never_wakes() {
+        let playing_frame =
+            |delays: &[u32], elapsed| playing_frame(delays.len(), |ix| delays[ix], elapsed);
         // 0 ms plays as 100 ms.
         assert_eq!(playing_frame(&[0, 50], 99), (0, Some(1)));
         assert_eq!(playing_frame(&[0, 50], 100), (1, Some(50)));

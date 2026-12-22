@@ -261,7 +261,7 @@ impl SettingsView {
     fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plate = self.profile.decor.nameplate()?;
         let mxc = plate.image_mxc.clone()?;
-        let source = ImageSource::from(images::banner(&mxc, None, cx)?);
+        let source = ImageSource::from(images::banner(&mxc, Some(cx.entity_id()), cx)?);
         let natural = natural_size(&source, cx)?;
         let size = if compact {
             POSITION_EDITOR_COMPACT
@@ -282,13 +282,7 @@ impl SettingsView {
             .border_1()
             .border_color(theme.border)
             .cursor(CursorStyle::OpenHand)
-            .child(positioned_image(
-                "nameplate-position-picture",
-                source,
-                Some(current),
-                px(0.),
-                cx,
-            ))
+            .child(positioned_image(source, Some(current), px(0.)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -533,7 +527,9 @@ fn preset_preview(slot: DecorSlot, id: &str, cx: &mut Context<SettingsView>) -> 
                 .rounded(px(8.))
                 .overflow_hidden()
                 .bg(theme.card)
-                .children(layers.map(|layers| nameplate_backdrop(&layers, theme.card, px(8.), cx)))
+                .children(layers.map(|layers| {
+                    nameplate_backdrop(&layers, theme.card, px(8.), cx.entity_id(), cx)
+                }))
                 .into_any_element()
         }
         DecorSlot::Effect => {

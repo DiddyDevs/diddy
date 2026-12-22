@@ -64,15 +64,20 @@ impl ImageViewer {
                 .core()
                 .fetch_media_source(media.source.clone(), FetchFormat::File);
             cx.spawn(async move |this, cx| {
-                let bytes = request.await;
-                // If the viewer closed during the download, skip decoding.
+                let image = match request.await {
+                    // Up to 256 MB are looked through and hashed here.
+                    Ok(bytes) => {
+                        cx.background_spawn(async move { crate::images::encoded_image(bytes) })
+                            .await
+                    }
+                    Err(_) => None,
+                };
+                // If the viewer closed during the download, nothing decodes it.
                 let _ = this.update(cx, |this, cx| {
-                    let image = bytes.ok().and_then(|bytes| {
-                        let format = crate::images::decodable_format(&bytes)?;
-                        let image =
-                            Arc::new(gpui::Image::from_bytes(format, Arc::unwrap_or_clone(bytes)));
+                    let image = image.map(|image| {
+                        let image = Arc::new(image);
                         image.claim_asset(cx);
-                        Some(image)
+                        image
                     });
                     this.original = Some(image.ok_or(()));
                     cx.notify();

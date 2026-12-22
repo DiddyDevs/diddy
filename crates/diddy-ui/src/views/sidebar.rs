@@ -953,7 +953,13 @@ impl Sidebar {
             (picture, plate)
         };
         let plate = plate.map(|plate| {
-            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::ROW, cx)
+            super::profile_decor::nameplate_backdrop(
+                &plate,
+                theme.sidebar,
+                radius::ROW,
+                cx.entity_id(),
+                cx,
+            )
         });
         let leading = if room.is_direct {
             let seed = room.dm_user_id.clone().unwrap_or_else(|| room.id.clone());

@@ -671,7 +671,8 @@ impl Workspace {
         let count = header::count_label(room.is_direct, room.member_count, participants, presence);
         let members_open = state.show_members;
         let menu_open = self.room_menu_open();
-        let tile = header::room_tile(room, picture.as_deref(), presence, cx).into_any_element();
+        let tile = header::room_tile(room, picture.as_deref(), presence, cx.entity_id(), cx)
+            .into_any_element();
         let topic_room = room.id.clone();
         h_flex()
             .h(px(54.))

@@ -180,6 +180,7 @@ pub(super) fn room_tile(
     room: &RoomSummary,
     picture: Option<&str>,
     presence: Option<Presence>,
+    view: gpui::EntityId,
     cx: &mut gpui::App,
 ) -> impl IntoElement + use<> {
     const SIZE: f32 = 32.;
@@ -192,7 +193,7 @@ pub(super) fn room_tile(
             .size(px(SIZE))
             .into_any_element()
     } else {
-        room_picture_tile(room, picture, SIZE, &theme, cx).into_any_element()
+        room_picture_tile(room, picture, SIZE, &theme, view, cx).into_any_element()
     };
     // The avatar's presence badge on a 32 px avatar: an 11 px shape in a
     // 2 px ring of the header's colour, 3 px past the corner.
@@ -219,9 +220,10 @@ fn room_picture_tile(
     picture: Option<&str>,
     size: f32,
     theme: &Theme,
+    view: gpui::EntityId,
     cx: &mut gpui::App,
 ) -> impl IntoElement + use<> {
-    let image = picture.and_then(|uri| crate::images::thumbnail(uri, size as u32, None, cx));
+    let image = picture.and_then(|uri| crate::images::thumbnail(uri, size as u32, Some(view), cx));
     div()
         .size(px(size))
         .flex()

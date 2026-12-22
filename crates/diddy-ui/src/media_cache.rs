@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
-use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat, ImageSource, RenderImage};
+use gpui::{App, AppContext as _, EntityId, Global, Image, RenderImage};
 use image::{Frame, RgbaImage};
 
-use crate::images::decodable_format;
+use crate::images::encoded_image;
 use crate::media_budget::{self, Key, Source};
 use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
 use crate::state::AppState;
@@ -46,23 +46,15 @@ pub enum PlayState {
     Failed(String),
 }
 
-/// A picture that may move: what GPUI decodes itself, or the frames of an
-/// animated PNG, which it would show still.
+/// A picture that may move, all its frames decoded.
 enum Moving {
     Ready {
-        source: ImageSource,
+        source: Arc<RenderImage>,
         bytes: usize,
         last_used: Instant,
     },
     /// Not retried this session.
     Failed,
-}
-
-/// What the background decoding of a moving picture found.
-enum Decoded {
-    Frames(Vec<Frame>),
-    Bytes(ImageFormat, Vec<u8>, usize),
-    Unknown,
 }
 
 /// Maximum moving decorations (nameplates/effects) kept in GPU/RAM at once,
@@ -148,8 +140,11 @@ pub fn image(
         .fetch_media_source(source.clone(), format);
     cx.spawn(async move |cx| {
         let entry = match request.await {
-            Ok(bytes) => match decodable_format(&bytes) {
-                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+            Ok(bytes) => match cx
+                .background_spawn(async move { encoded_image(bytes) })
+                .await
+            {
+                Some(image) => Entry::Ready(Arc::new(image)),
                 None => Entry::Failed,
             },
             Err(err) => {
@@ -248,14 +243,13 @@ pub(crate) fn evict_preview(source: Source, cx: &mut App) {
 }
 
 /// The whole file of a picture that may move, or `None` while it loads or
-/// if it failed. GIF and WebP play as GPUI decodes them; an animated PNG is
-/// split into its frames here (`crate::apng`) so it plays too. `view` as
-/// for [`image`].
+/// if it failed. Its frames (one for a still picture) are decoded in the
+/// background. `view` as for [`image`].
 pub fn moving_image(
     source: &MediaSourceRef,
     view: Option<EntityId>,
     cx: &mut App,
-) -> Option<ImageSource> {
+) -> Option<Arc<RenderImage>> {
     let ui = cx.default_global::<MediaUi>();
     let now = Instant::now();
     match ui.moving.get_mut(source) {
@@ -292,40 +286,25 @@ pub fn moving_image(
             }
             Err(err) => {
                 tracing::debug!("loading {} failed: {err:#}", source.uri());
-                Decoded::Unknown
+                None
             }
         };
         let now = Instant::now();
         let (entry, incoming_bytes) = match decoded {
-            Decoded::Frames(frames) => {
+            Some(frames) => {
                 let bytes: usize = frames.iter().map(|frame| frame.buffer().len()).sum();
                 (
                     Moving::Ready {
-                        source: ImageSource::Render(Arc::new(RenderImage::new(frames))),
+                        source: Arc::new(RenderImage::new(frames)),
                         bytes,
                         last_used: now,
                     },
                     bytes,
                 )
             }
-            Decoded::Bytes(format, bytes, estimated_bytes) => (
-                Moving::Ready {
-                    source: ImageSource::Image(Arc::new(Image::from_bytes(format, bytes))),
-                    bytes: estimated_bytes,
-                    last_used: now,
-                },
-                estimated_bytes,
-            ),
-            Decoded::Unknown => (Moving::Failed, 0),
+            None => (Moving::Failed, 0),
         };
         cx.update(|cx| {
-            if let Moving::Ready {
-                source: ImageSource::Image(image),
-                ..
-            } = &entry
-            {
-                image.claim_asset(cx);
-            }
             let (redraw, evicted) = {
                 let ui = cx.default_global::<MediaUi>();
                 ui.moving_loading.remove(&source);
@@ -349,7 +328,7 @@ pub fn moving_image(
                 (redraw, evicted)
             };
             for old in evicted {
-                release_moving(old, cx);
+                cx.drop_image(old, None);
             }
             waiting::redraw(redraw, cx);
         });
@@ -380,7 +359,7 @@ fn evict_moving(
     total_bytes: &mut usize,
     incoming_bytes: usize,
     now: Instant,
-) -> Vec<ImageSource> {
+) -> Vec<Arc<RenderImage>> {
     let mut evicted = Vec::new();
     let mut scanned = 0usize;
     let max_scan = order.len();
@@ -408,39 +387,35 @@ fn evict_moving(
     evicted
 }
 
-fn release_moving(source: ImageSource, cx: &mut App) {
-    match source {
-        ImageSource::Render(image) => cx.drop_image(image, None),
-        ImageSource::Image(image) => image.release_asset(cx),
-        _ => {}
-    }
-}
-
-fn estimate_encoded_moving_bytes(bytes: &[u8]) -> usize {
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok())
-        .map(|(w, h)| (w as usize).saturating_mul(h as usize).saturating_mul(4))
-        .unwrap_or_else(|| bytes.len().saturating_mul(4))
-}
-
-fn decode_moving(bytes: &[u8]) -> Decoded {
-    let Some(format) = decodable_format(bytes) else {
-        return Decoded::Unknown;
-    };
-    // Every moving picture is split into frames here, off the UI thread:
-    // the views that draw it (`positioned_image`) pace and round it
-    // themselves, which GPUI's `img` cannot.
-    if let Some(mut frames) = crate::animations::decode_frames(bytes) {
-        crate::animations::fit_frames(&mut frames, MOVING_FRAME_BUDGET);
-        return Decoded::Frames(frames);
+/// Every frame of a picture that may move, or the one of a still picture,
+/// ready to paint. `None` for what is no picture, or an animation too big to
+/// play: the caller shows a still instead.
+fn decode_moving(bytes: &[u8]) -> Option<Vec<Frame>> {
+    if let Some(frames) = crate::animations::decode_frames(bytes, MOVING_FRAME_BUDGET) {
+        return Some(frames);
     }
     if diddy_core::image_limits::measure(bytes).is_some_and(|picture| picture.frames > 1) {
-        // An animation too big to play: the caller shows a still instead.
-        return Decoded::Unknown;
+        return None;
     }
-    Decoded::Bytes(format, bytes.to_vec(), estimate_encoded_moving_bytes(bytes))
+    crate::preview_shrink::decode(bytes).map(|frame| vec![frame])
+}
+
+/// Puts a picture that was decoded on the way to something else where
+/// [`preview`] finds it, `None` if it cannot be read. Views that wait for
+/// it already get it from their own request.
+pub(crate) fn store_preview(key: Source, frame: Option<Frame>, cx: &mut App) {
+    let ui = cx.default_global::<MediaUi>();
+    if ui.previews.contains_key(&key) {
+        return;
+    }
+    let Some(frame) = frame else {
+        ui.previews.insert(key, Entry::Failed);
+        return;
+    };
+    let bytes = frame.buffer().as_raw().len();
+    let image = Arc::new(RenderImage::new(vec![frame]));
+    ui.previews.insert(key.clone(), Entry::Ready(image));
+    media_budget::ready(Key::Preview(key), bytes, cx);
 }
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
@@ -707,7 +682,10 @@ mod tests {
 
         let a = MediaSourceRef::Plain("mxc://example/a".into());
         let b = MediaSourceRef::Plain("mxc://example/b".into());
-        let dummy = || ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, vec![])));
+        let dummy = || {
+            let pixel = RgbaImage::from_pixel(1, 1, image::Rgba([0; 4]));
+            Arc::new(RenderImage::new(vec![Frame::new(pixel)]))
+        };
 
         entries.insert(
             a.clone(),

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, EntityId, Global, Image, ImageFormat};
+use gpui::{App, AppContext as _, EntityId, Global, Image, ImageFormat};
 
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
@@ -44,7 +44,10 @@ const BANNER_SIZE: (u32, u32) = (800, 600);
 /// add up while a session runs: scrolling through rooms and opening profiles
 /// decodes a picture per person and size seen. Past the budget the least
 /// recently drawn pictures make way for newer ones.
-const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Banners take 2 MB each and stickers a quarter of one, so with less room
+/// than this a few profiles or one page of stickers pushed out the avatars on
+/// screen, which then loaded over and over.
+const MAX_CACHE_BYTES: usize = 24 * 1024 * 1024;
 
 /// The physical size to fetch for `size` logical pixels: twice it so HiDPI
 /// screens stay sharp, rounded the way the core rounds the request
@@ -235,8 +238,11 @@ fn load(
     };
     cx.spawn(async move |cx| {
         let entry = match request.await {
-            Ok(bytes) => match decodable_format(&bytes) {
-                Some(format) => Entry::Ready(Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+            Ok(bytes) => match cx
+                .background_spawn(async move { encoded_image(bytes) })
+                .await
+            {
+                Some(image) => Entry::Ready(Arc::new(image)),
                 None => Entry::Failed,
             },
             Err(err) => {
@@ -280,8 +286,6 @@ fn load(
     None
 }
 
-/// Thumbnails are whatever the server produced, so trust the bytes rather
-/// than a content type we do not get.
 /// [`sniff_format`] for bytes that go to GPUI as an [`Image`]: GPUI decodes
 /// them without limits, every frame of an animation included, so a picture
 /// that would take more than [`diddy_core::image_limits::MAX_DECODED_BYTES`]
@@ -292,6 +296,15 @@ pub(crate) fn decodable_format(bytes: &[u8]) -> Option<ImageFormat> {
         .then_some(format)
 }
 
+/// `bytes` as a picture for GPUI, if it can decode them. Reads every chunk of
+/// an animation, copies and hashes the bytes: call it off the UI thread.
+pub(crate) fn encoded_image(bytes: Arc<Vec<u8>>) -> Option<Image> {
+    let format = decodable_format(&bytes)?;
+    Some(Image::from_bytes(format, Arc::unwrap_or_clone(bytes)))
+}
+
+/// Thumbnails are whatever the server produced, so trust the bytes rather
+/// than a content type we do not get.
 pub(crate) fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(ImageFormat::Png)

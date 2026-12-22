@@ -514,7 +514,13 @@ fn render_member(
         .hover(move |el| el.bg(if row.selected { active } else { hover }).opacity(1.))
         .when(plate.is_some(), |el| el.relative().overflow_hidden())
         .children(plate.map(|plate| {
-            super::profile_decor::nameplate_backdrop(&plate, theme.sidebar, radius::CONTROL, cx)
+            super::profile_decor::nameplate_backdrop(
+                &plate,
+                theme.sidebar,
+                radius::CONTROL,
+                panel.entity_id(),
+                cx,
+            )
         }))
         .child(avatar)
         .child(

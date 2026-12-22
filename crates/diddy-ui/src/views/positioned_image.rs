@@ -15,78 +15,29 @@ use std::time::{Duration, Instant};
 use diddy_core::profile::ImagePos;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Corners, ElementId, GlobalElementId, Image, ImageSource,
-    InspectorElementId, LayoutId, ObjectFit, Pixels, Position, RenderImage, Style, Window, point,
-    px, relative, size,
+    App, Bounds, Corners, ElementId, GlobalElementId, Image, ImageSource, InspectorElementId,
+    LayoutId, Pixels, Position, RenderImage, Style, Window, point, px, relative, size,
 };
 
 use crate::animation_model::{playing_frame, plays};
 use crate::animations::wake_view;
 use crate::image_pos_model::{clamped_radius, placement};
-use crate::theme::{img, monochrome_pictures};
+use crate::theme::monochrome_pictures;
 
 /// The picture `source` over its whole parent, showing the part `pos`
-/// asks for, with corners of `rounding`. Falls back to a plain centred
-/// cover while the picture cannot be read.
+/// asks for, with corners of `rounding`. An encoded picture is decoded by
+/// GPUI in the background; until then (or if it cannot be read) nothing is
+/// drawn. The caller keeps its decoded pixels by claiming the asset, as
+/// [`crate::images`] does.
 pub fn positioned_image(
-    id: impl Into<ElementId>,
     source: ImageSource,
     pos: Option<ImagePos>,
     rounding: Pixels,
-    cx: &mut App,
-) -> AnyElement {
-    let id = id.into();
-    match decoded(&source, cx) {
-        Some(data) if data.frame_count() > 0 => PositionedImage {
-            data,
-            pos,
-            rounding,
-        }
-        .into_any_element(),
-        // GPUI only steps through the frames of a picture that has an id.
-        _ => img(source)
-            .id(id)
-            .absolute()
-            .inset_0()
-            .size_full()
-            .rounded(rounding)
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-    }
-}
-
-/// The decoded pictures of encoded sources, by GPUI image id. Few and small:
-/// moving pictures arrive decoded already.
-#[derive(Default)]
-struct Decoded(HashMap<u64, Option<Arc<RenderImage>>>);
-
-impl gpui::Global for Decoded {}
-
-/// More pictures than this are forgotten (and dropped from GPUI's atlas).
-const MAX_DECODED: usize = 16;
-
-/// The frames of `source`, if it is a picture this element can paint.
-fn decoded(source: &ImageSource, cx: &mut App) -> Option<Arc<RenderImage>> {
-    match source {
-        ImageSource::Render(data) => Some(data.clone()),
-        ImageSource::Image(image) => {
-            if let Some(known) = cx.default_global::<Decoded>().0.get(&image.id) {
-                return known.clone();
-            }
-            let data = image.to_image_data(cx.svg_renderer()).ok();
-            let cache = cx.default_global::<Decoded>();
-            let dropped: Vec<_> = if cache.0.len() >= MAX_DECODED {
-                cache.0.drain().filter_map(|(_, data)| data).collect()
-            } else {
-                Vec::new()
-            };
-            cache.0.insert(image.id, data.clone());
-            for data in dropped {
-                cx.drop_image(data, None);
-            }
-            data
-        }
-        _ => None,
+) -> impl IntoElement {
+    PositionedImage {
+        source,
+        pos,
+        rounding,
     }
 }
 
@@ -130,13 +81,14 @@ fn header_size(image: &Arc<Image>) -> Option<(f32, f32)> {
 }
 
 struct PositionedImage {
-    data: Arc<RenderImage>,
+    source: ImageSource,
     pos: Option<ImagePos>,
     rounding: Pixels,
 }
 
 impl Element for PositionedImage {
-    type RequestLayoutState = ();
+    /// The picture, once it is decoded.
+    type RequestLayoutState = Option<Arc<RenderImage>>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -153,7 +105,7 @@ impl Element for PositionedImage {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Option<Arc<RenderImage>>) {
         let mut style = Style {
             position: Position::Absolute,
             ..Style::default()
@@ -161,7 +113,13 @@ impl Element for PositionedImage {
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
         style.size = size(relative(1.).into(), relative(1.).into());
-        (window.request_layout(style, [], cx), ())
+        let data = match &self.source {
+            ImageSource::Render(data) => Some(data.clone()),
+            // Redraws this view when it is decoded.
+            ImageSource::Image(image) => image.clone().use_render_image(window, cx),
+            _ => None,
+        };
+        (window.request_layout(style, [], cx), data)
     }
 
     fn prepaint(
@@ -169,7 +127,7 @@ impl Element for PositionedImage {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Option<Arc<RenderImage>>,
         _: &mut Window,
         _: &mut App,
     ) {
@@ -180,13 +138,16 @@ impl Element for PositionedImage {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        data: &mut Option<Arc<RenderImage>>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
+        let Some(data) = data.take().filter(|data| data.frame_count() > 0) else {
+            return;
+        };
         let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let first = self.data.size(0);
+        let first = data.size(0);
         let rect = placement(
             (width, height),
             (first.width.0 as f32, first.height.0 as f32),
@@ -197,13 +158,13 @@ impl Element for PositionedImage {
             size: size(px(rect.width), px(rect.height)),
         };
         let radius = px(clamped_radius(f32::from(self.rounding), width, height));
-        let frame = self.frame(window, cx);
+        let frame = frame_to_paint(&data, window, cx);
         window
             .paint_image(
                 bounds,
                 drawn,
                 Corners::all(radius),
-                self.data.clone(),
+                data,
                 frame,
                 monochrome_pictures(),
             )
@@ -211,23 +172,19 @@ impl Element for PositionedImage {
     }
 }
 
-impl PositionedImage {
-    /// The frame to paint now. A moving picture asks for the view to render
-    /// again when that frame is over, unless it should stand still: while no
-    /// window of the app is active, or with reduced motion (like GPUI).
-    fn frame(&self, window: &Window, cx: &mut App) -> usize {
-        let count = self.data.frame_count();
-        if !plays(count, cx.reduce_motion(), window.is_window_active()) {
-            return 0;
-        }
-        let delays: Vec<u32> = (0..count)
-            .map(|ix| u32::try_from(Duration::from(self.data.delay(ix)).as_millis()).unwrap_or(0))
-            .collect();
-        let elapsed = u64::try_from(clock().elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (ix, wait) = playing_frame(&delays, elapsed);
-        if let Some(wait) = wait {
-            wake_view(window.current_view(), Duration::from_millis(wait), cx);
-        }
-        ix
+/// The frame to paint now. A moving picture asks for the view to render
+/// again when that frame is over, unless it should stand still: while no
+/// window of the app is active, or with reduced motion (like GPUI).
+fn frame_to_paint(data: &RenderImage, window: &Window, cx: &mut App) -> usize {
+    let count = data.frame_count();
+    if !plays(count, cx.reduce_motion(), window.is_window_active()) {
+        return 0;
     }
+    let delay = |ix| u32::try_from(Duration::from(data.delay(ix)).as_millis()).unwrap_or(0);
+    let elapsed = u64::try_from(clock().elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (ix, wait) = playing_frame(count, delay, elapsed);
+    if let Some(wait) = wait {
+        wake_view(window.current_view(), Duration::from_millis(wait), cx);
+    }
+    ix
 }

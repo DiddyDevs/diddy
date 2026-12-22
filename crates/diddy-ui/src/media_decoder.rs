@@ -1,4 +1,4 @@
-//! Keep inline decoding on two reusable workers. Limiting concurrency on
+//! Keep inline decoding on a few reusable workers. Limiting concurrency on
 //! the general executor still spreads large allocations across many threads,
 //! each of which can keep its own free heap pages after a long scroll.
 
@@ -11,7 +11,17 @@ type Job = Box<dyn FnOnce() + Send>;
 /// without sending (the row scrolled away) immediately frees the worker.
 pub struct Decoder(Sender<Job>);
 
-static AVAILABLE: LazyLock<Receiver<Decoder>> = LazyLock::new(|| workers(2));
+static AVAILABLE: LazyLock<Receiver<Decoder>> = LazyLock::new(|| {
+    workers(worker_count(
+        std::thread::available_parallelism().map_or(1, usize::from),
+    ))
+});
+
+/// Two workers, up to four where there are the cores for it: with two, a pair
+/// of long GIFs held up every other picture on screen.
+fn worker_count(cores: usize) -> usize {
+    (cores / 2).clamp(2, 4)
+}
 
 fn workers(count: usize) -> Receiver<Decoder> {
     let (available, idle) = bounded(count);
@@ -59,6 +69,11 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn there_are_two_to_four_workers() {
+        assert_eq!([1, 4, 6, 8, 64].map(worker_count), [2, 2, 3, 4, 4]);
+    }
 
     #[test]
     fn cancelled_requests_release_the_slot_and_reuse_the_worker() {
