@@ -47,7 +47,8 @@ pub struct VoiceRecorder {
 
 impl VoiceRecorder {
     /// Opens `device` (the system default when `None` or when it is gone) and
-    /// starts recording; recording stops by itself after `max`. Blocks until
+    /// starts recording; recording stops by itself after `max`: the microphone
+    /// is closed and what was recorded waits for [`Self::stop`]. Blocks until
     /// the microphone is open, so call it off the UI thread.
     pub fn start(device: Option<&str>, max: Duration) -> Result<Self> {
         let wanted = device.map(str::to_owned);
@@ -88,7 +89,8 @@ impl VoiceRecorder {
         samples_to_duration(self.lock().samples)
     }
 
-    /// Whether the maximum length is reached and nothing more is recorded.
+    /// Whether the maximum length is reached: the microphone is closed and
+    /// nothing more is recorded.
     pub fn is_full(&self) -> bool {
         self.lock().full
     }
@@ -134,9 +136,11 @@ fn samples_to_duration(samples: u64) -> Duration {
     Duration::from_millis(samples * 1000 / u64::from(SAMPLE_RATE))
 }
 
-/// The recording loop: runs until told to finish or cancel.
-fn record(
-    stream: cpal::Stream,
+/// The recording loop: runs until told to finish or cancel. Dropping
+/// `microphone` (the input stream) closes the device; that happens as soon as
+/// `max` is reached, not only at the end.
+fn record<M>(
+    microphone: M,
     rate: u32,
     max: Duration,
     inbox: &Receiver<Message>,
@@ -148,6 +152,7 @@ fn record(
     let mut resampled = Vec::new();
     let mut levels = Vec::new();
     let mut encoder = OggOpusStream::new();
+    let mut microphone = Some(microphone);
     let lock = || progress.lock().unwrap_or_else(PoisonError::into_inner);
     for message in inbox {
         match message {
@@ -165,20 +170,30 @@ fn record(
                 resampled.truncate(room);
                 meter.push(&resampled, &mut levels);
                 let pushed = stream.push(&resampled);
+                let full = stream.samples() >= max_samples;
+                if full {
+                    // Before `full` is visible, so that the UI never says the
+                    // recording has ended while the microphone is still open.
+                    drop(microphone.take());
+                }
                 let mut progress = lock();
                 progress.samples = stream.samples();
                 progress.levels.extend_from_slice(&levels);
-                progress.full = stream.samples() >= max_samples;
+                progress.full = full;
                 if let Err(err) = pushed {
                     progress.error = Some(format!("{err:#}"));
                 }
             }
             Message::Failed(err) => {
                 warn!("microphone error while recording: {err}");
-                lock().error.get_or_insert(err);
+                let mut progress = lock();
+                // A recording that is complete stays usable.
+                if !progress.full {
+                    progress.error.get_or_insert(err);
+                }
             }
             Message::Finish(reply) => {
-                drop(stream);
+                drop(microphone);
                 let progress = std::mem::take(&mut *lock());
                 let result = match (progress.error, encoder) {
                     (Some(err), _) => Err(anyhow!("The recording failed: {err}")),
@@ -269,7 +284,61 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
     use super::*;
+
+    /// Stands in for the input stream: says when it was closed.
+    struct Microphone(Arc<AtomicBool>);
+
+    impl Drop for Microphone {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn the_limit_closes_the_microphone_and_keeps_the_recording() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let (messages, inbox) = channel();
+        let thread = {
+            let microphone = Microphone(closed.clone());
+            let progress = progress.clone();
+            std::thread::spawn(move || {
+                record(
+                    microphone,
+                    SAMPLE_RATE,
+                    Duration::from_millis(500),
+                    &inbox,
+                    &progress,
+                )
+            })
+        };
+        let second = vec![0.5; SAMPLE_RATE as usize];
+        messages.send(Message::Samples(second.clone())).unwrap();
+        let started = Instant::now();
+        while !progress.lock().unwrap().full {
+            assert!(started.elapsed() < Duration::from_secs(30), "never full");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Closed at once, while the recording still waits to be sent.
+        assert!(closed.load(Ordering::SeqCst));
+
+        // What arrives after the limit changes nothing, not even an error.
+        messages.send(Message::Samples(second)).unwrap();
+        messages
+            .send(Message::Failed("unplugged".to_owned()))
+            .unwrap();
+        let (reply, result) = channel();
+        messages.send(Message::Finish(reply)).unwrap();
+        let recording = result.recv().unwrap().unwrap();
+        assert_eq!(recording.duration, Duration::from_millis(500));
+        assert_eq!(recording.levels.len(), 5);
+        assert!(!recording.bytes.is_empty());
+        thread.join().unwrap();
+    }
 
     #[test]
     fn durations_come_from_the_sample_count() {
