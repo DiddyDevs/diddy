@@ -6,6 +6,8 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use matrix_sdk::config::StoreConfig;
+use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{
@@ -16,7 +18,10 @@ use matrix_sdk::ruma::{
     },
     serde::Raw,
 };
-use matrix_sdk::{Client, Room, SessionChange};
+use matrix_sdk::{
+    Client, Room, SessionChange, SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore,
+    SqliteStateStore,
+};
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
 use tokio::sync::{
@@ -267,6 +272,39 @@ pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send
 /// encryption settings stay as they were.
 pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path).passphrase(Some(passphrase))
+}
+
+/// Opens the stores of a session as the SDK's builder does, but all at the same
+/// time. Each derives its key from the passphrase first, with 200,000 rounds of
+/// hashing that take a few hundred milliseconds of computing; the builder
+/// opens them in one task, where one waits for the other, and nothing shows
+/// until the last one is open.
+async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
+    /// Runs `open` on a thread of its own: the key takes too long for the
+    /// threads that serve everything else.
+    async fn elsewhere<S: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
+        open: impl Future<Output = Result<S, E>> + Send + 'static,
+    ) -> Result<S> {
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || runtime.block_on(open))
+            .await?
+            .map_err(Into::into)
+    }
+    let config = || store_config(path, passphrase);
+    let (state, crypto, events, media) = (config(), config(), config(), config());
+    let (state, crypto, events, media) = tokio::try_join!(
+        elsewhere(async move { SqliteStateStore::open_with_config(&state).await }),
+        elsewhere(async move { SqliteCryptoStore::open_with_config(&crypto).await }),
+        elsewhere(async move { SqliteEventCacheStore::open_with_config(&events).await }),
+        elsewhere(async move { SqliteMediaStore::open_with_config(&media).await }),
+    )?;
+    // The name the builder uses by default for this lock.
+    let lock = CrossProcessLockConfig::multi_process("main");
+    Ok(StoreConfig::new(lock)
+        .state_store(state)
+        .crypto_store(crypto)
+        .event_cache_store(events)
+        .media_store(media))
 }
 
 impl Core {
@@ -761,10 +799,7 @@ impl Core {
 
         let client = Client::builder()
             .homeserver_url(&stored.homeserver)
-            .sqlite_store_with_config_and_cache_path(
-                store_config(&stored.store_dir, &stored.store_passphrase),
-                None::<PathBuf>,
-            )
+            .store_config(open_stores(&stored.store_dir, &stored.store_passphrase).await?)
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -1342,6 +1377,23 @@ fn forget_rooms<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
+        let dir = tempfile::tempdir().unwrap();
+        // Written by the SDK's builder, as after signing in.
+        Client::builder()
+            .homeserver_url("http://127.0.0.1:1")
+            .sqlite_store_with_config_and_cache_path(
+                store_config(dir.path(), "right"),
+                None::<PathBuf>,
+            )
+            .build()
+            .await
+            .unwrap();
+        assert!(open_stores(dir.path(), "right").await.is_ok());
+        assert!(open_stores(dir.path(), "wrong").await.is_err());
+    }
 
     #[test]
     fn only_someone_else_typing_counts() {
