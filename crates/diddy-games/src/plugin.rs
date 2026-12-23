@@ -37,7 +37,8 @@
 //!   the last refused command, cleared on the next command or table change.
 //! * table.public is Game::public (null before start). private is Game::private
 //!   for this device only, null when absent or awaiting delivery. Always replace
-//!   both. Never reuse a previous hand. private_seq is internal to delivery.
+//!   both. While private is null a page may keep the previous hand of the round
+//!   in sight, never playable. private_seq is internal to delivery.
 //!   Remaining milliseconds = deadline - (Date.now() + offset_ms).
 //!
 //! Use `diddy.send(JSON.stringify(command))` with exactly one of

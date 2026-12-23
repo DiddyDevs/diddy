@@ -29,7 +29,8 @@
 //         idempotent. Keep nodes and change them (UI.keyed, UI.text), do not rebuild.
 //           pub    Game::public of the game
 //           priv   Game::private for this device, or null (spectator, or not arrived yet).
-//                  Never keep an earlier one.
+//                  An earlier one may stay in sight while the next is on its way, but only
+//                  within the same round, and never with a move to make.
 //           state  { tableId, seq, role: "host"|"player"|"spectator", me: player id | null,
 //                    players: [{ id, userId, name, me }],  // at the table now, in seat order
 //                    options,                              // as the table was opened
@@ -757,7 +758,8 @@ const Games = (() => {
       else status = host ? t("lobby.ready") : t("lobby.wait", { name: userName(hostUser) });
       UI.text(heading, status);
       UI.text(count, closed ? "" : t("lobby.seats", { n: seated, max }));
-      UI.text(options, summary(state));
+      // Lines break between the options, never between a label and its number.
+      UI.text(options, summary(state).split(" · ").map((part) => part.replaceAll(" ", "\u00a0")).join(" · "));
 
       const actions = [];
       const refusal = snapshot.join_refusal;

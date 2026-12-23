@@ -175,6 +175,8 @@
     }
 
     let previousTurn;
+    let held = []; // the hand this device last got in this round
+    let wasOver = false;
     function update(pub, priv, state) {
       const me = pub.seats.find(s => s.player === state.me);
       const over = pub.phase === "over";
@@ -235,8 +237,13 @@
       pile.onclick = canDraw ? draw : null;
       attr(pile, "aria-disabled", canDraw ? null : "true");
 
+      // After every move the table arrives a moment before the hand that goes with it. Until then
+      // the last hand stays in sight, but nothing in it can be played.
+      if (priv) held = priv.hand;
+      else if (!me?.playing || state.closed || (wasOver && !over)) held = [];
+      wasOver = over;
       const copies = new Map();
-      fan.update((priv?.hand || []).map((code, index) => {
+      fan.update(held.map((code, index) => {
         const copy = copies.get(code) || 0;
         copies.set(code, copy + 1);
         const playable = canPlay && priv.playable.includes(code) &&
@@ -244,9 +251,9 @@
         return { key: code + ":" + copy, create: () => card(code, t),
           disabled: !playable || state.busy, press: () => play(code, pub.turn) };
       }), { animate: false });
-      table.hand.hidden = !priv?.hand.length;
+      table.hand.hidden = !held.length;
       const message = state.closed ? "" : over ? (pub.deadline ? "next" : "few")
-        : !me ? "spectate" : !me.playing ? "joining" : !priv ? "loading"
+        : !me ? "spectate" : !me.playing ? "joining" : !priv && !held.length ? "loading"
         : mine ? (pub.drawn ? "after" : "turn") : "";
       text(note, message ? t(message) : "");
       table.note.hidden = !message;
