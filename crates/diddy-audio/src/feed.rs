@@ -1262,9 +1262,10 @@ mod tests {
         source.try_seek(at(300_000)).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(feed.duration() <= at(300_000), "nothing lies ahead there");
-        // Back to what is there: it plays meanwhile.
-        source.try_seek(at(20_000)).unwrap();
-        assert_counter(&mut source, 20_000, 1000);
+        // Back to what is there: it plays meanwhile. Not behind where the playing was before
+        // the seek: the window may have let that go while it decoded on.
+        source.try_seek(at(60_000)).unwrap();
+        assert_counter(&mut source, 60_000, 1000);
         // The download goes on and the decoder gets to the place.
         open.store(u64::MAX, Ordering::Release);
         source.try_seek(at(300_000)).unwrap();
