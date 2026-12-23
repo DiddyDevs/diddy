@@ -226,7 +226,9 @@ impl SoundList {
     /// Notes that the user added a sound: newer than an earlier removal even
     /// when this device's clock is behind the one that removed it.
     pub fn add(&mut self, path: &str, name: &str, now: u64) {
-        let ts = self.marker(path).map_or(now, |marker| now.max(marker + 1));
+        let ts = self
+            .marker(path)
+            .map_or(now, |marker| now.max(marker.saturating_add(1)));
         let mut entries = Entries::default();
         entries.add_list(self);
         entries.add(path, name, ts);
@@ -237,7 +239,7 @@ impl SoundList {
     pub fn remove(&mut self, path: &str, now: u64) {
         let ts = self
             .sound(path)
-            .map_or(now, |sound| now.max(sound.added_ts_ms + 1));
+            .map_or(now, |sound| now.max(sound.added_ts_ms.saturating_add(1)));
         let mut entries = Entries::default();
         entries.add_list(self);
         entries.remove(path, ts);
@@ -518,6 +520,14 @@ mod tests {
             sounds: sounds.to_vec(),
             removed: removed.to_vec(),
         }
+    }
+
+    #[test]
+    fn a_stored_time_at_the_maximum_does_not_overflow() {
+        let mut marked = list(&[], &[marker("a", u64::MAX)]);
+        marked.add(&path("a"), "a", NOW);
+        let mut added = list(&[sound("a", u64::MAX)], &[]);
+        added.remove(&path("a"), NOW);
     }
 
     #[test]

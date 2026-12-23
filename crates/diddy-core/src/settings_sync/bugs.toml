@@ -3,7 +3,7 @@
 [[bug]]
 name = "settings-clock-behind-loses-the-change"
 file = "settings_sync.rs"
-find = "now.max(last + 1)"
+find = "now.max(last.saturating_add(1))"
 plant = "now"
 rule = "no device goes back to an older change"
 

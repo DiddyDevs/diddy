@@ -11,7 +11,7 @@ use diddy_core::state_text::{StateContent, StateKind, StateSpan};
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem};
 
 use crate::icons::Icon;
-use crate::timeline_model::clock_label;
+use crate::timeline_model::{clock_label, time_in};
 use diddy_i18n::t;
 
 /// Fewer updates in a row are shown as they are.
@@ -210,9 +210,7 @@ pub fn created_by_name_range(line: &str, creator: &str) -> std::ops::Range<usize
 
 /// [`created_by_line`] for a millisecond timestamp in local time.
 pub fn created_by_text(creator: &str, timestamp_ms: u64) -> Option<String> {
-    let time = Local
-        .timestamp_millis_opt(i64::try_from(timestamp_ms).ok()?)
-        .single()?;
+    let time = time_in(timestamp_ms, &Local)?;
     Some(created_by_line(creator, &time))
 }
 
