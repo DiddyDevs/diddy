@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 
 use super::{Workspace, custom_emoji};
-use crate::components::{Avatar, h_flex, v_flex};
+use crate::components::{Avatar, h_flex, kbd, motion, v_flex};
 use crate::emoji;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
@@ -555,7 +555,7 @@ impl Workspace {
             .enumerate()
             .map(|(index, item)| {
                 let selected = index == menu.selected;
-                let hover = theme.list_hover;
+                let chosen = theme.primary.opacity(0.18);
                 let visual = match &item.visual {
                     Visual::Person { name, id, avatar } => Avatar::new(name.clone())
                         .seed(id.clone())
@@ -586,14 +586,13 @@ impl Workspace {
                 };
                 h_flex()
                     .id(("autocomplete", index))
-                    .h(px(36.))
+                    .min_h(fs(32.))
                     .px(px(8.))
-                    .gap(px(8.))
+                    .gap(px(10.))
                     .flex_none()
-                    .rounded(radius::CONTROL)
+                    .rounded(radius::SMALL)
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(hover))
-                    .hover(move |el| el.bg(hover))
+                    .when(selected, |el| el.bg(chosen))
                     .child(visual)
                     .child(
                         div()
@@ -604,18 +603,25 @@ impl Workspace {
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.label.clone()),
                     )
-                    .when_some(item.detail.clone(), |el, detail| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_right()
-                                .text_size(fs(font_size::CAPTION))
-                                .text_color(theme.foreground.opacity(0.65))
-                                .child(detail),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_size(fs(font_size::CAPTION))
+                            .text_color(theme.muted_foreground)
+                            .children(item.detail.clone()),
+                    )
+                    // The pointer and the arrows move the same selection.
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if let Some(menu) = &mut this.autocomplete
+                            && menu.selected != index
+                        {
+                            menu.selected = index;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(menu) = &mut this.autocomplete {
                             menu.selected = index;
@@ -625,56 +631,79 @@ impl Workspace {
                     }))
             })
             .collect::<Vec<_>>();
+        let hint = |keys: &'static str, what: &'static str| {
+            h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .child(kbd(keys, &theme))
+                .child(what)
+        };
+        let title = menu
+            .header
+            .clone()
+            .unwrap_or_else(|| menu.query.trigger.title().to_owned());
+        let popover = v_flex()
+            // Clicks and scrolling stay off the timeline underneath.
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_autocomplete(cx)))
+            .rounded(radius::ROW)
+            .overflow_hidden()
+            .bg(theme.menu)
+            .border_1()
+            .border_color(theme.rim)
+            .shadow(theme.shadow_2())
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .truncate()
+                    .text_size(fs(font_size::CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(title),
+            )
+            .child(
+                v_flex()
+                    .id("autocomplete-list")
+                    .track_scroll(&menu.scroll)
+                    .max_h(fs(232.))
+                    .px(px(5.))
+                    .pb(px(5.))
+                    .gap(px(1.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .gap_x(px(16.))
+                    .gap_y(px(4.))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(fs(font_size::CAPTION2))
+                    .text_color(theme.muted_foreground)
+                    .child(hint("↑ ↓", diddy_i18n::t!("Choose")))
+                    .child(hint("Tab", diddy_i18n::t!("Insert")))
+                    .child(hint("Esc", diddy_i18n::t!("Close"))),
+            );
         Some(
-            v_flex()
-                // Clicks and scrolling stay off the timeline underneath.
-                .occlude()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_autocomplete(cx)))
+            div()
                 .absolute()
                 .bottom(relative(1.))
                 .left(px(16.))
                 .right(px(16.))
                 .mb(px(8.))
-                .max_h(px(240.))
-                .rounded(radius::PANEL)
-                .overflow_hidden()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .shadow(vec![gpui::BoxShadow {
-                    color: theme.shadow,
-                    offset: gpui::point(px(0.), px(4.)),
-                    blur_radius: px(16.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-                .child(
-                    h_flex()
-                        .h(px(36.))
-                        .flex_none()
-                        .px(px(12.))
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(fs(font_size::CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(
-                                    menu.header
-                                        .clone()
-                                        .unwrap_or_else(|| menu.query.trigger.title().to_owned()),
-                                ),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .id("autocomplete-list")
-                        .track_scroll(&menu.scroll)
-                        .min_h_0()
-                        .p(px(8.))
-                        .pt(px(0.))
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
+                .child(motion::appear(
+                    popover,
+                    "autocomplete",
+                    motion::QUICK,
+                    motion::From::Below,
+                ))
                 .into_any_element(),
         )
     }

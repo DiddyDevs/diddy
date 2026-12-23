@@ -36,7 +36,10 @@ pub use status_menu::{
     Account, IdleTracker, STATUS_OPTIONS, StatusMenu, StatusMenuEvent, account_subtitle,
     panel_status,
 };
-pub use text_input::{InputEvent, TextInput};
+pub use text_input::{
+    InputEvent, Left as InputLeft, MoveDown as InputDown, MoveUp as InputUp, Right as InputRight,
+    TextInput,
+};
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, cover as cover_tooltips};
 pub use unread_badge::{ringed_badge, unread_badge};

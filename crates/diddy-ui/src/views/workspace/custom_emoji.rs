@@ -6,6 +6,7 @@ use diddy_core::{Mention, StickerPack};
 use gpui::{Context, Window};
 
 use super::Workspace;
+use crate::emoji::CustomEmojiPicked;
 
 /// One custom emoji.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,25 @@ pub(super) fn search<'a>(
 }
 
 impl Workspace {
+    /// Puts a custom emoji picked on the board into the message.
+    pub(super) fn insert_custom_emoji(
+        &mut self,
+        picked: &CustomEmojiPicked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mention = Mention {
+            label: format!(":{}:", picked.shortcode),
+            target: picked.mxc_uri.clone(),
+        };
+        // One label names one image: the one chosen last.
+        self.mentions.retain(|known| known.label != mention.label);
+        let text = format!("{} ", mention.label);
+        self.mentions.push(mention);
+        self.composer
+            .update(cx, |input, cx| input.insert(&text, window, cx));
+    }
+
     /// Loads the packs of the selected room once, for `:`.
     pub(super) fn load_custom_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {

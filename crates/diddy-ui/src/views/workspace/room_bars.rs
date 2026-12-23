@@ -3,11 +3,13 @@ use std::time::Duration;
 use diddy_core::room_access::{JOIN_FAILED_MESSAGE, NO_PERMISSION_MESSAGE, via_servers};
 use diddy_core::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, SharedString, div, px};
+use gpui::{AnyElement, SharedString, div, px};
 
 use super::Workspace;
-use crate::components::{Button, h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, font_size, fs};
+use crate::components::{Button, h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
 
 /// How often the access of the open room is read again; it is only a look at
 /// what the core already knows, but a sync can change it.
@@ -122,28 +124,38 @@ impl Workspace {
             ComposerSlot::Composer => return None,
             ComposerSlot::ReadOnly => h_flex()
                 .justify_center()
-                .p(px(8.))
+                .gap(px(8.))
+                .px(px(16.))
+                .py(px(8.))
+                .text_color(theme.muted_foreground)
+                .child(icon(Icon::Lock, px(16.)))
                 .child(
                     div()
-                        .text_size(fs(font_size::CALLOUT))
+                        .min_w_0()
+                        .text_size(fs(font_size::BODY))
                         .child(diddy_i18n::text(NO_PERMISSION_MESSAGE)),
                 )
                 .into_any_element(),
             ComposerSlot::Replaced(tombstone) => self.replaced_bar(&tombstone, cx),
         };
+        // Where the composer stands, and as wide.
         Some(
             v_flex()
                 .flex_none()
-                .px(px(32.))
-                .pb(px(28.))
+                .w_full()
+                .max_w(px(COMPOSER_COLUMN_WIDTH))
+                .mx_auto()
+                .px(px(16.))
+                .pb(px(24.))
                 .child(
                     v_flex()
-                        .min_h(px(52.))
+                        .min_h(px(48.))
                         .justify_center()
-                        .rounded(crate::theme::radius::CARD)
-                        .bg(theme.surface_variant)
+                        .rounded(radius::CARD)
+                        .bg(theme.background.opacity(0.94))
                         .border_1()
                         .border_color(theme.foreground.opacity(0.10))
+                        .shadow(theme.shadow_1())
                         .child(bar),
                 )
                 .into_any_element(),
@@ -168,19 +180,8 @@ impl Workspace {
         };
         let action: Option<AnyElement> = match (joined, replacement) {
             (Some(room_id), _) => Some(
-                div()
-                    .id("tombstone-open")
-                    .h(px(32.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(crate::theme::radius::CONTROL)
-                    .bg(theme.success)
-                    .text_color(theme.primary_foreground)
-                    .text_size(fs(font_size::BODY))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .child(diddy_i18n::t!("Open New Room"))
+                Button::new("tombstone-open", diddy_i18n::t!("Open New Room"))
+                    .success_soft()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.state
                             .update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
@@ -202,17 +203,17 @@ impl Workspace {
             (None, None) => None,
         };
         h_flex()
-            .gap(px(24.))
-            .py(px(12.))
-            .pl(px(20.))
-            .pr(px(12.))
+            .gap(px(16.))
+            .py(px(8.))
+            .pl(px(16.))
+            .pr(px(8.))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(fs(font_size::CALLOUT))
+                            .text_size(fs(font_size::BODY))
                             .child(tombstone.message().to_owned()),
                     )
                     .children(error.map(|message| {

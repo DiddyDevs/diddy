@@ -4,10 +4,10 @@ use chrono::{Datelike, NaiveDateTime, Timelike};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, FontWeight, ScrollHandle, SharedString, div, px};
 
-use crate::components::{h_flex, icon, v_flex};
+use crate::components::{focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::send_later_model::{PickerRange, days_in_month, hour_12};
-use crate::theme::{ActiveTheme as _, font_size, fs};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Takes the local date and time a click picked.
 pub type OnPick = Rc<dyn Fn(NaiveDateTime, &mut App)>;
@@ -26,20 +26,21 @@ pub fn value_chip(
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme().clone();
-    h_flex()
+    let hover = theme.list_hover;
+    let chip = h_flex()
         .id(id)
-        .h(px(32.))
+        .h(fs(32.))
         .px(px(12.))
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(radius::CONTROL)
         .border_1()
         .border_color(theme.surface_variant_line)
         .text_size(fs(font_size::BODY))
-        .cursor_pointer()
-        .when(open, |el| el.bg(theme.list_hover))
-        .hover(|el| el.bg(theme.list_hover))
+        .when(open, |el| el.bg(hover))
+        .hover(move |el| el.bg(hover))
         .child(label.into())
-        .child(icon(Icon::ChevronBottom, px(12.)))
+        .child(icon(Icon::ChevronBottom, px(12.)));
+    focus::control(chip, &theme).cursor_pointer()
 }
 
 /// A chip of a picker column: the selected one is tinted, the ones outside
@@ -54,12 +55,12 @@ fn chip(
     let theme = cx.theme().clone();
     div()
         .id(id)
-        .h(px(CHIP_HEIGHT))
+        .h(fs(CHIP_HEIGHT))
         .flex_none()
         .px(px(12.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded(radius::SMALL)
         .text_size(fs(font_size::BODY))
         .when(selected, |el| {
             el.bg(theme.primary_container)

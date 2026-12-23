@@ -1,35 +1,90 @@
-//! Searchable, virtualized emoji picker.
+//! The emoji picker: search, a button for each section, one virtualized list
+//! of all sections and a footer that names the emoji under the pointer.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
+use diddy_core::StickerPack;
 use emojis::{Emoji, SkinTone};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, EventEmitter, KeyDownEvent, MouseButton, Render, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, ImageSource, KeyDownEvent,
+    ListAlignment, ListOffset, ListState, Render, SharedString, WeakEntity, Window, div, list, px,
 };
 
-use crate::components::{InputEvent, TextInput, h_flex, v_flex};
-use crate::theme::ActiveTheme;
-
-use super::{
-    EmojiCategory, EmojiMatch, cached_recents, group_for_tab, prepare_recents, record_recent,
-    search_with_skin_tone,
+use super::grid::{self, Direction, Row};
+use super::{EmojiCategory, cached_recents, group_for_tab, prepare_recents, record_recent};
+use super::{search_with_skin_tone, ui};
+use crate::components::{
+    Button, EmptyState, IconButton, IconButtonSize, InputDown, InputEvent, InputLeft, InputRight,
+    InputUp, TextInput, Tooltip, h_flex, motion, v_flex,
 };
+use crate::icons::Icon;
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
-const COLUMNS: usize = 8;
-const CATEGORIES: [(EmojiCategory, &str); 10] = [
-    (EmojiCategory::Recent, diddy_i18n::t_mark!("Recent")),
-    (EmojiCategory::Smileys, diddy_i18n::t_mark!("Smileys")),
-    (EmojiCategory::People, diddy_i18n::t_mark!("People")),
-    (EmojiCategory::Animals, diddy_i18n::t_mark!("Animals")),
-    (EmojiCategory::Food, diddy_i18n::t_mark!("Food")),
-    (EmojiCategory::Activities, diddy_i18n::t_mark!("Activities")),
-    (EmojiCategory::Travel, diddy_i18n::t_mark!("Travel")),
-    (EmojiCategory::Objects, diddy_i18n::t_mark!("Objects")),
-    (EmojiCategory::Symbols, diddy_i18n::t_mark!("Symbols")),
-    (EmojiCategory::Flags, diddy_i18n::t_mark!("Flags")),
+const COLUMNS: usize = 9;
+const CELL: f32 = 36.;
+const TITLE: f32 = 28.;
+const LIST: f32 = 300.;
+const SEARCH_LIMIT: usize = 180;
+
+const GROUPS: [(EmojiCategory, &str, Icon); 9] = [
+    (
+        EmojiCategory::Smileys,
+        diddy_i18n::t_mark!("Smileys"),
+        Icon::Smile,
+    ),
+    (
+        EmojiCategory::People,
+        diddy_i18n::t_mark!("People"),
+        Icon::User,
+    ),
+    (
+        EmojiCategory::Animals,
+        diddy_i18n::t_mark!("Animals"),
+        Icon::Leaf,
+    ),
+    (EmojiCategory::Food, diddy_i18n::t_mark!("Food"), Icon::Cup),
+    (
+        EmojiCategory::Activities,
+        diddy_i18n::t_mark!("Activities"),
+        Icon::Ball,
+    ),
+    (
+        EmojiCategory::Travel,
+        diddy_i18n::t_mark!("Travel"),
+        Icon::Globe,
+    ),
+    (
+        EmojiCategory::Objects,
+        diddy_i18n::t_mark!("Objects"),
+        Icon::Bulb,
+    ),
+    (
+        EmojiCategory::Symbols,
+        diddy_i18n::t_mark!("Symbols"),
+        Icon::Peace,
+    ),
+    (
+        EmojiCategory::Flags,
+        diddy_i18n::t_mark!("Flags"),
+        Icon::Flag,
+    ),
 ];
+
+const TONES: [(SkinTone, &str); 6] = [
+    (SkinTone::Default, diddy_i18n::t_mark!("Default")),
+    (SkinTone::Light, diddy_i18n::t_mark!("Light")),
+    (SkinTone::MediumLight, diddy_i18n::t_mark!("Medium light")),
+    (SkinTone::Medium, diddy_i18n::t_mark!("Medium")),
+    (SkinTone::MediumDark, diddy_i18n::t_mark!("Medium dark")),
+    (SkinTone::Dark, diddy_i18n::t_mark!("Dark")),
+];
+
+/// The skin tone chosen last, for every picker opened while Diddy runs.
+struct ChosenTone(SkinTone);
+
+impl gpui::Global for ChosenTone {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmojiPickerEvent {
@@ -37,49 +92,159 @@ pub enum EmojiPickerEvent {
     Dismissed,
 }
 
+/// A custom emoji of one of the packs given to [`EmojiPicker::set_packs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomEmojiPicked {
+    /// Without the colons.
+    pub shortcode: String,
+    pub mxc_uri: String,
+}
+
+struct CustomPack {
+    name: String,
+    picture: Option<String>,
+    emoji: Vec<CustomEmojiPicked>,
+}
+
+fn custom_packs(packs: &[StickerPack]) -> Vec<CustomPack> {
+    packs
+        .iter()
+        .filter(|pack| !pack.emoticons.is_empty())
+        .map(|pack| CustomPack {
+            name: pack.label().to_owned(),
+            picture: pack
+                .avatar_url
+                .clone()
+                .or_else(|| pack.emoticons.first().map(|image| image.mxc_uri.clone())),
+            emoji: pack
+                .emoticons
+                .iter()
+                .map(|image| CustomEmojiPicked {
+                    shortcode: image.shortcode.clone(),
+                    mxc_uri: image.mxc_uri.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cell {
+    Emoji(&'static Emoji),
+    Custom { pack: usize, index: usize },
+}
+
+/// The custom emoji whose shortcode holds `query`, those that start with it
+/// first.
+fn search_custom(packs: &[CustomPack], query: &str) -> Vec<Cell> {
+    let query = query.trim().trim_matches(':').to_lowercase();
+    let mut hits: Vec<(bool, Cell)> = Vec::new();
+    for (pack, emoji) in packs.iter().enumerate() {
+        for (index, image) in emoji.emoji.iter().enumerate() {
+            let shortcode = image.shortcode.to_lowercase();
+            if shortcode.contains(&query) {
+                hits.push((!shortcode.starts_with(&query), Cell::Custom { pack, index }));
+            }
+        }
+    }
+    hits.sort_by_key(|(inside, _)| *inside);
+    hits.into_iter().map(|(_, cell)| cell).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Recent,
+    Pack(usize),
+    Group(EmojiCategory),
+    Results,
+}
+
+#[derive(Default)]
+struct Grid {
+    sections: Vec<(Kind, SharedString)>,
+    cells: Vec<Cell>,
+    rows: Vec<Row>,
+}
+
+impl Grid {
+    fn build(sections: Vec<(Kind, SharedString, Vec<Cell>)>) -> Self {
+        let lens: Vec<usize> = sections.iter().map(|(_, _, cells)| cells.len()).collect();
+        let titles = !matches!(sections.first(), Some((Kind::Results, ..)));
+        let mut grid = Grid {
+            rows: grid::rows(&lens, COLUMNS, titles),
+            ..Grid::default()
+        };
+        for (kind, title, cells) in sections {
+            grid.sections.push((kind, title));
+            grid.cells.extend(cells);
+        }
+        grid
+    }
+
+    fn section_of(&self, kind: Kind) -> Option<usize> {
+        self.sections
+            .iter()
+            .position(|(other, _)| *other == kind)
+            .filter(|section| grid::title_row(&self.rows, *section).is_some())
+    }
+}
+
 pub struct EmojiPicker {
     search_input: Entity<TextInput>,
     query: String,
-    category: EmojiCategory,
-    skin_tone: SkinTone,
+    packs: Rc<Vec<CustomPack>>,
     recents_path: PathBuf,
-    selected: usize,
-    hovered: Option<&'static Emoji>,
-    /// Cached search/category list so hovering between tiles does not re-scan
-    /// every emoji on every mouse move.
-    cached_results: Option<std::rc::Rc<Vec<EmojiMatch>>>,
-    scroll_handle: UniformListScrollHandle,
+    recents: Vec<String>,
+    /// The sections as last built; `None` once the query, tone, recents or
+    /// packs changed.
+    grid: Option<Rc<Grid>>,
+    list: ListState,
+    /// The cell the arrow keys are on.
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    /// The section whose button was pressed last.
+    jumped: Option<usize>,
+    tones_open: bool,
     /// Draws its own border and background; off inside the emoji board.
     framed: bool,
 }
 
 impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
+impl EventEmitter<CustomEmojiPicked> for EmojiPicker {}
 
 impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Search emoji")));
-        cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.query = this.search_input.read(cx).value().to_owned();
-                this.selected = 0;
-                this.cached_results = None;
-                cx.notify();
-            }
-        })
+        let search_input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(diddy_i18n::t!("Search emoji"))
+                .bare(true)
+        });
+        cx.subscribe(
+            &search_input,
+            |this, _, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.query = this.search_input.read(cx).value().to_owned();
+                    this.rebuild(cx);
+                }
+                InputEvent::PressEnter { .. } => this.pick_selected(cx),
+                _ => {}
+            },
+        )
         .detach();
         let recents_path = path.into();
         prepare_recents(recents_path.clone(), cx);
         Self {
             search_input,
             query: String::new(),
-            category: EmojiCategory::Smileys,
-            skin_tone: SkinTone::Default,
+            packs: Rc::default(),
             recents_path,
-            selected: 0,
+            recents: Vec::new(),
+            grid: None,
+            list: ListState::new(0, ListAlignment::Top, px(72.)),
+            selected: None,
             hovered: None,
-            cached_results: None,
-            scroll_handle: UniformListScrollHandle::new(),
+            jumped: None,
+            tones_open: false,
             framed: true,
         }
     }
@@ -96,246 +261,635 @@ impl EmojiPicker {
         self.search_input.focus_handle(cx).focus(window, cx);
     }
 
-    fn cached_results(&mut self, cx: &mut App) -> std::rc::Rc<Vec<EmojiMatch>> {
-        if let Some(cached) = &self.cached_results {
-            return cached.clone();
-        }
-        let computed = std::rc::Rc::new(self.results(cx));
-        self.cached_results = Some(computed.clone());
-        computed
+    /// Shows the custom emoji of `packs`, a section each.
+    pub fn set_packs(&mut self, packs: &[StickerPack], cx: &mut Context<Self>) {
+        self.packs = Rc::new(custom_packs(packs));
+        self.rebuild(cx);
     }
 
-    fn results(&self, cx: &mut App) -> Vec<EmojiMatch> {
-        if !self.query.trim().is_empty() {
-            return search_with_skin_tone(&self.query, 200, self.skin_tone);
+    fn tone(cx: &App) -> SkinTone {
+        cx.try_global::<ChosenTone>()
+            .map_or(SkinTone::Default, |tone| tone.0)
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.grid = None;
+        self.selected = None;
+        self.hovered = None;
+        self.jumped = None;
+        cx.notify();
+    }
+
+    /// The sections for what is typed, or all of them.
+    fn grid(&mut self, cx: &mut Context<Self>) -> Rc<Grid> {
+        let recents = cached_recents(self.recents_path.clone(), cx);
+        if recents != self.recents {
+            self.recents = recents;
+            self.grid = None;
         }
-        if self.category == EmojiCategory::Recent {
-            return cached_recents(self.recents_path.clone(), cx)
-                .into_iter()
-                .filter_map(|emoji| emojis::get(&emoji))
-                .map(|emoji| EmojiMatch {
-                    emoji,
-                    shortcode: emoji.shortcode().unwrap_or(""),
-                    score: 0,
-                })
-                .collect();
+        if let Some(grid) = &self.grid {
+            return grid.clone();
         }
-        let Some(group) = group_for_tab(self.category) else {
-            return Vec::new();
+        let tone = Self::tone(cx);
+        let toned = |emoji: &'static Emoji| {
+            let toned = (tone != SkinTone::Default)
+                .then(|| emoji.with_skin_tone(tone))
+                .flatten();
+            Cell::Emoji(toned.unwrap_or(emoji))
         };
-        group
-            .emojis()
-            .filter_map(|emoji| {
-                let selected = if self.skin_tone == SkinTone::Default {
-                    emoji
-                } else {
-                    emoji.with_skin_tone(self.skin_tone).unwrap_or(emoji)
-                };
-                Some(EmojiMatch {
-                    emoji: selected,
-                    shortcode: selected.shortcode().or(emoji.shortcode())?,
-                    score: 0,
-                })
-            })
-            .collect()
+        let mut sections = Vec::new();
+        if self.query.trim().is_empty() {
+            let recent = self
+                .recents
+                .iter()
+                .filter_map(|emoji| emojis::get(emoji))
+                .map(Cell::Emoji)
+                .collect();
+            sections.push((Kind::Recent, diddy_i18n::t!("Recent").into(), recent));
+            for (pack, custom) in self.packs.iter().enumerate() {
+                let cells = (0..custom.emoji.len())
+                    .map(|index| Cell::Custom { pack, index })
+                    .collect();
+                sections.push((Kind::Pack(pack), custom.name.clone().into(), cells));
+            }
+            for (category, label, _) in GROUPS {
+                let cells = group_for_tab(category)
+                    .into_iter()
+                    .flat_map(|group| group.emojis())
+                    .map(toned)
+                    .collect();
+                let title = diddy_i18n::text(label).into();
+                sections.push((Kind::Group(category), title, cells));
+            }
+        } else {
+            let mut cells = search_custom(&self.packs, &self.query);
+            cells.extend(
+                search_with_skin_tone(&self.query, SEARCH_LIMIT, tone)
+                    .into_iter()
+                    .map(|hit| Cell::Emoji(hit.emoji)),
+            );
+            // Enter picks the best hit.
+            self.selected = (!cells.is_empty()).then_some(0);
+            sections.push((Kind::Results, SharedString::default(), cells));
+        }
+        let grid = Rc::new(Grid::build(sections));
+        self.list.reset(grid.rows.len());
+        self.grid = Some(grid.clone());
+        grid
     }
 
-    fn pick(&mut self, emoji: &Emoji, cx: &mut Context<Self>) {
-        let value = emoji.as_str().to_owned();
-        record_recent(self.recents_path.clone(), &value, cx);
-        self.cached_results = None;
-        cx.emit(EmojiPickerEvent::Picked(value));
-    }
-
-    fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        let results = self.cached_results(cx);
-        let count = results.len();
-        match key {
-            "up" if count > 0 => {
-                self.selected = self.selected.saturating_sub(COLUMNS);
-                cx.notify();
+    fn pick(&mut self, cell: usize, cx: &mut Context<Self>) {
+        let Some(cell) = self
+            .grid
+            .as_ref()
+            .and_then(|grid| grid.cells.get(cell).copied())
+        else {
+            return;
+        };
+        match cell {
+            Cell::Emoji(emoji) => {
+                let value = emoji.as_str().to_owned();
+                record_recent(self.recents_path.clone(), &value, cx);
+                cx.emit(EmojiPickerEvent::Picked(value));
             }
-            "down" if count > 0 => {
-                self.selected = (self.selected + COLUMNS).min(count.saturating_sub(1));
-                cx.notify();
-            }
-            "left" if count > 0 => {
-                self.selected = self.selected.saturating_sub(1);
-                cx.notify();
-            }
-            "right" if count > 0 => {
-                self.selected = (self.selected + 1).min(count.saturating_sub(1));
-                cx.notify();
-            }
-            "enter" if count > 0 => {
-                if let Some(result) = results.get(self.selected) {
-                    let emoji = result.emoji;
-                    self.pick(emoji, cx);
+            Cell::Custom { pack, index } => {
+                if let Some(image) = self.packs.get(pack).and_then(|pack| pack.emoji.get(index)) {
+                    cx.emit(image.clone());
                 }
             }
-            "escape" => cx.emit(EmojiPickerEvent::Dismissed),
-            _ => {}
         }
-        let _ = window;
+    }
+
+    fn pick_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(cell) = self.selected {
+            self.pick(cell, cx);
+        }
+    }
+
+    fn step(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        let grid = self.grid(cx);
+        if grid.cells.is_empty() {
+            return;
+        }
+        let cell = match self.selected {
+            Some(cell) => grid::step(&grid.rows, cell, direction),
+            // The first arrow starts at the top of what is shown.
+            None => grid
+                .rows
+                .iter()
+                .skip(self.list.logical_scroll_top().item_ix)
+                .find_map(|row| match row {
+                    Row::Cells(cells) => Some(cells.start),
+                    Row::Title(_) => None,
+                })
+                .unwrap_or(0),
+        };
+        self.selected = Some(cell);
+        self.hovered = None;
+        if let Some(row) = grid::row_of(&grid.rows, cell) {
+            // With the title over it, if there is one.
+            if row > 0 && matches!(grid.rows[row - 1], Row::Title(_)) {
+                self.list.scroll_to_reveal_item(row - 1);
+            }
+            self.list.scroll_to_reveal_item(row);
+        }
+        cx.notify();
+    }
+
+    fn jump(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.clear_search(window, cx);
+        }
+        let grid = self.grid(cx);
+        let Some(section) = grid.section_of(kind) else {
+            return;
+        };
+        let Some(row) = grid::title_row(&grid.rows, section) else {
+            return;
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+        self.jumped = Some(section);
+        self.selected = None;
+        cx.notify();
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.query.clear();
+        self.rebuild(cx);
+        self.focus_search(window, cx);
+    }
+
+    fn choose_tone(&mut self, tone: SkinTone, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(ChosenTone(tone));
+        self.tones_open = false;
+        let top = self.list.logical_scroll_top();
+        self.rebuild(cx);
+        // The rows stay the same, only the tone differs.
+        self.grid(cx);
+        self.list.scroll_to(top);
+        self.focus_search(window, cx);
+    }
+
+    /// Escape closes the tone row first, then the picker.
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.tones_open) {
+            cx.notify();
+        } else {
+            cx.emit(EmojiPickerEvent::Dismissed);
+        }
+    }
+
+    /// Keys that no field took: the arrows while a button has the focus.
+    fn handle_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let direction = match event.keystroke.key.as_str() {
+            "left" => Direction::Left,
+            "right" => Direction::Right,
+            "up" => Direction::Up,
+            "down" => Direction::Down,
+            "escape" => {
+                cx.stop_propagation();
+                return self.escape(cx);
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.step(direction, cx);
+    }
+
+    fn category_row(&self, grid: &Grid, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let top = self.list.logical_scroll_top().item_ix;
+        // The last row is on screen.
+        let at_end = grid
+            .rows
+            .len()
+            .checked_sub(1)
+            .is_some_and(|last| self.list.item_is_below_viewport(last) == Some(false));
+        let shown = grid::shown_section(&grid.rows, top, at_end, self.jumped)
+            .and_then(|section| grid.sections.get(section))
+            .map(|(kind, _)| *kind);
+        let button = |id: usize, kind: Kind, glyph: Icon, label: &str, cx: &mut Context<Self>| {
+            IconButton::new(("emoji-category", id), glyph, label.to_owned())
+                .active(shown == Some(kind))
+                .disabled(kind == Kind::Recent && self.recents.is_empty())
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.jump(kind, window, cx)).ok();
+                    }
+                })
+                .into_any_element()
+        };
+        let view = Some(cx.entity_id());
+        let mut buttons = vec![button(
+            0,
+            Kind::Recent,
+            Icon::RecentClock,
+            diddy_i18n::t!("Recent"),
+            cx,
+        )];
+        for (index, pack) in self.packs.iter().enumerate() {
+            let kind = Kind::Pack(index);
+            let picture = pack
+                .picture
+                .as_deref()
+                .and_then(|uri| crate::images::thumbnail(uri, 20, view, cx));
+            let name = pack.name.clone();
+            buttons.push(ui::picture_button(
+                ("emoji-pack", index),
+                picture,
+                Icon::Smile,
+                name,
+                shown == Some(kind),
+                cx.theme(),
+                cx.listener(move |this, _, window, cx| this.jump(kind, window, cx)),
+            ));
+        }
+        for (index, (category, label, glyph)) in GROUPS.into_iter().enumerate() {
+            buttons.push(button(
+                index + 1,
+                Kind::Group(category),
+                glyph,
+                diddy_i18n::text(label),
+                cx,
+            ));
+        }
+        ui::button_row("emoji-categories", buttons, cx.theme())
+    }
+
+    fn rows(&self, grid: Rc<Grid>, height: gpui::Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let packs = self.packs.clone();
+        let selected = self.selected;
+        let view = cx.entity_id();
+        list(self.list.clone(), move |index, _window, cx| {
+            match grid.rows.get(index) {
+                Some(Row::Title(section)) => {
+                    ui::section_title(grid.sections[*section].1.clone(), fs(TITLE), cx.theme())
+                }
+                Some(Row::Cells(cells)) => {
+                    let mut row = h_flex().h(fs(CELL)).w_full().px(px(8.));
+                    for at in cells.clone() {
+                        row = row.child(cell(
+                            at,
+                            grid.cells[at],
+                            &packs,
+                            selected == Some(at),
+                            this.clone(),
+                            view,
+                            cx,
+                        ));
+                    }
+                    // A short row keeps the columns of the others.
+                    for _ in cells.len()..COLUMNS {
+                        row = row.child(div().flex_1().min_w_0());
+                    }
+                    row.into_any_element()
+                }
+                None => div().into_any_element(),
+            }
+        })
+        .w_full()
+        .h(height)
+        .into_any_element()
+    }
+
+    fn footer(&self, grid: &Grid, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let view = Some(cx.entity_id());
+        let preview = self
+            .hovered
+            .or(self.selected)
+            .and_then(|at| grid.cells.get(at).copied());
+        let (picture, name, code) = match preview {
+            Some(Cell::Emoji(emoji)) => (
+                Some(
+                    div()
+                        .text_size(fs(24.))
+                        .line_height(fs(30.))
+                        .child(emoji.as_str())
+                        .into_any_element(),
+                ),
+                emoji.name().to_owned(),
+                emoji.shortcode().map(|code| format!(":{code}:")),
+            ),
+            Some(Cell::Custom { pack, index }) => {
+                let pack = &self.packs[pack];
+                let image = &pack.emoji[index];
+                let picture = crate::images::thumbnail(&image.mxc_uri, 28, view, cx).map(|image| {
+                    crate::theme::img(ImageSource::from(image))
+                        .size(px(28.))
+                        .into_any_element()
+                });
+                (
+                    picture,
+                    format!(":{}:", image.shortcode),
+                    Some(pack.name.clone()),
+                )
+            }
+            None => (None, String::new(), None),
+        };
+        let tone = Self::tone(cx);
+        let hand = |tone: SkinTone| {
+            emojis::get("\u{270b}")
+                .map(|hand| hand.with_skin_tone(tone).unwrap_or(hand).as_str())
+                .unwrap_or("\u{270b}")
+        };
+        let tone_button = ui::glyph_button("skin-tone", hand(tone), self.tones_open, &theme)
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Skin tone"), cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tones_open = !this.tones_open;
+                cx.notify();
+            }));
+        let tones = self.tones_open.then(|| {
+            let choices = TONES
+                .into_iter()
+                .enumerate()
+                .map(|(index, (choice, label))| {
+                    ui::glyph_button(("skin-tone", index), hand(choice), choice == tone, &theme)
+                        .tooltip(move |_, cx| Tooltip::text(diddy_i18n::text(label), cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_tone(choice, window, cx)
+                        }))
+                });
+            let row = h_flex()
+                .p(px(4.))
+                .gap(px(2.))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(theme.rim)
+                .bg(theme.menu)
+                .shadow(theme.shadow_2())
+                .children(choices);
+            div()
+                .absolute()
+                .bottom(gpui::relative(1.))
+                .right(px(8.))
+                .mb(px(4.))
+                .occlude()
+                .child(motion::appear(
+                    row,
+                    "skin-tones",
+                    motion::QUICK,
+                    motion::From::Below,
+                ))
+        });
+        let hint = preview.is_none();
+        h_flex()
+            .relative()
+            .flex_none()
+            .h(fs(48.))
+            .px(px(12.))
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(theme.border)
+            .children(picture.map(|picture| div().flex_none().child(picture)))
+            .child(v_flex().flex_1().min_w_0().map(|el| {
+                if hint {
+                    return el.child(
+                        div()
+                            .text_size(fs(font_size::CAPTION))
+                            .text_color(theme.muted_foreground)
+                            .child(diddy_i18n::t!("Pick an emoji")),
+                    );
+                }
+                el.child(
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
+                )
+                .children(code.map(|code| {
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION2))
+                        .line_height(fs(15.))
+                        .text_color(theme.muted_foreground)
+                        .child(code)
+                }))
+            }))
+            .child(tone_button)
+            .children(tones)
     }
 }
 
-impl Render for EmojiPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let results = self.cached_results(cx);
-        let theme = cx.theme();
-        let row_count = results.len().div_ceil(COLUMNS);
-        let selected = self.selected;
-        let owner = cx.entity();
-        let categories = CATEGORIES.into_iter().map(|(category, label)| {
-            let active = self.category == category && self.query.is_empty();
-            let owner = owner.clone();
-            div()
-                .id(label)
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .text_color(if active {
-                    theme.primary
-                } else {
-                    theme.muted_foreground
-                })
-                .bg(if active {
-                    theme.list_active
-                } else {
-                    theme.background
-                })
-                .child(diddy_i18n::text(label))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    owner.update(cx, |this, cx| {
-                        this.category = category;
-                        this.selected = 0;
-                        this.cached_results = None;
+fn cell(
+    at: usize,
+    cell: Cell,
+    packs: &[CustomPack],
+    selected: bool,
+    picker: WeakEntity<EmojiPicker>,
+    view: gpui::EntityId,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (hover, pressed, chosen) = (theme.ghost_hover, theme.ghost_active, theme.list_active);
+    let hover_picker = picker.clone();
+    let content = match cell {
+        Cell::Emoji(emoji) => div()
+            .text_size(fs(22.))
+            .line_height(fs(28.))
+            .child(emoji.as_str())
+            .into_any_element(),
+        Cell::Custom { pack, index } => {
+            let image = &packs[pack].emoji[index];
+            match crate::images::thumbnail(&image.mxc_uri, 28, Some(view), cx) {
+                Some(image) => crate::theme::img(ImageSource::from(image))
+                    .size(px(28.))
+                    .into_any_element(),
+                None => div().size(px(28.)).into_any_element(),
+            }
+        }
+    };
+    div()
+        .id(("emoji", at))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::SMALL)
+        .cursor_pointer()
+        .when(selected, |el| el.bg(chosen))
+        .hover(move |el| el.bg(hover))
+        .active(move |el| el.bg(pressed))
+        .child(content)
+        .on_hover(move |hovered, _, cx| {
+            hover_picker
+                .update(cx, |this, cx| {
+                    let next = if *hovered {
+                        Some(at)
+                    } else {
+                        this.hovered.filter(|other| *other != at)
+                    };
+                    if next != this.hovered {
+                        this.hovered = next;
                         cx.notify();
-                    });
+                    }
                 })
-        });
-        let owner_for_rows = owner.clone();
-        let row_list = uniform_list("emoji-grid", row_count, move |rows, _window, cx| {
-            rows.map(|row| {
-                let start = row * COLUMNS;
-                let end = (start + COLUMNS).min(results.len());
-                let cells = (start..end).map(|index| {
-                    let hit = results[index];
-                    let owner = owner_for_rows.clone();
-                    let hover_owner = owner.clone();
-                    let chosen = index == selected;
-                    div()
-                        .id(index)
-                        .w(px(36.))
-                        .h(px(36.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .text_lg()
-                        .bg(if chosen {
-                            cx.theme().list_active
-                        } else {
-                            cx.theme().background
-                        })
-                        .child(hit.emoji.as_str())
-                        .on_hover(move |hovered, _, cx| {
-                            hover_owner.update(cx, |this, cx| {
-                                let next = if *hovered {
-                                    Some(hit.emoji)
-                                } else if this.hovered == Some(hit.emoji) {
-                                    None
-                                } else {
-                                    this.hovered
-                                };
-                                if next != this.hovered {
-                                    this.hovered = next;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            owner.update(cx, |this, cx| this.pick(hit.emoji, cx));
-                        })
-                });
-                h_flex().gap_1().children(cells).into_any_element()
-            })
-            .collect::<Vec<_>>()
+                .ok();
         })
-        .track_scroll(&self.scroll_handle)
-        .h(px(220.));
+        .on_click(move |_, _, cx| {
+            picker.update(cx, |this, cx| this.pick(at, cx)).ok();
+        })
+        .into_any_element()
+}
 
-        let preview = self.hovered.map(|emoji| {
-            let shortcode = emoji.shortcode().unwrap_or("");
-            format!("{}  :{}:", emoji.name(), shortcode)
-        });
-        let tones = [
-            (SkinTone::Default, diddy_i18n::t!("Default")),
-            (SkinTone::Light, diddy_i18n::t!("Light")),
-            (SkinTone::MediumLight, diddy_i18n::t!("Medium light")),
-            (SkinTone::Medium, diddy_i18n::t!("Medium")),
-            (SkinTone::MediumDark, diddy_i18n::t!("Medium dark")),
-            (SkinTone::Dark, diddy_i18n::t!("Dark")),
-        ];
-        let tone_selector =
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .children(tones.into_iter().map(|(tone, label)| {
-                    let owner = owner.clone();
-                    let active = self.skin_tone == tone;
-                    div()
-                        .id(label)
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_xs()
-                        .bg(if active {
-                            theme.list_active
-                        } else {
-                            theme.background
-                        })
-                        .text_color(if active {
-                            theme.primary
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(label)
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            owner.update(cx, |this, cx| {
-                                this.skin_tone = tone;
-                                this.selected = 0;
-                                this.cached_results = None;
-                                cx.notify();
-                            });
-                        })
-                }));
-
-        v_flex()
+impl Render for EmojiPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let grid = self.grid(cx);
+        let theme = cx.theme().clone();
+        let rem = f32::from(window.rem_size());
+        let height = px(grid::list_height(
+            window.viewport_size().height.into(),
+            rem / 16.,
+            LIST,
+        ));
+        let search = ui::search_field(
+            self.search_input.clone(),
+            (!self.query.is_empty()).then(|| {
+                IconButton::new(
+                    "emoji-search-clear",
+                    Icon::Cross,
+                    diddy_i18n::t!("Clear search"),
+                )
+                .size(IconButtonSize::Small)
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.clear_search(window, cx))
+                            .ok();
+                    }
+                })
+                .into_any_element()
+            }),
+            &theme,
+        );
+        let categories = self.category_row(&grid, cx);
+        let body =
+            if grid.cells.is_empty() {
+                v_flex()
+                    .h(height)
+                    .justify_center()
+                    .child(
+                        EmptyState::new(Icon::Search, diddy_i18n::t!("No emoji found"))
+                            .text(diddy_i18n::t!("Try another word, such as “smile”."))
+                            .compact()
+                            .action(
+                                Button::new("emoji-no-hits", diddy_i18n::t!("Clear search"))
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_search(window, cx)
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                self.rows(grid.clone(), height, cx)
+            };
+        let footer = self.footer(&grid, cx);
+        let picker = v_flex()
             .key_context("EmojiPicker")
+            // The arrows walk the grid, not the text of the search field.
+            .capture_action(cx.listener(|this, _: &InputLeft, _, cx| {
+                cx.stop_propagation();
+                this.step(Direction::Left, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &InputRight, _, cx| {
+                cx.stop_propagation();
+                this.step(Direction::Right, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &InputUp, _, cx| {
+                cx.stop_propagation();
+                this.step(Direction::Up, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &InputDown, _, cx| {
+                cx.stop_propagation();
+                this.step(Direction::Down, cx);
+            }))
             .on_key_down(cx.listener(Self::handle_key))
-            .w(px(360.))
-            .p_3()
-            .gap_2()
-            .when(self.framed, |el| {
-                el.rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-            })
-            .child(self.search_input.clone())
-            .child(h_flex().gap_1().flex_wrap().children(categories))
-            .child(tone_selector)
-            .child(row_list)
-            .child(
-                div()
-                    .h(px(18.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(preview.unwrap_or_default()),
-            )
+            .w(fs(ui::BOARD_WIDTH))
+            .text_color(theme.foreground)
+            .child(search)
+            .child(categories)
+            .child(body)
+            .child(footer);
+        if !self.framed {
+            return picker.into_any_element();
+        }
+        motion::appear(
+            ui::frame(picker, &theme),
+            "emoji-picker",
+            motion::QUICK,
+            motion::From::Here,
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diddy_core::StickerRef;
+
+    fn pack(name: &str, shortcodes: &[&str]) -> StickerPack {
+        StickerPack {
+            name: name.into(),
+            emoticons: shortcodes
+                .iter()
+                .map(|code| StickerRef {
+                    shortcode: (*code).into(),
+                    mxc_uri: format!("mxc://s/{code}"),
+                    ..StickerRef::default()
+                })
+                .collect(),
+            ..StickerPack::default()
+        }
+    }
+
+    #[test]
+    fn a_pack_with_custom_emoji_is_a_section_with_a_picture() {
+        let packs = custom_packs(&[pack("Stickers only", &[]), pack("Room", &["party"])]);
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].name, "Room");
+        assert_eq!(packs[0].picture.as_deref(), Some("mxc://s/party"));
+    }
+
+    #[test]
+    fn the_search_finds_custom_emoji_prefixes_first() {
+        let packs = custom_packs(&[pack("A", &["sparty", "cat"]), pack("B", &["party"])]);
+        assert_eq!(
+            search_custom(&packs, ":Par"),
+            [
+                Cell::Custom { pack: 1, index: 0 },
+                Cell::Custom { pack: 0, index: 0 },
+            ]
+        );
+        assert!(search_custom(&packs, "zzz").is_empty());
+    }
+
+    #[test]
+    fn sections_keep_their_cells_in_order() {
+        let hand = emojis::get("\u{270b}")
+            .map(Cell::Emoji)
+            .into_iter()
+            .collect();
+        let grid = Grid::build(vec![
+            (Kind::Recent, "Recent".into(), Vec::new()),
+            (Kind::Pack(0), "Room".into(), hand),
+        ]);
+        assert_eq!(grid.section_of(Kind::Recent), None);
+        assert_eq!(grid.section_of(Kind::Pack(0)), Some(1));
+        assert_eq!(grid.rows, [Row::Title(1), Row::Cells(0..1)]);
+        // Search results have no titles.
+        let results = Grid::build(vec![(Kind::Results, "".into(), grid.cells.clone())]);
+        assert_eq!(results.rows, [Row::Cells(0..1)]);
     }
 }

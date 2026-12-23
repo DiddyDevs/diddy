@@ -18,7 +18,9 @@ use gpui::{
 };
 
 use super::timeline::sender;
-use crate::components::{Avatar, Button, Tooltip, focus, h_flex, icon, unread_badge};
+use crate::components::{
+    Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
+};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::images;
@@ -809,95 +811,82 @@ pub fn composer_bar(
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let hover = theme.list_hover;
-    let muted = theme.foreground.opacity(0.65);
-    let content = match chip {
+    let muted = theme.muted_foreground;
+    let line = || {
+        h_flex()
+            .min_w_0()
+            .gap(px(4.))
+            .text_size(fs(font_size::CAPTION))
+            .line_height(fs(17.))
+    };
+    let below = |text: String| {
+        div()
+            .truncate()
+            .text_size(fs(font_size::CAPTION))
+            .line_height(fs(17.))
+            .text_color(muted)
+            .child(text)
+    };
+    let (accent, first, second) = match chip {
         ComposerChip::Reply {
             name,
             color,
             text,
             in_thread,
-        } => h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(8.))
-            .when(in_thread, |el| {
-                el.child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(4.))
-                        .text_color(theme.foreground.opacity(0.65))
-                        .child(icon(Icon::Thread, px(12.)))
-                        .child(
-                            div()
-                                .text_size(fs(font_size::CAPTION))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(diddy_i18n::t!("Thread")),
-                        ),
-                )
-            })
-            .child(
-                h_flex()
-                    .flex_none()
-                    .max_w(px(200.))
-                    .gap(px(2.))
-                    .text_color(color)
-                    .child(icon(Icon::ReplyArrow, px(16.)))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(fs(font_size::BODY))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(name),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(fs(font_size::BODY))
-                    .text_color(muted)
-                    .child(text),
-            ),
-        ComposerChip::Edit => h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(8.))
-            .child(icon(Icon::Pencil, px(16.)))
-            .child(
-                div()
-                    .text_size(fs(font_size::BODY))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(diddy_i18n::t!("Editing message")),
-            ),
+        } => (
+            color,
+            line()
+                .child(icon(Icon::ReplyArrow, px(14.)).color(muted))
+                .child(div().flex_none().text_color(muted).child(if in_thread {
+                    diddy_i18n::t!("Replying in thread to")
+                } else {
+                    diddy_i18n::t!("Replying to")
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(name),
+                ),
+            below(text),
+        ),
+        ComposerChip::Edit => (
+            theme.primary,
+            line()
+                .child(icon(Icon::Pencil, px(14.)).color(muted))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(diddy_i18n::t!("Editing message")),
+                ),
+            below(diddy_i18n::t!("Press Escape to cancel.").to_owned()),
+        ),
     };
     h_flex()
-        .mt(px(8.))
-        .mx(px(8.))
-        .px(px(8.))
+        .mt(px(7.))
+        .mx(px(7.))
+        .pl(px(8.))
+        .pr(px(4.))
         .py(px(4.))
-        .gap(px(12.))
+        .gap(px(8.))
         .min_w_0()
-        .rounded(crate::theme::radius::ROW)
+        .items_stretch()
+        .rounded(crate::theme::radius::SMALL)
         .bg(theme.foreground.opacity(0.05))
-        .border_1()
-        .border_color(theme.foreground.opacity(0.08))
+        .child(div().flex_none().w(px(3.)).rounded_full().bg(accent))
+        .child(v_flex().flex_1().min_w_0().child(first).child(second))
         .child(
-            div()
-                .id("composer-bar-cancel")
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Cancel (Esc)"), cx))
-                .on_click(move |_, window, cx| on_cancel(window, cx))
-                .child(icon(Icon::Cross, px(12.))),
+            div().flex().flex_none().items_center().child(
+                IconButton::new(
+                    "composer-bar-cancel",
+                    Icon::Cross,
+                    diddy_i18n::t!("Cancel (Esc)"),
+                )
+                .size(IconButtonSize::Small)
+                .on_click(move |_, window, cx| on_cancel(window, cx)),
+            ),
         )
-        .child(content)
         .into_any_element()
 }

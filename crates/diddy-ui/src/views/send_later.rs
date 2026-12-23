@@ -14,7 +14,9 @@ use gpui::{
 };
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
-use crate::components::{Button, Modal, Spinner, h_flex, icon, v_flex};
+use crate::components::{
+    Button, IconButton, IconButtonSize, Modal, Spinner, focus, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::send_later_model::{
     PickerRange, QuickPick, RowAction, default_custom_time, failed_detail, format_send_at,
@@ -212,9 +214,9 @@ impl Render for SendLaterDialog {
             .into_iter()
             .map(|pick| {
                 let this = this.clone();
-                h_flex()
+                let row = h_flex()
                     .id(("quick-pick", pick.id as usize))
-                    .h(px(40.))
+                    .h(fs(40.))
                     .px(px(12.))
                     .gap(px(8.))
                     .justify_between()
@@ -223,9 +225,7 @@ impl Render for SendLaterDialog {
                     .border_1()
                     .border_color(theme.secondary_line)
                     .text_size(fs(font_size::BODY))
-                    .when(!busy, |el| {
-                        el.cursor_pointer().hover(|el| el.bg(theme.secondary_hover))
-                    })
+                    .when(!busy, |el| el.hover(|el| el.bg(theme.secondary_hover)))
                     .when(busy, |el| el.opacity(0.5))
                     .child(
                         h_flex()
@@ -238,7 +238,12 @@ impl Render for SendLaterDialog {
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(format_send_at(pick.at_ms, opened, hour24, &Local)),
-                    )
+                    );
+                if busy {
+                    return row;
+                }
+                focus::control(row, &theme)
+                    .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.schedule(pick.at_ms, cx));
                     })
@@ -302,18 +307,8 @@ impl Render for SendLaterDialog {
                             div()
                                 .when(offer_switch, |el| {
                                     el.child(
-                                        div()
-                                            .id("send-later-route")
-                                            .px(px(10.))
-                                            .h(px(24.))
-                                            .flex()
-                                            .items_center()
-                                            .rounded_full()
-                                            .bg(theme.secondary)
-                                            .text_size(fs(font_size::CAPTION))
-                                            .cursor_pointer()
-                                            .hover(|el| el.bg(theme.secondary_hover))
-                                            .child(switch_label)
+                                        Button::new("send-later-route", switch_label)
+                                            .secondary()
                                             .on_click(move |_, _, cx| {
                                                 this.update(cx, |this, cx| {
                                                     this.prefer_local = !this.prefer_local;
@@ -571,12 +566,12 @@ impl Render for ScheduledBar {
             .map_or(next.send_at_ms, |row| row.send_at_ms);
         let header = {
             let this = this.clone();
-            h_flex()
+            let line = h_flex()
                 .id("scheduled-bar-toggle")
                 .px(px(12.))
                 .py(px(4.))
                 .gap(px(8.))
-                .cursor_pointer()
+                .rounded(radius::CONTROL)
                 .child(icon(
                     if failed > 0 {
                         Icon::Warning
@@ -623,7 +618,9 @@ impl Render for ScheduledBar {
                         Icon::ChevronTop
                     },
                     px(16.),
-                ))
+                ));
+            focus::control(line, &theme)
+                .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         this.open = !this.open;
@@ -679,18 +676,8 @@ impl Render for ScheduledBar {
                         };
                         let this = this.clone();
                         let key = row.key.clone();
-                        div()
-                            .id((id, index))
-                            .size(px(28.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .tooltip(move |_, cx| crate::components::Tooltip::text(tip, cx))
-                            .child(icon(glyph, px(16.)))
+                        IconButton::new((id, index), glyph, tip)
+                            .size(IconButtonSize::Small)
                             .on_click(move |_, _, cx| {
                                 this.update(cx, |this, cx| this.act(key.clone(), action, cx));
                             })
