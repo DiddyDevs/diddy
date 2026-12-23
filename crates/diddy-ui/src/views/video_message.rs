@@ -181,7 +181,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     let external = media_cache::play_state(&media.source, cx);
     let opening = matches!(external, Some(PlayState::Opening));
     v_flex()
-        .gap_1()
+        .gap(px(4.))
         .items_start()
         .child(stage)
         .when_some(state.error.clone(), |el, error| {
@@ -209,7 +209,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
             )
         })
         .children(play_failure(external.as_ref(), &theme))
-        .child(file_row(key, media, cx))
+        .child(file_row(key, media, width.max(240.).min(max_width), cx))
         .into_any_element()
 }
 

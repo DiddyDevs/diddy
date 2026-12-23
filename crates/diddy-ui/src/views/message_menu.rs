@@ -80,7 +80,7 @@ pub fn message_menu(
     menu
 }
 
-/// Round 32 px buttons with one emoji each, 8 px apart.
+/// Round buttons with one emoji each.
 fn quick_reaction_row(
     emojis: Vec<String>,
     handler: ActionHandler,
@@ -98,7 +98,7 @@ fn quick_reaction_row(
             let key = emoji.clone();
             div()
                 .id(("quick-reaction", ix))
-                .size(px(32.))
+                .size(fs(32.))
                 .flex()
                 .items_center()
                 .justify_center()

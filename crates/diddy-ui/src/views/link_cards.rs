@@ -10,7 +10,8 @@ use gpui::{
     SharedString, div, px,
 };
 
-use crate::components::{Spinner, h_flex, v_flex};
+use super::file_card;
+use crate::components::{h_flex, v_flex};
 use crate::link_cache::{self, CardState};
 use crate::link_card_model::{
     CARD_WIDTH, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, parse_hex_color,
@@ -18,6 +19,7 @@ use crate::link_card_model::{
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
+use crate::timeline_model::ATTACHMENT_GAP;
 
 /// The cards of a message, as a row under it. `None` if `urls` is empty,
 /// previews are off for this room, or the message is still sending.
@@ -77,7 +79,7 @@ pub(super) fn for_urls<V: 'static>(
         .collect();
     Some(
         div()
-            .mt(px(8.))
+            .mt(px(ATTACHMENT_GAP))
             .w_full()
             .child(
                 h_flex()
@@ -105,14 +107,19 @@ fn render_card(
         // Nothing to show: the caller leaves these out.
         CardState::Empty => div().into_any_element(),
         CardState::Loading => shell(id, width, theme.primary, theme)
-            .h(px(80.))
+            .h(fs(84.))
             .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Spinner::new().size(px(20.))),
+                // Still bars: a breathing skeleton would draw the whole
+                // timeline again and again.
+                column().p(px(12.)).gap(px(8.)).children(
+                    [(80., 10.), (220., 12.), (180., 10.)].map(|(width, height)| {
+                        div()
+                            .w(px(width))
+                            .h(px(height))
+                            .rounded_full()
+                            .bg(theme.foreground.opacity(0.08))
+                    }),
+                ),
             )
             .into_any_element(),
         CardState::Ready(card) => match &*card {
@@ -129,21 +136,14 @@ fn shell(
     accent: gpui::Hsla,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    file_card::shell(theme)
         .id(id)
-        .flex()
         .flex_row()
         .flex_none()
         .w(px(width))
-        .max_w_full()
-        .bg(theme.surface_variant)
-        .border_1()
-        .border_color(theme.surface_variant_line)
-        .rounded(px(8.))
         .overflow_hidden()
-        .text_color(theme.foreground)
         // GPUI cannot colour one side of a border: the stripe is its own box.
-        .child(div().w(px(4.)).flex_none().bg(accent))
+        .child(div().w(px(3.)).flex_none().bg(accent))
 }
 
 /// The column next to the stripe.
@@ -222,8 +222,8 @@ fn page_card(
                         "card-title-{key}"
                     ))))
                     .text_size(fs(14.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.success)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.link)
                     .line_clamp(2)
                     .cursor_pointer()
                     .hover(|style| style.underline())
@@ -247,7 +247,7 @@ fn page_card(
                         "card-url-{key}"
                     ))))
                     .text_size(fs(font_size::CAPTION))
-                    .text_color(theme.success)
+                    .text_color(theme.link)
                     .truncate()
                     .cursor_pointer()
                     .hover(|style| style.underline())

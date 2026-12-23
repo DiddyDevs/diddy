@@ -39,7 +39,7 @@ fn bot_tag(theme: &Theme) -> AnyElement {
     div()
         .id("bot-tag")
         .flex_none()
-        .h(px(16.))
+        .h(fs(16.))
         .px(px(5.))
         .flex()
         .items_center()
@@ -65,14 +65,14 @@ fn tag_icon_element(
     let content = match tag_icon(key) {
         TagIcon::Emoji(emoji) => div().child(emoji).into_any_element(),
         TagIcon::Image(mxc) => match crate::images::thumbnail(&mxc, 32, view, cx) {
-            Some(image) => img(image).size(px(16.)).into_any_element(),
+            Some(image) => img(image).size(fs(16.)).into_any_element(),
             None => div().into_any_element(),
         },
     };
     div()
         .id(id)
         .flex_none()
-        .size(px(16.))
+        .size(fs(16.))
         .flex()
         .items_center()
         .justify_center()
@@ -110,7 +110,7 @@ pub fn sender_name<V: EventEmitter<MessageIntent>>(
         ));
     h_flex()
         .min_w_0()
-        .gap(px(8.))
+        .gap(px(6.))
         .child(name)
         .when(senders.is_bot(&sender.id), |row| row.child(bot_tag(&theme)))
         .when_some(tag.icon, |row, key| {

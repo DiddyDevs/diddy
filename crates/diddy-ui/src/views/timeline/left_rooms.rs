@@ -144,6 +144,7 @@ impl TimelineView {
             .flatten()
             .and_then(|item| row_of(items, &item.id));
         self.items = items.to_vec();
+        self.hover.clear();
         self.event_rcs = vec![None; self.items.len()];
         self.index.rebuild(&self.items);
         self.invalidate_readers();

@@ -509,7 +509,6 @@
       "other": "{{changes}} Änderungen"
     },
     "Created by @{{creator}} on {{date}} {{clock}}": "Erstellt von @{{creator}} am {{date}} {{clock}}",
-    "This is the beginning of conversation.": "Dies ist der Beginn der Unterhaltung.",
     "Open Old Room": "Alten Raum öffnen",
     "Join Old Room": "Altem Raum beitreten",
     "Light Appearance": "Helles Design",
@@ -800,11 +799,6 @@
     "Server Name": "Servername",
     "Featured": "Empfohlen",
     "Servers": "Server",
-    "Bytes": "Bytes",
-    "KB": "KB",
-    "MB": "MB",
-    "GB": "GB",
-    "TB": "TB",
     "Retry Download": "Download erneut versuchen",
     "Download": "Herunterladen",
     "Saving…": "Speichern…",
@@ -2873,7 +2867,18 @@
     "{{count}} images": {
       "one": "{{count}} Bild",
       "other": "{{count}} Bilder"
-    }
+    },
+    "Welcome to {{name}}": "Willkommen in {{name}}",
+    "This is the beginning of your conversation with {{name}}.": "Hier beginnt deine Unterhaltung mit {{name}}.",
+    "This is the beginning of the room.": "Hier beginnt der Raum.",
+    "{{count}} new messages": {
+      "one": "{{count}} neue Nachricht",
+      "other": "{{count}} neue Nachrichten"
+    },
+    "Playback speed": "Wiedergabegeschwindigkeit",
+    "React with :{{code}}:": "Mit :{{code}}: reagieren",
+    "Last reply {{time}}": "Letzte Antwort {{time}}",
+    "Not sent": "Nicht gesendet"
   },
   "contexts": {
     "button": {

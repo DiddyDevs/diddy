@@ -40,10 +40,8 @@ pub struct Palette {
     pub code_line: Hsla,
     pub code_text: Hsla,
     pub mention_fill: Hsla,
-    pub mention_line: Hsla,
     pub mention_text: Hsla,
     pub own_fill: Hsla,
-    pub own_line: Hsla,
     pub own_text: Hsla,
     pub spoiler_fill: Hsla,
     /// Behind selected text.
@@ -58,12 +56,10 @@ impl Palette {
             code_fill: theme.surface_variant,
             code_line: theme.surface_variant_line,
             code_text: theme.surface_variant_on,
-            mention_fill: theme.surface_variant,
-            mention_line: theme.surface_variant_line,
-            mention_text: theme.surface_variant_on,
-            own_fill: theme.success_container,
-            own_line: theme.success_line,
-            own_text: theme.success_on_container,
+            mention_fill: theme.primary_container,
+            mention_text: theme.primary_on_container,
+            own_fill: theme.primary,
+            own_text: theme.primary_foreground,
             spoiler_fill: theme.surface_variant_active,
             selection: theme.selection,
         }
@@ -82,8 +78,8 @@ impl Palette {
     fn fill_of(&self, kind: BoxKind) -> (Hsla, Option<Hsla>) {
         match kind {
             BoxKind::Code => (self.code_fill, Some(self.code_line)),
-            BoxKind::Mention => (self.mention_fill, Some(self.mention_line)),
-            BoxKind::MentionOwn => (self.own_fill, Some(self.own_line)),
+            BoxKind::Mention => (self.mention_fill, None),
+            BoxKind::MentionOwn => (self.own_fill, None),
             BoxKind::Spoiler => (self.spoiler_fill, None),
         }
     }
@@ -194,6 +190,8 @@ impl Element for InlineFlow {
 
         let style = window.text_style();
         let font_size = f32::from(style.font_size.to_pixels(window.rem_size()));
+        // The size a note is drawn at (`note_element`).
+        let note_size = f32::from(fs(flow::NOTE_SIZE).to_pixels(window.rem_size()));
         let has_slots = self
             .runs
             .iter()
@@ -216,7 +214,7 @@ impl Element for InlineFlow {
                 .map(|run| {
                     (
                         run.text.clone(),
-                        measure_text(window, cx, &run.text, flow::NOTE_SIZE),
+                        measure_text(window, cx, &run.text, note_size),
                     )
                 })
                 .collect()
@@ -338,7 +336,7 @@ impl Element for InlineFlow {
             for span in boxes {
                 let (fill, line) = self.palette.fill_of(span.kind);
                 for segment in geometry.segments(&span.range) {
-                    quads.push(box_quad(geometry, &segment, fill, line));
+                    quads.push(box_quad(geometry, &segment, span.kind, fill, line));
                 }
             }
         }
@@ -619,7 +617,8 @@ fn note_element(
     let segment = geometry.segments(&slot.range).into_iter().next()?;
     let line = geometry.lines.get(segment.row)?;
     let cell = geometry.bounds_of(&segment);
-    let scale = flow::NOTE_SIZE / font_size.max(1.);
+    let note_size = f32::from(fs(flow::NOTE_SIZE).to_pixels(window.rem_size()));
+    let scale = note_size / font_size.max(1.);
     let ascent = line.layout.ascent();
     let height = (ascent + line.layout.descent()) * scale;
     // The cell's top is where the line's ascent starts; both texts share the baseline.
@@ -797,15 +796,27 @@ impl Geometry {
     }
 }
 
+/// How far a mention pill reaches into the spaces around it.
+const PILL_OVERHANG: f32 = 2.;
+
 /// A box around one segment: rounded and bordered where the range starts and ends.
 fn box_quad(
     geometry: &Geometry,
     segment: &Segment,
+    kind: BoxKind,
     fill: Hsla,
     line: Option<Hsla>,
 ) -> gpui::PaintQuad {
-    let bounds = geometry.bounds_of(segment);
-    let radius = px(4.);
+    let mut bounds = geometry.bounds_of(segment);
+    let mut radius = px(4.);
+    if matches!(kind, BoxKind::Mention | BoxKind::MentionOwn) {
+        // A pill: round ends need some room beside the name, which the space
+        // between words has.
+        let room = |on: bool| if on { px(PILL_OVERHANG) } else { px(0.) };
+        bounds.origin.x -= room(segment.first);
+        bounds.size.width += room(segment.first) + room(segment.last);
+        radius = bounds.size.height / 2.;
+    }
     let round = |on: bool| if on { radius } else { px(0.) };
     let border = |on: bool| if on && line.is_some() { px(1.) } else { px(0.) };
     quad(

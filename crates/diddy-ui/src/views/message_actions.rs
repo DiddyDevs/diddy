@@ -18,15 +18,16 @@ use gpui::{
 };
 
 use super::timeline::sender;
-use crate::components::{Avatar, Tooltip, h_flex, icon, unread_badge};
+use crate::components::{Avatar, Button, Tooltip, focus, h_flex, icon, unread_badge};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
-    Available, ReactionTooltip, is_custom_reaction, thread_unread_count_label,
+    Available, ReactionTooltip, is_custom_reaction, reaction_shortcode, thread_reply_count_label,
+    thread_unread_count_label,
 };
-use crate::theme::{ActiveTheme, Theme, font_size, fs};
-use crate::timeline_model::quote_geometry;
+use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
+use crate::timeline_model::{ATTACHMENT_GAP, TEXT_MEASURE, ThreadLine, quote_geometry};
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,35 +143,58 @@ fn bar_button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let hover = theme.foreground.opacity(0.10);
+    bar_cell(id, theme)
+        .text_color(theme.foreground.opacity(0.8))
+        .tooltip(move |_, cx| Tooltip::text(tip, cx))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            on_click(event, window, cx);
+        })
+        .child(icon(glyph, px(18.)))
+        .into_any_element()
+}
+
+/// The box of one button of the action bar.
+fn bar_cell(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+    let (hover, pressed) = (
+        theme.foreground.opacity(0.10),
+        theme.foreground.opacity(0.16),
+    );
     div()
         .id(id)
         .size(px(28.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(radius::SMALL)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .tooltip(move |_, cx| Tooltip::text(tip, cx))
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            on_click(event, window, cx);
-        })
-        .child(icon(glyph, px(16.)))
-        .into_any_element()
+        .active(move |style| style.bg(pressed))
 }
 
 /// Called with the click position when the "more" button of the hover bar is
 /// pressed; the owner opens the message's menu there.
 pub type MoreHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
-/// The floating toolbar over a hovered message. `row` makes ids unique. Shows
-/// reaction, reply, thread and edit; the rest sits behind the "more" button
-/// when the owner gives a handler for it, and next to the others otherwise.
+/// [`action_bar`] without quick reactions, for a narrow panel.
 pub fn hover_bar_with_more(
     row: usize,
     available: Available,
+    handler: &ActionHandler,
+    more: Option<MoreHandler>,
+    theme: &Theme,
+) -> AnyElement {
+    action_bar(row, available, &[], handler, more, theme)
+}
+
+/// The floating toolbar over a hovered message. `row` makes ids unique. Shows
+/// the `quick` reactions, reaction, reply, thread and edit; the rest sits
+/// behind the "more" button when the owner gives a handler for it, and next to
+/// the others otherwise.
+pub fn action_bar(
+    row: usize,
+    available: Available,
+    quick: &[String],
     handler: &ActionHandler,
     more: Option<MoreHandler>,
     theme: &Theme,
@@ -187,13 +211,47 @@ pub fn hover_bar_with_more(
             )
         };
     let mut bar = h_flex()
-        .gap(px(4.))
-        .p(px(3.))
-        .rounded_full()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(radius::CONTROL)
         .border_1()
-        .border_color(theme.foreground.opacity(0.10))
+        .border_color(theme.rim)
         .bg(theme.menu)
-        .shadow(theme.shadow_2());
+        .text_color(theme.foreground)
+        .shadow(theme.shadow_1());
+    if available.react && !quick.is_empty() {
+        for (ix, emoji) in quick.iter().enumerate() {
+            let handler = handler.clone();
+            let key = emoji.clone();
+            let tip = emoji.clone();
+            bar = bar.child(
+                bar_cell(
+                    ElementId::NamedInteger("bar-reaction".into(), (row * 10 + ix) as u64),
+                    theme,
+                )
+                .text_size(px(16.))
+                .line_height(px(20.))
+                .tooltip(move |_, cx| {
+                    Tooltip::text(
+                        diddy_i18n::t!("React with :{{code}}:", code = reaction_shortcode(&tip)),
+                        cx,
+                    )
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    handler(MessageAction::React(key.clone()), window, cx);
+                })
+                .child(emoji.clone()),
+            );
+        }
+        bar = bar.child(
+            div()
+                .w(px(1.))
+                .h(px(16.))
+                .mx(px(2.))
+                .bg(theme.foreground.opacity(0.12)),
+        );
+    }
     if available.react {
         bar = bar.child(button(
             "more-reactions",
@@ -267,12 +325,12 @@ pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> 
     }
     match images::thumbnail(key, 20, view, cx) {
         Some(image) => img(image)
-            .h(px(font_size::BODY))
+            .h(fs(font_size::CALLOUT))
             .max_w(px(150.))
             .object_fit(gpui::ObjectFit::Contain)
             .into_any_element(),
         // Loading, or not an image: keep the room for it.
-        None => div().size(px(font_size::BODY)).into_any_element(),
+        None => div().size(fs(font_size::CALLOUT)).into_any_element(),
     }
 }
 
@@ -283,6 +341,22 @@ pub fn reaction_chips(
     reactions: &[ReactionGroup],
     handler: &ActionHandler,
     interactive: bool,
+    theme: &Theme,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    reaction_row(row, reactions, handler, interactive, None, theme, view, cx)
+}
+
+/// [`reaction_chips`] with an "Add Reaction" chip after them. `add` says
+/// whether it is visible; it keeps its place, so nothing moves when it shows.
+#[allow(clippy::too_many_arguments)]
+pub fn reaction_row(
+    row: usize,
+    reactions: &[ReactionGroup],
+    handler: &ActionHandler,
+    interactive: bool,
+    add: Option<bool>,
     theme: &Theme,
     view: Option<EntityId>,
     cx: &mut App,
@@ -313,57 +387,213 @@ pub fn reaction_chips(
                 theme.foreground,
             )
         };
-        h_flex()
-            .id(ElementId::NamedInteger(
-                "reaction".into(),
-                (row * 100 + ix) as u64,
-            ))
-            // 8 px between the emoji and its count, the count one size smaller.
-            .gap(px(8.))
-            .min_h(px(26.))
-            .pl(px(8.))
-            .pr(px(10.))
-            .py(px(2.))
-            .rounded_full()
-            .border_1()
-            .border_color(border)
-            .bg(fill)
-            .text_color(text)
-            .text_size(fs(font_size::CALLOUT))
-            .when(interactive, |el| {
-                el.cursor_pointer()
-                    .hover(move |style| style.bg(fill_hover))
-                    .active(move |style| style.bg(fill_active))
-                    .on_click(move |_, window, cx| {
-                        handler(MessageAction::React(key.clone()), window, cx)
-                    })
-            })
-            .tooltip(move |_, cx| Tooltip::text(SharedString::from(tip.format()), cx))
-            // Right-click opens the reaction viewer at this reaction.
-            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                cx.stop_propagation();
-                viewer(
-                    MessageAction::ViewReactions(Some(viewer_key.clone())),
-                    window,
-                    cx,
-                )
-            })
-            .child(reaction_key_element(&group.key, view, cx))
-            .child(
-                div()
-                    .text_size(fs(font_size::BODY))
-                    .child(group.count.to_string()),
+        chip_frame(ElementId::NamedInteger(
+            "reaction".into(),
+            (row * 100 + ix) as u64,
+        ))
+        .gap(px(6.))
+        .border_color(border)
+        .bg(fill)
+        .text_color(text)
+        .text_size(fs(font_size::CALLOUT))
+        .when(interactive, |el| {
+            focus::control(el, theme)
+                .cursor_pointer()
+                .hover(move |style| style.bg(fill_hover))
+                .active(move |style| style.bg(fill_active))
+                .on_click(move |_, window, cx| {
+                    handler(MessageAction::React(key.clone()), window, cx)
+                })
+        })
+        .tooltip(move |_, cx| Tooltip::text(SharedString::from(tip.format()), cx))
+        // Right-click opens the reaction viewer at this reaction.
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
+            viewer(
+                MessageAction::ViewReactions(Some(viewer_key.clone())),
+                window,
+                cx,
             )
-            .into_any_element()
+        })
+        .child(reaction_key_element(&group.key, view, cx))
+        .child(
+            div()
+                .text_size(fs(font_size::BODY))
+                .font_weight(if group.own {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .child(group.count.to_string()),
+        )
+        .into_any_element()
+    });
+    let add = add.filter(|_| interactive).map(|shown| {
+        let handler = handler.clone();
+        let hover = theme.foreground.opacity(0.11);
+        chip_frame(ElementId::NamedInteger("add-reaction".into(), row as u64))
+            .border_color(theme.foreground.opacity(0.10))
+            .bg(theme.foreground.opacity(0.06))
+            .text_color(theme.foreground.opacity(0.8))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .when(!shown, |el| el.invisible())
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Add Reaction"), cx))
+            .on_click(move |_, window, cx| handler(MessageAction::OpenPicker, window, cx))
+            .child(icon(Icon::SmilePlus, px(16.)))
     });
     Some(
         h_flex()
             .flex_wrap()
-            .gap_2()
-            .pt_2()
+            .gap(px(4.))
+            .pt(px(ATTACHMENT_GAP))
             .children(chips)
+            .children(add)
             .into_any_element(),
     )
+}
+
+/// The pill of a reaction: one size for all of them.
+fn chip_frame(id: ElementId) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .justify_center()
+        .h(fs(28.))
+        .min_w(fs(44.))
+        .px(px(8.))
+        .rounded_full()
+        .border_1()
+}
+
+/// The line under a message that started a thread: who replied, how many
+/// replies there are and when the last one came. Opens the thread.
+pub fn thread_line(
+    row: usize,
+    line: &ThreadLine,
+    last: Option<SharedString>,
+    handler: &ActionHandler,
+    theme: &Theme,
+) -> AnyElement {
+    let handler = handler.clone();
+    let (hover, pressed) = (
+        theme.foreground.opacity(0.09),
+        theme.foreground.opacity(0.13),
+    );
+    let people = line.people.iter().enumerate().map(|(ix, user)| {
+        div().when(ix > 0, |el| el.ml(px(-6.))).child(
+            Avatar::new(user.name.clone())
+                .seed(user.id.clone())
+                .image(user.avatar_url.clone())
+                .size(px(20.)),
+        )
+    });
+    let content = h_flex()
+        .id(ElementId::NamedInteger("thread-line".into(), row as u64))
+        .min_w_0()
+        .h(fs(32.))
+        .pl(px(8.))
+        .pr(px(6.))
+        .gap(px(8.))
+        .rounded(radius::SMALL)
+        .bg(theme.foreground.opacity(0.05))
+        .text_size(fs(font_size::BODY))
+        .child(if line.people.is_empty() {
+            icon(Icon::Thread, px(16.)).into_any_element()
+        } else {
+            h_flex().flex_none().children(people).into_any_element()
+        })
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.primary)
+                .child(thread_reply_count_label(line.replies)),
+        )
+        .children(last.map(|time| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .child(diddy_i18n::t!("Last reply {{time}}", time = time))
+        }))
+        .child(icon(Icon::ChevronRight, px(14.)).color(theme.muted_foreground));
+    h_flex()
+        .pt(px(ATTACHMENT_GAP))
+        .child(
+            focus::control(content, theme)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(pressed))
+                .on_click(move |_, window, cx| handler(MessageAction::OpenThread, window, cx)),
+        )
+        .into_any_element()
+}
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Under a message that could not be sent: why, and what to do about it.
+pub fn not_sent(
+    row: usize,
+    error: &str,
+    on_retry: Option<Click>,
+    on_remove: Option<Click>,
+    theme: &Theme,
+) -> AnyElement {
+    let reason = SharedString::from(error.to_owned());
+    let tip = reason.clone();
+    h_flex()
+        .pt(px(ATTACHMENT_GAP))
+        .child(
+            h_flex()
+                .min_w_0()
+                .max_w(px(crate::views::file_card::CARD_WIDTH + 80.))
+                .gap(px(8.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .py(px(4.))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(theme.danger.opacity(0.30))
+                .bg(theme.danger.opacity(0.10))
+                .text_size(fs(font_size::BODY))
+                .child(icon(Icon::Warning, px(16.)).color(theme.danger))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.danger)
+                        .child(diddy_i18n::t!("Not sent")),
+                )
+                .child(
+                    div()
+                        .id(ElementId::NamedInteger("not-sent-why".into(), row as u64))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+                        .child(reason),
+                )
+                .children(on_retry.map(|click| {
+                    Button::new(
+                        ElementId::NamedInteger("retry".into(), row as u64),
+                        diddy_i18n::t!("Retry"),
+                    )
+                    .secondary()
+                    .on_click(click)
+                }))
+                .children(on_remove.map(|click| {
+                    Button::new(
+                        ElementId::NamedInteger("discard".into(), row as u64),
+                        diddy_i18n::t!("Remove"),
+                    )
+                    .on_click(click)
+                })),
+        )
+        .into_any_element()
 }
 
 /// What a quote row above a message stands for.
@@ -373,6 +603,9 @@ pub enum QuoteKind {
     Reply,
     Thread,
 }
+
+/// The height of the quote above a message at 100 % text size.
+const QUOTE_HEIGHT: f32 = 22.;
 
 #[allow(clippy::too_many_arguments)]
 pub fn reply_quote(
@@ -419,14 +652,16 @@ pub fn reply_quote(
         crate::state::AppState::global(cx).read(cx).profile(&who_id),
         cx,
     );
-    let geometry = quote_geometry(f32::from(indent), f32::from(avatar));
+    let scale = f32::from(crate::settings::get(cx).font_scale) / 100.;
+    let geometry = quote_geometry(f32::from(indent), f32::from(avatar), QUOTE_HEIGHT * scale);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
         .relative()
-        .h(px(20.))
+        .h(px(QUOTE_HEIGHT * scale))
         .min_w_0()
+        .max_w(indent + px(TEXT_MEASURE * scale))
         .pl(indent)
-        .gap(px(8.))
+        .gap(px(6.))
         .text_size(fs(font_size::CAPTION))
         .cursor_pointer()
         // The bend: from the reply's avatar up and over to the quote.
@@ -451,10 +686,8 @@ pub fn reply_quote(
                     ))
                     .flex_none()
                     .gap(px(4.))
-                    .opacity(0.3)
-                    .hover(|style| style.opacity(0.5))
-                    .text_size(fs(font_size::BODY))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(Icon::Thread, px(12.)))
                     .child(diddy_i18n::t!("Thread")),
             )
@@ -464,7 +697,7 @@ pub fn reply_quote(
                 h_flex()
                     .flex_none()
                     .max_w(px(200.))
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .text_color(color)
                     .child(
                         Avatar::new(who.clone())
@@ -472,7 +705,7 @@ pub fn reply_quote(
                             .image(who_avatar)
                             .size(px(16.)),
                     )
-                    .child(div().min_w_0().font_weight(FontWeight::BOLD).child(
+                    .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(
                         crate::views::styled_name::styled_name(who, &name_style, None),
                     )),
             )

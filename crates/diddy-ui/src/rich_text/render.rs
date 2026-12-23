@@ -18,7 +18,7 @@ use gpui::{ImageSource, ObjectFit};
 use crate::components::icon;
 use crate::icons::Icon;
 use crate::media_cache;
-use crate::theme::{Theme, fs};
+use crate::theme::{Theme, font_size, fs, radius};
 
 use super::code::{self, Token};
 use super::code_text::CodeText;
@@ -296,16 +296,17 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
             };
             div()
                 .text_size(fs(size))
+                .line_height(fs((size * 1.35).max(LINE_HEIGHT)))
                 .font_weight(FontWeight::BOLD)
                 .child(paragraph(content, ctx, path))
                 .into_any_element()
         }
         Block::CodeBlock { language, text } => code_block(language.as_deref(), text, ctx, path),
         Block::BlockQuote(blocks) => div()
-            .border_l_4()
-            .border_color(theme.surface_variant_line)
-            .pl(px(8.))
-            .italic()
+            .border_l(px(3.))
+            .border_color(theme.foreground.opacity(0.22))
+            .pl(px(12.))
+            .text_color(theme.foreground.opacity(0.78))
             .child(column(blocks, ctx, path))
             .into_any_element(),
         Block::List {
@@ -329,7 +330,7 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                         // The marker sits in the indent, so wrapped lines line up with the text.
                         .child(
                             div()
-                                .w(px(LIST_INDENT))
+                                .w(fs(LIST_INDENT))
                                 .flex_none()
                                 .flex()
                                 .justify_end()
@@ -446,9 +447,11 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .flex()
             .items_center()
             .gap(px(4.))
-            .h(px(28.))
-            .px(px(10.))
-            .rounded_full()
+            .h(fs(28.))
+            .px(px(8.))
+            .rounded(radius::SMALL)
+            .text_size(fs(font_size::CAPTION))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(color)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
@@ -484,9 +487,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.surface_variant_line)
+            .rounded(radius::SMALL)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(icon(
@@ -540,20 +541,21 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
         .bg(theme.surface_variant)
         .border_1()
         .border_color(theme.surface_variant_line)
-        .rounded(px(8.))
+        .rounded(radius::SMALL)
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
-                .h(px(40.))
+                .h(fs(34.))
                 .pl(px(12.))
-                .pr(px(8.))
+                .pr(px(4.))
                 .bg(theme.background)
                 .border_b_1()
                 .border_color(theme.surface_variant_line)
-                .text_size(fs(13.))
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     div()
@@ -569,7 +571,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(4.))
                         .child(copy)
                         .children(toggle),
                 ),
@@ -578,7 +580,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             div()
                 .relative()
                 .when(collapsed, |el| {
-                    el.max_h(px(code::COLLAPSED_HEIGHT)).overflow_hidden()
+                    el.max_h(fs(code::COLLAPSED_HEIGHT)).overflow_hidden()
                 })
                 .child(
                     div()
@@ -586,8 +588,10 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                         .overflow_x_scroll()
                         .child(
                             div()
-                                .p(px(8.))
+                                .px(px(12.))
+                                .py(px(8.))
                                 .text_size(fs(13.))
+                                .line_height(fs(19.))
                                 .whitespace_nowrap()
                                 .child(content),
                         ),
@@ -629,7 +633,10 @@ fn token_style(token: Token, theme: &Theme) -> HighlightStyle {
     }
 }
 
-/// The width of the gutter a list's markers sit in (`S600`).
+/// The height of a line of message text.
+const LINE_HEIGHT: f32 = 22.;
+
+/// The width of the gutter a list's markers sit in.
 const LIST_INDENT: f32 = 24.;
 
 /// The marker of a list item: a bullet that changes with the nesting depth, or

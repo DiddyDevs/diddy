@@ -3,9 +3,11 @@ use diddy_core::polls::{count_label, footer, hint, share, toggle_selection};
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px, relative};
 
+use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
 use super::message_actions::{ActionHandler, MessageAction};
-use crate::components::{h_flex, v_flex};
-use crate::theme::{Theme, fs};
+use crate::components::{h_flex, icon, v_flex};
+use crate::icons::Icon;
+use crate::theme::{Theme, fs, radius};
 
 pub struct PollCard<'a> {
     pub id: ElementId,
@@ -47,7 +49,7 @@ impl PollCard<'_> {
                         el.bg(theme.primary)
                             .border_color(theme.primary)
                             .text_color(theme.primary_foreground)
-                            .child("✓")
+                            .child(icon(Icon::Check, px(12.)))
                     } else {
                         el.border_color(on.opacity(0.45))
                     }
@@ -62,10 +64,10 @@ impl PollCard<'_> {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .min_h(px(40.))
+                .min_h(fs(38.))
                 .px(px(12.))
                 .py(px(8.))
-                .rounded(px(10.))
+                .rounded(radius::SMALL)
                 .bg(on.opacity(0.07))
                 .border(if chosen { px(2.) } else { px(1.) })
                 .border_color(if chosen {
@@ -115,17 +117,11 @@ impl PollCard<'_> {
                     )
                 })
         });
-        v_flex()
-            .max_w(px(420.))
+        file_card::shell(theme)
+            .max_w(px(CARD_WIDTH))
             .w_full()
-            .px(px(14.))
-            .pt(px(12.))
-            .pb(px(10.))
+            .p(px(CARD_PADDING))
             .gap(px(8.))
-            .rounded(px(14.))
-            .bg(theme.surface_variant)
-            .border_1()
-            .border_color(on.opacity(0.08))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -145,7 +141,11 @@ impl PollCard<'_> {
                     .gap_2()
                     .text_size(fs(12.))
                     .opacity(0.75)
-                    .child(SharedString::from(footer(&tally, self.failed)))
+                    .child(
+                        div()
+                            .when(self.failed, |el| el.text_color(theme.danger))
+                            .child(SharedString::from(footer(&tally, self.failed))),
+                    )
                     .when(poll.ended, |el| el.child(diddy_i18n::t!("Ended"))),
             )
             .into_any_element()

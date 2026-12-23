@@ -8,7 +8,7 @@ use gpui::{
 
 use super::message_actions::reaction_key_element;
 use crate::avatar_motion_model::AvatarPlace;
-use crate::components::{Avatar, close_on_escape, h_flex, icon, v_flex};
+use crate::components::{Avatar, IconButton, close_on_escape, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::message_model::{reaction_viewer_title, viewer_people, viewer_selection};
 use crate::theme::{ActiveTheme as _, fs, radius};
@@ -83,7 +83,7 @@ pub fn render(
             h_flex()
                 .id(ElementId::NamedInteger("viewer-reaction".into(), ix as u64))
                 .gap(px(8.))
-                .min_h(px(26.))
+                .min_h(fs(28.))
                 .pl(px(8.))
                 .pr(px(10.))
                 .py(px(2.))
@@ -116,11 +116,11 @@ pub fn render(
             let hover = theme.list_hover;
             h_flex()
                 .id(ElementId::NamedInteger("viewer-person".into(), ix as u64))
-                .h(px(32.))
+                .h(fs(36.))
                 .flex_none()
                 .gap(px(8.))
                 .px(px(8.))
-                .rounded(px(8.))
+                .rounded(radius::SMALL)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .on_click(move |_, window, cx| profile(user.clone(), window, cx))
@@ -130,7 +130,6 @@ pub fn render(
 
     let close = handlers.close.clone();
     let close_button = handlers.close.clone();
-    let hover = theme.list_hover;
     let panel = v_flex()
         .id("reaction-viewer")
         .occlude()
@@ -172,18 +171,12 @@ pub fn render(
                                         .child(reaction_viewer_title(&selected.key)),
                                 )
                                 .child(
-                                    div()
-                                        .id("reaction-viewer-close")
-                                        .size(px(32.))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(8.))
-                                        .cursor_pointer()
-                                        .hover(move |style| style.bg(hover))
-                                        .on_click(move |_, window, cx| close_button(window, cx))
-                                        .child(icon(Icon::Cross, px(20.))),
+                                    IconButton::new(
+                                        "reaction-viewer-close",
+                                        Icon::Cross,
+                                        diddy_i18n::t!("Close"),
+                                    )
+                                    .on_click(move |_, window, cx| close_button(window, cx)),
                                 ),
                         )
                         .child(

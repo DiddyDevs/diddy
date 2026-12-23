@@ -174,6 +174,42 @@ pub struct TimelineIndex {
     sender_names: HashMap<String, String>,
     reply_senders: HashSet<String>,
     marker_index: Option<usize>,
+    /// The loaded replies of each thread, by the event id of its root.
+    threads: HashMap<String, LoadedThread>,
+}
+
+/// People shown on the line under a message that started a thread.
+pub const THREAD_PEOPLE: usize = 3;
+
+/// What the loaded messages say about a thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LoadedThread {
+    replies: u32,
+    /// Who replied last, the latest at the end; at most [`THREAD_PEOPLE`].
+    people: Vec<UserRef>,
+    last_ms: u64,
+}
+
+impl LoadedThread {
+    fn add(&mut self, sender: &UserRef, sent_ms: u64) {
+        self.replies += 1;
+        self.last_ms = self.last_ms.max(sent_ms);
+        self.people.retain(|user| user.id != sender.id);
+        self.people.push(sender.clone());
+        if self.people.len() > THREAD_PEOPLE {
+            self.people.remove(0);
+        }
+    }
+}
+
+/// The line under a message that started a thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLine {
+    pub replies: u32,
+    /// Who replied last, the latest at the end.
+    pub people: Vec<UserRef>,
+    /// When the last reply was sent, if known.
+    pub last_ms: Option<u64>,
 }
 
 impl TimelineIndex {
@@ -182,6 +218,7 @@ impl TimelineIndex {
         self.sender_names.clear();
         self.reply_senders.clear();
         self.marker_index = None;
+        self.threads.clear();
     }
 
     pub fn rebuild(&mut self, items: &[TimelineItem]) {
@@ -217,6 +254,14 @@ impl TimelineIndex {
                     {
                         self.reply_senders.insert(sender_id.clone());
                     }
+                    if let Some(root) = &event.relations.thread_root
+                        && !matches!(event.content, EventContent::Redacted { .. })
+                    {
+                        self.threads
+                            .entry(root.clone())
+                            .or_default()
+                            .add(&event.sender, event.timestamp_ms);
+                    }
                 }
                 ItemKind::ReadMarker => {
                     self.marker_index = Some(ix);
@@ -245,17 +290,97 @@ impl TimelineIndex {
     pub fn marker_index(&self) -> Option<usize> {
         self.marker_index
     }
+
+    /// The line under `event` if it started a thread: what the server says
+    /// about the thread together with the replies that are loaded, which may
+    /// be newer.
+    pub fn thread_line(&self, event: &EventItem) -> Option<ThreadLine> {
+        let summary = event.relations.thread_summary.as_ref();
+        let loaded = event.event_id.as_ref().and_then(|id| self.threads.get(id));
+        let replies = summary
+            .map_or(0, |summary| summary.reply_count)
+            .max(loaded.map_or(0, |thread| thread.replies));
+        if replies == 0 {
+            return None;
+        }
+        let mut thread = loaded.cloned().unwrap_or_default();
+        if let Some(latest) = summary.and_then(|summary| summary.latest.as_ref())
+            && latest.sent_ms > thread.last_ms
+        {
+            let sender = UserRef {
+                id: latest.sender_id.clone(),
+                name: latest.sender.clone(),
+                avatar_url: latest.sender_avatar.clone(),
+            };
+            thread.add(&sender, latest.sent_ms);
+        }
+        Some(ThreadLine {
+            replies,
+            people: thread.people,
+            last_ms: (thread.last_ms > 0).then_some(thread.last_ms),
+        })
+    }
+}
+
+/// The space between a message and what belongs to it: cards, reactions, the
+/// line of its thread, the note that it was not sent.
+pub const ATTACHMENT_GAP: f32 = 6.;
+
+/// Widest a line of text gets, in px at 100 % text size: some 100 letters.
+pub const TEXT_MEASURE: f32 = 760.;
+
+/// The columns of a message row at a text size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns {
+    pub avatar: f32,
+    /// The avatar and the space beside it. Follow-up messages show their time
+    /// of day there, so it grows with the text.
+    pub gutter: f32,
+    /// Time and name in the Compact layout.
+    pub compact: f32,
+}
+
+/// The columns for text at `scale` (1 is 100 %).
+pub fn columns(scale: f32) -> Columns {
+    // Smaller text does not make people harder to recognise.
+    let scale = scale.max(1.);
+    Columns {
+        avatar: (36. * scale).round(),
+        gutter: (54. * scale).round(),
+        compact: (COMPACT_COLUMN * scale).round(),
+    }
+}
+
+/// How much lower smaller text has to sit to share the baseline of the text
+/// beside it, both centred on lines of one height. In px at 100 %.
+pub const fn baseline_drop(large: f32, small: f32) -> f32 {
+    // Half of what Inter rises above the baseline more than it falls below.
+    (large - small) * 0.36
+}
+
+/// How far the action bar of a message hangs over its top edge: into the gap
+/// above a group, and as little as possible over the text above a follow-up.
+/// Below a header there is room for the rest of it; without one the text
+/// starts at once.
+pub fn action_bar_top(group_start: bool, header: bool) -> f32 {
+    match (group_start, header) {
+        (true, true) => -14.,
+        (true, false) => -24.,
+        (false, _) => -18.,
+    }
 }
 
 pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
-pub fn row_padding_top(layout: MessageLayout, group_start: bool) -> f32 {
-    if layout == MessageLayout::Bubble && !group_start {
-        0.
-    } else {
-        4.
+/// The space above and below the content of a message row. A `tinted` row (a
+/// mention of me) needs some on both sides.
+pub fn row_padding(group_start: bool, tinted: bool) -> (f32, f32) {
+    match (group_start, tinted) {
+        (_, true) => (4., 4.),
+        (true, false) => (4., 2.),
+        (false, false) => (2., 2.),
     }
 }
 
@@ -269,9 +394,6 @@ pub struct RowLayout {
     pub avatar_column: bool,
     /// The name and time above the body, on a group's first message.
     pub header_above: bool,
-    /// The name at the start of the header and the time at its end (Bubble);
-    /// otherwise the time follows the name.
-    pub header_spread: bool,
     /// The body in a bubble.
     pub bubble: bool,
     /// The bubble's top-left corner squared off, pointing at the avatar
@@ -284,33 +406,41 @@ pub fn row_layout(layout: MessageLayout, group_start: bool) -> RowLayout {
         MessageLayout::Modern => RowLayout {
             avatar_column: true,
             header_above: group_start,
-            header_spread: false,
             bubble: false,
             bubble_points: false,
         },
         MessageLayout::Compact => RowLayout {
             avatar_column: false,
             header_above: false,
-            header_spread: false,
             bubble: false,
             bubble_points: false,
         },
         MessageLayout::Bubble => RowLayout {
             avatar_column: true,
             header_above: group_start,
-            header_spread: true,
             bubble: true,
             bubble_points: group_start,
         },
     }
 }
 
+/// Whether the Bubble layout puts this message into a bubble: text, also under
+/// a picture. A card or a picture on its own has a frame already.
+pub fn in_bubble(event: &EventItem) -> bool {
+    event.card.is_none()
+        && match &event.content {
+            EventContent::Media(media) => media.caption.is_some(),
+            EventContent::Poll(_) => false,
+            _ => true,
+        }
+}
+
 /// Where a message's text starts, from the row's left padding: after the
 /// avatar column, or after Compact's column and the 8 px beside it.
-pub fn body_indent(layout: MessageLayout, avatar_gutter: f32) -> f32 {
+pub fn body_indent(layout: MessageLayout, columns: Columns) -> f32 {
     match layout {
-        MessageLayout::Compact => COMPACT_COLUMN + 8.,
-        MessageLayout::Modern | MessageLayout::Bubble => avatar_gutter,
+        MessageLayout::Compact => columns.compact + 8.,
+        MessageLayout::Modern | MessageLayout::Bubble => columns.gutter,
     }
 }
 
@@ -401,14 +531,14 @@ pub struct QuoteGeometry {
 }
 
 /// The bend for a quote indented by `indent` px (the avatar column) above an
-/// avatar of `avatar` px.
-pub fn quote_geometry(indent: f32, avatar: f32) -> QuoteGeometry {
+/// avatar of `avatar` px, for a quote line of `line` px.
+pub fn quote_geometry(indent: f32, avatar: f32, line: f32) -> QuoteGeometry {
     let left = avatar / 2. + 2.;
     QuoteGeometry {
         bend_left: left,
-        bend_top: 10.,
+        bend_top: line / 2.,
         bend_width: (indent - 4. - left).max(4.),
-        bend_height: 12.,
+        bend_height: line / 2. + 2.,
     }
 }
 
@@ -772,6 +902,11 @@ impl TimeContext {
         })
     }
 
+    pub fn clock_label(&self, timestamp_ms: u64) -> String {
+        local_time(timestamp_ms)
+            .map_or_else(String::new, |time| clock_label_with(&time, self.hour24))
+    }
+
     pub fn day_label(&self, timestamp_ms: u64) -> String {
         local_time(timestamp_ms)
             .map_or_else(String::new, |time| day_label(time.date_naive(), self.today))
@@ -784,12 +919,14 @@ impl TimeContext {
 pub struct TimeLabelCache<S> {
     context: Option<TimeContext>,
     headers: HashMap<u64, S>,
+    clocks: HashMap<u64, S>,
     days: HashMap<u64, S>,
 }
 
 impl<S: Clone + From<String>> TimeLabelCache<S> {
     pub fn clear(&mut self) {
         self.headers.clear();
+        self.clocks.clear();
         self.days.clear();
     }
 
@@ -797,8 +934,7 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
     /// discarding cached labels if any of them changed.
     pub fn sync(&mut self, context: TimeContext) {
         if self.context.as_ref() != Some(&context) {
-            self.headers.clear();
-            self.days.clear();
+            self.clear();
             self.context = Some(context);
         }
     }
@@ -810,6 +946,17 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
         let context = self.context.get_or_insert_with(TimeContext::now);
         let label = S::from(context.header_time_label(timestamp_ms));
         self.headers.insert(timestamp_ms, label.clone());
+        label
+    }
+
+    /// Only the time of day, for where the date does not fit.
+    pub fn clock_label(&mut self, timestamp_ms: u64) -> S {
+        if let Some(label) = self.clocks.get(&timestamp_ms) {
+            return label.clone();
+        }
+        let context = self.context.get_or_insert_with(TimeContext::now);
+        let label = S::from(context.clock_label(timestamp_ms));
+        self.clocks.insert(timestamp_ms, label.clone());
         label
     }
 
@@ -1048,37 +1195,74 @@ mod tests {
     fn each_message_layout_has_its_parts() {
         let modern = row_layout(MessageLayout::Modern, true);
         assert!(modern.avatar_column && modern.header_above && !modern.bubble);
-        assert!(!modern.header_spread);
         assert!(!row_layout(MessageLayout::Modern, false).header_above);
 
         let compact = row_layout(MessageLayout::Compact, true);
         assert!(!compact.avatar_column && !compact.header_above && !compact.bubble);
 
         let bubble = row_layout(MessageLayout::Bubble, true);
-        assert!(bubble.avatar_column && bubble.header_above && bubble.header_spread);
+        assert!(bubble.avatar_column && bubble.header_above);
         assert!(bubble.bubble && bubble.bubble_points);
         let follow_up = row_layout(MessageLayout::Bubble, false);
         assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
     }
 
     #[test]
-    fn only_bubble_follow_ups_drop_the_top_padding() {
-        for layout in [MessageLayout::Modern, MessageLayout::Compact] {
-            assert_eq!(row_padding_top(layout, true), 4.);
-            assert_eq!(row_padding_top(layout, false), 4.);
-        }
-        assert_eq!(row_padding_top(MessageLayout::Bubble, true), 4.);
-        assert_eq!(row_padding_top(MessageLayout::Bubble, false), 0.);
+    fn follow_ups_sit_closer_than_groups() {
+        let (group, _) = row_padding(true, false);
+        let (follow_up, below) = row_padding(false, false);
+        assert!(follow_up + below < group + below + group_gap(12., MessageSpacing::default()));
+        // The action bar reaches into the gap above a group, not over its text.
+        let gap = group_gap(12., MessageSpacing::default());
+        assert!(-action_bar_top(true, true) <= gap + below);
+        assert!(action_bar_top(true, false) < action_bar_top(false, false));
+        assert_eq!(
+            action_bar_top(false, true),
+            action_bar_top(false, false),
+            "follow-ups have no header"
+        );
     }
 
     #[test]
     fn compact_text_starts_after_its_column() {
-        assert_eq!(body_indent(MessageLayout::Modern, 54.), 54.);
-        assert_eq!(body_indent(MessageLayout::Bubble, 54.), 54.);
+        let columns = columns(1.);
+        assert_eq!(body_indent(MessageLayout::Modern, columns), 54.);
+        assert_eq!(body_indent(MessageLayout::Bubble, columns), 54.);
         assert_eq!(
-            body_indent(MessageLayout::Compact, 54.),
+            body_indent(MessageLayout::Compact, columns),
             COMPACT_COLUMN + 8.
         );
+    }
+
+    #[test]
+    fn the_time_of_a_follow_up_fits_beside_its_text() {
+        // 9 December 2025 and 21 December 2026, both long ago for the label.
+        let days = [1_765_300_000_000, 1_797_811_680_000];
+        for hour24 in [false, true] {
+            let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
+            cache.sync(TimeContext {
+                today: NaiveDate::from_ymd_opt(2027, 5, 1).unwrap(),
+                hour24,
+                date_format: "D MMM YYYY".into(),
+                language: "en".into(),
+            });
+            for ts in days {
+                let label = cache.clock_label(ts);
+                assert!(!label.contains("202"), "no date: {label}");
+                assert!(cache.header_label(ts).ends_with(&label));
+            }
+        }
+        // "12:08 AM" at 11 px: 8 letters of at most 6.2 px on average.
+        for percent in [75, 100, 120, 140, 150] {
+            let scale = percent as f32 / 100.;
+            assert!(8. * 6.2 * scale < columns(scale).gutter, "{percent} %");
+        }
+    }
+
+    #[test]
+    fn small_text_drops_onto_the_baseline_of_large_text() {
+        assert_eq!(baseline_drop(15., 15.), 0.);
+        assert!((1. ..1.2).contains(&baseline_drop(15., 12.)));
     }
 
     #[test]
@@ -1141,6 +1325,98 @@ mod tests {
                 relations: Default::default(),
             }),
         }
+    }
+
+    #[test]
+    fn cards_and_bare_pictures_have_no_bubble_around_them() {
+        let ItemKind::Event(mut event) = text("a", "al", 0).kind else {
+            unreachable!()
+        };
+        assert!(in_bubble(&event));
+        let mut picture = diddy_core::MediaContent {
+            kind: diddy_core::MediaKind::Image,
+            filename: "a.png".into(),
+            caption: None,
+            mimetype: None,
+            size: None,
+            width: None,
+            height: None,
+            blurhash: None,
+            duration_ms: None,
+            source: diddy_core::MediaSourceRef::Plain("mxc://a/b".into()),
+            preview: None,
+            animated: false,
+            upload: None,
+            spoiler: None,
+            voice: None,
+        };
+        event.content = EventContent::Media(Box::new(picture.clone()));
+        assert!(!in_bubble(&event));
+        picture.caption = Some(diddy_core::Caption {
+            body: "Look".into(),
+            formatted_html: None,
+        });
+        event.content = EventContent::Media(Box::new(picture));
+        assert!(in_bubble(&event));
+    }
+
+    fn reply_in(root: &str, id: &str, sender: &str, ts: u64) -> TimelineItem {
+        let mut item = text(id, sender, ts);
+        if let ItemKind::Event(event) = &mut item.kind {
+            event.relations.thread_root = Some(root.into());
+        }
+        item
+    }
+
+    #[test]
+    fn a_thread_line_joins_the_summary_with_the_loaded_replies() {
+        let root = text("root", "mia", 1);
+        let ItemKind::Event(mut event) = root.kind.clone() else {
+            unreachable!()
+        };
+        let mut index = TimelineIndex::default();
+        index.rebuild(std::slice::from_ref(&root));
+        assert_eq!(index.thread_line(&event), None);
+
+        // Only the server's word: the last reply.
+        event.relations.thread_summary = Some(diddy_core::ThreadSummary {
+            reply_count: 7,
+            latest: Some(diddy_core::ThreadReply {
+                sender: "zoe".into(),
+                sender_id: user("zoe").id,
+                sender_avatar: None,
+                sent_ms: 50,
+                snippet: "hi".into(),
+            }),
+        });
+        let line = index.thread_line(&event).unwrap();
+        assert_eq!((line.replies, line.last_ms), (7, Some(50)));
+        assert_eq!(line.people, [user("zoe")]);
+
+        // Loaded replies: each person once, the latest at the end.
+        let names = |line: &ThreadLine| {
+            line.people
+                .iter()
+                .map(|user| user.name.clone())
+                .collect::<Vec<_>>()
+        };
+        index.rebuild(&[
+            root,
+            reply_in("$root", "1", "leo", 10),
+            reply_in("$root", "2", "noah", 20),
+            reply_in("$root", "3", "kai", 30),
+            reply_in("$root", "4", "leo", 40),
+            reply_in("$other", "5", "ida", 45),
+        ]);
+        let line = index.thread_line(&event).unwrap();
+        assert_eq!(names(&line), ["kai", "leo", "zoe"]);
+        assert_eq!((line.replies, line.last_ms), (7, Some(50)));
+
+        // A reply newer than the summary.
+        event.relations.thread_summary = None;
+        let line = index.thread_line(&event).unwrap();
+        assert_eq!(names(&line), ["noah", "kai", "leo"]);
+        assert_eq!((line.replies, line.last_ms), (4, Some(40)));
     }
 
     fn state(id: &str, sender: &str, ts: u64) -> TimelineItem {
@@ -1638,11 +1914,11 @@ mod tests {
     #[test]
     fn the_quote_bend_ends_before_the_quote() {
         // The timeline's 42 px avatar + 12 px gap.
-        let wide = quote_geometry(54., 36.);
+        let wide = quote_geometry(54., 36., 20.);
         assert_eq!((wide.bend_left, wide.bend_width), (20., 30.));
         // A narrower avatar column shortens it but never to nothing.
-        assert_eq!(quote_geometry(36., 28.).bend_width, 16.);
-        assert_eq!(quote_geometry(10., 36.).bend_width, 4.);
+        assert_eq!(quote_geometry(36., 28., 20.).bend_width, 16.);
+        assert_eq!(quote_geometry(10., 36., 20.).bend_width, 4.);
     }
 
     #[test]

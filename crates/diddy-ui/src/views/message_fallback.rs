@@ -55,30 +55,31 @@ pub fn openstreetmap_url(latitude: f64, longitude: f64) -> String {
 /// `None` for content that has its own rendering.
 pub fn fallback_line(content: &EventContent, theme: &Theme) -> Option<AnyElement> {
     let (text, icon_glyph, color) = match content {
-        EventContent::Redacted { reason } => {
-            (deleted_text(reason.as_deref()), Icon::Delete, theme.warning)
-        }
+        EventContent::Redacted { reason } => (
+            deleted_text(reason.as_deref()),
+            Icon::Delete,
+            theme.muted_foreground,
+        ),
         EventContent::UnableToDecrypt { waiting_for_key } => (
             undecryptable_text(*waiting_for_key).to_owned(),
             Icon::Lock,
-            theme.warning,
+            theme.muted_foreground,
         ),
         EventContent::Unsupported => (
             diddy_i18n::text(UNSUPPORTED).to_owned(),
             Icon::Warning,
-            theme.danger,
+            theme.muted_foreground,
         ),
         _ => return None,
     };
     Some(
         h_flex()
-            .gap_1()
+            .gap(px(6.))
             .items_center()
-            .italic()
+            .text_size(fs(14.))
             .text_color(color)
-            .opacity(FALLBACK_OPACITY)
-            .child(icon(icon_glyph, px(12.)).color(color))
-            .child(div().child(SharedString::from(text)))
+            .child(icon(icon_glyph, px(14.)).color(color))
+            .child(div().min_w_0().child(SharedString::from(text)))
             .into_any_element(),
     )
 }
@@ -109,7 +110,7 @@ pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
                 .id(ElementId::Name(SharedString::from(format!(
                     "open-location-{geo_uri}"
                 ))))
-                .h(px(24.))
+                .h(fs(26.))
                 .pl(px(8.))
                 .pr(px(10.))
                 .gap(px(4.))
