@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "wait-outlives-going-elsewhere"
+file = "waiting_room_model.rs"
+find = "self.wanted = None"
+plant = "()"
+rule = "a room or space is only opened while the user still waits for it"
+
+[[bug]]
+name = "wait-any-answer-counts"
+file = "waiting_room_model.rs"
+find = "ticket.0 == self.turn"
+plant = "true"
+rule = "a room or space is only opened while the user still waits for it"
+
+[[bug]]
+name = "wait-a-listed-room-is-still-waited-for"
+file = "waiting_room_model.rs"
+find = "return true;"
+plant = "()"
+rule = "what was asked for last is opened once it is there"
+
+[[bug]]
+name = "wait-opens-a-room-before-it-is-listed"
+file = "waiting_room_model.rs"
+find = "listed(&wanted.id)"
+plant = "true"
+rule = "a room or space is only opened while the user still waits for it"
+
+[[bug]]
+name = "wait-a-space-never-opens"
+file = "waiting_room_model.rs"
+find = "space.reveal && listed(&space.id)"
+plant = "false"
+rule = "what was asked for last is opened once it is there"

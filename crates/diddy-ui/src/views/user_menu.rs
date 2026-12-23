@@ -114,11 +114,11 @@ pub fn user_menu(
 /// like the profile card's Message button.
 pub(super) fn message_user(user_id: String, cx: &mut App) {
     let state = AppState::global(cx);
+    let ticket = state.update(cx, |state, _| state.ask_for_room());
     let start = state.read(cx).core().start_dm(user_id);
     cx.spawn(async move |cx| match start.await {
         Ok(room_id) => state.update(cx, |state, cx| {
-            state.select_rail(RailSelection::Home, cx);
-            state.select_room_when_available(room_id, cx);
+            state.show_asked_room(ticket, RailSelection::Home, room_id, cx)
         }),
         Err(err) => tracing::warn!("opening the direct chat failed: {err:#}"),
     })

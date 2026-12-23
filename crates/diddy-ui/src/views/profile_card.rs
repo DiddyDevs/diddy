@@ -675,6 +675,7 @@ impl ProfileCard {
         self.opening_chat = true;
         self.error = None;
         cx.notify();
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let start = self.state.read(cx).core().start_dm(self.user.id.clone());
         cx.spawn(async move |this, cx| {
             let result = start.await;
@@ -683,8 +684,7 @@ impl ProfileCard {
                 match result {
                     Ok(room_id) => {
                         this.state.update(cx, |state, cx| {
-                            state.select_rail(RailSelection::Home, cx);
-                            state.select_room_when_available(room_id, cx);
+                            state.show_asked_room(ticket, RailSelection::Home, room_id, cx)
                         });
                         cx.emit(ProfileCardEvent::Close);
                     }
@@ -706,6 +706,8 @@ impl ProfileCard {
         self.calling = true;
         self.error = None;
         cx.notify();
+        // The call starts either way; only whether it brings the chat on screen changes.
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let start = self.state.read(cx).core().start_dm(self.user.id.clone());
         cx.spawn(async move |this, cx| {
             let room_id = match start.await {
@@ -743,8 +745,7 @@ impl ProfileCard {
                 this.calling = false;
                 let state = this.state.clone();
                 state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::Home, cx);
-                    state.select_room_when_available(room_id.clone(), cx);
+                    state.show_asked_room(ticket, RailSelection::Home, room_id.clone(), cx)
                 });
                 if !state.read(cx).calls.in_call(&room_id) {
                     super::call::start_call(&state, room_id, false, cx);

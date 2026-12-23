@@ -515,13 +515,13 @@ impl Workspace {
     /// `/startdm`: opens the direct chat with the person, creating it if
     /// needed, or a new group chat with several people.
     fn start_dm_from_command(&mut self, users: Vec<String>, cx: &mut Context<Self>) {
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let start = self.state.read(cx).core().start_direct_chat(users);
         cx.spawn(async move |this, cx| {
             let result = start.await;
             this.update(cx, |this, cx| match result {
                 Ok(room_id) => this.state.update(cx, |state, cx| {
-                    state.select_rail(RailSelection::Home, cx);
-                    state.select_room_when_available(room_id, cx);
+                    state.show_asked_room(ticket, RailSelection::Home, room_id, cx)
                 }),
                 Err(err) => this.set_notice(format!("{err:#}"), false, cx),
             })

@@ -145,6 +145,7 @@ impl RoomSettingsDialog {
         }
         self.upgrade.joining = true;
         self.error = None;
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self.state.read(cx).core().join_room_at(RoomAddress {
             target: replacement.clone(),
             via: via_servers(&current, &replacement),
@@ -156,7 +157,7 @@ impl RoomSettingsDialog {
                 match result {
                     Ok(room_id) => {
                         this.state
-                            .update(cx, |state, cx| state.reveal_room(room_id, cx));
+                            .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx));
                         this.close(cx);
                     }
                     Err(err) => {
@@ -220,6 +221,7 @@ impl RoomSettingsDialog {
         }
         dialog.busy = true;
         dialog.error = None;
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self
             .state
             .read(cx)
@@ -231,8 +233,9 @@ impl RoomSettingsDialog {
                 match result {
                     Ok(new_room) => {
                         this.upgrade.close_dialog();
-                        this.state
-                            .update(cx, |state, cx| state.reveal_room(new_room, cx));
+                        this.state.update(cx, |state, cx| {
+                            state.reveal_asked_room(ticket, new_room, cx)
+                        });
                         this.close(cx);
                     }
                     Err(err) => {

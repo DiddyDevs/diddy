@@ -114,6 +114,7 @@ mod video_player;
 mod viewer_gallery_model;
 pub mod views;
 mod waiting;
+mod waiting_room_model;
 mod watchers;
 mod window_bounds;
 mod withdraw_model;

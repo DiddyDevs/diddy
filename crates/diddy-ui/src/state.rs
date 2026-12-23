@@ -24,6 +24,7 @@ use crate::recency::Recency;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
 use crate::views::update_banner::Updates;
+use crate::waiting_room_model::{Ticket, WaitingRoom};
 use crate::withdraw_model::{self, About, Notified};
 
 /// A page shown in place of the selected room.
@@ -100,10 +101,8 @@ pub struct AppState {
     pub rail: RailSelection,
     /// What each rail entry showed when the user last left it.
     rail_views: HashMap<RailSelection, RailView>,
-    /// A room we created and want to select as soon as it shows up in `rooms`.
-    pending_room: Option<String>,
-    /// Whether the rail should also move to where that room is listed.
-    reveal_pending: bool,
+    /// The room or space to open as soon as it is listed, until the user goes elsewhere.
+    waiting_room: WaitingRoom,
     pub invites: Vec<InviteSummary>,
     /// Rooms where someone else is typing right now.
     pub typing_rooms: HashSet<String>,
@@ -394,8 +393,7 @@ impl AppState {
             space_order: Vec::new(),
             rail: RailSelection::default(),
             rail_views: HashMap::new(),
-            pending_room: None,
-            reveal_pending: false,
+            waiting_room: WaitingRoom::default(),
             event_target: None,
             invites: Vec::new(),
             typing_rooms: HashSet::new(),
@@ -997,8 +995,7 @@ impl AppState {
         self.reopen_if_closed(&room_id, cx);
         self.selected_room = Some(room_id);
         self.page = None;
-        self.update_focused_room();
-        cx.notify();
+        self.user_moved(cx);
     }
 
     /// "Close DM" (#501): takes a direct chat off the list at once, without
@@ -1055,8 +1052,7 @@ impl AppState {
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
         self.page = None;
-        self.update_focused_room();
-        cx.notify();
+        self.user_moved(cx);
     }
 
     /// Opens a rail entry the way its tile does: it shows again the room or
@@ -1084,8 +1080,7 @@ impl AppState {
                 self.page = Some(Page::Lobby(space));
             }
         }
-        self.update_focused_room();
-        cx.notify();
+        self.user_moved(cx);
     }
 
     /// Opens the Inbox on `page`.
@@ -1115,8 +1110,7 @@ impl AppState {
 
     pub fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = Some(page);
-        self.update_focused_room();
-        cx.notify();
+        self.user_moved(cx);
     }
 
     /// Opens Explore on `target`.
@@ -1131,6 +1125,13 @@ impl AppState {
 
     pub fn close_page(&mut self, cx: &mut Context<Self>) {
         self.page = None;
+        self.user_moved(cx);
+    }
+
+    /// Where every move of the user's to a room, space or page ends, and with it any wait for
+    /// another one. What the app moves by itself writes the fields and leaves the wait alone.
+    fn user_moved(&mut self, cx: &mut Context<Self>) {
+        self.waiting_room.left();
         self.update_focused_room();
         cx.notify();
     }
@@ -1167,35 +1168,64 @@ impl AppState {
         cx.notify();
     }
 
+    /// The user asked for something that ends in a room or space, and the server answers first.
+    /// The ticket goes back with the answer: if they have gone elsewhere or asked for something
+    /// else by then, it takes them nowhere.
+    pub fn ask_for_room(&mut self) -> Ticket {
+        self.waiting_room.ask()
+    }
+
+    /// Whether the request of `ticket` is still the one to take the user somewhere.
+    pub fn is_still_asked(&self, ticket: Ticket) -> bool {
+        self.waiting_room.is_current(ticket)
+    }
+
+    /// Opens what the request of `ticket` led to, as [`Self::reveal_room`] does.
+    pub fn reveal_asked_room(&mut self, ticket: Ticket, room_id: String, cx: &mut Context<Self>) {
+        if self.is_still_asked(ticket) {
+            self.reveal_room(room_id, cx);
+        }
+    }
+
+    /// Moves the rail to `rail` and opens the room that the request of `ticket` made, as
+    /// [`Self::select_room_when_available`] does.
+    pub fn show_asked_room(
+        &mut self,
+        ticket: Ticket,
+        rail: RailSelection,
+        room_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_still_asked(ticket) {
+            self.select_rail(rail, cx);
+            self.select_room_when_available(room_id, cx);
+        }
+    }
+
     /// Selects `room_id`, or as soon as the core reports it if it is new.
     pub fn select_room_when_available(&mut self, room_id: String, cx: &mut Context<Self>) {
-        self.reveal_pending = false;
-        if self.rooms.iter().any(|room| room.id == room_id) {
-            self.pending_room = None;
+        let listed = self.rooms.iter().any(|room| room.id == room_id);
+        if self.waiting_room.want(&room_id, false, listed) {
             self.select_room(room_id, cx);
-        } else {
-            self.pending_room = Some(room_id);
         }
     }
 
     /// Opens a room or space that was just joined: moves the rail to where it
     /// is listed and selects it, now or once the core reports it.
     pub fn reveal_room(&mut self, room_id: String, cx: &mut Context<Self>) {
-        if self.spaces.iter().any(|space| space.id == room_id) {
-            self.pending_room = None;
-            self.select_rail(RailSelection::Space(room_id), cx);
+        let space = self.spaces.iter().any(|space| space.id == room_id);
+        let room = self.rooms.iter().find(|room| room.id == room_id);
+        if !self
+            .waiting_room
+            .want(&room_id, true, space || room.is_some())
+        {
             return;
         }
-        match self.rooms.iter().find(|room| room.id == room_id) {
-            Some(room) => {
-                self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
-                self.pending_room = None;
-                self.select_room(room_id, cx);
-            }
-            None => {
-                self.pending_room = Some(room_id);
-                self.reveal_pending = true;
-            }
+        if space {
+            self.select_rail(RailSelection::Space(room_id), cx);
+        } else if let Some(room) = room {
+            self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+            self.select_room(room_id, cx);
         }
     }
 
@@ -1494,7 +1524,7 @@ impl AppState {
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
-                    self.pending_room = None;
+                    self.waiting_room.left();
                     self.invites.clear();
                     self.invites_loaded = false;
                     self.typing_rooms.clear();
@@ -1556,12 +1586,14 @@ impl AppState {
                         None => {}
                     }
                 }
-                if self.reveal_pending
-                    && let Some(id) = self
-                        .pending_room
-                        .take_if(|id| self.spaces.iter().any(|space| &space.id == id))
+                if let Some(id) = self
+                    .waiting_room
+                    .take_space(|id| self.spaces.iter().any(|space| space.id == id))
                 {
+                    // As `reveal_room` opens one that is listed.
                     self.rail = RailSelection::Space(id);
+                    self.page = None;
+                    self.update_focused_room();
                 }
             }
             CoreEvent::OptionsRoomJoined { ref space_name, .. } => {
@@ -1632,16 +1664,16 @@ impl AppState {
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
-                if let Some(id) = self
-                    .pending_room
-                    .take_if(|id| rooms.iter().any(|r| &r.id == id))
+                if let Some(wanted) = self
+                    .waiting_room
+                    .take_room(|id| rooms.iter().any(|room| room.id == id))
                 {
-                    if (self.reveal_pending || self.rail == RailSelection::Inbox)
-                        && let Some(room) = rooms.iter().find(|room| room.id == id)
+                    if (wanted.reveal || self.rail == RailSelection::Inbox)
+                        && let Some(room) = rooms.iter().find(|room| room.id == wanted.id)
                     {
                         self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
                     }
-                    self.selected_room = Some(id);
+                    self.selected_room = Some(wanted.id);
                     self.page = None;
                     self.update_focused_room();
                 }

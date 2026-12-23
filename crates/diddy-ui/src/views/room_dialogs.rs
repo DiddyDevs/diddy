@@ -395,6 +395,7 @@ impl RoomDialogs {
             }
             return;
         }
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self.state.read(cx).core().join_room(address);
         self.busy = true;
         self.error = None;
@@ -410,7 +411,7 @@ impl RoomDialogs {
                     Ok(room_id) => {
                         this.close(cx);
                         this.state
-                            .update(cx, |state, cx| state.reveal_room(room_id, cx));
+                            .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx));
                     }
                     Err(err) => this.fail(format!("{err:#}"), cx),
                 }
