@@ -10,11 +10,12 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Entity, Focusable as _, FontWeight, Global, Hsla,
-    SharedString, Window, actions, div, px,
+    SharedString, Window, actions, div, px, relative,
 };
 
+use super::auth;
 use crate::components::{
-    Alert, Button, InputEvent, Modal, Spinner, TextInput, h_flex, icon, qr_code, v_flex,
+    Alert, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, icon, qr_code, v_flex,
 };
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -88,6 +89,8 @@ pub struct SecurityCenter {
     /// The server asked for the account password; show its field.
     needs_password: bool,
     copied: bool,
+    /// Where the recovery key was saved, or why it was not.
+    saved: Option<Result<SharedString, SharedString>>,
     /// Error from the last verification action, shown in its dialog.
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
@@ -155,6 +158,7 @@ impl SecurityCenter {
             error: None,
             needs_password: false,
             copied: false,
+            saved: None,
             flow_error: None,
             from_panel: false,
             from_choice: false,
@@ -400,6 +404,7 @@ impl SecurityCenter {
         self.error = None;
         self.needs_password = false;
         self.copied = false;
+        self.saved = None;
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -511,6 +516,102 @@ impl SecurityCenter {
             }
             _ => {}
         }
+    }
+
+    /// "Save…": writes the shown recovery key to a file only its owner can
+    /// read.
+    fn save_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::ShowKey { key, .. }) = &self.dialog else {
+            return;
+        };
+        let content = format!("{key}\n");
+        let directory = diddy_core::default_download_dir();
+        let prompt = cx.prompt_for_new_path(&directory, Some(KEY_FILE_NAME));
+        self.saved = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(path))) => {
+                    let target = path.clone();
+                    cx.background_spawn(async move {
+                        use std::io::Write as _;
+                        diddy_core::private_file::create(&target)?.write_all(content.as_bytes())
+                    })
+                    .await
+                    .map(|()| saved_message(&path.display().to_string()))
+                    .map_err(|err| save_failure(&err.to_string()))
+                }
+                Ok(Err(err)) => Err(save_failure(&format!("{err:#}"))),
+                // Cancelled.
+                _ => return,
+            };
+            this.update(cx, |this, cx| {
+                // The dialog with that key may be gone by now.
+                if matches!(this.dialog, Some(Dialog::ShowKey { .. })) {
+                    this.saved = Some(result.map(Into::into).map_err(Into::into));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The key in a box of its own, with Copy and Save and what they did.
+    fn key_box(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let copy = Button::new(
+            "key-copy",
+            if self.copied {
+                diddy_i18n::t!("Copied")
+            } else {
+                diddy_i18n::t!("Copy")
+            },
+        )
+        .before(icon(
+            if self.copied { Icon::Check } else { Icon::File },
+            px(16.),
+        ))
+        .secondary()
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(Dialog::ShowKey { key, .. }) = &this.dialog {
+                cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
+                this.copied = true;
+                cx.notify();
+            }
+        }));
+        let save = Button::new("key-save", diddy_i18n::t!("Save to file…"))
+            .before(icon(Icon::Download, px(16.)))
+            .secondary()
+            .on_click(cx.listener(|this, _, window, cx| this.save_key(window, cx)));
+        let status = self.saved.as_ref().map(|saved| {
+            let (glyph, color, text) = match saved {
+                Ok(text) => (Icon::Check, theme.success, text.clone()),
+                Err(text) => (Icon::Warning, theme.danger, text.clone()),
+            };
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(color)
+                .child(icon(glyph, px(16.)).color(color))
+                .child(div().flex_1().min_w_0().child(text))
+        });
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .p_3()
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(theme.input_border)
+                    .bg(theme.input_background)
+                    .font_family(MONO_FONT)
+                    .text_base()
+                    .text_center()
+                    .child(key.to_owned()),
+            )
+            .child(h_flex().gap_2().justify_center().child(copy).child(save))
+            .children(status)
+            .into_any_element()
     }
 
     // ---- verification flows -------------------------------------------------
@@ -662,7 +763,8 @@ impl SecurityCenter {
                 .gap_3()
                 .child(
                     div()
-                        .w(px(120.))
+                        .w(fs(120.))
+                        .flex_none()
                         .text_color(theme.muted_foreground)
                         .child(label),
                 )
@@ -706,6 +808,7 @@ impl SecurityCenter {
             RecoveryStatus::Enabled => {
                 actions.push(
                     Button::new("panel-change", diddy_i18n::t!("Change recovery key"))
+                        .secondary()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(Dialog::ChangeKey, window, cx)
                         }))
@@ -713,6 +816,7 @@ impl SecurityCenter {
                 );
                 actions.push(
                     Button::new("panel-disable", diddy_i18n::t!("Turn off recovery"))
+                        .secondary()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open(Dialog::DisableRecovery, window, cx)
                         }))
@@ -724,6 +828,7 @@ impl SecurityCenter {
         if status.has_identity {
             actions.push(
                 Button::new("panel-reset", diddy_i18n::t!("Reset identity…"))
+                    .danger_soft()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(Dialog::ResetIdentity, window, cx)
                     }))
@@ -735,6 +840,7 @@ impl SecurityCenter {
             // Devices, password and email live on the issuer's page.
             actions.push(
                 Button::new("panel-account", diddy_i18n::t!("Manage account"))
+                    .secondary()
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
             );
@@ -751,7 +857,8 @@ impl SecurityCenter {
                             .gap_3()
                             .child(
                                 div()
-                                    .w(px(120.))
+                                    .w(fs(120.))
+                                    .flex_none()
                                     .text_color(theme.muted_foreground)
                                     .child(diddy_i18n::t!("Session ID")),
                             )
@@ -800,23 +907,22 @@ impl SecurityCenter {
         );
         let reset = options.offer_reset.then(|| {
             h_flex()
+                .flex_wrap()
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(diddy_i18n::t!("Can\u{2019}t use either?"))
-                .child(
-                    div()
-                        .id("choice-reset")
-                        .text_color(cx.theme().link)
-                        .cursor_pointer()
-                        .hover(|el| el.underline())
-                        .child(diddy_i18n::t!("Reset your identity"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if !this.busy {
-                                this.open_from_choice(Dialog::ResetIdentity, window, cx);
-                            }
-                        })),
-                )
+                .child(auth::text_link(
+                    cx,
+                    "choice-reset",
+                    diddy_i18n::t!("Reset your identity"),
+                    self.busy,
+                    cx.listener(|this, _, window, cx| {
+                        if !this.busy {
+                            this.open_from_choice(Dialog::ResetIdentity, window, cx);
+                        }
+                    }),
+                ))
         });
         Modal::new("verify-choice", diddy_i18n::t!("Verify this session"))
             .width(px(460.))
@@ -879,8 +985,9 @@ impl SecurityCenter {
             .border_color(theme.border)
             .bg(theme.card)
             .when(!option.enabled, |el| el.opacity(0.55))
-            .when(enabled, move |el| {
-                el.cursor_pointer()
+            .when(enabled, |el| {
+                focus::control(el, &theme)
+                    .cursor_pointer()
                     .hover(move |el| el.bg(hover))
                     .on_click(on_click)
             })
@@ -1026,27 +1133,16 @@ impl SecurityCenter {
                 );
             }
             Dialog::ShowKey { key, .. } => {
-                content = content.child(div().font_weight(FontWeight::SEMIBOLD).child(diddy_i18n::t!("Save your new recovery key")))
-                    .child(diddy_i18n::t!("Store it somewhere safe. Anyone with this key can read your encrypted history."))
-                    .child(div().p_3().rounded_md().bg(cx.theme().input_background)
-                        .font_family(MONO_FONT).child(key.clone()));
-                actions = actions.child(
-                    Button::new(
-                        "inline-copy-key",
-                        if self.copied {
-                            diddy_i18n::t!("Copied")
-                        } else {
-                            diddy_i18n::t!("Copy key")
-                        },
+                content = content
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(diddy_i18n::t!("Save your new recovery key")),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(Dialog::ShowKey { key, .. }) = &this.dialog {
-                            cx.write_to_clipboard(ClipboardItem::new_string(key.clone()));
-                            this.copied = true;
-                            cx.notify();
-                        }
-                    })),
-                );
+                    .child(diddy_i18n::t!(
+                        "Store it somewhere safe. Anyone with this key can read your encrypted history."
+                    ))
+                    .child(self.key_box(key, cx));
             }
             Dialog::Recovered => content = content.child(diddy_i18n::t!("Recovery unlocked.")),
             _ => return None,
@@ -1090,8 +1186,6 @@ impl SecurityCenter {
     }
 
     fn render_show_key(&self, key: &str, changed: bool, cx: &mut Context<Self>) -> Modal {
-        let theme = cx.theme().clone();
-        let copy_key = key.to_owned();
         let title = if changed {
             diddy_i18n::t!("Your new recovery key")
         } else {
@@ -1106,32 +1200,7 @@ impl SecurityCenter {
                     "Store this key somewhere safe, like a password manager. It is shown only once and cannot be recovered. Anyone with it can read your message history."
                 ),
             ))
-            .child(
-                div()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.input_border)
-                    .bg(theme.input_background)
-                    .font_family(MONO_FONT)
-                    .text_base()
-                    .child(key.to_owned()),
-            )
-            .footer(
-                Button::new(
-                    "key-copy",
-                    if self.copied {
-                        diddy_i18n::t!("Copied")
-                    } else {
-                        diddy_i18n::t!("Copy to clipboard")
-                    },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_key.clone()));
-                    this.copied = true;
-                    cx.notify();
-                })),
-            )
+            .child(self.key_box(key, cx))
             .footer(
                 Button::new("key-done", diddy_i18n::t!("I have saved it"))
                     .primary()
@@ -1170,7 +1239,7 @@ impl SecurityCenter {
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("disable-submit", diddy_i18n::t!("Turn off recovery"))
-                    .primary()
+                    .danger()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
@@ -1193,7 +1262,7 @@ impl SecurityCenter {
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("reset-submit", diddy_i18n::t!("Reset identity"))
-                    .primary()
+                    .danger()
                     .loading(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             )
@@ -1566,33 +1635,40 @@ fn result_badge(success: bool, headline: &str, theme: &Theme) -> AnyElement {
 /// The seven emojis as large tiles, four over three, each with its name so
 /// they can be read out loud.
 fn emoji_grid(emojis: &[diddy_core::EmojiEntry], theme: &Theme) -> AnyElement {
-    h_flex()
-        .flex_wrap()
-        .justify_center()
+    let tile = |emoji: &diddy_core::EmojiEntry| {
+        v_flex()
+            .w(relative(0.235))
+            .min_w_0()
+            .py(px(12.))
+            .px(px(4.))
+            .items_center()
+            .gap_1()
+            .rounded(radius::ROW)
+            .bg(theme.card)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(fs(44.))
+                    .line_height(fs(52.))
+                    .child(emoji.symbol.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_sm()
+                    .text_center()
+                    .child(emoji.label().to_owned()),
+            )
+    };
+    v_flex()
         .gap_2()
-        .px_2()
-        .children(emojis.iter().map(|emoji| {
-            v_flex()
-                .w(px(92.))
-                .py(px(10.))
-                .items_center()
-                .gap_1()
-                .rounded(radius::ROW)
-                .bg(theme.card)
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .text_size(fs(40.))
-                        .line_height(fs(48.))
-                        .child(emoji.symbol.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(emoji.label().to_owned()),
-                )
+        .children(emojis.chunks(4).map(|row| {
+            h_flex()
+                .justify_center()
+                .items_stretch()
+                .gap_2()
+                .children(row.iter().map(tile))
         }))
         .into_any_element()
 }
@@ -1615,6 +1691,20 @@ fn decimal_row(decimals: (u16, u16, u16), theme: &Theme) -> AnyElement {
                 .child(number.to_string())
         }))
         .into_any_element()
+}
+
+/// The name the recovery key file is offered under.
+const KEY_FILE_NAME: &str = "diddy-recovery-key.txt";
+
+fn saved_message(path: &str) -> String {
+    diddy_i18n::t!("Saved to {{path}}", path = path)
+}
+
+fn save_failure(error: &str) -> String {
+    diddy_i18n::t!(
+        "Could not save the key ({{error}}). Copy it instead or choose another folder.",
+        error = error
+    )
 }
 
 /// Label, text and colour for each line of the Security panel.

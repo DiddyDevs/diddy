@@ -6,10 +6,11 @@ use gpui::{
     DismissEvent, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Window, actions, div, px,
 };
 
-use crate::components::{Button, Modal, h_flex, v_flex};
+use crate::components::{Button, Modal, h_flex, icon, v_flex};
+use crate::icons::Icon;
 use crate::settings;
 use crate::startup_dialogs_model::sheet_width;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 use diddy_i18n::{t, t_mark};
 
 actions!(diddy, [OpenIntro]);
@@ -27,6 +28,7 @@ const WIDTH: f32 = 540.;
 pub(super) const TITLE: &str = t_mark!("Matrix for people coming from Discord");
 
 struct Step {
+    icon: Icon,
     title: &'static str,
     lead: &'static str,
     points: &'static [(&'static str, &'static str)],
@@ -34,124 +36,108 @@ struct Step {
 
 const STEPS: [Step; 5] = [
     Step {
+        icon: Icon::Globe,
         title: t_mark!("Welcome to Matrix"),
-        lead: t_mark!(
-            "Diddy is a chat app for Matrix, an open network that works a lot like email."
-        ),
+        lead: t_mark!("An open chat network that works a lot like email."),
         points: &[
             (
                 t_mark!("Homeserver"),
-                t_mark!(
-                    "Your account lives on a server you choose. Diddy is the app you use to connect to it."
-                ),
+                t_mark!("Your account lives on a server you choose."),
             ),
             (
                 t_mark!("Your Matrix ID"),
-                t_mark!(
-                    "In @alex:example.org, alex is your username and example.org is your server name."
-                ),
+                t_mark!("@alex:example.org is alex on example.org."),
             ),
             (
                 t_mark!("Federation"),
-                t_mark!("You can chat with people who have accounts on other Matrix servers."),
+                t_mark!("You can chat with people on other servers."),
             ),
         ],
     },
     Step {
+        icon: Icon::Space,
         title: t_mark!("Discord terms in Matrix"),
-        lead: t_mark!("Here’s where to find the things you already use on Discord."),
+        lead: t_mark!("The things you know, by another name."),
         points: &[
             (
                 t_mark!("Discord server → Space"),
-                t_mark!("A space groups related rooms together."),
+                t_mark!("Groups related rooms."),
             ),
             (
                 t_mark!("Channel → Room"),
-                t_mark!("Rooms host text chats and calls with voice, video and screen sharing."),
+                t_mark!("Chat, calls and screen sharing."),
             ),
             (
                 t_mark!("DM → Direct message"),
-                t_mark!("Start a private conversation with another person."),
+                t_mark!("A private conversation."),
             ),
             (
                 t_mark!("Roles → Permissions"),
-                t_mark!("Each room has its own power levels for members, moderators and admins."),
+                t_mark!("Power levels per room."),
             ),
         ],
     },
     Step {
+        icon: Icon::ShieldLock,
         title: t_mark!("Encryption and keys"),
-        lead: t_mark!("In an encrypted room, your devices need keys to read messages."),
+        lead: t_mark!("Encrypted rooms need keys on your devices."),
         points: &[
             (
                 t_mark!("End-to-end encryption"),
-                t_mark!(
-                    "Only participants’ devices can read the conversation. Even the server admin can’t decrypt it."
-                ),
+                t_mark!("Only participants can read along, not even the server admin."),
             ),
             (
                 t_mark!("Verify new devices"),
-                t_mark!(
-                    "Open Settings → Devices to verify a new session and recover your message history."
-                ),
+                t_mark!("In Settings → Devices, to get your history back."),
             ),
             (
                 t_mark!("Save your recovery key"),
-                t_mark!(
-                    "Keep it somewhere safe. If you lose it and all your verified devices, you may lose access to older messages."
-                ),
+                t_mark!("Without it and your verified devices, old messages are lost."),
             ),
         ],
     },
     Step {
+        icon: Icon::Star,
         title: t_mark!("What Diddy can do"),
-        lead: t_mark!("Diddy brings familiar Discord features to Matrix."),
+        lead: t_mark!("Familiar Discord features on Matrix."),
         points: &[
             (
                 t_mark!("Calls"),
-                t_mark!("Join a call room to talk, turn on your camera or share your screen."),
+                t_mark!("Talk, turn on your camera or share your screen."),
             ),
             (
                 t_mark!("Profile"),
-                t_mark!(
-                    "Personalise your profile card with a banner, badges, a font and a status."
-                ),
+                t_mark!("A banner, badges, a font and a status."),
             ),
             (
                 t_mark!("Voice messages"),
-                t_mark!(
-                    "Use the microphone beside the message box to record and send a voice message."
-                ),
+                t_mark!("Record with the microphone next to the message box."),
             ),
         ],
     },
     Step {
+        icon: Icon::Info,
         title: t_mark!("What’s different"),
-        lead: t_mark!("What you see depends on your app and homeserver."),
+        lead: t_mark!("Some things depend on your app and server."),
         points: &[
             (
                 t_mark!("No Nitro or server boosts"),
-                t_mark!("Matrix has no network-wide paid upgrades."),
+                t_mark!("Matrix has no paid upgrades."),
             ),
             (
                 t_mark!("Diddy profiles"),
-                t_mark!(
-                    "People using Diddy in the same profile data room can see your full card. Other apps may show just your name and avatar."
-                ),
+                t_mark!("Other apps may show only your name and avatar."),
             ),
             (
                 t_mark!("Server rules"),
-                t_mark!("Your homeserver can limit room creation, uploads and calls."),
-            ),
-            (
-                t_mark!("Presence"),
-                t_mark!("Servers can limit who sees your online status and activity."),
+                t_mark!("Your server can limit rooms, uploads, calls and who sees you online."),
             ),
         ],
     },
 ];
 
-/// The first Back is Skip and the last Next is Done. Both dismiss the tour.
+/// The step one over; `None` past either end. The last Next is Done, which
+/// dismisses the tour, as Skip does.
 fn destination(step: usize, forward: bool) -> Option<usize> {
     if forward {
         (step + 1 < STEPS.len()).then_some(step + 1)
@@ -208,22 +194,47 @@ impl Render for Intro {
         let last = destination(self.step, true).is_none();
         let body = v_flex()
             .id(("intro-step", self.step))
-            .max_h((window.viewport_size().height - px(200.)).max(px(180.)))
-            .overflow_y_scroll()
-            .gap(px(12.))
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(diddy_i18n::text(step.title)),
+            .max_h((window.viewport_size().height - px(220.)).max(px(160.)))
+            .min_h(
+                fs(300.)
+                    .to_pixels(window.rem_size())
+                    .min((window.viewport_size().height - px(220.)).max(px(160.))),
             )
+            .overflow_y_scroll()
+            .gap(px(16.))
             .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(diddy_i18n::text(step.lead)),
+                v_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(56.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(theme.primary_container)
+                            .child(icon(step.icon, px(28.)).color(theme.primary_on_container)),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .text_center()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(diddy_i18n::text(step.title)),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child(diddy_i18n::text(step.lead)),
+                    ),
             )
             .children(step.points.iter().map(|&(label, text)| {
                 v_flex()
+                    .flex_none()
                     .gap(px(2.))
                     .child(
                         div()
@@ -232,6 +243,7 @@ impl Render for Intro {
                     )
                     .child(
                         div()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(diddy_i18n::text(text)),
                     )
@@ -240,41 +252,39 @@ impl Render for Intro {
             .gap(px(6.))
             .justify_center()
             .children((0..STEPS.len()).map(|i| {
-                div().size(px(7.)).rounded_full().bg(if self.step == i {
-                    theme.primary
-                } else {
-                    theme.border
-                })
+                div()
+                    .h(px(8.))
+                    .w(px(if self.step == i { 22. } else { 8. }))
+                    .rounded_full()
+                    .bg(if self.step == i {
+                        theme.primary
+                    } else {
+                        theme.surface_variant_line
+                    })
             }));
-        let modal = Modal::new(
-            "matrix-intro",
-            format!(
-                "{} · {}/{}",
-                diddy_i18n::text(TITLE),
-                self.step + 1,
-                STEPS.len()
-            ),
-        )
-        .width(px(sheet_width(
-            f32::from(window.viewport_size().width),
-            WIDTH,
-        )))
-        .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
-        .child(body)
-        .child(dots)
-        .footer(
-            Button::new(
-                "intro-back",
-                if self.step == 0 {
-                    t!("Skip")
-                } else {
-                    t!("Back")
-                },
-            )
-            .secondary()
-            .on_click(cx.listener(|this, _, _, cx| this.go(false, cx))),
-        )
-        .footer(
+        let mut modal = Modal::new("matrix-intro", diddy_i18n::text(TITLE))
+            .width(px(sheet_width(
+                f32::from(window.viewport_size().width),
+                WIDTH,
+            )))
+            .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(body)
+            .child(dots);
+        if !last {
+            modal = modal.footer(
+                Button::new("intro-skip", t!("Skip"))
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            );
+        }
+        if self.step > 0 {
+            modal = modal.footer(
+                Button::new("intro-back", t!("Back"))
+                    .secondary()
+                    .on_click(cx.listener(|this, _, _, cx| this.go(false, cx))),
+            );
+        }
+        let modal = modal.footer(
             Button::new("intro-next", if last { t!("Done") } else { t!("Next") })
                 .primary()
                 .on_click(cx.listener(|this, _, _, cx| this.go(true, cx))),

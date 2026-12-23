@@ -1,26 +1,24 @@
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, ParentElement,
-    Pixels, SharedString, Stateful, Styled, Window, canvas, div, fill, point, px, size, svg,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, Focusable as _, FontWeight, Hsla,
+    MouseButton, ParentElement, Pixels, SharedString, Stateful, Styled, Window, canvas, div, fill,
+    point, px, size, svg,
 };
 
 use super::connections::OpenConnectionsMenu;
 use super::titlebar;
 use crate::assets::LOGO_MARK;
-use crate::components::{FieldFrame, Glyph, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{Button, FieldFrame, Spinner, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
+pub use crate::register_form_model::Field;
 use crate::theme::{self, ActiveTheme as _, fs};
 
 /// What Diddy says about itself under the sign-in card, on the welcome page
 /// and in About.
 pub const TAGLINE: &str = diddy_i18n::t_mark!("Pure Rust. Blazing Fast. No Rug.");
 
-/// Width of the sign-in card (folds `AuthCard` maxWidth).
-pub const CARD_WIDTH: Pixels = px(460.);
-/// Width of the form column inside the card.
-pub const CONTENT_WIDTH: Pixels = px(402.);
-/// Height of the card header.
-pub const HEADER_HEIGHT: Pixels = px(54.);
+/// Width of the sign-in card.
+pub const CARD_WIDTH: Pixels = px(400.);
 
 pub const DOT_SPACING: f32 = 40.;
 /// Radius of one dot.
@@ -56,8 +54,52 @@ fn centred_scroll(content: impl IntoElement) -> Stateful<Div> {
         )
 }
 
-/// The whole page: the centred card, the footer links under it, on the dots.
-pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
+/// The logo, the page's title and `content` on a card.
+fn card(cx: &App, title: impl Into<SharedString>, content: Div) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .w(CARD_WIDTH)
+        .max_w_full()
+        .gap(px(20.))
+        .p(px(28.))
+        .rounded(theme::radius::CARD_AUTH)
+        .bg(theme.background)
+        .text_color(theme.foreground)
+        .border_1()
+        .border_color(theme.card_line)
+        .shadow(theme.shadow_2())
+        .child(
+            v_flex().items_center().gap(px(12.)).child(logo()).child(
+                div()
+                    .text_size(fs(22.))
+                    .line_height(fs(28.))
+                    .text_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.into()),
+            ),
+        )
+        .child(content)
+}
+
+pub fn logo() -> Div {
+    div()
+        .flex_none()
+        .size(px(56.))
+        .rounded_full()
+        .bg(gpui::rgb(0xf0439c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(LOGO_MARK)
+                .size(px(32.))
+                .text_color(gpui::rgb(0xffffff)),
+        )
+}
+
+/// The whole page: the centred card with the footer under it, on the dots.
+pub fn page(cx: &App, title: impl Into<SharedString>, content: Div) -> Stateful<Div> {
     let theme = cx.theme();
     v_flex()
         .id("auth-page")
@@ -67,78 +109,59 @@ pub fn page(cx: &App, header_right: AnyElement, content: Div) -> Stateful<Div> {
         .child(dots(theme.window_dot))
         .child(centred_scroll(
             v_flex()
+                .w_full()
+                .px(px(16.))
                 .items_center()
-                .gap(px(16.))
-                .child(card(cx, header_right, content))
+                .gap(px(12.))
+                .child(card(cx, title, content))
+                .child(footer(cx)),
+        ))
+}
+
+/// A card for waiting and connection trouble, in the same frame as the sign-in.
+pub fn centred_on_dots(cx: &App, title: impl Into<SharedString>, content: Div) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .relative()
+        .size_full()
+        .bg(theme.window)
+        .text_color(theme.foreground)
+        .child(dots(theme.window_dot))
+        .child(centred_scroll(
+            v_flex()
+                .w_full()
+                .px(px(16.))
+                .items_center()
+                .gap(px(12.))
+                .child(card(cx, title, content))
                 .child(footer(cx)),
         ))
 }
 
 pub fn splash(cx: &App) -> Div {
     let theme = cx.theme();
-    v_flex()
-        .relative()
-        .size_full()
-        .bg(theme.window)
-        .text_color(theme.foreground)
-        .child(dots(theme.window_dot))
-        .child(
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(16.))
-                .child(Spinner::new().size(px(36.)))
-                .child(
-                    div()
-                        .text_size(fs(15.))
-                        .line_height(fs(22.))
-                        .child(diddy_i18n::t!("Preparing your login …")),
-                )
-                .child(connections_button(cx)),
-        )
-        .child(
-            h_flex().flex_none().justify_center().p(px(16.)).child(
+    centred_on_dots(
+        cx,
+        diddy_i18n::t!("Diddy"),
+        h_flex()
+            .justify_center()
+            .gap(px(8.))
+            .py(px(8.))
+            .child(Spinner::new().size(px(20.)))
+            .child(
                 div()
-                    .text_size(fs(22.))
-                    .line_height(fs(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(diddy_i18n::t!("Diddy")),
+                    .text_size(fs(14.))
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::t!("Preparing your login …")),
             ),
-        )
+    )
 }
 
-/// `content` centred on the dotted background, with the page's colours: the
-/// connection card of a homeserver that does not answer.
-pub fn centred_on_dots(cx: &App, content: Div) -> Div {
-    let theme = cx.theme();
-    v_flex()
-        .relative()
-        .size_full()
-        .bg(theme.window)
-        .text_color(theme.foreground)
-        .child(dots(theme.window_dot))
-        .child(centred_scroll(div().px(px(20.)).child(content)))
-}
-
-pub fn connections_button(cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    h_flex()
-        .id("connections")
-        .h(px(40.))
-        .px(px(16.))
-        .gap(px(4.))
-        .rounded_full()
-        .text_size(fs(12.))
-        .line_height(fs(16.))
-        .text_color(theme.foreground)
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.ghost_hover))
-        .active(|el| el.bg(theme.ghost_active))
-        .child(icon(Icon::Link, px(18.)))
-        .child(diddy_i18n::t!("Connections"))
+fn connections_button() -> Button {
+    Button::new("connections", diddy_i18n::t!("Connections"))
+        .ghost()
+        .before(icon(Icon::Link, px(16.)))
         .on_click(|_, window, cx| {
-            cx.stop_propagation();
             window.dispatch_action(Box::new(OpenConnectionsMenu), cx);
         })
 }
@@ -177,84 +200,32 @@ fn dots(color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-fn card(cx: &App, header_right: AnyElement, content: Div) -> Div {
-    let theme = cx.theme();
-    v_flex()
-        .w(CARD_WIDTH)
-        .rounded(theme::radius::CARD_AUTH)
-        .bg(theme.background)
-        .border_1()
-        .border_color(theme.card_line)
-        .shadow(vec![gpui::BoxShadow {
-            color: theme.shadow,
-            offset: gpui::point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .child(header(cx, header_right))
-        .child(
-            div().w_full().child(
-                div()
-                    .w(CONTENT_WIDTH)
-                    .mx_auto()
-                    .px(px(16.))
-                    .pt(px(32.))
-                    .pb(px(44.))
-                    .child(content),
-            ),
-        )
-}
-
-fn header(cx: &App, right: AnyElement) -> Div {
-    let theme = cx.theme();
-    h_flex()
-        .h(HEADER_HEIGHT)
-        .px(px(16.))
-        .gap(px(12.))
-        .border_b_1()
-        .border_color(theme.card_line)
-        .child(
-            div()
-                .w(px(48.))
-                .h(px(48.))
-                .rounded_full()
-                .bg(gpui::rgb(0xf0439c))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    svg()
-                        .path(LOGO_MARK)
-                        .size(px(28.))
-                        .text_color(gpui::rgb(0xffffff)),
-                ),
-        )
-        .child(
-            div()
-                .text_size(fs(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child(diddy_i18n::t!("Diddy")),
-        )
-        .child(div().flex_1())
-        .child(right)
-}
-
 fn footer(cx: &App) -> Div {
     let theme = cx.theme();
-    h_flex()
-        .gap(px(16.))
-        .pb(px(8.))
-        .text_size(fs(13.))
-        .text_color(theme.foreground)
-        .child(diddy_i18n::text(TAGLINE))
-        .child(format!("v{}", env!("CARGO_PKG_VERSION")))
-        .child(diddy_i18n::t!("Powered by Matrix"))
+    v_flex()
+        .items_center()
+        .gap(px(4.))
+        .child(connections_button())
+        .child(
+            h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_x(px(12.))
+                .text_size(fs(12.))
+                .text_color(theme.muted_foreground)
+                .child(diddy_i18n::text(TAGLINE))
+                .child(format!("v{}", env!("CARGO_PKG_VERSION")))
+                .child(diddy_i18n::t!("Powered by Matrix")),
+        )
 }
 
-/// A label above a control, 4 px apart (folds field groups).
-pub fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+/// A label above a control, with what is wrong with it underneath.
+pub fn field(
+    cx: &App,
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    problem: Option<SharedString>,
+) -> Div {
     let label: SharedString = label.into();
     v_flex()
         .gap(px(4.))
@@ -265,83 +236,201 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
                 .child(label),
         )
         .child(control)
+        .children(problem.map(|problem| problem_line(cx, problem)))
 }
 
-pub fn input_row(cx: &App, input: Entity<TextInput>, trailing: Option<AnyElement>) -> FieldFrame {
+/// What went wrong and what to do about it.
+pub fn problem_line(cx: &App, message: SharedString) -> Div {
     let theme = cx.theme();
+    h_flex()
+        .items_start()
+        .gap(px(6.))
+        .text_size(fs(13.))
+        .line_height(fs(18.))
+        .text_color(theme.danger)
+        .child(
+            h_flex()
+                .flex_none()
+                .h(fs(18.))
+                .child(icon(Icon::Warning, px(14.)).color(theme.danger)),
+        )
+        .child(div().flex_1().min_w_0().child(message))
+}
+
+/// The box around a text field, with a button at its end. The input draws only
+/// its text, so the box gives it the padding, and a click there focuses it.
+pub fn input_row(
+    cx: &App,
+    input: Entity<TextInput>,
+    trailing: Option<AnyElement>,
+    invalid: bool,
+) -> FieldFrame {
+    let theme = cx.theme();
+    let focused = input.clone();
     let mut row = h_flex()
-        .h(px(48.))
+        .min_h(fs(44.))
         .rounded(theme::radius::CONTROL)
         .bg(theme.input_background)
         .overflow_hidden()
-        .child(div().flex_1().child(input.clone()));
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(12.))
+                .cursor_text()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.focus(&focused.focus_handle(cx), cx);
+                })
+                .child(input.clone()),
+        );
     if let Some(trailing) = trailing {
-        row = row.child(trailing);
+        row = row.child(h_flex().flex_none().pr(px(6.)).child(trailing));
     }
-    FieldFrame::new(input, row)
+    FieldFrame::new(input, row).invalid(invalid)
 }
 
-pub fn row_button(
-    id: impl Into<ElementId>,
-    size: Pixels,
-    hover: Hsla,
-    glyph: Glyph,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .w(size)
-        .h(size)
-        .mr(px(8.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(move |el| el.bg(hover))
-        .child(glyph)
-        .on_click(move |event, window, cx| on_click(event, window, cx))
-}
-
-/// The page heading ("Log In", "Create an account"): 22 px semibold.
-pub fn heading(text: impl Into<SharedString>) -> Div {
-    let text: SharedString = text.into();
-    div()
-        .text_size(fs(22.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
-/// The "OR" line between two ways of signing in.
+/// The "or" line between two ways of signing in.
 pub fn or_divider(cx: &App) -> Div {
     let theme = cx.theme();
     h_flex()
         .items_center()
-        .gap(px(16.))
+        .gap(px(12.))
         .child(div().flex_1().h(px(1.)).bg(theme.card_line))
         .child(
             div()
-                .text_size(fs(15.))
-                .text_color(theme.foreground)
-                .child(diddy_i18n::t!("OR")),
+                .text_size(fs(12.))
+                .text_color(theme.muted_foreground)
+                .child(diddy_i18n::t!("or")),
         )
         .child(div().flex_1().h(px(1.)).bg(theme.card_line))
 }
 
-/// A small text link in `color` ("Forgot Password?", "Log In").
+/// A small text link ("Forgot password?", "Change").
 pub fn text_link(
+    cx: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    color: Hsla,
+    disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let theme = cx.theme();
+    let link = div()
         .id(id)
-        .text_size(fs(12.))
-        .text_color(color)
-        .cursor_pointer()
-        .child(label.into())
-        .on_click(move |event, window, cx| on_click(event, window, cx))
+        .flex_none()
+        .px(px(4.))
+        .rounded(px(4.))
+        .text_size(fs(13.))
+        .line_height(fs(20.))
+        .text_color(theme.link)
+        .child(label.into());
+    if disabled {
+        link.opacity(0.5)
+    } else {
+        focus::control(link, theme)
+            .cursor_pointer()
+            .hover(|el| el.underline())
+            .on_click(move |event, window, cx| on_click(event, window, cx))
+    }
+}
+
+/// A question with the link that answers it, centred: "New here? Create an account".
+pub fn question(cx: &App, question: &'static str, link: Stateful<Div>) -> Div {
+    h_flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(4.))
+        .text_size(fs(13.))
+        .text_color(cx.theme().muted_foreground)
+        .child(question)
+        .child(link)
+}
+
+/// Something wrong with a form, in plain words, and where to say so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub field: Field,
+    pub message: SharedString,
+}
+
+impl Problem {
+    pub fn new(field: Field, message: impl Into<SharedString>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+        }
+    }
+}
+
+/// The message of `problem` if it belongs to `field`.
+pub fn problem_at(problem: &Option<Problem>, field: Field) -> Option<SharedString> {
+    problem
+        .as_ref()
+        .filter(|problem| problem.field == field)
+        .map(|problem| problem.message.clone())
+}
+
+/// The core's "Could not connect to …" message, whichever address it names.
+fn is_could_not_connect(error: &str) -> bool {
+    let named = diddy_i18n::t!("Could not connect to {{address}}.", address = "\u{0}");
+    let prefix = named.split('\u{0}').next().unwrap_or_default();
+    error == diddy_i18n::t!("Could not connect to the homeserver.")
+        || (!prefix.is_empty() && error.starts_with(prefix))
+}
+
+/// What a failed request to `server` means: a server that cannot be reached or
+/// found, too many tries, or else the error as it is.
+pub fn request_problem(error: &str, server: &str) -> Problem {
+    if is_could_not_connect(error) {
+        return Problem::new(
+            Field::Server,
+            diddy_i18n::t!(
+                "{{error}} Check your internet connection and the server address.",
+                error = error
+            ),
+        );
+    }
+    if error.starts_with("homeserver not found") {
+        return Problem::new(
+            Field::Server,
+            diddy_i18n::t!(
+                "No Matrix server found at {{server}}. Check the spelling, for example matrix.org.",
+                server = server
+            ),
+        );
+    }
+    if error.contains("M_LIMIT_EXCEEDED") {
+        return Problem::new(
+            Field::Form,
+            diddy_i18n::t!("Too many attempts. Wait a moment, then try again."),
+        );
+    }
+    if error.contains("error sending request") {
+        return Problem::new(
+            Field::Form,
+            diddy_i18n::t!(
+                "Diddy can’t reach the server. Check your internet connection and try again."
+            ),
+        );
+    }
+    Problem::new(Field::Form, error.to_owned())
+}
+
+/// [`request_problem`] for a password sign-in, where a refusal means the
+/// password or the account.
+pub fn login_problem(error: &str, server: &str) -> Problem {
+    if error.contains("M_USER_DEACTIVATED") {
+        Problem::new(
+            Field::Username,
+            diddy_i18n::t!("This account is deactivated. Ask the server’s administrator."),
+        )
+    } else if error.contains("M_FORBIDDEN") {
+        Problem::new(
+            Field::Password,
+            diddy_i18n::t!("Wrong username or password. Try again or reset your password."),
+        )
+    } else {
+        request_problem(error, server)
+    }
 }
 
 #[cfg(test)]
@@ -366,5 +455,52 @@ mod tests {
     fn dots_cover_a_window() {
         assert_eq!(dot_centers(1280., 800.).len(), 32 * 20);
         assert!(dot_centers(0., 0.).is_empty());
+    }
+
+    #[test]
+    fn a_refused_password_is_said_at_the_password_field() {
+        let error =
+            "the server returned an error: [403 / M_FORBIDDEN] Invalid username or password";
+        let problem = login_problem(error, "example.org");
+        assert_eq!(problem.field, Field::Password);
+        assert!(problem.message.starts_with("Wrong username or password."));
+        // Anywhere else a refusal is the server's own words.
+        assert_eq!(request_problem(error, "example.org").field, Field::Form);
+        assert_eq!(
+            login_problem("[403 / M_USER_DEACTIVATED] gone", "example.org").field,
+            Field::Username
+        );
+    }
+
+    #[test]
+    fn server_trouble_is_said_at_the_server() {
+        for error in [
+            "Could not connect to localhost:1.",
+            "Could not connect to the homeserver.",
+        ] {
+            let problem = login_problem(error, "localhost:1");
+            assert_eq!(problem.field, Field::Server, "{error}");
+            assert!(problem.message.starts_with(error));
+        }
+        let missing = login_problem("homeserver not found: nope", "exmaple.org");
+        assert_eq!(missing.field, Field::Server);
+        assert!(missing.message.contains("exmaple.org"));
+    }
+
+    #[test]
+    fn being_offline_and_too_many_tries_are_plain_words() {
+        let offline = request_problem("error sending request for url (x)", "a");
+        assert!(offline.message.starts_with("Diddy can’t reach the server."));
+        let limited = request_problem("[429 / M_LIMIT_EXCEEDED] slow down", "a");
+        assert!(limited.message.starts_with("Too many attempts."));
+        assert_eq!(request_problem("boom", "a").message.as_ref(), "boom");
+    }
+
+    #[test]
+    fn a_problem_shows_only_at_its_field() {
+        let problem = Some(Problem::new(Field::Email, "no"));
+        assert_eq!(problem_at(&problem, Field::Email).as_deref(), Some("no"));
+        assert_eq!(problem_at(&problem, Field::Password), None);
+        assert_eq!(problem_at(&None, Field::Email), None);
     }
 }
