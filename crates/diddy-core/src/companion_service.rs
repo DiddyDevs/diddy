@@ -105,14 +105,14 @@ async fn send(client: &Client, message: &Outgoing) -> Result<()> {
         diddy_i18n::t!("Your phone is no longer signed in.")
     );
     let content = Raw::new(&message.content)?.cast_unchecked::<AnyToDeviceEventContent>();
-    let failed = encryption
-        .encrypt_and_send_raw_to_device(
-            devices.iter().collect(),
-            message.event_type,
-            content,
-            CollectStrategy::AllDevices,
-        )
-        .await?;
+    let failed = diddy_to_device::send_encrypted(
+        client,
+        devices.iter().collect(),
+        message.event_type,
+        content,
+        CollectStrategy::AllDevices,
+    )
+    .await?;
     ensure!(
         failed.len() < devices.len(),
         diddy_i18n::t!("The message to your phone could not be encrypted.")

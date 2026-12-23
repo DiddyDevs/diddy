@@ -151,15 +151,15 @@ pub(crate) async fn send(
     }
 
     if !devices.is_empty() {
-        match encryption
-            .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
-                event_type,
-                raw.clone().cast_unchecked::<AnyToDeviceEventContent>(),
-                CollectStrategy::AllDevices,
-            )
-            .await
-        {
+        let sent = diddy_to_device::send_encrypted(
+            client,
+            devices.iter().collect(),
+            event_type,
+            raw.clone().cast_unchecked::<AnyToDeviceEventContent>(),
+            CollectStrategy::AllDevices,
+        )
+        .await;
+        match sent {
             Ok(failed) if !failed.is_empty() => {
                 tracing::warn!(
                     "call message: {} device(s) did not get the encrypted message",

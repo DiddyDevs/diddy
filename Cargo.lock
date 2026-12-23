@@ -2238,6 +2238,7 @@ dependencies = [
  "diddy-call",
  "diddy-i18n",
  "diddy-spec",
+ "diddy-to-device",
  "diddy-video",
  "directories",
  "futures-util",
@@ -2339,6 +2340,17 @@ dependencies = [
  "spellbook",
  "sys-locale",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "diddy-to-device"
+version = "0.1.0"
+dependencies = [
+ "matrix-sdk 0.20.0",
+ "matrix-sdk-base",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -5958,6 +5970,7 @@ name = "matrix-rtc-matrix-sdk"
 version = "0.6.1"
 dependencies = [
  "async-trait",
+ "diddy-to-device",
  "log",
  "matrix-rtc-core",
  "matrix-sdk 0.20.0",

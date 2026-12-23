@@ -743,15 +743,16 @@ impl MatrixBackend for SdkMatrixBackend {
         // Diddy: the strategy follows the media key setting (`MediaKeyTrust`).
         let strategy = media_key_trust().collect_strategy();
         let mut deliveries = unknown;
-        let failures = match encryption
-            .encrypt_and_send_raw_to_device(
-                devices.iter().collect(),
-                &message_type,
-                raw.clone(),
-                strategy.clone(),
-            )
-            .await
-        {
+        // Diddy: `send_encrypted` sends once more if the access token had expired (#839).
+        let sent = diddy_to_device::send_encrypted(
+            &self.client,
+            devices.iter().collect(),
+            &message_type,
+            raw.clone(),
+            strategy.clone(),
+        )
+        .await;
+        let failures = match sent {
             Ok(failures) => failures,
             Err(error) => {
                 // Diddy: a refusal that blames some recipients (a verified
@@ -783,15 +784,15 @@ impl MatrixBackend for SdkMatrixBackend {
                     )
                 }));
                 devices = rest;
-                encryption
-                    .encrypt_and_send_raw_to_device(
-                        devices.iter().collect(),
-                        &message_type,
-                        raw,
-                        strategy,
-                    )
-                    .await
-                    .map_err(command_error)?
+                diddy_to_device::send_encrypted(
+                    &self.client,
+                    devices.iter().collect(),
+                    &message_type,
+                    raw,
+                    strategy,
+                )
+                .await
+                .map_err(command_error)?
             }
         };
 
