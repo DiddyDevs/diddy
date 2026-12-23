@@ -1,6 +1,7 @@
 //! Pure helpers for showing and sending media: sizes, labels and file names.
 //! Kept apart from the views so they can be unit-tested.
 
+use diddy_core::visible_text::is_hidden_format;
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
 pub const IMAGE_MAX: (f32, f32) = (400., 320.);
@@ -134,63 +135,145 @@ pub fn detail_line(media: &MediaContent) -> String {
 }
 
 /// A file name that is safe to suggest in a save dialog: no directories, no
-/// control characters, never empty. Senders choose these names.
+/// control or invisible format characters, nothing Windows reads as anything
+/// but a plain file, never empty. Senders choose these names, so the rules are
+/// the same on every platform.
 pub fn safe_file_name(name: &str) -> String {
     let base = name
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(name)
         .chars()
-        .filter(|c| !c.is_control())
+        // A right-to-left override makes "fdp.exe" read as "exe.pdf".
+        .filter(|c| !c.is_control() && !is_hidden_format(*c))
+        // `:` also names an alternate data stream on Windows.
+        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
         .collect::<String>();
     let base = base.trim().trim_start_matches('.').trim();
+    // Windows drops trailing dots and spaces, which changes the extension.
+    let base = base.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if base.is_empty() {
         "download".to_owned()
+    } else if is_device_name(base) {
+        format!("_{base}")
     } else {
         base.to_owned()
     }
 }
 
-/// The name a video gets in the folder the system's player opens it from:
-/// a tag from its source, so a second Play reuses the file and two videos
-/// with the same name do not overwrite each other, then the file's own name,
-/// with an extension from its type when it has none, since players go by it.
-pub fn playback_file_name(source_uri: &str, filename: &str, mimetype: Option<&str>) -> String {
+/// Whether Windows takes `name` for a device, with or without an extension.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    stem.strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|port| {
+            let mut port = port.chars();
+            matches!(port.next(), Some('1'..='9' | '¹' | '²' | '³')) && port.next().is_none()
+        })
+}
+
+/// The extensions a file handed to the system's video player may have: all
+/// that [`video_container`] answers.
+pub const VIDEO_EXTENSIONS: [&str; 9] = [
+    "mp4", "m4v", "mov", "3gp", "webm", "mkv", "ogv", "avi", "mpg",
+];
+
+/// How much of the start of a file [`video_container`] looks at.
+pub const VIDEO_HEAD_BYTES: u64 = 4096;
+
+/// The extension for the video container the file starting with `head` is in,
+/// or `None` if it is none we know. The system picks the program by the
+/// extension and may run the file, so it comes from the content, never from
+/// the sender's name or MIME type.
+pub fn video_container(head: &[u8]) -> Option<&'static str> {
+    // MPEG-4 and QuickTime: boxes of a 4-byte size and a 4-byte type. The size
+    // of a first box starts below a space unless it is 512 MiB or more, so a
+    // program or script ("MZ…", "#!…") never passes for one.
+    if head.len() >= 8 && head[0] < b' ' {
+        match &head[4..8] {
+            b"ftyp" => {
+                let brand = head.get(8..12)?;
+                return Some(match brand {
+                    b"qt  " => "mov",
+                    b"M4V " => "m4v",
+                    _ if brand.starts_with(b"3g") => "3gp",
+                    _ => "mp4",
+                });
+            }
+            // QuickTime from before `ftyp`.
+            b"moov" | b"mdat" | b"wide" | b"free" => return Some("mov"),
+            _ => {}
+        }
+    }
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return match ebml_doc_type(head)? {
+            b"webm" => Some("webm"),
+            b"matroska" => Some("mkv"),
+            _ => None,
+        };
+    }
+    if head.starts_with(b"OggS") {
+        return Some("ogv");
+    }
+    if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"AVI ") {
+        return Some("avi");
+    }
+    head.starts_with(&[0, 0, 1, 0xBA]).then_some("mpg")
+}
+
+/// The `DocType` in the EBML header that `head` starts with.
+fn ebml_doc_type(head: &[u8]) -> Option<&[u8]> {
+    /// A variable-length integer: its value without the length marker, and its
+    /// length.
+    fn number(bytes: &[u8]) -> Option<(usize, usize)> {
+        let first = *bytes.first()?;
+        let len = first.leading_zeros() as usize + 1;
+        if len > 8 {
+            return None;
+        }
+        let mut value = u64::from(first) & (0xFF >> len);
+        for byte in bytes.get(1..len)? {
+            value = (value << 8) | u64::from(*byte);
+        }
+        Some((usize::try_from(value).ok()?, len))
+    }
+    let (size, len) = number(head.get(4..)?)?;
+    let header = head.get(4 + len..)?;
+    let mut rest = &header[..size.min(header.len())];
+    while let Some(&first) = rest.first() {
+        // An element's id keeps its marker, so it is compared as bytes.
+        let id_len = first.leading_zeros() as usize + 1;
+        let id = rest.get(..id_len)?;
+        let (size, len) = number(rest.get(id_len..)?)?;
+        let start = id_len + len;
+        let data = rest.get(start..start.checked_add(size)?)?;
+        if id == [0x42, 0x82] {
+            // Strings may be padded with zeros.
+            return data.split(|byte| *byte == 0).next();
+        }
+        rest = &rest[start + size..];
+    }
+    None
+}
+
+/// The name, without extension, a video gets in the folder the system's player
+/// opens it from: a tag from its source, so a second Play reuses the file.
+/// Nothing in it comes from the sender's choice of file name.
+pub fn playback_tag(source_uri: &str) -> String {
     // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
     let tag = source_uri
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
         });
-    let name: String = safe_file_name(filename).chars().take(100).collect();
-    let has_extension = name
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()));
-    let extension = if has_extension {
-        None
-    } else {
-        video_extension(mimetype)
-    };
-    match extension {
-        Some(extension) => format!("{tag:016x}-{name}.{extension}"),
-        None => format!("{tag:016x}-{name}"),
-    }
-}
-
-/// The usual file extension of a video type.
-fn video_extension(mimetype: Option<&str>) -> Option<&'static str> {
-    let essence = mimetype?.split(';').next()?.trim().to_ascii_lowercase();
-    Some(match essence.as_str() {
-        "video/mp4" => "mp4",
-        "video/webm" => "webm",
-        "video/quicktime" => "mov",
-        "video/x-matroska" => "mkv",
-        "video/ogg" => "ogv",
-        "video/x-msvideo" => "avi",
-        "video/3gpp" => "3gp",
-        "video/mpeg" => "mpeg",
-        _ => return None,
-    })
+    format!("{tag:016x}")
 }
 
 /// The picture file extensions we offer a thumbnail for when staging a file.
@@ -378,39 +461,72 @@ mod tests {
     }
 
     #[test]
-    fn a_video_to_play_keeps_its_name_behind_a_tag_from_its_source() {
-        let name = playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"));
-        assert!(name.ends_with("-Holiday.mp4"));
-        assert_eq!(name.len(), 16 + 1 + "Holiday.mp4".len());
-        // The same source gives the same file, another source another one.
-        assert_eq!(
-            name,
-            playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"))
-        );
-        assert_ne!(
-            name,
-            playback_file_name("mxc://x/b", "Holiday.mp4", Some("video/mp4"))
-        );
+    fn a_source_has_one_tag_and_another_source_another() {
+        assert_eq!(playback_tag("mxc://x/a").len(), 16);
+        assert_eq!(playback_tag("mxc://x/a"), playback_tag("mxc://x/a"));
+        assert_ne!(playback_tag("mxc://x/a"), playback_tag("mxc://x/b"));
     }
 
     #[test]
-    fn a_video_without_an_extension_gets_one_from_its_type() {
-        assert!(
-            playback_file_name("mxc://x/a", "clip", Some("video/webm")).ends_with("-clip.webm")
-        );
-        assert!(
-            playback_file_name("mxc://x/a", "clip", Some("video/QuickTime; codecs=x"))
-                .ends_with("-clip.mov")
-        );
-        assert!(
-            playback_file_name("mxc://x/a", "clip", Some("video/x-unknown")).ends_with("-clip")
-        );
-        assert!(playback_file_name("mxc://x/a", "clip", None).ends_with("-clip"));
-        // Folders in the name and hidden-file dots are dropped.
-        assert!(
-            playback_file_name("mxc://x/a", "../../.secret.mp4", None).ends_with("-secret.mp4")
-        );
-        assert!(playback_file_name("mxc://x/a", "", Some("video/mp4")).ends_with("-download.mp4"));
+    fn video_containers_are_told_by_their_content() {
+        let iso = |brand: &[u8]| [b"\0\0\0\x18ftyp", brand, b"\0\0\x02\0"].concat();
+        let ebml = |doc: &[u8]| {
+            let mut head = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80 | (7 + doc.len() as u8)];
+            // EBMLVersion 1, then the DocType.
+            head.extend([0x42, 0x86, 0x81, 1, 0x42, 0x82, 0x80 | doc.len() as u8]);
+            head.extend(doc);
+            head
+        };
+        let cases: [(Vec<u8>, &str); 16] = [
+            (iso(b"isom"), "mp4"),
+            (iso(b"mp42"), "mp4"),
+            (iso(b"qt  "), "mov"),
+            (iso(b"3gp4"), "3gp"),
+            (iso(b"3g2a"), "3gp"),
+            (iso(b"M4V "), "m4v"),
+            (b"\0\0\x01\0moov".to_vec(), "mov"),
+            (b"\x08\0\0\0mdat".to_vec(), "mov"),
+            (b"\0\0\0\x08wide\0\0\0\0mdat".to_vec(), "mov"),
+            (b"\0\0\0\x08free".to_vec(), "mov"),
+            (ebml(b"webm"), "webm"),
+            (ebml(b"matroska"), "mkv"),
+            (ebml(b"webm\0\0"), "webm"),
+            (b"OggS\0\x02".to_vec(), "ogv"),
+            (b"RIFF\x10\0\0\0AVI LIST".to_vec(), "avi"),
+            (b"\0\0\x01\xBAD".to_vec(), "mpg"),
+        ];
+        for (head, extension) in cases {
+            assert_eq!(video_container(&head), Some(extension), "{head:?}");
+            assert!(VIDEO_EXTENSIONS.contains(&extension));
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_video_is_never_one() {
+        let cases: [&[u8]; 18] = [
+            b"",
+            b"\0\0\0",
+            b"MZ\x90\0\x03\0\0\0\x04\0\0\0",
+            // Programs that carry a box type where a video has it.
+            b"MZ\x90\0ftypisom",
+            b"MZ\x90\0mdat",
+            b"#!/bftypisom",
+            b"#!/bin/sh\nrm -rf ~\n",
+            b"@echo off\r\nstart calc\r\n",
+            b"<html><script>alert(1)</script>",
+            b"<?xml version=\"1.0\"?><!DOCTYPE plist>",
+            b"PK\x03\x04\x14\0\x08\0",
+            b"\x7fELF\x02\x01\x01\0",
+            b"RIFF\x10\0\0\0WAVEfmt ",
+            b"\0\0\0\x18ftyp",
+            b"\x1A\x45\xDF\xA3",
+            b"\x1A\x45\xDF\xA3\x87\x42\x82\x84evil",
+            b"\x1A\x45\xDF\xA3\xFF\x42\x82\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF",
+            b"\x1A\x45\xDF\xA3\x80webm",
+        ];
+        for head in cases {
+            assert_eq!(video_container(head), None, "{head:?}");
+        }
     }
 
     #[test]
@@ -542,6 +658,31 @@ mod tests {
         assert_eq!(safe_file_name("   "), "download");
         assert_eq!(safe_file_name("a\nb.txt"), "ab.txt");
         assert_eq!(safe_file_name("photo.png"), "photo.png");
+        // Nothing invisible that reorders the name.
+        assert_eq!(safe_file_name("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(safe_file_name("\u{200B}.bashrc\u{2069}"), "bashrc");
+        // Nothing Windows forbids or reads as more than a name.
+        assert_eq!(safe_file_name("a<b>c:d\"e|f?g*.txt"), "a_b_c_d_e_f_g_.txt");
+        assert_eq!(safe_file_name("notes.txt:run.exe"), "notes.txt_run.exe");
+        assert_eq!(safe_file_name("setup.exe. . "), "setup.exe");
+        assert_eq!(safe_file_name(" . . "), "download");
+        for device in [
+            "CON",
+            "prn.txt",
+            "Aux.tar.gz",
+            "nul",
+            "COM1",
+            "com9.log",
+            "LPT1 .txt",
+            "COM¹",
+            "CONIN$",
+            "con.",
+        ] {
+            assert!(safe_file_name(device).starts_with('_'), "{device}");
+        }
+        for plain in ["CONsole.txt", "COM0", "COM10", "lpt", "mycon", "a.con"] {
+            assert_eq!(safe_file_name(plain), plain);
+        }
     }
 
     #[test]

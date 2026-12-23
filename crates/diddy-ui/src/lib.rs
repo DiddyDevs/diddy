@@ -21,6 +21,7 @@ pub mod create_model;
 mod custom_theme_model;
 mod decor_picker_model;
 mod desktop;
+mod download_mark;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;

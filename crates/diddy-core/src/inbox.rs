@@ -420,7 +420,8 @@ pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> PreviewTex
     let body = text("body");
     let filename = text("filename");
     let name = if filename.is_empty() { body } else { filename };
-    let name = (!name.is_empty()).then(|| name.to_owned());
+    // Shown without the characters that would disguise its extension.
+    let name = crate::visible_text::clean_name(Some(name));
     match text("msgtype") {
         "m.image" => P::Photo(name),
         "m.video" => P::Video,
@@ -650,6 +651,21 @@ mod tests {
             own_user_id: Some("@bob:example.org".into()),
             is_read: false,
             is_highlight: true,
+        }
+    }
+
+    #[test]
+    fn a_quoted_file_name_cannot_disguise_its_extension() {
+        for msgtype in ["m.file", "m.image"] {
+            let event = message(json!({ "msgtype": msgtype, "body": "invoice\u{202E}fdp.exe" }));
+            let name = Some("invoicefdp.exe".to_owned());
+            assert!(
+                matches!(
+                    event_text(&event, None),
+                    PreviewText::File(ref shown) | PreviewText::Photo(ref shown) if *shown == name
+                ),
+                "{msgtype}"
+            );
         }
     }
 
