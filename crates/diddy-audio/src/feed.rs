@@ -1113,6 +1113,22 @@ mod tests {
         assert_eq!(take(&mut source), None);
     }
 
+    /// How a video background loops (#836): a new source from the start, after the end.
+    #[test]
+    fn a_new_source_plays_the_start_again_after_the_end_of_a_long_sound() {
+        const COUNT: usize = 400_000;
+        let bytes = wav(COUNT);
+        let len = bytes.len() as u64;
+        let feed = PcmFeed::decode_in(Cursor::new(bytes), Some(len), "wav", small_window(100_000));
+        wait_until(|| feed.format().is_some());
+        let mut source = feed.source(at(COUNT - 10)).unwrap();
+        assert_counter(&mut source, COUNT - 10, 10);
+        assert_eq!(take(&mut source), None);
+        assert!(started_at(&feed) > 0, "the start is still held");
+        let mut again = feed.source(Duration::ZERO).unwrap();
+        assert_counter(&mut again, 0, 1000);
+    }
+
     #[test]
     fn sound_past_its_end_is_over() {
         let bytes = wav(100_000);
