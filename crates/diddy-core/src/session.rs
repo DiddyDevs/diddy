@@ -12,7 +12,7 @@ use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::keychain::{Keychain, KeychainSecrets, OsKeychain};
+use crate::keychain::{Keychain, KeychainSecrets, app_keychain};
 
 #[derive(Clone)]
 pub struct StoredSession {
@@ -156,7 +156,7 @@ fn keychain_account(user_id: &str, device_id: &str) -> String {
 /// Reads the stored session, fetching its secrets from the OS keychain
 /// when the file says they live there.
 pub fn load(path: &Path) -> Result<Option<StoredSession>> {
-    load_with(&OsKeychain, path)
+    load_with(&app_keychain(), path)
 }
 
 fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSession>> {
@@ -216,7 +216,7 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
 /// available and into the 0600 file otherwise, so a session is never lost.
 /// Saving also migrates files that still carry secrets.
 pub fn save(path: &Path, session: &StoredSession) -> Result<()> {
-    save_with(&OsKeychain, path, session)
+    save_with(&app_keychain(), path, session)
 }
 
 fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
@@ -244,7 +244,7 @@ fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> R
 /// session: a refresh that finishes during logout, or after another sign-in,
 /// must not bring the old session back.
 pub fn save_refreshed(path: &Path, session: &StoredSession, tokens: SessionTokens) -> Result<()> {
-    save_refreshed_with(&OsKeychain, path, session, tokens)
+    save_refreshed_with(&app_keychain(), path, session, tokens)
 }
 
 fn save_refreshed_with(
@@ -269,7 +269,7 @@ fn save_refreshed_with(
 
 /// Deletes the session file and the keychain entry that belongs to it.
 pub fn remove(path: &Path) -> Result<()> {
-    remove_with(&OsKeychain, path)
+    remove_with(&app_keychain(), path)
 }
 
 fn remove_with(keychain: &dyn Keychain, path: &Path) -> Result<()> {
@@ -396,6 +396,24 @@ mod tests {
                 },
             }),
         }
+    }
+
+    /// Every mock server signs in the same user and device, as two sessions
+    /// here do. On Windows and macOS a shared keychain entry gave one test the
+    /// store passphrase of another.
+    #[test]
+    fn sessions_of_two_tests_do_not_share_their_secrets() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (first, second) = (sample(one.path()), sample(two.path()));
+        let file = |dir: &tempfile::TempDir| dir.path().join("session.json");
+        save(&file(&one), &first).unwrap();
+        save(&file(&two), &second).unwrap();
+
+        let loaded = load(&file(&one)).unwrap().unwrap();
+        assert_eq!(loaded.store_passphrase, first.store_passphrase);
+        remove(&file(&two)).unwrap();
+        assert!(load(&file(&one)).unwrap().is_some());
+        remove(&file(&one)).unwrap();
     }
 
     fn sample_oauth(dir: &Path) -> StoredSession {
