@@ -292,10 +292,22 @@ pub fn clamp_gradient_angle(degrees: i32) -> u16 {
     degrees.clamp(0, GRADIENT_ANGLE_MAX.into()) as u16
 }
 
+/// Clamps the width of the room list to
+/// [`ROOM_LIST_WIDTH_MIN`]..=[`ROOM_LIST_WIDTH_MAX`].
+pub fn clamp_room_list_width(width: i64) -> u16 {
+    width.clamp(ROOM_LIST_WIDTH_MIN.into(), ROOM_LIST_WIDTH_MAX.into()) as u16
+}
+
 /// Clamps the panel opacity to [`PANEL_OPACITY_MIN`]..=[`PANEL_OPACITY_MAX`].
 pub fn clamp_panel_opacity(percent: i32) -> u8 {
     percent.clamp(PANEL_OPACITY_MIN.into(), PANEL_OPACITY_MAX.into()) as u8
 }
+
+/// The width of the room list in pixels: narrow enough for a small window,
+/// wide enough for long names.
+pub const ROOM_LIST_WIDTH_MIN: u16 = 220;
+pub const ROOM_LIST_WIDTH_MAX: u16 = 440;
+pub const ROOM_LIST_WIDTH_DEFAULT: u16 = 272;
 
 pub const THEME_DARK: &str = "dark";
 pub const THEME_LIGHT: &str = "light";
@@ -353,6 +365,9 @@ pub struct Settings {
     pub dynamic_page_title: bool,
     /// A collapsible "Direct Messages" section in every space's room list.
     pub direct_messages_in_spaces: bool,
+    /// The width of the room list, changed by dragging its edge.
+    #[serde(deserialize_with = "deserialize_room_list_width")]
+    pub room_list_width: u16,
     /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner,
     /// only while `developer_tools` is on.
     pub show_startup_stats: bool,
@@ -513,6 +528,7 @@ impl Default for Settings {
             panel_opacity: PANEL_OPACITY_DEFAULT,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
+            room_list_width: ROOM_LIST_WIDTH_DEFAULT,
             show_startup_stats: false,
             folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
@@ -665,6 +681,12 @@ fn deserialize_gradient_angle<'de, D: Deserializer<'de>>(deserializer: D) -> Res
     Ok(clamp_gradient_angle(
         i64::deserialize(deserializer)?.clamp(0, 1000) as i32,
     ))
+}
+
+fn deserialize_room_list_width<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    Ok(clamp_room_list_width(i64::deserialize(deserializer)?))
 }
 
 fn deserialize_panel_opacity<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
@@ -1091,6 +1113,16 @@ mod tests {
         ] {
             assert!(parse_hex_color(text).is_some(), "{text}");
         }
+    }
+
+    #[test]
+    fn the_room_list_width_is_clamped_and_stays_on_this_device() {
+        assert_eq!(clamp_room_list_width(-5), ROOM_LIST_WIDTH_MIN);
+        assert_eq!(clamp_room_list_width(300), 300);
+        let width = |json: &str| parse(json.as_bytes()).unwrap().room_list_width;
+        assert_eq!(width(r#"{"room_list_width":9000}"#), ROOM_LIST_WIDTH_MAX);
+        assert_eq!(width("{}"), ROOM_LIST_WIDTH_DEFAULT);
+        assert!(!crate::settings_sync::is_synced("room_list_width"));
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub use status_menu::{
 pub use text_input::{InputEvent, TextInput};
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, cover as cover_tooltips};
-pub use unread_badge::unread_badge;
+pub use unread_badge::{ringed_badge, unread_badge};
 
 use gpui::{App, Div, Styled, div};
 

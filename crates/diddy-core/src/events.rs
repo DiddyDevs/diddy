@@ -1,4 +1,5 @@
 use crate::companion::CompanionView;
+use crate::latest_message::LatestMessage;
 use crate::membership::{InviteSummary, LeftRoomSummary, RoomMembers};
 use crate::room_notifications::{NotificationDefaults, NotificationLevel};
 use crate::threads::RoomThreads;
@@ -88,6 +89,8 @@ pub struct RoomSummary {
     /// A direct chat the user closed ("Close DM", #501) that has had no new
     /// activity since: it stays joined but is left out of the room list.
     pub is_closed: bool,
+    /// The last message, if one is known.
+    pub latest: Option<Box<LatestMessage>>,
 }
 
 impl RoomSummary {

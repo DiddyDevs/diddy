@@ -93,7 +93,7 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 mod profiles;
 mod retention;
-pub(crate) use retention::{known_cutoff, may_change_retention};
+pub(crate) use retention::{known_cutoff, known_hide_after, may_change_retention};
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -1160,12 +1160,12 @@ impl Core {
                 },
                 info = infos.recv() => match info {
                     Ok(info) => {
-                        // Loading the member list sends no room update, only
-                        // this; the room's members may have changed.
-                        if room_state::members_may_have_changed(info.reasons) {
-                            self.inner.room_reads.lock().await.forget(&info.room_id);
-                        }
-                        if !room_state::counts_may_have_changed(info.reasons) {
+                        // Loading the member list and a new last message send
+                        // no room update, only this.
+                        let mut reads = self.inner.room_reads.lock().await;
+                        reads.apply_info(&info.room_id, info.reasons);
+                        drop(reads);
+                        if !room_state::list_may_have_changed(info.reasons) {
                             continue;
                         }
                     }
@@ -1197,10 +1197,7 @@ impl Core {
                 }
                 loop {
                     match infos.try_recv() {
-                        Ok(info) if room_state::members_may_have_changed(info.reasons) => {
-                            reads.forget(&info.room_id)
-                        }
-                        Ok(_) => {}
+                        Ok(info) => reads.apply_info(&info.room_id, info.reasons),
                         Err(TryRecvError::Lagged(_)) => reads.clear(),
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
@@ -1573,6 +1570,7 @@ mod tests {
             is_call_room: false,
             is_favourite: false,
             is_closed: false,
+            latest: None,
         }
     }
 

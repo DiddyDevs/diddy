@@ -161,6 +161,12 @@ pub(crate) async fn known_cutoff(room: &Room) -> Option<u64> {
     retention::cutoff(retention::now_ms(), hide_after(&content))
 }
 
+/// The age at which the room's messages are hidden from what the server said
+/// last, without asking it: for the room list.
+pub(crate) async fn known_hide_after(room: &Room) -> Option<u64> {
+    hide_after(&stored(room).await?)
+}
+
 /// Asks the server.
 async fn fetch(cache: &RetentionCache, room: &Room) -> Result<Value> {
     let (status, body) = send(&room.client(), Method::GET, room.room_id(), None).await?;

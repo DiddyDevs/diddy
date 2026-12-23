@@ -1154,7 +1154,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
-            return super::welcome::welcome_page(cx);
+            return super::welcome::cached(self.sidebar.read(cx).home());
         };
 
         let (call_view, chat) = {
@@ -1337,7 +1337,8 @@ impl Render for Workspace {
                 .selected_room
                 .as_deref()
                 .is_some_and(|id| state.calls.shows_call_view(id));
-        let layout = header::room_layout(width, state.show_members, thread.is_some(), chat);
+        let beside_list = width - super::sidebar::extra_width(&self.sidebar, window, cx);
+        let layout = header::room_layout(beside_list, state.show_members, thread.is_some(), chat);
         // A lobby has the members drawer beside it, like a room.
         let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
         let members = if page.is_some() {
