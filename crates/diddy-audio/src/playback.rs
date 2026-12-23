@@ -79,12 +79,13 @@ impl AudioPlayer {
 
     /// Plays a video background independently of message playback and
     /// previews. The view owns the handle, so closing it stops the sound.
-    pub fn play_background(&self, pcm: TrackPcm, start: Duration, volume: f32) -> TrackHandle {
+    /// The feed must know its format.
+    pub fn play_background(&self, feed: PcmFeed, start: Duration, volume: f32) -> TrackHandle {
         let handle = TrackHandle::starting_at(start);
         handle.set_volume(volume);
         let _ = self
             .0
-            .send(Command::PlayBackground(handle.clone(), pcm, start));
+            .send(Command::PlayBackground(handle.clone(), feed, start));
         handle
     }
 
@@ -113,7 +114,7 @@ enum Command {
     PlayTrack(TrackHandle, TrackPcm, Duration),
     PlayFeed(TrackHandle, PcmFeed, Duration),
     PlayPreview(TrackHandle, TrackPcm),
-    PlayBackground(TrackHandle, TrackPcm, Duration),
+    PlayBackground(TrackHandle, PcmFeed, Duration),
 }
 
 struct Output {
@@ -338,12 +339,13 @@ fn run(commands: Receiver<Command>) {
                 handle.attach(output.sink(1.0), source);
                 track = Some(handle);
             }
-            Command::PlayBackground(handle, pcm, start) => {
-                let Some(output) = output.get_or_open() else {
+            Command::PlayBackground(handle, feed, start) => {
+                let (Some(output), Some(source)) = (output.get_or_open(), feed.source(start))
+                else {
                     handle.fail();
                     continue;
                 };
-                handle.attach(output.sink(1.0), TrackSource::new(pcm, start));
+                handle.attach(output.sink(1.0), source);
                 backgrounds.retain(WeakTrack::is_active);
                 backgrounds.push(handle.weak());
             }

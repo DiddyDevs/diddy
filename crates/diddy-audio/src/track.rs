@@ -25,7 +25,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
 
-/// Longest track that [`decode_track`] decodes (previews, backdrops), and how much of a file
+/// Longest track that [`decode_track`] decodes, and how much of a file
 /// whose header does not say how long it is stays decoded while it plays (#816), as samples
 /// over all channels: about 12 minutes of 44.1 kHz stereo, 128 MB in memory.
 pub const MAX_TRACK_SAMPLES: usize = 64 * 1024 * 1024;
@@ -72,11 +72,6 @@ pub fn decode_track(bytes: Arc<Vec<u8>>, extension: &str) -> Result<TrackPcm> {
         }
     }
     collect(|out| decode_symphonia(Box::new(Cursor::new(SharedBytes(bytes))), extension, out))
-}
-
-/// Read the sound of a local background video without buffering the file.
-pub fn decode_mp4_audio(file: std::fs::File) -> Result<TrackPcm> {
-    collect(|out| decode_symphonia(Box::new(file), "mp4", out))
 }
 
 /// Runs `decode` and keeps all it puts out.
@@ -1132,12 +1127,6 @@ mod tests {
         let video = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
         let track = decode_track(Arc::new(video.to_vec()), "mp4").expect("decodes");
         assert_eq!((track.sample_rate, track.channels), (16_000, 1));
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../diddy-video/src/fixtures/clip.mp4"
-        );
-        let local = decode_mp4_audio(std::fs::File::open(path).unwrap()).unwrap();
-        assert_eq!(local.samples, track.samples);
         let length = track.duration();
         assert!(
             length >= Duration::from_millis(450) && length <= Duration::from_millis(600),

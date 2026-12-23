@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
-use diddy_audio::{TrackHandle, TrackPcm, decode_mp4_audio};
+use diddy_audio::{PcmFeed, TrackHandle};
 use diddy_video::{FrameQueue, PlaybackClock, VideoFile, VideoStream};
 use gpui::prelude::*;
 use gpui::{App, Context, RenderImage, Task, Window};
@@ -47,7 +47,8 @@ struct Player {
     stream: VideoStream,
     queue: FrameQueue,
     clock: PlaybackClock,
-    pcm: Option<TrackPcm>,
+    /// The sound as it is decoded, only while the background is not muted.
+    feed: Option<PcmFeed>,
     sound: Option<TrackHandle>,
 }
 
@@ -59,6 +60,11 @@ fn open_background(path: &str) -> Result<std::fs::File> {
         diddy_i18n::t!("The video exceeds 128 MiB.")
     );
     Ok(std::fs::File::open(path)?)
+}
+
+/// The sound of a background, decoded as it plays: only a part of a long one is kept (#836).
+fn background_sound(path: &str) -> Result<PcmFeed> {
+    Ok(PcmFeed::decode(open_background(path)?, None, "mp4"))
 }
 
 impl Player {
@@ -73,7 +79,7 @@ impl Player {
             stream,
             queue: FrameQueue::default(),
             clock: PlaybackClock::paused_at(Duration::ZERO),
-            pcm: None,
+            feed: None,
             sound: None,
         })
     }
@@ -89,12 +95,13 @@ impl Player {
             self.sound = None;
         } else if let Some(sound) = &self.sound {
             sound.set_volume(volume);
-        } else if let Some(pcm) = &self.pcm
+        } else if let Some(feed) = &self.feed
+            // Not decoded yet (or a silent file): a later tick looks again.
+            && feed.format().is_some()
             && let Some(audio) = cx.try_global::<Audio>()
-            && self.clock.position(now) < pcm.duration()
         {
             self.sound = Some(audio.player.play_background(
-                pcm.clone(),
+                feed.clone(),
                 self.clock.position(now),
                 volume,
             ));
@@ -118,6 +125,9 @@ impl Player {
             self.clock.seek(position, now);
             self.stream.seek(position);
             self.sound = None;
+        }
+        // The sound starts again with the loop, and joins once some of it is decoded.
+        if self.sound.is_none() {
             self.set_playing(true, volume, cx);
         }
         due
@@ -176,22 +186,27 @@ impl BackdropView {
         let video = self.video.as_mut()?;
         let player = video.player.as_mut()?;
         let active = window.is_window_active();
-        // Most backgrounds are muted. Only decode PCM on demand and let
-        // it go on mute. A completed task also remembers a silent file.
+        // Most backgrounds are muted. Only decode the sound on demand and
+        // let it go on mute.
         if chosen.volume == 0. {
             video.audio_load = None;
-            player.pcm = None;
+            player.feed = None;
         } else if active && video.audio_load.is_none() {
             let path = video.path.clone();
             video.audio_load = Some(cx.spawn(async move |this, cx| {
-                let pcm = cx
-                    .background_spawn(async move {
-                        open_background(&path).and_then(decode_mp4_audio).ok()
+                let feed = cx
+                    .background_spawn(async move { background_sound(&path) })
+                    .await
+                    .inspect_err(|err| {
+                        tracing::warn!("Could not play the background's sound: {err:#}");
                     })
-                    .await;
+                    .ok();
                 let _ = this.update(cx, |this, cx| {
                     if let Some(player) = this.video.as_mut().and_then(|v| v.player.as_mut()) {
-                        player.pcm = pcm;
+                        if let Some(feed) = &feed {
+                            feed.prepare(player.clock.position(Instant::now()));
+                        }
+                        player.feed = feed;
                         cx.notify();
                     }
                 });
@@ -222,5 +237,50 @@ impl BackdropView {
             }));
         }
         video.frame.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 8 kHz mono WAV of `samples` silent 8-bit samples, without writing them out.
+    fn long_wav(path: &std::path::Path, samples: u32) {
+        let mut header = Vec::new();
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&(36 + samples).to_le_bytes());
+        header.extend_from_slice(b"WAVEfmt ");
+        header.extend_from_slice(&16u32.to_le_bytes());
+        header.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        header.extend_from_slice(&1u16.to_le_bytes()); // mono
+        header.extend_from_slice(&8000u32.to_le_bytes());
+        header.extend_from_slice(&8000u32.to_le_bytes()); // bytes per second
+        header.extend_from_slice(&1u16.to_le_bytes()); // bytes per frame
+        header.extend_from_slice(&8u16.to_le_bytes()); // bits
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&samples.to_le_bytes());
+        std::fs::write(path, &header).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_len(header.len() as u64 + u64::from(samples))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_sound_too_long_to_decode_whole_plays_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.mp4");
+        // More than a whole decoded track may have; the content tells the format.
+        let samples = diddy_audio::MAX_TRACK_SAMPLES as u32 + 80_000;
+        long_wav(&path, samples);
+
+        let feed = background_sound(path.to_str().unwrap()).unwrap();
+        let near_end = Duration::from_secs(u64::from(samples / 8000) - 2);
+        feed.prepare(near_end);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !(feed.finished() && feed.duration() > near_end) {
+            assert!(Instant::now() < deadline, "{:?}", feed.error());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(feed.error(), None);
     }
 }
