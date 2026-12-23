@@ -6,10 +6,11 @@ use diddy_core::UpdateChannel;
 use diddy_core::settings::Settings;
 use diddy_core::settings_sync::is_synced;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
-use super::kit::{Tone, card, fs, hint, pill, row_with, section};
+use super::kit::{Tone, button, card, fs, hint, row_with, section};
 use super::{Page, SettingsView};
+use crate::components::v_flex;
 use crate::theme::ActiveTheme as _;
 
 /// One choice that touches privacy.
@@ -26,6 +27,26 @@ pub struct Item {
     /// The page with the control.
     pub page: Page,
 }
+
+/// The groups of the overview: who or what gets to see a choice's effect.
+pub const GROUPS: [(&str, [&str; 3]); 3] = [
+    (
+        diddy_i18n::t_mark!("What others see"),
+        ["privacy-activity", "privacy-profile", "privacy-call-keys"],
+    ),
+    (
+        diddy_i18n::t_mark!("What contacts other services"),
+        ["privacy-link-previews", "privacy-sounds", "privacy-updates"],
+    ),
+    (
+        diddy_i18n::t_mark!("What stays on this device"),
+        [
+            "privacy-notifications",
+            "privacy-diagnostics",
+            "privacy-local-data",
+        ],
+    ),
+];
 
 /// Where a setting lives: the keys that are shared between devices follow the
 /// account when "Sync settings between devices" is on.
@@ -208,47 +229,65 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = crate::settings::current(cx);
-        let rows = items(&settings)
-            .into_iter()
-            .map(|item| {
-                let page = item.page;
-                let muted = cx.theme().muted_foreground;
-                let open = pill(
-                    cx,
-                    item.id,
-                    diddy_i18n::t!("Open {{name}}", name = page.name()),
-                    Tone::Secondary,
-                    cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)),
-                )
-                .h(px(32.))
-                .px(px(16.))
-                .into_any_element();
-                row_with(
-                    cx,
-                    item.title,
-                    Some(SharedString::from(item.value)),
-                    Some(open),
-                    div()
-                        .text_size(fs(12.))
-                        .line_height(fs(16.))
-                        .text_color(muted)
-                        .child(format!("{} {}", item.scope, item.detail))
-                        .into_any_element(),
-                )
-            })
-            .collect();
-        vec![
-            section(
-                diddy_i18n::t!("What Diddy shares and stores"),
-                vec![card(cx, rows)],
+        let items = items(&settings);
+        let mut groups = Vec::new();
+        for (title, ids) in GROUPS {
+            let rows = ids
+                .iter()
+                .filter_map(|id| items.iter().find(|item| item.id == *id))
+                .map(|item| self.privacy_row(item, cx))
+                .collect();
+            let theme = cx.theme();
+            groups.push(
+                v_flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .px(px(2.))
+                            .text_size(fs(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(diddy_i18n::text(title)),
+                    )
+                    .child(card(cx, rows))
+                    .into_any_element(),
+            );
+        }
+        let note = hint(
+            cx,
+            diddy_i18n::t!(
+                "The values are the current ones. Each button opens the page where you change them."
             ),
-            hint(
-                cx,
-                diddy_i18n::t!(
-                    "The values are the current ones. Each button opens the page where you change them."
-                ),
-            ),
-        ]
+        );
+        groups.insert(0, note);
+        vec![section(
+            diddy_i18n::t!("What Diddy shares and stores"),
+            groups,
+        )]
+    }
+
+    fn privacy_row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let page = item.page;
+        let muted = cx.theme().muted_foreground;
+        let open = button(
+            cx,
+            item.id,
+            diddy_i18n::t!("Open {{name}}", name = page.name()),
+            Tone::Secondary,
+            cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)),
+        );
+        row_with(
+            cx,
+            item.title,
+            Some(SharedString::from(item.value.clone())),
+            Some(open.into_any_element()),
+            div()
+                .text_size(fs(12.))
+                .line_height(fs(16.))
+                .text_color(muted)
+                .child(format!("{} {}", item.scope, item.detail))
+                .into_any_element(),
+        )
     }
 }
 
@@ -360,6 +399,18 @@ mod tests {
             value(&items, "privacy-notifications"),
             "\"New message\" only (desktop notifications are off)"
         );
+    }
+
+    #[test]
+    fn every_row_is_in_exactly_one_group() {
+        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, ids)| ids).copied().collect();
+        let mut all: Vec<_> = items(&Settings::default())
+            .iter()
+            .map(|item| item.id)
+            .collect();
+        grouped.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(grouped, all);
     }
 
     #[test]

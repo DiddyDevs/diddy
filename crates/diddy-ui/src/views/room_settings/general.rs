@@ -422,17 +422,16 @@ impl RoomSettingsDialog {
                     cx,
                     "room-avatar-remove",
                     diddy_i18n::t!("Remove"),
-                    Tone::Quiet,
+                    Tone::CriticalSoft,
                 )
             } else {
                 button(
                     cx,
                     "room-avatar-remove",
                     diddy_i18n::t!("Remove"),
-                    Tone::Quiet,
+                    Tone::CriticalSoft,
                     cx.listener(|this, _, _, cx| this.change(RoomChange::RemoveAvatar, cx)),
                 )
-                .text_color(cx.theme().danger)
             }
         });
         let avatar = crate::components::Avatar::new(settings.display_name.clone())
@@ -733,13 +732,13 @@ impl RoomSettingsDialog {
                     diddy_i18n::t!("Enable")
                 };
                 Some(if denial.is_some() || self.busy.is_some() {
-                    disabled_button(cx, "room-encrypt", label, Tone::Primary).into_any_element()
+                    disabled_button(cx, "room-encrypt", label, Tone::Secondary).into_any_element()
                 } else {
                     button(
                         cx,
                         "room-encrypt",
                         label,
-                        Tone::Primary,
+                        Tone::Secondary,
                         cx.listener(|this, _, _, cx| {
                             this.general.confirm_encryption = true;
                             cx.notify();

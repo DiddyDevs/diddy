@@ -10,11 +10,11 @@ use gpui::{
 };
 
 use super::RoomSettingsDialog;
-use crate::components::{Spinner, h_flex, icon, v_flex};
+use crate::components::{IconButton, SegmentedControl, Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::media_cache::{self, SaveState};
-use crate::theme::{ActiveTheme as _, img};
+use crate::theme::{ActiveTheme as _, img, radius};
 use crate::timeline_model::local_date_label;
 use crate::views::image_viewer::{ImageViewer, ViewerEvent};
 use crate::views::settings::kit::{self, Tone, button, fs};
@@ -158,26 +158,26 @@ impl RoomSettingsDialog {
         let items = std::mem::take(&mut self.media.items);
         let shown = media_of_kind(&items, kind);
 
-        let chips = RoomMediaKind::ALL.into_iter().map(|other| {
-            let count = media_of_kind(&items, other).len();
-            let tone = if other == kind {
-                Tone::Primary
-            } else {
-                Tone::Secondary
-            };
-            button(
-                cx,
-                ("room-media-kind", other as usize),
-                chip_label(other, count),
-                tone,
-                cx.listener(move |this, _, _, cx| {
-                    this.media.kind = other;
-                    cx.notify();
-                }),
-            )
-            .rounded_full()
-        });
-        let chips = h_flex().flex_wrap().gap(px(8.)).children(chips);
+        let labels: Vec<SharedString> = RoomMediaKind::ALL
+            .into_iter()
+            .map(|other| chip_label(other, media_of_kind(&items, other).len()).into())
+            .collect();
+        let selected = RoomMediaKind::ALL
+            .iter()
+            .position(|other| *other == kind)
+            .unwrap_or(0);
+        let view = cx.weak_entity();
+        let chips = h_flex().child(
+            SegmentedControl::new("room-media-kind", labels, selected).on_select(
+                move |index, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.media.kind = RoomMediaKind::ALL[index];
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            ),
+        );
 
         let content = if kind == RoomMediaKind::Files {
             let rows: Vec<AnyElement> = shown
@@ -275,7 +275,7 @@ impl RoomSettingsDialog {
         };
         let media = item.media.clone();
         let event_id = item.event_id.clone();
-        div()
+        let tile = div()
             .id(("room-media-tile", index))
             .relative()
             .flex()
@@ -283,10 +283,11 @@ impl RoomSettingsDialog {
             .items_center()
             .justify_center()
             .size(px(TILE))
-            .rounded(px(6.))
+            .rounded(radius::SMALL)
             .overflow_hidden()
             .bg(theme.secondary)
-            .cursor_pointer()
+            .cursor_pointer();
+        focus::control(tile, &theme)
             .hover(|el| el.opacity(0.85))
             .child(inside)
             .when(video, |el| {
@@ -325,19 +326,29 @@ impl RoomSettingsDialog {
             Some(SaveState::Failed(_)) => diddy_i18n::t!("Download failed").to_owned(),
             None => file_detail(item.media.size, &local_date_label(item.timestamp_ms)),
         };
-        let action = |id: &'static str, glyph: Icon| kit::icon_square(cx, (id, index), glyph);
+        let action = |id: &'static str, glyph: Icon, label: &'static str| {
+            IconButton::new((id, index), glyph, label)
+        };
         let media = item.media.clone();
-        let download = action("room-file-download", Icon::Download)
-            .when(saving, |el| el.opacity(0.45))
-            .on_click(move |_, _, cx| media_cache::save(&media, cx));
+        let download = action(
+            "room-file-download",
+            Icon::Download,
+            diddy_i18n::t!("Download"),
+        )
+        .disabled(saving)
+        .on_click(move |_, _, cx| media_cache::save(&media, cx));
         let event_id = item.event_id.clone();
-        let jump = action("room-file-show", Icon::ArrowGoRight)
-            .on_click(cx.listener(move |this, _, _, cx| this.show_in_chat(event_id.clone(), cx)));
+        let jump = action(
+            "room-file-show",
+            Icon::ArrowGoRight,
+            diddy_i18n::t!("Show in chat"),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.show_in_chat(event_id.clone(), cx)));
         h_flex()
             .px(px(12.))
             .py(px(8.))
             .gap(px(12.))
-            .rounded(px(10.))
+            .rounded(radius::ROW)
             .bg(kit::card_fill(&theme))
             .child(icon(Icon::File, px(20.)))
             .child(

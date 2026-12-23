@@ -3,10 +3,10 @@
 
 use diddy_core::settings::{
     ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
-    FONT_SCALE_MAX, FONT_SCALE_MIN, GRADIENT_ANGLE_MAX, GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT,
-    GRADIENT_TO_DEFAULT, PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings, ThemeMode,
-    clamp_font_scale, clamp_gradient_angle, clamp_panel_opacity, format_hex_color, parse_hex_color,
-    stored_color,
+    FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP, GRADIENT_ANGLE_MAX,
+    GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, PANEL_OPACITY_MAX,
+    PANEL_OPACITY_MIN, Settings, ThemeMode, clamp_font_scale, clamp_gradient_angle,
+    clamp_panel_opacity, format_hex_color, parse_hex_color, stored_color,
 };
 use diddy_i18n::t;
 use gpui::prelude::*;
@@ -20,16 +20,18 @@ use super::SettingsView;
 use super::controls::{
     self, color_well, gradient_segments, hue_segments, picker_column, picker_row,
 };
-use super::kit::{self, Tone, button, card, fs, row, row_with, section, switch_row};
+use super::kit::{
+    self, Tone, button, card, disabled_button, fs, row, row_with, section, switch_row,
+};
 use crate::app_icon;
 use crate::background_model::{file_hint, is_video};
-use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::components::{IconButton, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
 use crate::icons::Icon;
 use crate::language_model;
 use crate::settings as prefs;
-use crate::theme::{self, ActiveTheme as _};
+use crate::theme::{self, ActiveTheme as _, radius};
 use crate::theme_choice_model::{
     self as choice, Slot, TileState, choose_fixed, choose_for_slot, follow_system,
     stop_following_system,
@@ -82,7 +84,6 @@ struct Picker {
 }
 
 pub struct AppearanceState {
-    zoom: Entity<TextInput>,
     /// The hex field of the open colour picker.
     hex: Entity<TextInput>,
     picker: Option<Picker>,
@@ -90,43 +91,16 @@ pub struct AppearanceState {
     emoji_font: Option<&'static str>,
     /// The pictures of the app icon picker.
     icon_previews: Vec<Arc<Image>>,
-    /// The last error of a button that could not do its job.
+    /// The last error of a language file button.
     pub(super) error: Option<SharedString>,
+    /// Why the background file dialog could not open.
+    background_error: Option<SharedString>,
     /// What the last language file button did.
     language_notice: Option<SharedString>,
 }
 
 impl AppearanceState {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let zoom = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
-        cx.subscribe_in(
-            &zoom,
-            window,
-            |_, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    let typed = input.read(cx).value().trim().to_owned();
-                    if let Ok(percent) = typed.parse::<i32>() {
-                        let zoom = clamp_font_scale(percent);
-                        prefs::edit(cx, |s| s.font_scale = zoom);
-                        input.update(cx, |input, cx| {
-                            input.set_value(zoom.to_string(), window, cx)
-                        });
-                    }
-                }
-                InputEvent::PressEscape => {
-                    let current = prefs::get(cx).font_scale;
-                    input.update(cx, |input, cx| {
-                        input.set_value(current.to_string(), window, cx)
-                    });
-                }
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        )
-        .detach();
-        zoom.update(cx, |input, cx| {
-            input.set_value(prefs::get(cx).font_scale.to_string(), window, cx)
-        });
         let hex = cx.new(|cx| {
             TextInput::new(window, cx)
                 .bare(true)
@@ -156,12 +130,12 @@ impl AppearanceState {
         )
         .detach();
         Self {
-            zoom,
             hex,
             picker: None,
             emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
             icon_previews: app_icon::previews(),
             error: None,
+            background_error: None,
             language_notice: None,
         }
     }
@@ -183,45 +157,25 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = prefs::current(cx);
-        let mut sections = vec![self.language_section(window, cx), self.theme_section(cx)];
+        let mut sections = vec![self.theme_section(cx)];
         if choice::uses_custom(&settings) {
             sections.push(self.custom_theme_section(window, cx));
         }
-
+        sections.push(self.display_section(&settings, cx));
         sections.push(self.background_section(&settings, window, cx));
+        sections.push(self.pictures_section(&settings, cx));
+        sections.push(self.app_icon_section(&settings.app_icon, cx));
+        sections.push(self.emoji_section(cx));
+        sections.push(self.language_section(window, cx));
+        sections
+    }
 
-        // Display.
-        let zoom_differs =
-            self.appearance.zoom.read(cx).value().trim().parse::<u16>() != Ok(settings.font_scale);
-        let theme = cx.theme().clone();
-        let zoom_field = h_flex()
-            .w(px(100.))
-            .h(px(32.))
-            .px(px(8.))
-            .gap(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if zoom_differs {
-                theme.success
-            } else {
-                theme.secondary_line
-            })
-            .bg(theme.secondary)
-            .text_size(fs(13.))
-            .child(div().flex_1().min_w_0().child(self.appearance.zoom.clone()))
-            .child("%")
-            .into_any_element();
+    /// Text size, motion and what the window and the room list show.
+    fn display_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let display = card(
             cx,
             vec![
-                switch_row(
-                    cx,
-                    "monochrome",
-                    diddy_i18n::t!("Monochrome Mode"),
-                    None,
-                    settings.monochrome_mode,
-                    |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
-                ),
+                text_size_row(cx, settings.font_scale),
                 switch_row(
                     cx,
                     "reduce-motion",
@@ -234,13 +188,11 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
-                    "dynamic-title",
-                    diddy_i18n::t!("Dynamic Page Title"),
-                    Some(diddy_i18n::t!(
-                        "Display your current room and space in the window title."
-                    )),
-                    settings.dynamic_page_title,
-                    |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
+                    "monochrome",
+                    diddy_i18n::t!("Monochrome Mode"),
+                    Some(diddy_i18n::t!("Draws the whole app in shades of grey.")),
+                    settings.monochrome_mode,
+                    |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
                 ),
                 switch_row(
                     cx,
@@ -252,26 +204,22 @@ impl SettingsView {
                     settings.direct_messages_in_spaces,
                     |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
                 ),
-                row(
+                switch_row(
                     cx,
-                    diddy_i18n::t!("Text Size"),
-                    Some(
-                        diddy_i18n::t!(
-                            "Between {{min}}% and {{max}}%. Press Enter to apply.",
-                            min = FONT_SCALE_MIN,
-                            max = FONT_SCALE_MAX
-                        )
-                        .into(),
-                    ),
-                    Some(zoom_field),
+                    "dynamic-title",
+                    diddy_i18n::t!("Dynamic Page Title"),
+                    Some(diddy_i18n::t!(
+                        "Display your current room and space in the window title."
+                    )),
+                    settings.dynamic_page_title,
+                    |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
                 ),
             ],
         );
-        sections.push(section(diddy_i18n::t!("Display"), vec![display]));
-        sections.push(self.emoji_section(cx));
-        sections.push(self.app_icon_section(&settings.app_icon, cx));
+        section(diddy_i18n::t!("Display"), vec![display])
+    }
 
-        // Animated profile pictures.
+    fn pictures_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let chips = h_flex()
             .flex_wrap()
             .gap(px(8.))
@@ -336,11 +284,7 @@ impl SettingsView {
                 ),
             ],
         );
-        sections.push(section(
-            diddy_i18n::t!("Animated profile pictures"),
-            vec![pictures],
-        ));
-        sections
+        section(diddy_i18n::t!("Animated profile pictures"), vec![pictures])
     }
 
     fn emoji_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -367,24 +311,25 @@ impl SettingsView {
                 .map(|(icon, picture)| {
                     let id = icon.id;
                     let on = id == chosen;
-                    v_flex()
+                    let tile = v_flex()
                         .id(SharedString::from(format!("app-icon-{id}")))
-                        .w(px(66.))
+                        .min_w(fs(66.))
                         .gap(px(2.))
                         .items_center()
-                        .py(px(6.))
-                        .rounded(px(12.))
+                        .p(px(6.))
+                        .rounded(radius::ROW)
                         .border_2()
                         .border_color(if on {
                             theme.primary
                         } else {
                             theme.background.opacity(0.)
                         })
-                        .cursor_pointer()
+                        .cursor_pointer();
+                    focus::control(tile, &theme)
                         .when(!on, |el| el.hover(|el| el.bg(theme.list_hover)))
                         .child(
                             gpui::img(ImageSource::from(picture.clone()))
-                                .size(px(48.))
+                                .size(px(44.))
                                 .object_fit(ObjectFit::Contain),
                         )
                         .child(
@@ -475,19 +420,10 @@ impl SettingsView {
                     .into_any_element(),
             ),
         ));
-        let notice = match (&self.appearance.error, &self.appearance.language_notice) {
-            (Some(error), _) => Some(kit::error_line(cx, error.clone())),
-            (None, Some(notice)) => Some(kit::hint(cx, notice.clone())),
-            (None, None) => None,
-        };
-        if let Some(notice) = notice {
-            rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(notice)
-                    .into_any_element(),
-            );
+        match (&self.appearance.error, &self.appearance.language_notice) {
+            (Some(error), _) => rows.push(kit::padded(kit::error_line(cx, error.clone()))),
+            (None, Some(notice)) => rows.push(kit::padded(kit::hint(cx, notice.clone()))),
+            (None, None) => {}
         }
         section(t!("Language"), vec![card(cx, rows)])
     }
@@ -603,10 +539,43 @@ impl SettingsView {
         if follows_system {
             rows.extend(Slot::ALL.map(|slot| slot_row(cx, &settings, slot, system_dark)));
         } else {
-            let tiles = theme_tiles(cx, &settings, "themes", None, system_dark, |id, cx| {
-                prefs::edit(cx, |s| choose_fixed(s, id))
-            });
-            rows.push(div().w_full().p(px(16.)).child(tiles).into_any_element());
+            let choose = |id, cx: &mut gpui::App| prefs::edit(cx, |s| choose_fixed(s, id));
+            let (light, dark): (Vec<_>, Vec<_>) =
+                all_themes(&settings).into_iter().partition(|def| !def.dark);
+            let groups = [
+                (diddy_i18n::t!("Light themes"), "light-grid", light),
+                (diddy_i18n::t!("Dark themes"), "dark-grid", dark),
+            ];
+            let theme = cx.theme().clone();
+            rows.push(
+                v_flex()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(12.))
+                    .gap(px(12.))
+                    .children(groups.map(|(title, id, defs)| {
+                        let tiles = defs.into_iter().map(|def| {
+                            let state = if def.id == settings.theme {
+                                TileState::InUse
+                            } else {
+                                TileState::Plain
+                            };
+                            theme_tile(cx, id, &def, state, choose)
+                        });
+                        v_flex()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .text_size(fs(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(title),
+                            )
+                            .child(tile_grid(tiles))
+                    }))
+                    .into_any_element(),
+            );
         }
         section(diddy_i18n::t!("Theme"), vec![card(cx, rows)])
     }
@@ -735,24 +704,16 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let picker = self.appearance.picker.filter(|p| p.target == target)?;
-        let theme = cx.theme().clone();
         let (hue, saturation, lightness) = picker.hsl;
         let typed = self.appearance.hex.read(cx).value().trim().to_owned();
         let invalid = parse_hex_color(&typed).is_none();
-        let hex_field = h_flex()
-            .w(px(120.))
-            .h(px(32.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if invalid {
-                theme.danger
-            } else {
-                theme.secondary_line
-            })
-            .bg(theme.secondary)
-            .text_size(fs(13.))
-            .child(div().flex_1().min_w_0().child(self.appearance.hex.clone()));
+        let hex_field = v_flex()
+            .w(fs(120.))
+            .gap(px(4.))
+            .child(kit::field(cx, self.appearance.hex.clone()))
+            .when(invalid, |el| {
+                el.child(kit::error_line(cx, diddy_i18n::t!("Use the form #RRGGBB.")))
+            });
         let view = cx.weak_entity();
         let slider = |window: &mut Window,
                       cx: &mut Context<Self>,
@@ -967,6 +928,9 @@ impl SettingsView {
             ));
         }
         let mut children = vec![card(cx, rows)];
+        if let Some(error) = self.appearance.background_error.clone() {
+            children.push(kit::error_line(cx, error));
+        }
         if let Some(error) = crate::views::backdrop::video_error(file.as_deref(), cx) {
             children.push(kit::error_line(cx, error.to_owned()));
         }
@@ -975,6 +939,7 @@ impl SettingsView {
             cx,
             diddy_i18n::t!("Shown behind the app with any theme."),
         ));
+
         section(diddy_i18n::t!("Background"), children)
     }
 
@@ -995,7 +960,7 @@ impl SettingsView {
                     }
                 }
                 Ok(Err(err)) => {
-                    this.appearance.error = Some(
+                    this.appearance.background_error = Some(
                         diddy_i18n::t!(
                             "Could not open the file dialog: {{error}}",
                             error = format!("{:#}", err)
@@ -1012,66 +977,27 @@ impl SettingsView {
     }
 }
 
-/// One of the two sections of "Match System Appearance": the choice for light or dark mode,
-/// with the same cards as the single grid. The section of the system's current appearance says
-/// so; a choice in the other one is saved and confirmed in the line under the title.
-fn slot_row(cx: &gpui::App, settings: &Settings, slot: Slot, system_dark: bool) -> AnyElement {
-    let chosen = theme_def(settings, slot.theme_id(settings));
-    let tiles = theme_tiles(
-        cx,
-        settings,
-        match slot {
-            Slot::Light => "light-themes",
-            Slot::Dark => "dark-themes",
-        },
-        Some(slot),
-        system_dark,
-        move |id, cx| prefs::edit(cx, |s| choose_for_slot(s, slot, id)),
-    );
-    let badge = choice::in_use(slot, system_dark).then(|| in_use_badge(cx));
-    row_with(
-        cx,
-        slot.title(),
-        Some(choice::slot_description(slot, system_dark, diddy_i18n::text(chosen.name)).into()),
-        badge,
-        tiles,
-    )
-}
-
-/// "In use now", at the right of the title of the section that is on screen.
-fn in_use_badge(cx: &gpui::App) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .h(px(24.))
-        .px(px(10.))
-        .gap(px(6.))
-        .rounded_full()
-        .text_size(fs(12.))
-        .bg(theme.primary_container)
-        .text_color(theme.primary_on_container)
-        .child(icon(Icon::Check, px(14.)))
-        .child(diddy_i18n::t!("In use now"))
-        .into_any_element()
-}
-
 /// One of the five chips of "Pictures move in".
 fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
+    let chip = h_flex()
         .id(SharedString::from(format!("place-{id}")))
-        .h(px(24.))
-        .px(px(10.))
+        .h(fs(28.))
+        .px(px(12.))
         .gap(px(6.))
         .rounded_full()
+        .border_1()
         .text_size(fs(12.))
-        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer();
+    focus::control(chip, theme)
         .when(on, |el| {
             el.bg(theme.primary_container)
+                .border_color(theme.primary_container)
                 .text_color(theme.primary_on_container)
         })
         .when(!on, |el| {
-            el.border_1()
-                .border_color(theme.surface_variant_line)
+            el.border_color(theme.surface_variant_line)
                 .hover(|el| el.bg(theme.list_hover))
         })
         .when(on, |el| el.child(icon(Icon::Check, px(14.))))
@@ -1092,37 +1018,137 @@ fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -
         .into_any_element()
 }
 
-/// The grid of preview tiles. `slot` limits it to the themes of one section of "Match System
-/// Appearance" and marks that section's choice; without one it is the grid of the fixed theme.
-fn theme_tiles(
-    cx: &gpui::App,
-    settings: &Settings,
-    id: &'static str,
-    slot: Option<Slot>,
-    system_dark: bool,
-    on_select: impl Fn(&'static str, &mut gpui::App) + 'static + Clone,
-) -> AnyElement {
+/// The next text size up or down on the steps of [`FONT_SCALE_STEP`].
+fn step_scale(current: u16, up: bool) -> u16 {
+    let (current, step) = (i32::from(current), i32::from(FONT_SCALE_STEP));
+    let next = if up {
+        (current / step + 1) * step
+    } else {
+        ((current + step - 1) / step - 1) * step
+    };
+    clamp_font_scale(next)
+}
+
+/// "Text Size": smaller, the current value, larger, reset, and a line of
+/// text drawn at the chosen size.
+fn text_size_row(cx: &gpui::App, scale: u16) -> AnyElement {
+    let theme = cx.theme();
+    let set = move |scale: u16| {
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+            prefs::edit(cx, |s| s.font_scale = scale)
+        }
+    };
+    let reset = if scale == FONT_SCALE_DEFAULT {
+        disabled_button(cx, "text-size-reset", diddy_i18n::t!("Reset"), Tone::Quiet)
+    } else {
+        button(
+            cx,
+            "text-size-reset",
+            diddy_i18n::t!("Reset"),
+            Tone::Quiet,
+            set(FONT_SCALE_DEFAULT),
+        )
+    };
+    let stepper = h_flex()
+        .gap(px(4.))
+        .child(
+            IconButton::new("text-smaller", Icon::Minus, diddy_i18n::t!("Smaller text"))
+                .disabled(scale <= FONT_SCALE_MIN)
+                .on_click(set(step_scale(scale, false))),
+        )
+        .child(
+            div()
+                .min_w(fs(44.))
+                .text_center()
+                .text_size(fs(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(format!("{scale}%")),
+        )
+        .child(
+            IconButton::new("text-larger", Icon::Plus, diddy_i18n::t!("Larger text"))
+                .disabled(scale >= FONT_SCALE_MAX)
+                .on_click(set(step_scale(scale, true))),
+        )
+        .child(reset);
+    let preview = div()
+        .w_full()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .text_size(fs(14.))
+        .line_height(fs(20.))
+        .child(diddy_i18n::t!("This is how messages look at this size."));
+    row_with(
+        cx,
+        diddy_i18n::t!("Text Size"),
+        Some(diddy_i18n::t!("Makes all text in Diddy larger or smaller.").into()),
+        Some(stepper.into_any_element()),
+        preview.into_any_element(),
+    )
+}
+
+/// One of the two sections of "Match System Appearance": the choice for light or dark mode,
+/// with the same cards as the single grid. The section of the system's current appearance says
+/// so; a choice in the other one is saved and confirmed in the line under the title.
+fn slot_row(cx: &gpui::App, settings: &Settings, slot: Slot, system_dark: bool) -> AnyElement {
+    let chosen = theme_def(settings, slot.theme_id(settings));
+    let id = match slot {
+        Slot::Light => "light-themes",
+        Slot::Dark => "dark-themes",
+    };
     let tiles = all_themes(settings)
         .into_iter()
-        .filter(|def| slot.is_none_or(|slot| slot.offers(def)))
+        .filter(|def| slot.offers(def))
         .map(|def| {
-            let state = match slot {
-                Some(slot) => choice::tile_state(settings, slot, def.id, system_dark),
-                None if def.id == settings.theme => TileState::InUse,
-                None => TileState::Plain,
-            };
-            theme_tile(cx, id, &def, state, on_select.clone())
-        })
-        .collect::<Vec<_>>();
+            let state = choice::tile_state(settings, slot, def.id, system_dark);
+            theme_tile(cx, id, &def, state, move |id, cx| {
+                prefs::edit(cx, |s| choose_for_slot(s, slot, id))
+            })
+        });
+    let badge = choice::in_use(slot, system_dark).then(|| in_use_badge(cx));
+    row_with(
+        cx,
+        slot.title(),
+        Some(choice::slot_description(slot, system_dark, diddy_i18n::text(chosen.name)).into()),
+        badge,
+        tile_grid(tiles),
+    )
+}
+
+/// "In use now", at the right of the title of the section that is on screen.
+fn in_use_badge(cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .h(fs(24.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded_full()
+        .text_size(fs(12.))
+        .bg(theme.primary_container)
+        .text_color(theme.primary_on_container)
+        .child(icon(Icon::Check, px(14.)))
+        .child(diddy_i18n::t!("In use now"))
+        .into_any_element()
+}
+
+fn tile_grid(tiles: impl Iterator<Item = AnyElement>) -> AnyElement {
     div()
         .w_full()
         .flex()
         .flex_wrap()
-        .gap(px(16.))
+        .gap(px(4.))
         .children(tiles)
         .into_any_element()
 }
 
+/// Width of a theme card.
+const TILE_WIDTH: f32 = 112.;
+
+/// A small picture of the app in the theme's colours over its name. The
+/// chosen one has a ring and a check mark.
 fn theme_tile(
     cx: &gpui::App,
     group: &'static str,
@@ -1141,62 +1167,65 @@ fn theme_tile(
     let chosen = state != TileState::Plain;
     let preview = h_flex()
         .w_full()
-        .h(px(79.))
+        .h(px(52.))
         .items_stretch()
-        .rounded(px(7.))
+        .rounded(px(6.))
         .border_1()
         .border_color(theme.foreground.opacity(0.18))
         .overflow_hidden()
         .bg(tok(0))
         .child(
             v_flex()
-                .w(px(36.))
+                .w(px(26.))
                 .flex_none()
-                .gap(px(4.))
-                .p(px(6.))
-                .bg(tok(0))
-                .children((0..3).map(|_| div().h(px(5.)).rounded(px(3.)).bg(tok(3)))),
+                .gap(px(3.))
+                .p(px(5.))
+                .children((0..3).map(|_| div().h(px(4.)).rounded(px(2.)).bg(tok(3)))),
         )
         .child(
             v_flex()
                 .flex_1()
                 .justify_end()
-                .gap(px(4.))
-                .m(px(4.))
+                .gap(px(3.))
+                .m(px(3.))
                 .ml_0()
-                .p(px(6.))
-                .rounded(px(5.))
+                .p(px(5.))
+                .rounded(px(4.))
                 .bg(tok(5))
                 .child(
                     div()
                         .h(px(3.))
-                        .w(px(40.))
+                        .w(px(28.))
                         .rounded(px(2.))
                         .bg(tok(9).opacity(0.5)),
                 )
-                .child(div().h(px(8.)).w(px(62.)).rounded(px(4.)).bg(tok(10)))
+                .child(div().h(px(6.)).w(px(42.)).rounded(px(3.)).bg(tok(10)))
                 .child(
                     div()
-                        .h(px(8.))
-                        .w(px(48.))
+                        .h(px(6.))
+                        .w(px(30.))
                         .self_end()
-                        .rounded(px(4.))
+                        .rounded(px(3.))
                         .bg(tok(15)),
                 ),
         );
-    v_flex()
+    let tile = v_flex()
         .id(SharedString::from(format!("{group}-{id}")))
-        .w(px(133.))
+        .w(px(TILE_WIDTH))
         .flex_none()
         .items_center()
-        .gap(px(8.))
-        .cursor_pointer()
+        .p(px(4.))
+        .gap(px(4.))
+        .rounded(radius::CONTROL)
+        .cursor_pointer();
+    focus::control(tile, theme)
+        .hover(|el| el.bg(theme.list_hover))
         .child(
             div()
                 .relative()
                 .w_full()
-                .p(px(3.))
-                .rounded(px(10.))
+                .p(px(2.))
+                .rounded(radius::SMALL)
                 .border_2()
                 .border_color(ring)
                 .child(preview)
@@ -1204,8 +1233,8 @@ fn theme_tile(
                     el.child(
                         div()
                             .absolute()
-                            .top(px(-7.))
-                            .right(px(-7.))
+                            .top(px(-6.))
+                            .right(px(-6.))
                             .size(px(18.))
                             .flex()
                             .items_center()
@@ -1218,10 +1247,29 @@ fn theme_tile(
         )
         .child(
             div()
+                .max_w_full()
+                .text_center()
                 .text_size(fs(12.))
+                .line_height(fs(15.))
                 .when(chosen, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .child(name),
         )
         .on_click(move |_, _, cx| on_select(id, cx))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_size_steps_between_its_limits() {
+        assert_eq!(step_scale(100, true), 105);
+        assert_eq!(step_scale(100, false), 95);
+        // A value typed earlier goes to the next step, not past it.
+        assert_eq!(step_scale(112, true), 115);
+        assert_eq!(step_scale(112, false), 110);
+        assert_eq!(step_scale(FONT_SCALE_MAX, true), FONT_SCALE_MAX);
+        assert_eq!(step_scale(FONT_SCALE_MIN, false), FONT_SCALE_MIN);
+    }
 }

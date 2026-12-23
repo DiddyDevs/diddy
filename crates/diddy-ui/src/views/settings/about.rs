@@ -12,8 +12,10 @@ use gpui::{
 };
 
 use super::SettingsView;
-use super::kit::{self, Tone, card, error_line, fs, hint, pill, row, section, switch_row};
-use crate::components::{Alert, Button, InputEvent, TextInput, h_flex, v_flex};
+use super::kit::{
+    self, Tone, button, card, disabled_button, error_line, fs, hint, row, section, switch_row,
+};
+use crate::components::{Alert, Button, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -162,13 +164,7 @@ impl AboutState {
 
 /// An error under the row that caused it, or nothing.
 fn inline_error(cx: &gpui::App, error: Option<SharedString>) -> Option<AnyElement> {
-    error.map(|error| {
-        div()
-            .px(px(16.))
-            .py(px(10.))
-            .child(error_line(cx, error))
-            .into_any_element()
-    })
+    error.map(|error| kit::padded(error_line(cx, error)))
 }
 
 /// What to store for a typed update repository: `None` while it is not a valid
@@ -362,225 +358,108 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let s = prefs::current(cx);
+        let mut sections = vec![
+            self.about_header(cx),
+            self.updates_section(cx),
+            self.diddy_section(cx),
+            self.storage_section(cx),
+            self.diagnostics_section(cx),
+            self.credits_section(cx),
+        ];
+        if let Some(notice) = self.about.notice.clone() {
+            sections.push(hint(cx, notice));
+        }
+        if let Some(error) = self.about.error.clone() {
+            sections.push(error_line(cx, error));
+        }
+        sections
+    }
 
-        let source = kit::pill_icon(
-            cx,
-            "source-code",
-            Icon::Code,
-            t!("Source Code"),
-            |_, _, cx| cx.open_url(REPO_URL),
-        );
-        let releases = kit::pill_icon(cx, "releases", Icon::Heart, t!("What's New"), |_, _, cx| {
-            cx.open_url(&releases_url())
-        });
-        let header = v_flex()
-            .items_center()
-            .gap(px(8.))
-            .pt(px(8.))
-            .pb(px(8.))
-            .child(crate::theme::img(crate::assets::APP_ICON).size(px(96.)))
+    /// The app's icon, name and version, with the links to its source and
+    /// releases.
+    fn about_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let source = Button::new("source-code", t!("Source Code"))
+            .secondary()
+            .before(icon(Icon::Code, px(16.)))
+            .on_click(|_, _, cx| cx.open_url(REPO_URL));
+        let releases = Button::new("releases", t!("What's New"))
+            .secondary()
+            .before(icon(Icon::Heart, px(16.)))
+            .on_click(|_, _, cx| cx.open_url(&releases_url()));
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(16.))
+            .child(crate::theme::img(crate::assets::APP_ICON).size(px(64.)))
             .child(
-                div()
-                    .text_size(fs(20.))
-                    .line_height(fs(28.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("Diddy")),
+                v_flex()
+                    .flex_1()
+                    .min_w(fs(220.))
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(fs(20.))
+                            .line_height(fs(28.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(t!("Diddy")),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(t!(
+                                "Version {{version}}",
+                                version = env!("CARGO_PKG_VERSION")
+                            )),
+                    )
+                    .child(div().text_size(fs(13.)).child(diddy_i18n::text(TAGLINE))),
             )
-            .child(
-                div()
-                    .text_size(fs(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(t!(
-                        "Version {{version}}",
-                        version = env!("CARGO_PKG_VERSION")
-                    )),
-            )
-            .child(div().text_size(fs(14.)).child(diddy_i18n::text(TAGLINE)))
             .child(h_flex().gap(px(8.)).child(source).child(releases))
-            .into_any_element();
+            .into_any_element()
+    }
 
-        let view = cx.weak_entity();
-        let diddy = section(
-            t!("Diddy"),
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "sync-settings",
-                        t!("Sync settings between devices"),
-                        Some(t!(
-                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device."
-                        )),
-                        s.sync_settings,
-                        |v, _, cx| prefs::edit(cx, |s| s.sync_settings = v),
-                    ),
-                    row(
-                        cx,
-                        t!("Welcome guide"),
-                        Some(diddy_i18n::text(crate::views::intro::TITLE).into()),
-                        Some(
-                            kit::button(
-                                cx,
-                                "welcome-guide",
-                                t!("Show again"),
-                                Tone::Secondary,
-                                |_, window, cx| {
-                                    window.dispatch_action(
-                                        Box::new(crate::views::intro::OpenIntro),
-                                        cx,
-                                    )
-                                },
-                            )
-                            .into_any_element(),
-                        ),
-                    ),
-                ],
-            )],
-        );
-        let options =
-            section(
-                t!("Options"),
-                vec![card(
-                cx,
-                [
-                    Some(row(
-                        cx,
-                        t!("Clear Cache & Reload"),
-                        Some(diddy_i18n::text(CLEAR_CACHE_TEXT).into()),
-                        Some({
-                            let clearing = self.about.clearing_cache;
-                            let clear = pill(
-                                cx,
-                                "clear-cache",
-                                clear_cache_label(clearing),
-                                Tone::Secondary,
-                                {
-                                    let view = view.clone();
-                                    move |_, _, cx| {
-                                        view.update(cx, |this, cx| {
-                                            if !this.about.clearing_cache {
-                                                this.about.confirm_clear_cache = true;
-                                                cx.notify();
-                                            }
-                                        })
-                                        .ok();
-                                    }
-                                },
-                            )
-                            .h(px(32.))
-                            .px(px(16.));
-                            if clearing {
-                                clear.opacity(0.5).cursor_default().into_any_element()
-                            } else {
-                                clear.into_any_element()
-                            }
-                        }),
-                    )),
-                    inline_error(cx, self.about.cache_error.clone()),
-                    Some(row(
-                        cx,
-                        t!("Clear playback cache"),
-                        Some(playback_cache_text(self.about.playback_cache).into()),
-                        Some({
-                            let clear = pill(
-                                cx,
-                                "clear-playback-cache",
-                                t!("Clear playback cache"),
-                                Tone::Secondary,
-                                {
-                                    let view = view.clone();
-                                    move |_, _, cx| {
-                                        view.update(cx, |this, cx| this.clear_playback_cache(cx))
-                                            .ok();
-                                    }
-                                },
-                            )
-                            .h(px(32.))
-                            .px(px(16.));
-                            if self.about.clearing_playback {
-                                clear.opacity(0.5).cursor_default().into_any_element()
-                            } else {
-                                clear.into_any_element()
-                            }
-                        }),
-                    )),
-                    inline_error(cx, self.about.playback_error.clone()),
-                    Some(row(
-                        cx,
-                        t!("Open-source licenses"),
-                        Some(
-                            t!("Diddy comes with no warranty. It includes third-party software.")
-                                .into(),
-                        ),
-                        Some(
-                            pill(cx, "open-licenses", t!("Open"), Tone::Secondary, |_, _, cx| {
-                                crate::licenses::open(cx)
-                            })
-                            .h(px(32.))
-                            .px(px(16.))
-                            .into_any_element(),
-                        ),
-                    )),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-            )],
-            );
+    fn updates_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = prefs::current(cx);
         let typed = self.about.repository.read(cx).value().to_string();
         let repository_valid = is_valid_update_repository(&typed);
         let is_default =
             repository_valid && typed.trim().eq_ignore_ascii_case(DEFAULT_UPDATE_REPOSITORY);
+        let default = if is_default {
+            disabled_button(cx, "update-repository-default", t!("Default"), Tone::Quiet)
+        } else {
+            button(
+                cx,
+                "update-repository-default",
+                t!("Default"),
+                Tone::Quiet,
+                cx.listener(|this, _, window, cx| {
+                    prefs::edit(cx, |s| s.update_repository = String::new());
+                    this.about.show_saved_repository(window, cx)
+                }),
+            )
+        };
         let repository_field = h_flex()
             .gap(px(8.))
-            .items_center()
             .child(
-                h_flex()
-                    .w(px(200.))
-                    .h(px(32.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if repository_valid {
-                        theme.secondary_line
-                    } else {
-                        theme.danger
-                    })
-                    .bg(theme.secondary)
-                    .text_size(fs(13.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.about.repository.clone()),
-                    ),
+                div()
+                    .w(fs(200.))
+                    .child(kit::field(cx, self.about.repository.clone())),
             )
-            .child(
-                kit::pill(
-                    cx,
-                    "update-repository-default",
-                    t!("Default"),
-                    Tone::Secondary,
-                    {
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            prefs::edit(cx, |s| s.update_repository = String::new());
-                            view.update(cx, |this, cx| {
-                                this.about.show_saved_repository(window, cx)
-                            })
-                            .ok();
-                        }
-                    },
-                )
-                .h(px(32.))
-                .px(px(16.))
-                .when(is_default, |pill| pill.opacity(0.5).cursor_default()),
-            )
+            .child(default)
             .into_any_element();
-        let updates = section(
+        let check = if self.about.update_check == UpdateCheck::Checking {
+            disabled_button(cx, "update-check-now", t!("Check Now"), Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "update-check-now",
+                t!("Check Now"),
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.check_for_update_now(cx)),
+            )
+        };
+        section(
             t!("Updates"),
             vec![
                 card(
@@ -596,7 +475,7 @@ impl SettingsView {
                         ),
                         row(
                             cx,
-                            t!("Check Now"),
+                            t!("Latest version"),
                             Some(
                                 update_check_text(
                                     &self.about.update_check,
@@ -604,31 +483,7 @@ impl SettingsView {
                                 )
                                 .into(),
                             ),
-                            Some({
-                                let checking = self.about.update_check == UpdateCheck::Checking;
-                                let check = pill(
-                                    cx,
-                                    "update-check-now",
-                                    t!("Check Now"),
-                                    Tone::Secondary,
-                                    {
-                                        let view = view.clone();
-                                        move |_, _, cx| {
-                                            view.update(cx, |this, cx| {
-                                                this.check_for_update_now(cx)
-                                            })
-                                            .ok();
-                                        }
-                                    },
-                                )
-                                .h(px(32.))
-                                .px(px(16.));
-                                if checking {
-                                    check.opacity(0.5).cursor_default().into_any_element()
-                                } else {
-                                    check.into_any_element()
-                                }
-                            }),
+                            Some(check.into_any_element()),
                         ),
                         row(
                             cx,
@@ -672,53 +527,154 @@ impl SettingsView {
                     ),
                 ),
             ],
+        )
+    }
+
+    fn diddy_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let s = prefs::current(cx);
+        let welcome = button(
+            cx,
+            "welcome-guide",
+            t!("Show again"),
+            Tone::Secondary,
+            |_, window, cx| window.dispatch_action(Box::new(crate::views::intro::OpenIntro), cx),
         );
-        let diagnostics = self.diagnostics_section(cx);
-        let credits = section(
+        section(
+            t!("Diddy"),
+            vec![card(
+                cx,
+                vec![
+                    switch_row(
+                        cx,
+                        "sync-settings",
+                        t!("Sync settings between devices"),
+                        Some(t!(
+                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device."
+                        )),
+                        s.sync_settings,
+                        |v, _, cx| prefs::edit(cx, |s| s.sync_settings = v),
+                    ),
+                    row(
+                        cx,
+                        t!("Welcome guide"),
+                        Some(diddy_i18n::text(crate::views::intro::TITLE).into()),
+                        Some(welcome.into_any_element()),
+                    ),
+                ],
+            )],
+        )
+    }
+
+    /// Clearing what is cached.
+    fn storage_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let clear = if self.about.clearing_cache {
+            disabled_button(
+                cx,
+                "clear-cache",
+                clear_cache_label(true),
+                Tone::CriticalSoft,
+            )
+        } else {
+            button(
+                cx,
+                "clear-cache",
+                clear_cache_label(false),
+                Tone::CriticalSoft,
+                cx.listener(|this, _, _, cx| {
+                    this.about.confirm_clear_cache = true;
+                    cx.notify();
+                }),
+            )
+        };
+        let playback = if self.about.clearing_playback {
+            disabled_button(cx, "clear-playback-cache", t!("Clear"), Tone::Secondary)
+        } else {
+            button(
+                cx,
+                "clear-playback-cache",
+                t!("Clear"),
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.clear_playback_cache(cx)),
+            )
+        };
+        let rows = [
+            Some(row(
+                cx,
+                t!("Clear Cache & Reload"),
+                Some(diddy_i18n::text(CLEAR_CACHE_TEXT).into()),
+                Some(clear.into_any_element()),
+            )),
+            inline_error(cx, self.about.cache_error.clone()),
+            Some(row(
+                cx,
+                t!("Clear playback cache"),
+                Some(playback_cache_text(self.about.playback_cache).into()),
+                Some(playback.into_any_element()),
+            )),
+            inline_error(cx, self.about.playback_error.clone()),
+        ];
+        section(
+            t!("Options"),
+            vec![card(cx, rows.into_iter().flatten().collect())],
+        )
+    }
+
+    fn credits_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let licenses = button(
+            cx,
+            "open-licenses",
+            t!("Open"),
+            Tone::Secondary,
+            |_, _, cx| crate::licenses::open(cx),
+        );
+        let credits = v_flex()
+            .w_full()
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(6.))
+            .children(CREDITS.iter().enumerate().map(|(i, credit)| {
+                h_flex().flex_wrap().text_size(fs(13.)).children(
+                    credit
+                        .parts
+                        .iter()
+                        .enumerate()
+                        .map(|(j, (text, link))| match link {
+                            Some(url) => {
+                                let word = div()
+                                    .id(("credit", i * 10 + j))
+                                    .rounded(crate::theme::radius::SMALL)
+                                    .text_color(theme.link)
+                                    .cursor_pointer()
+                                    .hover(|el| el.underline());
+                                focus::control(word, &theme)
+                                    .child(diddy_i18n::text(text))
+                                    .on_click(move |_, _, cx| cx.open_url(url))
+                                    .into_any_element()
+                            }
+                            None => div().child(diddy_i18n::text(text)).into_any_element(),
+                        }),
+                )
+            }))
+            .into_any_element();
+        section(
             t!("Credits"),
             vec![card(
                 cx,
                 vec![
-                    v_flex()
-                        .w_full()
-                        .px(px(16.))
-                        .py(px(14.))
-                        .gap(px(6.))
-                        .children(CREDITS.iter().enumerate().map(|(i, credit)| {
-                            h_flex()
-                                .items_start()
-                                .gap(px(8.))
-                                .text_size(fs(13.))
-                                .child("•")
-                                .child(h_flex().flex_wrap().children(
-                                    credit.parts.iter().enumerate().map(|(j, (text, link))| {
-                                        match link {
-                                            Some(url) => div()
-                                                .id(("credit", i * 10 + j))
-                                                .text_color(theme.link)
-                                                .cursor_pointer()
-                                                .child(diddy_i18n::text(text))
-                                                .on_click(move |_, _, cx| cx.open_url(url))
-                                                .into_any_element(),
-                                            None => div()
-                                                .child(diddy_i18n::text(text))
-                                                .into_any_element(),
-                                        }
-                                    }),
-                                ))
-                        }))
-                        .into_any_element(),
+                    row(
+                        cx,
+                        t!("Open-source licenses"),
+                        Some(
+                            t!("Diddy comes with no warranty. It includes third-party software.")
+                                .into(),
+                        ),
+                        Some(licenses.into_any_element()),
+                    ),
+                    credits,
                 ],
             )],
-        );
-        let mut sections = vec![header, diddy, options, updates, diagnostics, credits];
-        if let Some(notice) = self.about.notice.clone() {
-            sections.push(hint(cx, notice));
-        }
-        if let Some(error) = self.about.error.clone() {
-            sections.push(error_line(cx, error));
-        }
-        sections
+        )
     }
 }
 
@@ -730,9 +686,7 @@ impl SettingsView {
             || t!("Not available").into(),
             |path| path.display().to_string().into(),
         );
-        let view = cx.weak_entity();
-        let report_view = view.clone();
-        let open = pill(
+        let open = button(
             cx,
             "log-open-folder",
             t!("Open Folder"),
@@ -744,42 +698,40 @@ impl SettingsView {
                     cx.open_with_system(&dir);
                 }
             },
-        )
-        .h(px(32.))
-        .px(px(16.));
+        );
         let copy_label = if self.about.copied.is_some() {
             t!("Copied")
         } else {
             t!("Copy Path")
         };
         let copy = match path {
-            Some(path) => pill(
+            Some(path) => button(
                 cx,
                 "log-copy-path",
                 copy_label,
                 Tone::Secondary,
-                move |_, _, cx| {
+                cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                    view.update(cx, |this, cx| {
-                        this.about.copied = Some(cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(COPIED_FOR).await;
-                            this.update(cx, |this, cx| {
-                                this.about.copied = None;
-                                cx.notify();
-                            })
-                            .ok();
-                        }));
-                        cx.notify();
-                    })
-                    .ok();
-                },
-            )
-            .h(px(32.))
-            .px(px(16.))
-            .into_any_element(),
-            None => kit::disabled_button(cx, "log-copy-path", copy_label, Tone::Secondary)
-                .into_any_element(),
+                    this.about.copied = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(COPIED_FOR).await;
+                        this.update(cx, |this, cx| {
+                            this.about.copied = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                    cx.notify();
+                }),
+            ),
+            None => disabled_button(cx, "log-copy-path", copy_label, Tone::Secondary),
         };
+        let report = button(
+            cx,
+            "save-report",
+            t!("Save diagnostic report…"),
+            Tone::Secondary,
+            cx.listener(|this, _, _, cx| this.open_report(cx)),
+        );
         section(
             t!("Diagnostics"),
             vec![
@@ -806,23 +758,7 @@ impl SettingsView {
                                 "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved.")
                                     .into(),
                             ),
-                            Some(
-                                pill(
-                                    cx,
-                                    "save-report",
-                                    t!("Save diagnostic report…"),
-                                    Tone::Secondary,
-                                    {
-                                        let view = report_view.clone();
-                                        move |_, _, cx| {
-                                            view.update(cx, |this, cx| this.open_report(cx)).ok();
-                                        }
-                                    },
-                                )
-                                .h(px(32.))
-                                .px(px(16.))
-                                .into_any_element(),
-                            ),
+                            Some(report.into_any_element()),
                         ),
                     ],
                 ),

@@ -7,16 +7,12 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 
 use super::SettingsView;
-use super::kit::{
-    self, Tone, button, card, disabled_button, hint, pill, row, section, segmented, switch,
-    switch_row,
-};
+use super::kit::{self, Tone, button, card, hint, row, section, segmented, switch, switch_row};
 use crate::audio::Audio;
-use crate::components::{h_flex, icon};
+use crate::components::{IconButton, h_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys_model::hotkey_from_press;
-use crate::theme::ActiveTheme as _;
 
 /// A sound of the settings list with its title and description.
 struct SoundRow {
@@ -186,14 +182,6 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
 
-        // Volumes last until we leave the call, so there is nothing kept to
-        // put back yet.
-        let reset_volumes = disabled_button(
-            cx,
-            "reset-volumes",
-            diddy_i18n::t!("Reset volumes"),
-            Tone::Secondary,
-        );
         let mut rows = vec![
             switch_row(
                 cx,
@@ -268,25 +256,39 @@ impl SettingsView {
                 |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
             ));
         }
-        rows.push(switch_row(
-            cx,
-            "call-verified-devices-only",
-            diddy_i18n::text(VERIFIED_ONLY_TITLE),
-            Some(verified_only_description(s.call_verified_devices_only)),
-            s.call_verified_devices_only,
-            |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
-        ));
-        rows.push(self.devices.clone().into_any_element());
-        rows.push(row(
-            cx,
-            diddy_i18n::t!("Volumes of people"),
-            Some(
-                diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
-                    .into(),
-            ),
-            Some(reset_volumes.into_any_element()),
-        ));
         let calls = section(diddy_i18n::t!("Calls"), vec![card(cx, rows)]);
+        let devices = section(
+            diddy_i18n::t!("Microphone, speakers & camera"),
+            vec![card(
+                cx,
+                vec![
+                    self.devices.clone().into_any_element(),
+                    row(
+                        cx,
+                        diddy_i18n::t!("Volumes of people"),
+                        Some(
+                            diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
+                                .into(),
+                        ),
+                        None,
+                    ),
+                ],
+            )],
+        );
+        let encryption = section(
+            diddy_i18n::t!("Encryption"),
+            vec![card(
+                cx,
+                vec![switch_row(
+                    cx,
+                    "call-verified-devices-only",
+                    diddy_i18n::text(VERIFIED_ONLY_TITLE),
+                    Some(verified_only_description(s.call_verified_devices_only)),
+                    s.call_verified_devices_only,
+                    |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
+                )],
+            )],
+        );
 
         // Push to talk.
         let ptt = s.input_mode == InputMode::PushToTalk;
@@ -578,14 +580,16 @@ impl SettingsView {
         );
 
         vec![
-            calls,
+            devices,
             push_to_talk,
+            calls,
             soundboard,
             volume,
             sounds_messages,
             sounds_calls,
             sounds_controls,
             agent,
+            encryption,
         ]
     }
 
@@ -721,28 +725,30 @@ pub fn format_hotkey(key: &str) -> String {
 
 /// How loud the app sounds and the soundboard are to us.
 fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
-    let step = |key: &'static str, glyph: Icon, next: u8| {
-        kit::icon_square(cx, key, glyph)
-            .when(next == volume, |el| el.opacity(0.4))
+    let step = |key: &'static str, glyph: Icon, label: &'static str, next: u8| {
+        IconButton::new(key, glyph, label)
+            .disabled(next == volume)
             .on_click(move |_, _, cx| prefs::edit(cx, |s| s.sound_volume = next))
     };
     let controls = h_flex()
-        .gap(px(6.))
+        .gap(px(4.))
         .child(step(
             "sound-quieter",
             Icon::Minus,
+            diddy_i18n::t!("Quieter"),
             volume.saturating_sub(10),
         ))
         .child(
             div()
-                .w(px(40.))
+                .min_w(kit::fs(44.))
                 .text_center()
-                .text_size(kit::fs(12.))
+                .text_size(kit::fs(13.))
                 .child(format!("{volume}%")),
         )
         .child(step(
             "sound-louder",
             Icon::Plus,
+            diddy_i18n::t!("Louder"),
             volume.saturating_add(10).min(100),
         ));
     row(
@@ -851,23 +857,14 @@ fn sound_row(
     let app_sound = sound.sound;
     let on_replace = cx.listener(move |this, _, _, cx| this.replace_sound(app_sound, cx));
     let on_reset = cx.listener(move |this, _, _, cx| this.reset_sound(app_sound, cx));
-    let hover = cx.theme().ghost_hover;
-    let play = div()
-        .id((id.0, id.1 + 1000))
-        .size(px(24.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .hover(move |el| el.bg(hover))
-        .child(icon(Icon::Play, px(14.)))
-        .on_click(move |_, _, cx| {
+    let play = IconButton::new((id.0, id.1 + 1000), Icon::Play, diddy_i18n::t!("Play")).on_click(
+        move |_, _, cx| {
             if let Some(audio) = cx.try_global::<Audio>() {
                 audio.player.audition(app_sound);
             }
-        });
-    let replace = pill(
+        },
+    );
+    let replace = button(
         cx,
         (id.0, id.1 + 2000),
         diddy_i18n::t!("Replace"),
@@ -875,7 +872,7 @@ fn sound_row(
         on_replace,
     );
     let reset = has_custom.then(|| {
-        pill(
+        button(
             cx,
             (id.0, id.1 + 3000),
             diddy_i18n::t!("Reset"),

@@ -4,15 +4,20 @@
 use diddy_core::{ConnectionProfile, OwnProfile, SessionState, ThirdPartyId};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, SharedString,
-    Window, div, px,
+    AnyElement, ClipboardItem, Context, Entity, PathPromptOptions, SharedString, Window, div, px,
 };
 
 use super::SettingsView;
-use super::kit::{self, Tone, button, card, error_line, fs, pill, row, row_with, section};
-use crate::components::{Avatar, InputEvent, TextInput, h_flex, v_flex};
+use super::kit::{self, Tone, button, card, error_line, row, row_between, row_with, section};
+use crate::components::{Avatar, InputEvent, TextInput, h_flex};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+
+/// The card a change was made in, where its error shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Area {
+    Profile,
+    Blocked,
+}
 
 pub struct AccountState {
     /// `None` while loading.
@@ -26,7 +31,7 @@ pub struct AccountState {
     contact: Option<Result<Vec<ThirdPartyId>, SharedString>>,
     blocked: Option<Result<Vec<String>, SharedString>>,
     block: Entity<TextInput>,
-    error: Option<SharedString>,
+    error: Option<(Area, SharedString)>,
     busy: bool,
     copied: bool,
 }
@@ -120,20 +125,27 @@ impl AccountState {
     }
 }
 
-/// The line under an account: its name and "This window" for the one on
-/// screen, otherwise its name and server.
-pub fn account_detail(account: &ConnectionProfile) -> String {
-    if account.current {
-        diddy_i18n::t!("{{name}} · This window", name = account.name).to_owned()
-    } else if account.server.is_empty() {
-        account.name.clone()
+/// What an account is listed as: its user ID, else its name.
+pub fn account_title(account: &ConnectionProfile) -> &str {
+    account.user_id.as_deref().unwrap_or(&account.name)
+}
+
+/// The line under an account: "This window" for the one on screen, otherwise
+/// its server, with its name first where the title does not say it already.
+pub fn account_detail(account: &ConnectionProfile) -> Option<String> {
+    let name = (account.name != account_title(account)).then_some(account.name.as_str());
+    let place = if account.current {
+        Some(diddy_i18n::t!("This window"))
     } else {
-        diddy_i18n::t!(
+        Some(account.server.as_str()).filter(|server| !server.is_empty())
+    };
+    match (name, place) {
+        (Some(name), Some(place)) => Some(diddy_i18n::t!(
             "{{name}} · {{server}}",
-            name = account.name,
-            server = account.server
-        )
-        .to_owned()
+            name = name,
+            server = place
+        )),
+        (name, place) => name.or(place).map(str::to_owned),
     }
 }
 
@@ -208,7 +220,7 @@ impl SettingsView {
 
     fn save_display_name(&mut self, cx: &mut Context<Self>) {
         let name = self.account.name.read(cx).value().trim().to_owned();
-        self.account_change(|core| core.set_display_name(name), cx);
+        self.account_change(Area::Profile, |core| core.set_display_name(name), cx);
     }
 
     fn block_user(&mut self, cx: &mut Context<Self>) {
@@ -216,11 +228,12 @@ impl SettingsView {
         if user.is_empty() {
             return;
         }
-        self.account_change(|core| core.ignore_user(user), cx);
+        self.account_change(Area::Blocked, |core| core.ignore_user(user), cx);
     }
 
     fn account_change(
         &mut self,
+        area: Area,
         request: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
         cx: &mut Context<Self>,
     ) {
@@ -234,7 +247,7 @@ impl SettingsView {
             let result = request.await;
             let requests = this.update(cx, |this, cx| {
                 this.account.busy = false;
-                this.account.error = result.err().map(|e| format!("{e:#}").into());
+                this.account.error = result.err().map(|e| (area, format!("{e:#}").into()));
                 cx.notify();
                 let core = this.state.read(cx).core();
                 (core.ignored_users(), core.own_profile())
@@ -270,17 +283,18 @@ impl SettingsView {
             this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) => {
                     if let Some(path) = paths.into_iter().next() {
-                        this.account_change(|core| core.set_avatar(path), cx);
+                        this.account_change(Area::Profile, |core| core.set_avatar(path), cx);
                     }
                 }
                 Ok(Err(err)) => {
-                    this.account.error = Some(
+                    this.account.error = Some((
+                        Area::Profile,
                         diddy_i18n::t!(
                             "Could not open the file dialog: {{error}}",
                             error = format!("{:#}", err)
                         )
                         .into(),
-                    );
+                    ));
                     cx.notify();
                 }
                 // Cancelled.
@@ -296,7 +310,6 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let (user_id, avatar_url) = match &state.session {
             SessionState::LoggedIn { user_id, .. } => {
@@ -304,6 +317,29 @@ impl SettingsView {
             }
             _ => (String::new(), None),
         };
+        vec![
+            self.account_profile(&user_id, avatar_url, cx),
+            self.accounts_section(&user_id, cx),
+            self.contact_section(cx),
+            self.blocked_section(cx),
+        ]
+    }
+
+    /// The error of the last change made in `area`.
+    fn account_error(&self, area: Area) -> Option<SharedString> {
+        self.account
+            .error
+            .as_ref()
+            .filter(|(failed, _)| *failed == area)
+            .map(|(_, error)| error.clone())
+    }
+
+    fn account_profile(
+        &mut self,
+        user_id: &str,
+        avatar_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let display_name = match &self.account.profile {
             Some(Ok(OwnProfile {
                 display_name: Some(name),
@@ -316,8 +352,6 @@ impl SettingsView {
                 .unwrap_or_default()
                 .to_owned(),
         };
-
-        // Profile.
         let upload = button(
             cx,
             "profile-upload",
@@ -331,55 +365,31 @@ impl SettingsView {
                 "profile-remove",
                 diddy_i18n::t!("Remove"),
                 Tone::Quiet,
-                cx.listener(|this, _, _, cx| this.account_change(|core| core.remove_avatar(), cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.account_change(Area::Profile, |core| core.remove_avatar(), cx)
+                }),
             )
         });
-        let picture_row = v_flex()
-            .w_full()
-            .px(px(16.))
-            .py(px(14.))
-            .gap(px(12.))
-            .child(
+        let avatar = Avatar::new(display_name)
+            .seed(user_id.to_owned())
+            .size(px(48.))
+            .image(avatar_url);
+        let picture_row = row_between(
+            cx,
+            Some(avatar.into_any_element()),
+            diddy_i18n::t!("Profile Picture"),
+            Some(
+                diddy_i18n::t!("PNG, JPG, GIF, WebP or APNG. Animated pictures keep moving.")
+                    .into(),
+            ),
+            Some(
                 h_flex()
-                    .gap(px(16.))
-                    .child(
-                        Avatar::new(display_name.clone())
-                            .seed(user_id.clone())
-                            .size(px(58.))
-                            .image(avatar_url),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(fs(13.))
-                                    .line_height(fs(18.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(diddy_i18n::t!("Profile Picture")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(12.))
-                                    .line_height(fs(16.))
-                                    .text_color(theme.muted_foreground)
-                                    .child(display_name.clone()),
-                            ),
-                    )
+                    .gap(px(8.))
                     .children(remove)
-                    .child(upload),
-            )
-            .child(
-                div()
-                    .text_size(fs(12.))
-                    .line_height(fs(16.))
-                    .text_color(theme.muted_foreground)
-                    .child(diddy_i18n::t!(
-                        "PNG, JPG, GIF, WebP or APNG. Animated pictures keep moving."
-                    )),
-            )
-            .into_any_element();
+                    .child(upload)
+                    .into_any_element(),
+            ),
+        );
         let typed = self.account.name.read(cx).value().trim().to_owned();
         let unchanged = matches!(&self.account.profile, Some(Ok(OwnProfile { display_name: Some(name), .. })) if *name == typed)
             || typed.is_empty();
@@ -390,16 +400,14 @@ impl SettingsView {
                 diddy_i18n::t!("Save"),
                 Tone::Secondary,
             )
-            .into_any_element()
         } else {
             button(
                 cx,
                 "display-name-save",
                 diddy_i18n::t!("Save"),
-                Tone::Secondary,
+                Tone::Primary,
                 cx.listener(|this, _, _, cx| this.save_display_name(cx)),
             )
-            .into_any_element()
         };
         let name_row = row_with(
             cx,
@@ -416,35 +424,50 @@ impl SettingsView {
                 .child(save)
                 .into_any_element(),
         );
-        let mut profile_rows = vec![picture_row, name_row];
+        let id_for_copy = user_id.to_owned();
+        let copy = button(
+            cx,
+            "copy-matrix-id",
+            if self.account.copied {
+                diddy_i18n::t!("Copied")
+            } else {
+                diddy_i18n::t!("Copy")
+            },
+            Tone::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(id_for_copy.clone()));
+                this.account.copied = true;
+                cx.notify();
+            }),
+        );
+        let id_row = row(
+            cx,
+            diddy_i18n::t!("Matrix ID"),
+            Some(user_id.to_owned().into()),
+            Some(copy.into_any_element()),
+        );
+        let mut rows = vec![picture_row, name_row, id_row];
         let load_error = match &self.account.profile {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        if let Some(error) = self.account.error.clone().or(load_error) {
-            profile_rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(error_line(cx, error))
-                    .into_any_element(),
-            );
+        if let Some(error) = self.account_error(Area::Profile).or(load_error) {
+            rows.push(kit::padded(error_line(cx, error)));
         }
-        let profile = section(diddy_i18n::t!("Profile"), vec![card(cx, profile_rows)]);
+        section(diddy_i18n::t!("Profile"), vec![card(cx, rows)])
+    }
 
-        // Accounts of this app.
+    /// The accounts of this app.
+    fn accounts_section(&mut self, user_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let accounts = self.account.accounts.clone().unwrap_or_default();
         let armed = self.account.confirm_remove.clone();
         let mut account_rows: Vec<AnyElement> = accounts
             .iter()
             .map(|account| {
-                let title = account
-                    .user_id
-                    .clone()
-                    .unwrap_or_else(|| account.name.clone());
-                let detail = account_detail(account);
+                let title = account_title(account).to_owned();
+                let detail = account_detail(account).map(SharedString::from);
                 if account.current {
-                    return row(cx, title, Some(detail.into()), None);
+                    return row(cx, title, detail, None);
                 }
                 let id = account.id.clone();
                 let open = button(
@@ -469,23 +492,18 @@ impl SettingsView {
                         if is_armed {
                             Tone::Critical
                         } else {
-                            Tone::Quiet
+                            Tone::CriticalSoft
                         },
                         cx.listener(move |this, _, _, cx| this.remove_account(id.clone(), cx)),
                     ));
                 }
-                row(
-                    cx,
-                    title,
-                    Some(detail.into()),
-                    Some(actions.into_any_element()),
-                )
+                row(cx, title, detail, Some(actions.into_any_element()))
             })
             .collect();
         if account_rows.is_empty() {
             account_rows.push(row(
                 cx,
-                user_id.clone(),
+                user_id.to_owned(),
                 Some(diddy_i18n::t!("This window").into()),
                 None,
             ));
@@ -494,7 +512,7 @@ impl SettingsView {
             cx,
             "add-account",
             diddy_i18n::t!("Add"),
-            Tone::Primary,
+            Tone::Secondary,
             |_, window, cx| window.dispatch_action(Box::new(crate::views::OpenConnections), cx),
         );
         account_rows.push(row(
@@ -504,15 +522,9 @@ impl SettingsView {
             Some(add_account.into_any_element()),
         ));
         if let Some(error) = self.account.accounts_error.clone() {
-            account_rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(error_line(cx, error))
-                    .into_any_element(),
-            );
+            account_rows.push(kit::padded(error_line(cx, error)));
         }
-        let accounts = section(
+        section(
             diddy_i18n::t!("Accounts"),
             vec![
                 card(cx, account_rows),
@@ -523,82 +535,34 @@ impl SettingsView {
                     ),
                 ),
             ],
-        );
+        )
+    }
 
-        // Matrix ID.
-        let id_for_copy = user_id.clone();
-        let copied = self.account.copied;
-        let copy = button(
-            cx,
-            "copy-matrix-id",
-            if copied {
-                diddy_i18n::t!("Copied")
-            } else {
-                diddy_i18n::t!("Copy")
-            },
-            Tone::Secondary,
-            cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(id_for_copy.clone()));
-                this.account.copied = true;
-                cx.notify();
-            }),
-        );
-        let matrix_id = section(
-            diddy_i18n::t!("Matrix ID"),
-            vec![card(
-                cx,
-                vec![row(
-                    cx,
-                    user_id.clone(),
-                    None,
-                    Some(copy.into_any_element()),
-                )],
-            )],
-        );
-
-        // Contact information.
-        let (email, contact_error) = match &self.account.contact {
-            Some(Ok(ids)) => (
-                ids.iter()
+    fn contact_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text: SharedString = match &self.account.contact {
+            Some(Ok(ids)) => {
+                let emails: Vec<_> = ids
+                    .iter()
                     .filter(|id| id.medium == "email")
                     .map(|id| id.address.clone())
-                    .collect::<Vec<_>>(),
-                None,
-            ),
-            Some(Err(error)) => (Vec::new(), Some(error.clone())),
-            None => (Vec::new(), None),
+                    .collect();
+                if emails.is_empty() {
+                    diddy_i18n::t!("Your account does not have any email attached.").into()
+                } else {
+                    emails.join(", ").into()
+                }
+            }
+            Some(Err(_)) => diddy_i18n::t!("Email address attached to your account.").into(),
+            None => diddy_i18n::t!("Loading…").into(),
         };
-        let email_text = if email.is_empty() {
-            diddy_i18n::t!("None").to_owned()
-        } else {
-            email.join(", ")
-        };
-        let mut contact_rows = vec![row(
-            cx,
-            diddy_i18n::t!("Email Address"),
-            Some(diddy_i18n::t!("Email address attached to your account.").into()),
-            Some(
-                div()
-                    .text_size(fs(13.))
-                    .child(email_text)
-                    .into_any_element(),
-            ),
-        )];
-        if let Some(error) = contact_error {
-            contact_rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(error_line(cx, error))
-                    .into_any_element(),
-            );
+        let mut rows = vec![row(cx, diddy_i18n::t!("Email Address"), Some(text), None)];
+        if let Some(Err(error)) = &self.account.contact {
+            rows.push(kit::padded(error_line(cx, error.clone())));
         }
-        let contact = section(
-            diddy_i18n::t!("Contact Information"),
-            vec![card(cx, contact_rows)],
-        );
+        section(diddy_i18n::t!("Contact Information"), vec![card(cx, rows)])
+    }
 
-        // Blocked users.
+    fn blocked_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let block_button = button(
             cx,
             "block-user",
@@ -606,7 +570,7 @@ impl SettingsView {
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.block_user(cx)),
         );
-        let mut blocked_rows = vec![row_with(
+        let mut rows = vec![row_with(
             cx,
             diddy_i18n::t!("Block User"),
             Some(
@@ -626,44 +590,35 @@ impl SettingsView {
                 .child(block_button)
                 .into_any_element(),
         )];
+        if let Some(error) = self.account_error(Area::Blocked) {
+            rows.push(kit::padded(error_line(cx, error)));
+        }
         match &self.account.blocked {
             Some(Ok(users)) => {
                 for (index, user) in users.iter().enumerate() {
                     let unblocked = user.clone();
-                    blocked_rows.push(row(
+                    let unblock = button(
+                        cx,
+                        ("unblock", index),
+                        diddy_i18n::t!("Unblock"),
+                        Tone::Secondary,
+                        cx.listener(move |this, _, _, cx| {
+                            let user = unblocked.clone();
+                            this.account_change(Area::Blocked, |core| core.unignore_user(user), cx);
+                        }),
+                    );
+                    rows.push(row(
                         cx,
                         user.clone(),
                         None,
-                        Some(
-                            pill(
-                                cx,
-                                ("unblock", index),
-                                diddy_i18n::t!("Unblock"),
-                                Tone::Secondary,
-                                cx.listener(move |this, _, _, cx| {
-                                    let user = unblocked.clone();
-                                    this.account_change(|core| core.unignore_user(user), cx);
-                                }),
-                            )
-                            .into_any_element(),
-                        ),
+                        Some(unblock.into_any_element()),
                     ));
                 }
             }
-            Some(Err(error)) => blocked_rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .child(error_line(cx, error.clone()))
-                    .into_any_element(),
-            ),
+            Some(Err(error)) => rows.push(kit::padded(error_line(cx, error.clone()))),
             None => {}
         }
-        let blocked = section(
-            diddy_i18n::t!("Blocked Users"),
-            vec![card(cx, blocked_rows)],
-        );
-        vec![profile, accounts, matrix_id, contact, blocked]
+        section(diddy_i18n::t!("Blocked Users"), vec![card(cx, rows)])
     }
 }
 
@@ -685,14 +640,21 @@ mod tests {
 
     #[test]
     fn detail_names_this_window_or_the_server() {
+        let detail = |account: &ConnectionProfile| account_detail(account);
+        // The user ID is the title already.
         assert_eq!(
-            account_detail(&profile(true, "example.org")),
-            "@ava:example.org · This window"
+            detail(&profile(true, "example.org")).as_deref(),
+            Some("This window")
         );
         assert_eq!(
-            account_detail(&profile(false, "example.org")),
-            "@ava:example.org · example.org"
+            detail(&profile(false, "example.org")).as_deref(),
+            Some("example.org")
         );
-        assert_eq!(account_detail(&profile(false, "")), "@ava:example.org");
+        assert_eq!(detail(&profile(false, "")), None);
+        let named = ConnectionProfile {
+            name: "Work".into(),
+            ..profile(false, "example.org")
+        };
+        assert_eq!(detail(&named).as_deref(), Some("Work · example.org"));
     }
 }

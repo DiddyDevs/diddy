@@ -2,15 +2,16 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, FontWeight, PathPromptOptions,
-    SharedString, Window, div, px, rgb,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, PathPromptOptions, SharedString,
+    Window, div, px,
 };
 
 use super::SettingsView;
 use super::kit::{Tone, button, card, error_line, field_with, fs, row_with, section};
-use crate::components::{InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    Button, IconButton, IconButtonSize, InputEvent, TextInput, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
-use crate::theme::ActiveTheme as _;
 
 /// Whether the export form may be sent: a password, typed the same twice.
 pub fn can_export(password: &str, confirm: &str) -> bool {
@@ -217,37 +218,43 @@ impl SettingsView {
     }
 
     pub(super) fn local_backup_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let backup = &self.local_backup;
 
         // Export.
         let open = backup.export_open;
-        let expand = icon_button(
-            cx,
+        let expand = Button::new(
             "export-keys-expand",
-            if open {
-                Icon::ChevronTop
-            } else {
-                Icon::ChevronBottom
-            },
             if open {
                 diddy_i18n::t!("Collapse")
             } else {
                 diddy_i18n::t!("Expand")
             },
-            cx.listener(|this, _, _, cx| {
-                this.local_backup.export_open = !this.local_backup.export_open;
-                cx.notify();
-            }),
-        );
+        )
+        .secondary()
+        .after(icon(
+            if open {
+                Icon::ChevronTop
+            } else {
+                Icon::ChevronBottom
+            },
+            px(16.),
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.local_backup.export_open = !this.local_backup.export_open;
+            cx.notify();
+        }));
         let password = backup.password.read(cx).value().to_owned();
         let confirm = backup.confirm.read(cx).value().to_owned();
         let export_form = open.then(|| {
-            let confirm_field = div()
+            let confirm_field = v_flex()
+                .gap(px(4.))
+                .child(password_field(cx, "export-keys-confirm", &backup.confirm))
                 .when(!confirm_matches(&password, &confirm), |el| {
-                    el.text_color(theme.danger)
-                })
-                .child(password_field(cx, "export-keys-confirm", &backup.confirm));
+                    el.child(error_line(
+                        cx,
+                        diddy_i18n::t!("The passwords do not match."),
+                    ))
+                });
             let submit = submit_button(
                 cx,
                 "export-keys",
@@ -257,7 +264,8 @@ impl SettingsView {
             );
             form(
                 h_flex()
-                    .items_end()
+                    .flex_wrap()
+                    .items_start()
                     .gap(px(8.))
                     .child(labelled(
                         diddy_i18n::t!("New Password"),
@@ -267,7 +275,7 @@ impl SettingsView {
                         diddy_i18n::t!("Confirm Password"),
                         confirm_field.into_any_element(),
                     ))
-                    .child(submit),
+                    .child(under_label(submit)),
                 backup.export_error.clone(),
                 cx,
             )
@@ -285,30 +293,10 @@ impl SettingsView {
 
         // Import.
         let import_after = match &backup.file {
-            Some(path) => h_flex()
-                .id("import-keys-file")
-                .flex_none()
-                .max_w(px(200.))
-                .h(px(32.))
-                .px(px(12.))
-                .gap(px(6.))
-                .rounded(px(6.))
-                .bg(theme.warning_container)
-                .text_color(theme.warning_on_container)
-                .text_size(fs(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .hover(|el| el.opacity(0.9))
-                .child(icon(Icon::File, px(16.)).filled(true))
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(file_label(path)),
-                )
-                .child(icon(Icon::Cross, px(16.)))
+            Some(path) => Button::new("import-keys-file", short_file_label(path))
+                .secondary()
+                .before(icon(Icon::File, px(16.)))
+                .after(icon(Icon::Cross, px(16.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let backup = &mut this.local_backup;
                     if backup.importing {
@@ -319,14 +307,11 @@ impl SettingsView {
                     cx.notify();
                 }))
                 .into_any_element(),
-            None => icon_button(
-                cx,
-                "import-keys",
-                Icon::ArrowRight,
-                diddy_i18n::t!("Import"),
-                cx.listener(|this, _, _, cx| this.pick_key_file(cx)),
-            )
-            .into_any_element(),
+            None => Button::new("import-keys", diddy_i18n::t!("Import"))
+                .secondary()
+                .after(icon(Icon::ArrowRight, px(16.)))
+                .on_click(cx.listener(|this, _, _, cx| this.pick_key_file(cx)))
+                .into_any_element(),
         };
         let import_form = backup.file.as_ref().map(|_| {
             let submit = submit_button(
@@ -338,13 +323,14 @@ impl SettingsView {
             );
             form(
                 h_flex()
-                    .items_end()
+                    .flex_wrap()
+                    .items_start()
                     .gap(px(8.))
                     .child(labelled(
                         diddy_i18n::t!("Password"),
                         password_field(cx, "import-keys-password", &backup.import_password),
                     ))
-                    .child(submit),
+                    .child(under_label(submit)),
                 None,
                 cx,
             )
@@ -392,15 +378,21 @@ fn form(controls: gpui::Div, error: Option<SharedString>, cx: &App) -> AnyElemen
 fn labelled(label: &'static str, field: AnyElement) -> gpui::Div {
     v_flex()
         .flex_1()
-        .min_w_0()
+        .min_w(fs(160.))
         .gap(px(4.))
         .child(
             div()
                 .text_size(fs(12.))
+                .line_height(fs(16.))
                 .font_weight(FontWeight::MEDIUM)
                 .child(label),
         )
         .child(field)
+}
+
+/// Puts a button on the line of the fields beside the labelled ones.
+fn under_label(button: AnyElement) -> gpui::Div {
+    div().pt(fs(20.)).child(button)
 }
 
 /// A password field with the eye that shows what was typed.
@@ -409,27 +401,24 @@ fn password_field(
     id: &'static str,
     input: &Entity<TextInput>,
 ) -> AnyElement {
-    let theme = cx.theme();
     let masked = input.read(cx).is_masked();
-    let eye = h_flex()
-        .id(id)
-        .flex_none()
-        .size(px(26.))
-        .justify_center()
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.ghost_hover))
-        .child(icon(
-            if masked { Icon::EyeBlind } else { Icon::Eye },
-            px(16.),
-        ))
-        .on_click(cx.listener({
-            let input = input.clone();
-            move |_, _: &ClickEvent, _, cx| {
-                input.update(cx, |input, cx| input.toggle_masked(cx));
-                cx.notify();
-            }
-        }));
+    let eye = IconButton::new(
+        id,
+        if masked { Icon::EyeBlind } else { Icon::Eye },
+        if masked {
+            diddy_i18n::t!("Show password")
+        } else {
+            diddy_i18n::t!("Hide password")
+        },
+    )
+    .size(IconButtonSize::Small)
+    .on_click(cx.listener({
+        let input = input.clone();
+        move |_, _: &ClickEvent, _, cx| {
+            input.update(cx, |input, cx| input.toggle_masked(cx));
+            cx.notify();
+        }
+    }));
     field_with(
         cx,
         input.clone(),
@@ -449,60 +438,36 @@ fn submit_button(
     busy: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    if busy {
-        h_flex()
-            .h(px(40.))
-            .gap(px(6.))
-            .child(super::kit::disabled_button(cx, id, label, Tone::Secondary).h(px(40.)))
-            .child(Spinner::new().size(px(16.)))
-            .into_any_element()
-    } else {
-        button(cx, id, label, Tone::Secondary, on_click)
-            .h(px(40.))
-            .into_any_element()
-    }
+    button(cx, id, label, Tone::Primary, on_click)
+        .loading(busy)
+        .into_any_element()
 }
 
-/// A secondary 32 px button with an icon before its label, as the previous
-/// client's Expand and Import buttons.
-fn icon_button(
-    cx: &App,
-    id: impl Into<ElementId>,
-    glyph: Icon,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let fg = if theme.dark {
-        theme.foreground
-    } else {
-        rgb(0x0d0d0d).into()
-    };
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(px(32.))
-        .px(px(12.))
-        .gap(px(6.))
-        .rounded(px(6.))
-        .bg(theme.secondary)
-        .text_color(fg)
-        .text_size(fs(13.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.secondary_hover))
-        .active(|el| el.bg(theme.secondary_active))
-        .child(icon(glyph, px(16.)).filled(true))
-        .child(label)
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-            on_click(event, window, cx)
-        })
+/// The picked file's name, cut in the middle of a long one so that the end
+/// stays visible.
+fn short_file_label(path: &Path) -> String {
+    const MOST: usize = 28;
+    let name = file_label(path);
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= MOST {
+        return name;
+    }
+    let start: String = letters[..MOST / 2].iter().collect();
+    let end: String = letters[letters.len() - MOST / 2 + 1..].iter().collect();
+    format!("{start}…{end}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_file_name_keeps_its_end() {
+        assert_eq!(short_file_label(Path::new("/tmp/keys.txt")), "keys.txt");
+        let long = short_file_label(Path::new("/tmp/element-keys-of-a-very-long-name-2026.txt"));
+        assert_eq!(long.chars().count(), 28);
+        assert!(long.starts_with("element-keys-o") && long.ends_with("-2026.txt"));
+    }
 
     #[test]
     fn export_needs_the_same_password_twice() {

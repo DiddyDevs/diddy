@@ -206,7 +206,7 @@ impl Render for SoundboardMenu {
                             kit::Tone::Secondary,
                             cx.listener(|this, _, _, cx| this.add(cx)),
                         )
-                        .when(self.busy, |el| el.opacity(0.6)),
+                        .disabled(self.busy),
                     ),
             )
             .when(self.clips.is_none(), |el| {

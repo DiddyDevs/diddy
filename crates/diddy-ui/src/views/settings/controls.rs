@@ -9,7 +9,7 @@ use gpui::{
 
 use super::kit::fs;
 use crate::audio_model::seek_fraction;
-use crate::components::{h_flex, v_flex};
+use crate::components::{focus, h_flex, v_flex};
 use crate::custom_theme_model::{from_hsl, slider_fraction, slider_value};
 use crate::theme::ActiveTheme as _;
 
@@ -66,15 +66,26 @@ pub fn slider(
         .id(id)
         .relative()
         .w(px(SLIDER_WIDTH))
-        .h(px(20.))
+        .h(px(28.))
+        .rounded(crate::theme::radius::SMALL)
         .flex()
         .items_center()
-        .cursor_pointer()
+        .cursor_pointer();
+    let surface = focus::control(surface, theme)
+        .on_key_down({
+            let on_change = on_change.clone();
+            move |event, window, cx| {
+                if let Some(next) = nudged(&event.keystroke.key, value, (min, max, step)) {
+                    cx.stop_propagation();
+                    on_change(next, window, cx);
+                }
+            }
+        })
         .child(div().w_full().h(px(6.)).child(track))
         .child(
             div()
                 .absolute()
-                .top(px((20. - thumb_size) / 2.))
+                .top(px((28. - thumb_size) / 2.))
                 .left(relative(fraction))
                 .ml(px(-thumb_size * fraction))
                 .size(px(thumb_size))
@@ -146,6 +157,18 @@ pub fn slider(
         .into_any_element()
 }
 
+/// The value an arrow key, Home or End moves a slider to.
+fn nudged(key: &str, value: f32, (min, max, step): (f32, f32, f32)) -> Option<f32> {
+    let next = match key {
+        "left" | "down" => value - step,
+        "right" | "up" => value + step,
+        "home" => min,
+        "end" => max,
+        _ => return None,
+    };
+    Some(next.clamp(min, max))
+}
+
 /// Gradient segments from `from` to `to` over `count` equal parts of the
 /// track, drawn left to right.
 pub fn gradient_segments(stops: &[u32]) -> Vec<Background> {
@@ -185,22 +208,22 @@ pub fn color_well(
                 .text_color(theme.muted_foreground)
                 .child(format!("#{color:06X}")),
         )
-        .child(
-            div()
+        .child({
+            let well = div()
                 .id(id)
                 .w(px(44.))
-                .h(px(26.))
-                .rounded(px(6.))
+                .h(px(28.))
+                .rounded(crate::theme::radius::SMALL)
                 .cursor_pointer()
                 .bg(rgb(color))
-                .border_1()
+                .border_2()
                 .border_color(if open {
                     theme.primary
                 } else {
                     theme.surface_variant_line
-                })
-                .on_click(move |_, window, cx| on_click(window, cx)),
-        )
+                });
+            focus::control(well, theme).on_click(move |_, window, cx| on_click(window, cx))
+        })
         .into_any_element()
 }
 
@@ -223,4 +246,19 @@ pub fn picker_row(cx: &App, label: &'static str, slider: AnyElement) -> AnyEleme
 /// The picker's column: its rows one under the other.
 pub fn picker_column(rows: Vec<AnyElement>) -> AnyElement {
     v_flex().gap(px(10.)).children(rows).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_move_a_slider_within_its_ends() {
+        let range = (0., 100., 5.);
+        assert_eq!(nudged("left", 50., range), Some(45.));
+        assert_eq!(nudged("right", 100., range), Some(100.));
+        assert_eq!(nudged("home", 50., range), Some(0.));
+        assert_eq!(nudged("end", 50., range), Some(100.));
+        assert_eq!(nudged("a", 50., range), None);
+    }
 }

@@ -54,6 +54,7 @@ pub struct Button {
     before: Option<Glyph>,
     /// A picture before the label, such as a sign-in provider's logo.
     before_image: Option<Arc<Image>>,
+    after: Option<Glyph>,
     on_click: Option<ClickHandler>,
 }
 
@@ -71,6 +72,7 @@ impl Button {
             sheet: false,
             before: None,
             before_image: None,
+            after: None,
             on_click: None,
         }
     }
@@ -121,6 +123,12 @@ impl Button {
     /// client have.
     pub fn before(mut self, glyph: Glyph) -> Self {
         self.before = Some(glyph);
+        self
+    }
+
+    /// An icon after the label, such as the arrow of a drop-down.
+    pub fn after(mut self, glyph: Glyph) -> Self {
+        self.after = Some(glyph);
         self
     }
 
@@ -285,6 +293,7 @@ impl RenderOnce for Button {
                 el.child(img(image).size(px(18.)).flex_none())
             })
             .child(self.label)
+            .when_some(self.after, |el, glyph| el.child(glyph))
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| {
                     cx.stop_propagation();

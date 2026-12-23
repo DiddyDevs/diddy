@@ -284,7 +284,6 @@ impl RoomSettingsDialog {
                             }
                         }),
                     )
-                    .rounded_full()
                 });
                 let question = dialog
                     .version

@@ -22,18 +22,22 @@ use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, Window, actions, div, px,
+    HighlightStyle, KeyDownEvent, MouseButton, Point, ScrollHandle, StyledText, Window, actions,
+    div, point, px,
 };
 
 use self::kit::fs;
 use super::SecurityCenter;
 use super::call_devices::DevicePicker;
 use super::titlebar;
-use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    Button, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput, focus, h_flex, icon,
+    kbd, motion, v_flex,
+};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, radius};
 use diddy_i18n::{t, t_mark};
 
 actions!(
@@ -110,7 +114,7 @@ struct Group {
 }
 
 /// Width of the page list on the left.
-pub(super) const SIDEBAR_WIDTH: f32 = 270.;
+pub(super) const SIDEBAR_WIDTH: f32 = 232.;
 /// Space between the window's edge and the settings sheet.
 pub(super) const SHEET_INSET: f32 = 16.;
 
@@ -147,6 +151,10 @@ pub struct SettingsView {
     /// Settings opened from the sign-in screen have no account to query.
     appearance_only: bool,
     search: Entity<TextInput>,
+    /// Where the page on screen is scrolled to.
+    scroll: ScrollHandle,
+    /// A search result was opened: scroll to its first marked row.
+    jump: bool,
     /// The hotkey the next key press sets.
     pub(super) recording: Option<calls::HotkeyTarget>,
     /// Microphone, speakers and camera of calls.
@@ -211,18 +219,9 @@ impl SettingsView {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => {
-                    if let Some(page) = this.visible_pages(cx).first() {
-                        this.show_page(*page, window, cx);
-                    }
-                }
-                InputEvent::PressEscape => {
-                    // The first Escape clears the search, the next leaves the field.
-                    if this.search.read(cx).value().is_empty() {
-                        this.focus.focus(window, cx);
-                    } else {
-                        this.search
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                        cx.notify();
+                    let query = this.search.read(cx).value();
+                    if let Some(page) = search::best_result(&this.visible_pages(cx), query) {
+                        this.open_result(page, window, cx);
                     }
                 }
                 _ => {}
@@ -239,6 +238,8 @@ impl SettingsView {
             focus: cx.focus_handle(),
             page: Page::Appearance,
             search,
+            scroll: ScrollHandle::new(),
+            jump: false,
             recording: None,
             devices: cx.new(DevicePicker::for_settings),
             notifications,
@@ -261,6 +262,8 @@ impl SettingsView {
     /// the data of the pages up to date.
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Appearance;
+        self.scroll.set_offset(Point::default());
+        self.jump = false;
         self.set_recording(None, cx);
         self.about.reset(window, cx);
         self.appearance.error = None;
@@ -286,13 +289,22 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Switches to `page`, loading what it needs.
+    /// Switches to `page` and gives the sheet the keyboard, since the button
+    /// that asked for it may be gone with the old page.
     pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.switch_page(page, window, cx);
+    }
+
+    /// Switches to `page`, loading what it needs.
+    fn switch_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Devices && page != self.page {
             self.security
                 .update(cx, |security, cx| security.leave_inline_recovery(cx));
         }
         self.page = page;
+        self.scroll.set_offset(Point::default());
+        self.jump = false;
         if page == Page::Profile {
             self.refresh_profile(window, cx);
         }
@@ -346,6 +358,15 @@ impl SettingsView {
             // that reaches the sheet must not close it under the dialog.
             "escape" if self.security.read(cx).has_dialog() => {}
             "escape" if self.page == Page::Calls && self.soundboard.cancel_edit() => cx.notify(),
+            // In the search field the first Escape clears it.
+            "escape"
+                if self.search.focus_handle(cx).is_focused(window)
+                    && !self.search.read(cx).value().is_empty() =>
+            {
+                self.clear_search(window, cx)
+            }
+            // The next one leaves a field, and the one after closes.
+            "escape" if !self.focus.is_focused(window) => self.focus.focus(window, cx),
             "escape" => self.close(cx),
             // "/" jumps to the search field, unless something else is being typed in.
             "/" if !self.appearance_only && !modified && self.focus.is_focused(window) => {
@@ -356,59 +377,49 @@ impl SettingsView {
         }
     }
 
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Opens a page picked from the search results, at what was found.
+    fn open_result(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        // A row of the page list picked with the keyboard keeps it, so that
+        // Tab goes on from there.
+        if window.last_input_was_keyboard() && !self.search.focus_handle(cx).is_focused(window) {
+            self.switch_page(page, window, cx);
+        } else {
+            self.show_page(page, window, cx);
+        }
+        self.jump = searching;
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let query = self.search.read(cx).value().to_owned();
-        let has_query = !query.trim().is_empty();
 
-        let search_field = h_flex()
-            .h(px(34.))
-            .pl(px(10.))
-            .pr(px(6.))
+        let end = if query.is_empty() {
+            kbd("/", &theme).into_any_element()
+        } else {
+            IconButton::new("settings-search-clear", Icon::Cross, t!("Clear"))
+                .size(IconButtonSize::Small)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.clear_search(window, cx);
+                    this.search.focus_handle(cx).focus(window, cx);
+                }))
+                .into_any_element()
+        };
+        let content = h_flex()
+            .w_full()
             .gap(px(8.))
-            .rounded(px(8.))
-            .bg(theme.list_hover)
-            .border_1()
-            .border_color(theme.border)
-            .cursor_text()
-            .child(icon(Icon::Search, px(16.)).color(theme.foreground.opacity(0.75)))
+            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .child(if has_query {
-                div()
-                    .id("settings-search-clear")
-                    .size(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.ghost_hover))
-                    .child(icon(Icon::Cross, px(12.)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.search
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_none()
-                    .min_w(px(20.))
-                    .h(px(20.))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .bg(theme.list_hover)
-                    .text_size(fs(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .opacity(0.75)
-                    .child("/")
-                    .into_any_element()
-            });
+            .child(end);
+        let search_field = kit::field_with(cx, self.search.clone(), content);
 
-        let mut list = v_flex().gap(px(12.)).px(px(12.)).pt(px(4.)).pb(px(16.));
+        let mut list = v_flex().gap(px(16.)).px(px(8.)).pt(px(4.)).pb(px(16.));
         let mut any = false;
         for group in &GROUPS {
             let pages: Vec<Page> = group
@@ -427,12 +438,11 @@ impl SettingsView {
                     .children(group.label.map(|label| {
                         div()
                             .px(px(10.))
-                            .pt(px(8.))
-                            .pb(px(4.))
-                            .text_size(fs(12.))
+                            .pb(px(2.))
+                            .text_size(fs(11.))
                             .line_height(fs(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .opacity(0.6)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
                             .child(diddy_i18n::text(label))
                     }))
                     .children(pages.into_iter().map(|page| self.nav_row(page, &query, cx))),
@@ -440,15 +450,44 @@ impl SettingsView {
         }
         if !any {
             list = list.child(
-                div()
-                    .px(px(8.))
-                    .py(px(16.))
-                    .text_center()
-                    .text_size(fs(14.))
-                    .text_color(theme.muted_foreground)
-                    .child(t!("No results for “{{query}}”", query = query.trim())),
+                EmptyState::new(Icon::Search, t!("No Results"))
+                    .compact()
+                    .text(t!("Nothing matches “{{query}}”.", query = query.trim()))
+                    .action(
+                        Button::new("settings-search-reset", t!("Clear"))
+                            .secondary()
+                            .on_click({
+                                let view = cx.weak_entity();
+                                move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.clear_search(window, cx))
+                                        .ok();
+                                }
+                            }),
+                    ),
             );
         }
+
+        let log_out = focus::control(
+            h_flex()
+                .id("settings-logout")
+                .min_h(fs(32.))
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(radius::ROW)
+                .cursor_pointer()
+                .text_color(theme.danger)
+                .text_size(fs(font_size::BODY))
+                .font_weight(FontWeight::MEDIUM),
+            &theme,
+        )
+        .hover(|el| el.bg(theme.danger.opacity(0.12)))
+        .active(|el| el.bg(theme.danger.opacity(0.18)))
+        .child(icon(Icon::Power, px(16.)))
+        .child(t!("Log Out"))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.security
+                .update(cx, |security, cx| security.request_logout(cx));
+        }));
 
         v_flex()
             .w(px(SIDEBAR_WIDTH))
@@ -457,14 +496,7 @@ impl SettingsView {
             .bg(theme.window)
             .border_r_1()
             .border_color(theme.border)
-            .child(
-                v_flex()
-                    .flex_none()
-                    .px(px(12.))
-                    .pt(px(16.))
-                    .pb(px(8.))
-                    .child(search_field),
-            )
+            .child(div().flex_none().px(px(8.)).py(px(12.)).child(search_field))
             .child(
                 div()
                     .id("settings-nav")
@@ -476,26 +508,10 @@ impl SettingsView {
             .child(
                 div()
                     .flex_none()
-                    .p(px(12.))
+                    .p(px(8.))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .id("settings-logout")
-                            .h(px(34.))
-                            .px(px(10.))
-                            .gap(px(10.))
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .text_color(theme.danger)
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(icon(Icon::Power, px(16.)))
-                            .child(div().text_size(fs(13.)).child(t!("Log Out")))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.security
-                                    .update(cx, |security, cx| security.request_logout(cx));
-                            })),
-                    ),
+                    .child(log_out),
             )
             .into_any_element()
     }
@@ -503,43 +519,65 @@ impl SettingsView {
     fn nav_row(&self, page: Page, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected = self.page == page;
-        let hints = search::matching_titles(page, query);
-        h_flex()
-            .id(("settings-nav-row", page as usize))
-            .h(px(34.))
-            .px(px(10.))
-            .py(px(6.))
-            .gap(px(10.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(theme.list_active))
-            .when(!selected, |el| {
-                el.hover(|el| el.bg(theme.list_hover))
-                    .active(|el| el.bg(theme.ghost_active))
-            })
-            .child(
-                icon(page.icon(), px(18.)).color(theme.foreground.opacity(if selected {
-                    1.
-                } else {
-                    0.75
+        let found = search::matching_titles(page, query);
+        let mark = HighlightStyle {
+            color: Some(theme.primary),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let marked = |text: &'static str| {
+            let ranges = search::match_ranges(text, query);
+            StyledText::new(text).with_highlights(ranges.into_iter().map(|range| (range, mark)))
+        };
+        kit::nav_row(
+            ("settings-nav-row", page as usize),
+            page.icon(),
+            selected,
+            &theme,
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(1.))
+                .child(
+                    div()
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(18.))
+                        .child(marked(page.name())),
+                )
+                .children(found.into_iter().map(|title| {
+                    div()
+                        .text_size(fs(font_size::CAPTION))
+                        .line_height(fs(16.))
+                        .text_color(theme.muted_foreground)
+                        .child(marked(title))
                 })),
-            )
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap(px(1.))
-                    .child(div().text_size(fs(13.)).child(page.name()))
-                    .children(hints.into_iter().map(|title| {
-                        div()
-                            .text_size(fs(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(title)
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.show_page(page, window, cx);
-            }))
-            .into_any_element()
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_result(page, window, cx);
+        }))
+        .into_any_element()
+    }
+
+    /// Scrolls the first row the search marked near the top, once it is drawn.
+    fn jump_to_match(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |this, _, cx| {
+            if !std::mem::take(&mut this.jump) {
+                return;
+            }
+            if let Some(top) = kit::match_top() {
+                let offset = this.scroll.offset();
+                let y = jump_offset(
+                    offset.y.into(),
+                    top,
+                    this.scroll.bounds().top().into(),
+                    this.scroll.max_offset().y.into(),
+                );
+                this.scroll.set_offset(point(offset.x, px(y)));
+                cx.notify();
+            }
+        });
     }
 
     fn page_body(
@@ -575,7 +613,13 @@ impl Focusable for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let query = self.search.read(cx).value().to_owned();
+        kit::set_search(&query);
         let (sections, actions) = self.page_body(window, cx);
+        kit::set_search("");
+        if self.jump {
+            self.jump_to_match(window, cx);
+        }
 
         let page = if self.page == Page::Profile {
             div()
@@ -588,52 +632,38 @@ impl Render for SettingsView {
                 .children(sections)
         } else {
             let column = v_flex()
-                .w(px(kit::COLUMN_WIDTH))
-                .max_w_full()
-                .gap(px(30.))
-                .pt(px(36.))
-                .pb(px(96.))
+                .gap(px(24.))
+                .pt(px(24.))
+                .pb(px(64.))
                 .children(sections);
             div()
                 .id(("settings-page", self.page as usize))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .justify_center()
-                        .pr(px(32.))
-                        .child(column.mx(px(24.))),
-                )
+                .track_scroll(&self.scroll)
+                .child(kit::centered(column))
         };
 
         let header = kit::sheet_header(
             cx,
-            t!("Settings"),
             self.page.name(),
             actions,
             cx.listener(|this, _, _, cx| this.close(cx)),
         );
         let panel = h_flex()
-            .absolute()
-            .top(px(titlebar::top_below_row(SHEET_INSET)))
-            .left(px(SHEET_INSET))
-            .right(px(SHEET_INSET))
-            .bottom(px(SHEET_INSET))
+            .size_full()
             .items_start()
             .overflow_hidden()
-            .rounded(px(16.))
+            .rounded(radius::SHEET)
             .border_1()
             .border_color(theme.card_line)
             .bg(theme.background)
             .text_color(theme.foreground)
-            .shadow_lg()
+            .shadow(theme.shadow_3())
             .occlude()
             .id("settings-panel")
             .track_focus(&self.focus)
-            .key_context(diddy_i18n::t!("Settings"))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!self.appearance_only, |el| el.child(self.sidebar(cx)))
@@ -645,6 +675,24 @@ impl Render for SettingsView {
                     .child(header)
                     .child(page),
             );
+        // While a key is recorded, Tab is a key like any other.
+        let panel = if self.recording.is_none() {
+            focus::trap(panel, &self.focus)
+        } else {
+            panel
+        };
+        let sheet = div()
+            .absolute()
+            .top(px(titlebar::top_below_row(SHEET_INSET)))
+            .left(px(SHEET_INSET))
+            .right(px(SHEET_INSET))
+            .bottom(px(SHEET_INSET))
+            .child(motion::appear(
+                panel,
+                "settings-appears",
+                motion::CALM,
+                motion::From::Below,
+            ));
 
         div()
             .id("settings")
@@ -658,10 +706,35 @@ impl Render for SettingsView {
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
-            .child(panel)
+            .child(sheet)
             // Dialogs of the security centre (verification, recovery) opened from the pages.
             .when(!self.appearance_only, |el| el.child(self.security.clone()))
             .children(self.report_dialog(cx))
             .children(self.clear_cache_dialog(cx))
+    }
+}
+
+/// Where to scroll (an offset of zero or less) so that the row now at
+/// `row_top` comes to lie just below `page_top`.
+fn jump_offset(offset: f32, row_top: f32, page_top: f32, max: f32) -> f32 {
+    const ABOVE: f32 = 48.;
+    (offset - (row_top - page_top - ABOVE)).clamp(-max.max(0.), 0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_found_row_scrolls_near_the_top_but_not_past_the_ends() {
+        // 500 px below the top of the page, 400 px of it above the fold.
+        assert_eq!(jump_offset(0., 600., 100., 1000.), -452.);
+        // Already scrolled: the row moves from where it is.
+        assert_eq!(jump_offset(-300., 200., 100., 1000.), -352.);
+        // A row near the start needs no scrolling.
+        assert_eq!(jump_offset(0., 120., 100., 1000.), 0.);
+        // The page ends before the row could reach the top.
+        assert_eq!(jump_offset(0., 600., 100., 200.), -200.);
+        assert_eq!(jump_offset(0., 600., 100., 0.), 0.);
     }
 }

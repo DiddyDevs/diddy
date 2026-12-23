@@ -324,18 +324,6 @@ pub fn sticky_editor_layout(width: f32, previous: Option<EditorLayout>) -> Edito
     }
 }
 
-/// The tabs in rows: one row, or rows of three when the page is compact.
-pub fn tab_rows(compact: bool) -> Vec<Vec<EditorTab>> {
-    if compact {
-        EditorTab::ALL
-            .chunks(3)
-            .map(<[EditorTab]>::to_vec)
-            .collect()
-    } else {
-        vec![EditorTab::ALL.to_vec()]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use diddy_core::{DiddyProfile, ImageUpload};
@@ -569,15 +557,6 @@ mod tests {
         // Compact follows the width at once.
         assert!(sticky_editor_layout(COMPACT_BELOW - 1., Some(two)).compact);
         assert_eq!(sticky_editor_layout(both, None), editor_layout(both));
-    }
-
-    #[test]
-    fn the_tabs_wrap_into_rows_of_three_when_compact() {
-        assert_eq!(tab_rows(false), vec![EditorTab::ALL.to_vec()]);
-        let rows = tab_rows(true);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].len(), 3);
-        assert_eq!(rows.concat(), EditorTab::ALL.to_vec());
     }
 
     #[test]
