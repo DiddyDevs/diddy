@@ -1,16 +1,17 @@
 use diddy_core::SyncState;
 use gpui::prelude::*;
-use gpui::{Action as _, App, Div, div, px};
+use gpui::{Action as _, App, Div, FontWeight, div, px};
 
 use super::connections::OpenConnectionsMenu;
-use crate::components::{h_flex, icon, v_flex};
+use crate::components::{focus, h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
-/// The colour of the strip: folds' `Success`, `Warning` and `Critical`.
+/// The colour of the dot before the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
-    Success,
+    /// Nothing is wrong yet.
+    Neutral,
     Warning,
     Critical,
 }
@@ -27,7 +28,7 @@ pub struct Banner {
 pub fn banner(sync: &SyncState) -> Option<Banner> {
     let (text, tone, connections) = match sync {
         SyncState::Running => return None,
-        SyncState::Idle => (diddy_i18n::t!("Connecting..."), Tone::Success, false),
+        SyncState::Idle => (diddy_i18n::t!("Connecting..."), Tone::Neutral, false),
         SyncState::Offline => (
             diddy_i18n::t!("Connection lost – trying again …"),
             Tone::Warning,
@@ -46,67 +47,56 @@ pub fn banner(sync: &SyncState) -> Option<Banner> {
     })
 }
 
-/// Fill, text and line colour of a tone.
-fn colors(tone: Tone, theme: &Theme) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+fn dot(tone: Tone, theme: &Theme) -> gpui::Hsla {
     match tone {
-        Tone::Success => (
-            theme.success_container,
-            theme.success_on_container,
-            theme.success_line,
-        ),
-        Tone::Warning => (
-            theme.warning_container,
-            theme.warning_on_container,
-            theme.warning_line,
-        ),
-        Tone::Critical => (
-            theme.critical_container,
-            theme.critical_on_container,
-            theme.critical_line,
-        ),
+        Tone::Neutral => theme.foreground.opacity(0.45),
+        Tone::Warning => theme.warning,
+        Tone::Critical => theme.danger,
     }
 }
 
+/// A slim bar above the app while the sync does not run.
 pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
     let banner = banner(sync)?;
     let theme = cx.theme();
-    let (fill, text, line) = colors(banner.tone, theme);
-    let hover = text.opacity(0.1);
+    let hover = theme.list_hover;
+    let connections = banner.connections.then(|| {
+        let button = h_flex()
+            .id("sync-connections")
+            .h(fs(22.))
+            .px(px(8.))
+            .gap(px(4.))
+            .rounded(radius::SMALL)
+            .cursor_pointer()
+            .text_color(theme.foreground)
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |el| el.bg(hover))
+            .on_click(|_, window, cx| window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx))
+            .child(icon(Icon::Link, px(14.)))
+            .child(diddy_i18n::t!("Connections"));
+        focus::control(button, theme)
+    });
     Some(
-        v_flex()
+        h_flex()
             .flex_none()
+            .justify_center()
+            .gap(px(8.))
+            .min_h(fs(28.))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_color(theme.muted_foreground)
+            .text_size(fs(font_size::CAPTION))
+            .line_height(fs(16.))
+            .font_weight(FontWeight::MEDIUM)
             .child(
-                h_flex()
-                    .justify_center()
-                    .gap(px(8.))
-                    .py(px(4.))
-                    .min_h(px(24.))
-                    .bg(fill)
-                    .text_color(text)
-                    .text_size(fs(font_size::CAPTION))
-                    .line_height(fs(16.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(banner.text)
-                    .when(banner.connections, |el| {
-                        el.child(
-                            h_flex()
-                                .id("sync-connections")
-                                .h(px(24.))
-                                .px(px(8.))
-                                .gap(px(4.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .hover(move |el| el.bg(hover))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx)
-                                })
-                                .child(icon(Icon::Link, px(16.)))
-                                .child(diddy_i18n::t!("Connections")),
-                        )
-                    }),
+                div()
+                    .size(px(8.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(dot(banner.tone, theme)),
             )
-            .child(div().h(px(1.)).bg(line)),
+            .child(banner.text)
+            .children(connections),
     )
 }
 
@@ -120,11 +110,11 @@ mod tests {
     }
 
     #[test]
-    fn states_use_the_previous_clients_wording_and_colours() {
+    fn every_stopped_state_has_its_wording_and_colour() {
         let connecting = banner(&SyncState::Idle).unwrap();
         assert_eq!(
             (connecting.text, connecting.tone, connecting.connections),
-            ("Connecting...", Tone::Success, false)
+            ("Connecting...", Tone::Neutral, false)
         );
         let lost = banner(&SyncState::Offline).unwrap();
         assert_eq!(

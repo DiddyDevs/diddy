@@ -1,15 +1,14 @@
 //! Inbox → Notifications: the messages that notified the user, newest first,
-//! in runs of the same room, with the "All Notifications" / "Highlighted"
-//! filter, "Mark as Read" per room and "Open" per message
-//! (`app/pages/client/inbox/Notifications.tsx`).
+//! in runs of the same room, with the "All" / "Highlighted" filter and "Mark
+//! as Read" per room; a click on a message shows it in its room.
 
 use std::collections::HashSet;
 
 use diddy_core::InboxNotification;
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, Entity, FontWeight, ScrollHandle, Window, div, px};
+use gpui::{AnyElement, ElementId, Entity, FontWeight, Point, ScrollHandle, Window, div, px};
 
-use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
+use crate::components::{Avatar, Button, EmptyState, SegmentedControl, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
     FeedRequest, FeedStatus, NO_NOTIFICATIONS, NO_NOTIFICATIONS_TEXT, NotificationGroup,
@@ -21,8 +20,8 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::local_message_time_label;
 use crate::views::page_kit::{
-    Tone, card, chip, field_label, note, page_body, page_column, page_header, pill, room_avatar,
-    section_title,
+    Tone, error_state, list_card, list_row, note, page_body, page_column, page_header, pill,
+    room_avatar, section_title, skeleton_rows,
 };
 
 pub struct NotificationsView {
@@ -56,7 +55,7 @@ impl NotificationsView {
             return;
         }
         let request = self.list.reload(only_highlight);
-        self.scroll.scroll_to_item(0);
+        self.scroll.set_offset(Point::default());
         self.send(request, cx);
     }
 
@@ -125,36 +124,20 @@ impl NotificationsView {
             .update(cx, |state, cx| state.open_event(room_id, event_id, cx));
     }
 
-    fn render_filter(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let only = self.list.only_highlight();
-        v_flex()
-            .gap(px(4.))
-            .child(field_label(diddy_i18n::t!("Filter"), theme))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        chip(
-                            "notifications-all",
-                            diddy_i18n::t!("All Notifications"),
-                            !only,
-                            Tone::Success,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.set_filter(false, cx))),
-                    )
-                    .child(
-                        chip(
-                            "notifications-highlighted",
-                            diddy_i18n::t!("Highlighted"),
-                            only,
-                            Tone::Success,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.set_filter(true, cx))),
-                    ),
-            )
-            .into_any_element()
+    fn render_filter(&self, cx: &mut Context<Self>) -> SegmentedControl {
+        let view = cx.weak_entity();
+        SegmentedControl::new(
+            "notifications-filter",
+            vec![
+                diddy_i18n::t!("All").into(),
+                diddy_i18n::t!("Highlighted").into(),
+            ],
+            usize::from(self.list.only_highlight()),
+        )
+        .on_select(move |index, _, cx| {
+            view.update(cx, |this, cx| this.set_filter(index == 1, cx))
+                .ok();
+        })
     }
 
     fn render_item(
@@ -169,56 +152,68 @@ impl NotificationsView {
         let color = name_color(&item.sender_id, profile, theme);
         let avatar = profile.and_then(|profile| profile.avatar_url.clone());
         let (room_id, event_id) = (item.room_id.clone(), item.event_id.clone());
-        card(theme)
+        let jump = h_flex()
+            .flex_none()
             .gap(px(4.))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        Avatar::new(item.sender_name.clone())
-                            .seed(item.sender_id.clone())
-                            .image(avatar)
-                            .size(px(32.)),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color)
-                                    .child(item.sender_name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .text_color(theme.muted_foreground)
-                                    .child(local_message_time_label(item.timestamp_ms)),
-                            ),
-                    )
-                    .child(
-                        Button::new(
-                            ElementId::NamedInteger("notification-open".into(), index as u64),
-                            diddy_i18n::t!("Open"),
+            .invisible()
+            .group_hover("notification", |el| el.visible())
+            .text_size(fs(font_size::CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground)
+            .child(diddy_i18n::t!("Jump"))
+            .child(icon(Icon::ArrowRight, px(14.)));
+        list_row(
+            ElementId::NamedInteger("notification".into(), index as u64),
+            theme,
+        )
+        .group("notification")
+        .items_start()
+        .child(
+            Avatar::new(item.sender_name.clone())
+                .seed(item.sender_id.clone())
+                .image(avatar)
+                .size(px(32.)),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fs(font_size::BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(color)
+                                .child(item.sender_name.clone()),
                         )
-                        .secondary()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open(room_id.clone(), event_id.clone(), cx)
-                        })),
-                    ),
-            )
-            .child(
-                div()
-                    .pl(px(40.))
-                    .text_size(fs(font_size::BODY))
-                    .child(item.body.to_plain()),
-            )
-            .into_any_element()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(fs(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .child(local_message_time_label(item.timestamp_ms)),
+                        )
+                        .child(div().flex_1())
+                        .child(jump),
+                )
+                .child(
+                    div()
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(19.))
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .child(item.body.to_plain()),
+                ),
+        )
+        .on_click(
+            cx.listener(move |this, _, _, cx| this.open(room_id.clone(), event_id.clone(), cx)),
+        )
+        .into_any_element()
     }
 
     fn render_group(
@@ -258,12 +253,20 @@ impl NotificationsView {
             .gap(px(8.))
             .child(
                 h_flex()
+                    .min_h(fs(28.))
                     .gap(px(8.))
-                    .child(room_avatar(room.as_ref(), &name, &group.room_id, theme))
-                    .child(section_title(name).flex_1().min_w_0().truncate())
+                    .child(room_avatar(
+                        room.as_ref(),
+                        &name,
+                        &group.room_id,
+                        20.,
+                        theme,
+                    ))
+                    .child(section_title(name))
+                    .child(div().flex_1())
                     .children(mark),
             )
-            .child(v_flex().gap(px(4.)).children(items))
+            .child(list_card(theme).children(items))
             .into_any_element()
     }
 
@@ -276,29 +279,30 @@ impl NotificationsView {
             .map(|(index, group)| self.render_group(index, group, theme, cx))
             .collect();
         let empty = groups.is_empty();
+        let retry = |cx: &mut Context<Self>| {
+            Button::new("notifications-retry", diddy_i18n::t!("Retry"))
+                .secondary()
+                .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
+        };
         let end: Option<AnyElement> = match self.list.status() {
             // More notifications load as the end of the list comes near.
-            FeedStatus::Loading | FeedStatus::More => Some(
-                h_flex()
-                    .justify_center()
-                    .py(px(24.))
-                    .child(Spinner::new())
-                    .into_any_element(),
-            ),
+            FeedStatus::Loading | FeedStatus::More => {
+                Some(skeleton_rows(if empty { 5 } else { 2 }, theme).into_any_element())
+            }
             FeedStatus::End if empty => Some(
-                card(theme)
-                    .gap(px(8.))
-                    .p(px(12.))
-                    .child(diddy_i18n::text(NO_NOTIFICATIONS))
-                    .child(
-                        div()
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.muted_foreground)
-                            .child(diddy_i18n::text(NO_NOTIFICATIONS_TEXT)),
-                    )
-                    .into_any_element(),
+                EmptyState::new(
+                    Icon::CheckTwice,
+                    diddy_i18n::text(NO_NOTIFICATIONS).to_owned(),
+                )
+                .text(diddy_i18n::text(NO_NOTIFICATIONS_TEXT).to_owned())
+                .into_any_element(),
             ),
             FeedStatus::End => None,
+            FeedStatus::Failed(error) if empty => Some(error_state(
+                diddy_i18n::t!("Could not load the notifications"),
+                error.clone(),
+                retry(cx),
+            )),
             FeedStatus::Failed(error) => Some(
                 note(Tone::Critical, theme)
                     .child(
@@ -307,13 +311,7 @@ impl NotificationsView {
                             .child(diddy_i18n::t!("Could not load the notifications")),
                     )
                     .child(error.clone())
-                    .child(
-                        h_flex().child(
-                            Button::new("notifications-retry", diddy_i18n::t!("Retry"))
-                                .secondary()
-                                .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
-                        ),
-                    )
+                    .child(h_flex().child(retry(cx)))
                     .into_any_element(),
             ),
         };
@@ -341,19 +339,20 @@ impl Render for NotificationsView {
         if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
-        let column = page_column()
-            .gap(px(20.))
-            .child(self.render_filter(&theme, cx))
-            .child(self.render_list(&theme, cx));
+        let column = page_column().child(self.render_list(&theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(
-                Icon::Message,
-                diddy_i18n::t!("Notification Messages"),
-                cx,
-            ))
+            .child(
+                page_header(
+                    Icon::MessageUnread,
+                    diddy_i18n::t!("Notifications"),
+                    None,
+                    cx,
+                )
+                .child(self.render_filter(cx)),
+            )
             .child(
                 page_body("notifications-body")
                     .track_scroll(&self.scroll)

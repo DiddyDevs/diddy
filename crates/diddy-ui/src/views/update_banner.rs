@@ -4,11 +4,11 @@ use diddy_core::{UpdateAsset, UpdateOutcome, is_skipped_update};
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, FontWeight, div, px};
 
-use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Button, IconButton, focus, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 #[derive(Default)]
 pub(crate) struct Updates(Option<Notice>);
@@ -150,10 +150,9 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
     crate::plugin_page::cover();
     let theme = cx.theme();
     let words = wording(&notice.phase, &notice.version, env!("CARGO_PKG_VERSION"));
-    let pill = action_label(&notice.phase, notice.asset.is_some()).map(|label| {
+    let action = action_label(&notice.phase, notice.asset.is_some()).map(|label| {
         let button = Button::new("update-action", label)
             .primary()
-            .pill()
             .loading(matches!(notice.phase, Phase::Downloading));
         match &notice.phase {
             Phase::RestartReady(path) => {
@@ -174,38 +173,29 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             }
         }
     });
-    let release_notes = notice.asset.is_some().then(|| {
-        let url = notice.notes_url.clone();
-        div()
-            .id("update-release-notes")
+    let link = |id: &'static str, label: &'static str| {
+        let link = div()
+            .id(id)
+            .rounded(radius::SMALL)
             .cursor_pointer()
             .text_color(theme.link)
-            .child(diddy_i18n::t!("Release notes"))
+            .hover(|el| el.underline())
+            .child(label);
+        focus::control(link, theme)
+    };
+    let release_notes = notice.asset.is_some().then(|| {
+        let url = notice.notes_url.clone();
+        link("update-release-notes", diddy_i18n::t!("Release notes"))
             .on_click(move |_, _, cx| cx.open_url(&url))
     });
     let skip = skips_version(&notice.phase).then(|| {
         let state = state.clone();
-        div()
-            .id("skip-update")
-            .cursor_pointer()
-            .text_color(theme.link)
-            .child(diddy_i18n::t!("Skip this version"))
+        link("skip-update", diddy_i18n::t!("Skip this version"))
             .on_click(move |_, _, cx| dismiss(&state, true, cx))
     });
-    let dismiss = {
+    let close = {
         let state = state.clone();
-        div()
-            .id("dismiss-update")
-            .flex_none()
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.ghost_hover))
-            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
-            .child(icon(Icon::Cross, px(16.)))
+        IconButton::new("dismiss-update", Icon::Cross, diddy_i18n::t!("Close"))
             .on_click(move |_, _, cx| dismiss(&state, false, cx))
     };
     Some(
@@ -214,41 +204,42 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
             .right(px(16.))
             .bottom(px(16.))
             .occlude()
-            .max_w(px(360.))
-            .items_center()
+            .max_w(px(480.))
             .gap(px(12.))
             .py(px(8.))
-            .pl(px(12.))
+            .pl(px(16.))
             .pr(px(8.))
-            .rounded(px(14.))
-            .bg(theme.surface_variant)
-            .text_color(theme.surface_variant_on)
+            .rounded(radius::ROW)
+            .bg(theme.popover)
+            .text_color(theme.foreground)
             .border_1()
-            .border_color(theme.surface_variant_line)
+            .border_color(theme.rim)
             .shadow(theme.shadow_2())
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .text_sm()
-                            .child(div().font_weight(FontWeight::BOLD).child(words.name))
+                        h_flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .text_size(fs(font_size::BODY))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(words.name))
                             .child(words.headline),
                     )
                     .child(
                         h_flex()
                             .flex_wrap()
-                            .gap(px(6.))
-                            .text_xs()
+                            .gap(px(8.))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(words.detail)
                             .children(release_notes)
                             .children(skip),
                     ),
             )
-            .children(pill)
-            .child(dismiss),
+            .children(action)
+            .child(close),
     )
 }
 

@@ -1,11 +1,10 @@
-//! The lobby of a space: a hero with the space's avatar, name and topic, then
-//! everything the space lists, joined or not, grouped by sub-space. The
-//! grouping is [`SpaceTree`]'s; this view only pages it in and draws it.
+//! The lobby of a space: everything the space lists, joined or not, grouped by
+//! sub-space, under a header with the space's name and topic. The grouping is
+//! [`SpaceTree`]'s; this view only pages it in and draws it.
 
 mod add_existing;
 mod drag;
 mod header;
-mod hero;
 mod menus;
 mod rows;
 
@@ -31,7 +30,7 @@ use crate::space_model::{
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, fs};
 
-const CONTENT_WIDTH: Pixels = px(964.);
+const CONTENT_WIDTH: Pixels = px(super::page_kit::CONTENT_WIDTH);
 /// How far outside the window rows are drawn ahead.
 const OVERDRAW: Pixels = px(400.);
 
@@ -66,7 +65,7 @@ pub struct LobbyView {
     adding: Option<Entity<add_existing::AddExisting>>,
     /// A drop is being written.
     reordering: bool,
-    /// The hero's topic is shown in full.
+    /// The space's topic is shown in full.
     topic_open: bool,
     /// Draws the header's ⋮ menu.
     sidebar: Entity<Sidebar>,
@@ -251,10 +250,11 @@ impl LobbyView {
         });
     }
 
-    /// Row 0 is the hero, the rest are the sections' rows.
+    /// Row 0 is the room above the first section, the rest are the sections'
+    /// rows.
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let content = if index == 0 {
-            self.render_hero(cx)
+            div().h(px(16.)).into_any_element()
         } else {
             let Some(row) = self.cached_rows.get(index - 1).cloned() else {
                 return div().into_any_element();
@@ -284,7 +284,7 @@ impl LobbyView {
         let sections = self.tree.sections(open);
         let rows = lobby_rows(&sections);
         let mut keys = Vec::with_capacity(rows.len() + 1);
-        keys.push("hero".to_owned());
+        keys.push("top".to_owned());
         let mut cached = Vec::with_capacity(rows.len());
         for row in rows {
             keys.push(row_key(&sections, row));

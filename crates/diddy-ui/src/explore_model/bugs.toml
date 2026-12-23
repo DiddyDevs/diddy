@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "join-leaving-does-not-cancel"
+file = "explore_model.rs"
+find = "self.open.take()"
+plant = "None"
+rule = "a joined room is only shown where it was asked for"
+
+[[bug]]
+name = "join-shows-the-room-before-it-is-listed"
+file = "explore_model.rs"
+find = "room_id.filter(|id| listed(id))"
+plant = "room_id"
+rule = "a joined room is only shown where it was asked for"
+
+[[bug]]
+name = "join-any-answer-counts"
+file = "explore_model.rs"
+find = "wanted == key"
+plant = "true"
+rule = "a joined room is only shown where it was asked for"
+
+[[bug]]
+name = "join-asking-again-is-forgotten"
+file = "explore_model.rs"
+find = "Some((key.to_owned(), None))"
+plant = "(!self.running.contains(key)).then(|| (key.to_owned(), None))"
+rule = "the room asked for is shown once it is there"

@@ -1,17 +1,18 @@
-//! The rows below the hero: a header per section, the rooms of a section as
-//! one grouped card, and what is still missing of it.
+//! The rows of the lobby: a header per section, the rooms of a section as one
+//! grouped card, and what is still missing of it.
 
 use diddy_core::SpaceChild;
 use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Div, ElementId, FontWeight, div, px};
 
 use super::LobbyView;
-use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
+use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::lobby_model::{Dragged, DropTarget, add_buttons};
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::views::page_kit::list_row;
 use diddy_i18n::t;
 
 /// Between two sections.
@@ -106,14 +107,15 @@ impl FootKind {
     }
 }
 
-/// A piece of a section's card: the rows are a hairline apart and only the
-/// outer corners are round.
+/// A piece of a section's card: only the outer corners are round, and the
+/// rows keep a little room to its edge.
 fn card(theme: &Theme, top: bool, bottom: bool) -> Div {
     div()
         .w_full()
+        .px(px(4.))
         .bg(theme.surface_variant)
-        .when(top, |el| el.rounded_t(radius::ROW))
-        .when(bottom, |el| el.rounded_b(radius::ROW))
+        .when(top, |el| el.pt(px(4.)).rounded_t(radius::ROW))
+        .when(bottom, |el| el.pb(px(2.)).rounded_b(radius::ROW))
 }
 
 fn suggested_label(theme: &Theme) -> Div {
@@ -161,8 +163,8 @@ impl LobbyView {
                 name: child.name.clone(),
             });
         let (add_room, add_space) = add_buttons(joined, self.may_edit(&space_id), child.is_none());
-        let add_room = add_room.then(|| self.add_button(&space_id, false, cx));
-        let add_space = add_space.then(|| self.add_button(&space_id, true, cx));
+        let add_room = add_room.then(|| self.add_button(&space_id, false, child.is_none(), cx));
+        let add_space = add_space.then(|| self.add_button(&space_id, true, false, cx));
         let dots = child
             .as_ref()
             .zip(parent.as_deref())
@@ -220,9 +222,6 @@ impl LobbyView {
             .gap(px(8.))
             .pb(px(4.))
             .rounded(radius::CONTROL)
-            .when(!open || !joined, |el| {
-                el.border_b_1().border_color(theme.border)
-            })
             .child(chip)
             .child(div().flex_1())
             .children(join)
@@ -238,8 +237,15 @@ impl LobbyView {
             .into_any_element()
     }
 
-    /// "Add Room" or "Add Space", which open a menu of ways to.
-    fn add_button(&self, space_id: &str, spaces: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// "Add Room" or "Add Space", which open a menu of ways to. Only the
+    /// space's own "Add Room" stands out.
+    fn add_button(
+        &self,
+        space_id: &str,
+        spaces: bool,
+        prominent: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (id, label) = if spaces {
             (format!("lobby-add-space-{space_id}"), t!("Add Space"))
         } else {
@@ -251,10 +257,10 @@ impl LobbyView {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 this.open_add_menu(event.position(), space_id.clone(), spaces, cx)
             }));
-        if spaces {
+        if prominent {
             button.soft()
         } else {
-            button.primary()
+            button.ghost()
         }
         .into_any_element()
     }
@@ -275,64 +281,90 @@ impl LobbyView {
             is_space: false,
             name: child.name.clone(),
         };
+        let joined = self.state.read(cx).is_joined(&room_id);
         let members = members_line(child.member_count);
         let topic = Some(child.topic.clone()).filter(|topic| !topic.is_empty());
         let both = members.is_some() && topic.is_some();
-        let row = h_flex()
-            .w_full()
-            .p(px(16.))
-            .gap(px(12.))
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
             .child(
-                Avatar::new(child.name.clone())
-                    .seed(child.room_id.clone())
-                    .image(child.avatar_url.clone())
-                    .tinted()
-                    .radius(radius::ROW)
-                    .size(px(40.)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
+                h_flex()
+                    .gap(px(8.))
                     .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(fs(font_size::CALLOUT))
-                                    .line_height(fs(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(child.name.clone()),
-                            )
-                            .when(child.suggested, |el| el.child(suggested_label(&theme))),
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(child.name.clone()),
                     )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .h(px(18.))
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.muted_foreground)
-                            .children(members.map(|members| div().flex_none().child(members)))
-                            .when(both, |el| {
-                                el.child(div().flex_none().w(px(1.)).h(px(12.)).bg(theme.border))
-                            })
-                            .children(topic.map(|topic| div().min_w_0().truncate().child(topic))),
-                    ),
+                    .when(child.suggested, |el| el.child(suggested_label(&theme))),
             )
-            .child(self.child_button(child, cx))
-            .children(dots);
-        // Below each row a strip of the page separates it from the next; it
-        // turns into the line that shows where a dragged room would land.
-        let wrapper = div()
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .h(fs(18.))
+                    .text_size(fs(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .children(members.map(|members| div().flex_none().child(members)))
+                    .when(both, |el| el.child(div().flex_none().child("·")))
+                    .children(topic.map(|topic| div().min_w_0().truncate().child(topic))),
+            );
+        let avatar = Avatar::new(child.name.clone())
+            .seed(child.room_id.clone())
+            .image(child.avatar_url.clone())
+            .tinted()
+            .radius(radius::SMALL)
+            .size(px(32.));
+        let id = ElementId::Name(format!("lobby-open-{parent}-{room_id}").into());
+        let row = if joined {
+            let (open_id, is_space) = (room_id.clone(), child.is_space);
+            let arrow = div()
+                .flex_none()
+                .invisible()
+                .group_hover("lobby-row", |el| el.visible())
+                .child(icon(Icon::ArrowRight, px(16.)));
+            list_row(id, &theme)
+                .group("lobby-row")
+                .child(avatar)
+                .child(text)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(4.))
+                        .text_size(fs(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child(icon(Icon::Check, px(14.)))
+                        .child(t!("Joined")),
+                )
+                .child(arrow)
+                .children(dots)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open(open_id.clone(), is_space, cx)),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .p(px(8.))
+                .gap(px(12.))
+                .child(avatar)
+                .child(text)
+                .child(self.child_button(child, cx))
+                .children(dots)
+                .into_any_element()
+        };
+        // The space below each row turns into the line that shows where a
+        // dragged room would land.
+        let wrapper = card(&theme, top, bottom)
             .id(ElementId::Name(
                 format!("lobby-row-{parent}-{room_id}").into(),
             ))
-            .w_full()
             .border_b_2()
             .border_color(gpui::transparent_black())
-            .child(card(&theme, top, bottom).child(row));
+            .child(row);
         let target = DropTarget::Room {
             id: room_id,
             space: parent,
@@ -345,24 +377,14 @@ impl LobbyView {
 
     /// Open, Join or "Invite only", at the end of a room or a sub-space.
     fn child_button(&self, child: SpaceChild, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let id = ElementId::Name(format!("lobby-{}", child.room_id).into());
         let joined = self.state.read(cx).is_joined(&child.room_id);
         match child_action(joined, child.invite_only) {
             ChildAction::Open => {
                 let room_id = child.room_id.clone();
                 let is_space = child.is_space;
-                div()
-                    .id(id)
-                    .flex_none()
-                    .size(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.list_hover))
-                    .child(icon(Icon::ArrowRight, px(16.)))
+                Button::new(id, t!("Open"))
+                    .ghost()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.open(room_id.clone(), is_space, cx)),
                     )
@@ -402,9 +424,17 @@ impl LobbyView {
                     .ok();
             });
         }
-        let content = h_flex().w_full().p(px(16.)).gap(px(12.)).justify_center();
+        let content = h_flex().w_full().p(px(8.)).gap(px(12.)).justify_center();
         let content = match kind {
-            FootKind::Loading | FootKind::More => content.child(Spinner::new()),
+            FootKind::Loading | FootKind::More => content
+                .justify_start()
+                .child(skeleton(px(32.), px(32.), &theme))
+                .child(
+                    v_flex()
+                        .gap(px(8.))
+                        .child(skeleton(px(140.), px(10.), &theme))
+                        .child(skeleton(px(220.), px(8.), &theme)),
+                ),
             FootKind::Failed(error) => content
                 .child(
                     div()
@@ -421,7 +451,7 @@ impl LobbyView {
                     .soft()
                     .on_click(cx.listener(move |this, _, _, cx| this.load_more(&space_id, cx))),
                 ),
-            FootKind::NoRooms => content.py(px(40.)).child(
+            FootKind::NoRooms => content.py(px(32.)).child(
                 v_flex()
                     .items_center()
                     .gap(px(4.))

@@ -3,15 +3,14 @@
 
 use diddy_core::{CoreFuture, SpaceChild};
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, ElementId, Pixels, Point, Window, div, px};
+use gpui::{AnyElement, ClickEvent, ElementId, Pixels, Point, Window};
 
 use super::LobbyView;
 use super::add_existing::{AddExisting, AddExistingEvent};
-use crate::components::{ContextMenu, icon};
+use crate::components::{ContextMenu, IconButton};
 use crate::icons::Icon;
 use crate::lobby_model::{ADD_ROOM, ADD_SPACE, AddEntry, Item, ItemEntry, item_menu};
 use crate::space_order;
-use crate::theme::{ActiveTheme as _, radius};
 use diddy_i18n::t;
 
 /// The open menu of the lobby.
@@ -120,7 +119,6 @@ impl LobbyView {
         if item_menu(self.menu_item(child, parent, cx)).is_empty() {
             return None;
         }
-        let theme = cx.theme().clone();
         let open = matches!(
             &self.menu,
             Some(OpenMenu { kind: MenuKind::Item { child: shown, .. }, .. })
@@ -129,19 +127,10 @@ impl LobbyView {
         let id = ElementId::Name(format!("lobby-item-{parent}-{}", child.room_id).into());
         let child = child.clone();
         let parent = parent.to_owned();
+        // An IconButton keeps its click from the row around it.
         Some(
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .size(px(32.))
-                .items_center()
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .when(open, |el| el.bg(theme.list_active))
-                .when(!open, |el| el.hover(|el| el.bg(theme.list_hover)))
-                .child(icon(Icon::VerticalDots, px(16.)).filled(open))
+            IconButton::new(id, Icon::VerticalDots, t!("More Options"))
+                .active(open)
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     this.open_item_menu(event.position(), child.clone(), parent.clone(), cx)
                 }))

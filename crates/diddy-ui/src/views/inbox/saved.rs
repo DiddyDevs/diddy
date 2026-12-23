@@ -1,5 +1,5 @@
-//! Inbox → Saved: the messages saved from the message menu, newest first,
-//! each with "Open" and "Remove from saved" (`app/pages/client/inbox/Saved.tsx`).
+//! Inbox → Saved: the messages saved from the message menu, newest first. A
+//! click on one shows it in its room; each can be removed from the list.
 //! The list is the shared [`SavedStore`]; every message is loaded by id once
 //! for its sender, time and text.
 
@@ -9,17 +9,20 @@ use diddy_core::{MessagePreview, SavedMessage};
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, Entity, FontWeight, Window, div, px};
 
-use crate::components::{Button, Spinner, h_flex, v_flex};
+use crate::components::{Avatar, Button, EmptyState, IconButton, h_flex, icon, skeleton, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
-    SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_EXPIRED, SAVED_GONE, SAVED_LOADING,
-    SAVED_NOT_JOINED, saved_heading, saved_preview,
+    SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_EXPIRED, SAVED_GONE, SAVED_NOT_JOINED,
+    saved_heading, saved_preview,
 };
 use crate::saved_store::{self, SavedStore};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::local_message_time_label;
-use crate::views::page_kit::{Tone, card, hero, note, page_body, page_column, page_header};
+use crate::views::page_kit::{
+    Tone, error_state, list_card, list_row, note, page_body, page_column, page_header,
+    skeleton_rows,
+};
 
 type Key = (String, String);
 
@@ -133,59 +136,78 @@ impl SavedView {
         };
         let room_name = room.map_or_else(|| item.room_id.clone(), |room| room.title().to_owned());
         let is_direct = room.is_some_and(|room| room.is_direct);
-        let (heading, time, text, missing) = match preview {
-            None => (
-                room_name,
-                None,
-                diddy_i18n::text(SAVED_LOADING).to_owned(),
-                false,
-            ),
+        let (heading, time, text, sender) = match preview {
+            None => (room_name, None, None, None),
             Some(MessagePreview::Found {
+                sender_id,
                 sender_name,
                 timestamp_ms,
                 body,
-                ..
             }) => (
                 saved_heading(Some(sender_name), &room_name, is_direct),
                 Some(local_message_time_label(*timestamp_ms)),
-                saved_preview(&body.to_plain()),
-                false,
+                Some(saved_preview(&body.to_plain())),
+                Some((sender_id.clone(), sender_name.clone())),
             ),
             Some(MessagePreview::Gone) => (
                 room_name,
                 None,
-                diddy_i18n::text(SAVED_GONE).to_owned(),
-                true,
+                Some(diddy_i18n::text(SAVED_GONE).to_owned()),
+                None,
             ),
             Some(MessagePreview::Expired) => (
                 room_name,
                 None,
-                diddy_i18n::text(SAVED_EXPIRED).to_owned(),
-                true,
+                Some(diddy_i18n::text(SAVED_EXPIRED).to_owned()),
+                None,
             ),
             Some(MessagePreview::NotJoined) => (
                 String::new(),
                 None,
-                diddy_i18n::text(SAVED_NOT_JOINED).to_owned(),
-                true,
+                Some(diddy_i18n::text(SAVED_NOT_JOINED).to_owned()),
+                None,
             ),
+        };
+        let found = sender.is_some();
+        let avatar = match sender {
+            Some((sender_id, sender_name)) => {
+                let url = state
+                    .profile(&sender_id)
+                    .and_then(|profile| profile.avatar_url.clone());
+                Avatar::new(sender_name)
+                    .seed(sender_id)
+                    .image(url)
+                    .size(px(32.))
+                    .into_any_element()
+            }
+            None => div()
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.07))
+                .child(icon(Icon::Bookmark, px(16.)))
+                .into_any_element(),
         };
         let id = |what: &str| ElementId::NamedInteger(what.to_owned().into(), index as u64);
         let open_item = item.clone();
         let remove_item = item.clone();
-        card(theme)
-            .gap(px(8.))
+        let content = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
             .when(!heading.is_empty(), |el| {
                 el.child(
                     h_flex()
                         .gap(px(8.))
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(fs(font_size::CAPTION))
-                                .text_color(theme.muted_foreground)
+                                .text_size(fs(font_size::BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .child(heading),
                         )
                         .children(time.map(|time| {
@@ -197,72 +219,73 @@ impl SavedView {
                         })),
                 )
             })
-            .child(
-                div()
+            .child(match text {
+                Some(text) => div()
                     .text_size(fs(font_size::BODY))
-                    .when(missing, |el| el.text_color(theme.muted_foreground))
-                    .child(text),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .when(!missing && preview.is_some(), |el| {
-                        el.child(
-                            Button::new(id("saved-open"), diddy_i18n::t!("Open"))
-                                .primary()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.open(&open_item, cx)),
-                                ),
-                        )
-                    })
-                    .child(
-                        Button::new(id("saved-remove"), diddy_i18n::t!("Remove from saved"))
-                            .secondary()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove(&remove_item, cx)),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                    .line_height(fs(19.))
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .when(!found, |el| el.text_color(theme.muted_foreground))
+                    .child(text)
+                    .into_any_element(),
+                // Still on its way.
+                None => div()
+                    .py(px(4.))
+                    .child(skeleton(px(240.), px(10.), theme))
+                    .into_any_element(),
+            });
+        let remove = IconButton::new(
+            id("saved-remove"),
+            Icon::Delete,
+            diddy_i18n::t!("Remove from saved"),
+        )
+        .danger()
+        .on_click(cx.listener(move |this, _, _, cx| this.remove(&remove_item, cx)));
+        if found {
+            list_row(id("saved"), theme)
+                .items_start()
+                .child(avatar)
+                .child(content)
+                .child(remove)
+                .on_click(cx.listener(move |this, _, _, cx| this.open(&open_item, cx)))
+                .into_any_element()
+        } else {
+            h_flex()
+                .items_start()
+                .p(px(8.))
+                .gap(px(12.))
+                .child(avatar)
+                .child(content)
+                .child(remove)
+                .into_any_element()
+        }
     }
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let Some(list) = store.list().map(<[SavedMessage]>::to_vec) else {
             return match store.error() {
-                Some(error) if !store.is_loading() => note(Tone::Critical, theme)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Could not load the saved messages")),
-                    )
-                    .child(error.to_owned())
-                    .child(
-                        h_flex().child(
-                            Button::new("saved-retry", diddy_i18n::t!("Retry"))
-                                .secondary()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |store, cx| store.reload(cx))
-                                })),
-                        ),
-                    )
-                    .into_any_element(),
-                _ => h_flex()
-                    .justify_center()
-                    .py(px(32.))
-                    .child(Spinner::new())
-                    .into_any_element(),
+                Some(error) if !store.is_loading() => error_state(
+                    diddy_i18n::t!("Could not load the saved messages"),
+                    error.to_owned(),
+                    Button::new("saved-retry", diddy_i18n::t!("Retry"))
+                        .secondary()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |store, cx| store.reload(cx))
+                        })),
+                ),
+                _ => skeleton_rows(4, theme).into_any_element(),
             };
         };
         if list.is_empty() {
-            return hero(
+            return EmptyState::new(
                 Icon::Bookmark,
-                diddy_i18n::text(SAVED_EMPTY_TITLE),
-                diddy_i18n::text(SAVED_EMPTY_TEXT),
-            );
+                diddy_i18n::text(SAVED_EMPTY_TITLE).to_owned(),
+            )
+            .text(diddy_i18n::text(SAVED_EMPTY_TEXT).to_owned())
+            .into_any_element();
         }
-        v_flex()
-            .gap(px(4.))
+        list_card(theme)
             .children(
                 list.iter()
                     .enumerate()
@@ -287,7 +310,12 @@ impl Render for SavedView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Bookmark, diddy_i18n::t!("Saved"), cx))
+            .child(page_header(
+                Icon::Bookmark,
+                diddy_i18n::t!("Saved messages"),
+                None,
+                cx,
+            ))
             .child(page_body("saved-body").child(column))
     }
 }

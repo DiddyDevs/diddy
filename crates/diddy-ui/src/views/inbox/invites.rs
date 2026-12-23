@@ -13,7 +13,7 @@ use gpui::{
     div, point, px,
 };
 
-use crate::components::{Alert, Avatar, Button, h_flex, icon, v_flex};
+use crate::components::{Alert, Avatar, Button, EmptyState, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
     InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, bulk_confirmation, invite_badges, invite_from,
@@ -22,9 +22,7 @@ use crate::inbox_model::{
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_message_time_label;
-use crate::views::page_kit::{
-    Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, section_title,
-};
+use crate::views::page_kit::{Tone, card, chip, note, page_body, page_column, page_header};
 
 // A bulk action of the Public or Spam tab.
 use crate::inbox_model::BulkAction as Bulk;
@@ -301,19 +299,19 @@ impl InvitesView {
         invites: &[InviteSummary],
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         let chips = InviteGroup::ALL.map(|group| {
             let selected = self.filter == group;
             let count = invites_in(group, invites, &self.details).len();
             let tone = if group == InviteGroup::Spam {
                 Tone::Critical
             } else {
-                Tone::Success
+                Tone::Accent
             };
             let badge = (count > 0).then(|| {
                 let (fill, text) = if selected {
-                    let (_, text) = tone.colors(theme);
-                    (text, tone.colors(theme).0)
+                    let (fill, text) = tone.colors(theme);
+                    (text, fill)
                 } else {
                     (theme.secondary, theme.foreground)
                 };
@@ -329,11 +327,7 @@ impl InvitesView {
             .children(badge)
             .on_click(cx.listener(move |this, _, _, cx| this.set_filter(group, cx)))
         });
-        v_flex()
-            .gap(px(4.))
-            .child(field_label(diddy_i18n::t!("Filter"), theme))
-            .child(h_flex().gap(px(8.)).children(chips))
-            .into_any_element()
+        h_flex().flex_wrap().gap(px(8.)).children(chips)
     }
 
     fn render_card(
@@ -348,22 +342,13 @@ impl InvitesView {
         let badges: Vec<AnyElement> = invite_badges(invite, details)
             .into_iter()
             .map(|badge| {
-                let (fill, text) = match badge {
-                    crate::inbox_model::InviteBadge::Encrypted => {
-                        (theme.success, theme.primary_foreground)
-                    }
-                    crate::inbox_model::InviteBadge::DirectMessage => {
-                        (theme.primary, theme.primary_foreground)
-                    }
-                    crate::inbox_model::InviteBadge::Space => (theme.secondary, theme.foreground),
-                };
                 div()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(radius::CONTROL)
-                    .bg(fill)
-                    .text_color(text)
-                    .text_size(fs(font_size::CAPTION))
+                    .flex_none()
+                    .px(px(8.))
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.08))
+                    .text_size(fs(font_size::CAPTION2))
+                    .line_height(fs(18.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(badge.label())
                     .into_any_element()
@@ -372,8 +357,8 @@ impl InvitesView {
         let avatar = Avatar::new(invite.name.clone())
             .seed(invite.room_id.clone())
             .tinted()
-            .radius(radius::CONTROL)
-            .size(px(32.));
+            .radius(radius::ROW)
+            .size(px(40.));
         let avatar = if self.filter.shows_avatars() {
             avatar.image(invite.avatar_url.clone())
         } else {
@@ -391,44 +376,73 @@ impl InvitesView {
         let reason = details
             .and_then(|details| details.reason.as_deref())
             .map(invite_reason);
-        let muted = theme.muted_foreground;
+        let from = match time {
+            Some(time) => format!("{} · {time}", invite_from(invite)),
+            None => invite_from(invite),
+        };
         card(theme)
+            .p(px(16.))
             .gap(px(12.))
-            .when(!badges.is_empty(), |el| {
-                el.child(h_flex().gap(px(8.)).children(badges))
-            })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(px(12.))
                     .items_start()
-                    .child(avatar)
                     .child(
-                        v_flex()
+                        h_flex()
                             .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
+                            .min_w(px(280.))
+                            .gap(px(12.))
+                            .items_start()
+                            .child(avatar)
                             .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(invite.name.clone()),
-                            )
-                            .children(topic.map(|topic| {
-                                div()
-                                    .truncate()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .child(topic)
-                            }))
-                            .children(error.map(|error| {
-                                div()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .text_color(theme.danger)
-                                    .child(error)
-                            })),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(fs(font_size::CALLOUT))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(invite.name.clone()),
+                                            )
+                                            .children(badges),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fs(font_size::CAPTION))
+                                            .text_color(theme.muted_foreground)
+                                            .child(from),
+                                    )
+                                    .children(topic.map(|topic| {
+                                        div().truncate().text_size(fs(font_size::BODY)).child(topic)
+                                    }))
+                                    .children(reason.map(|reason| {
+                                        div()
+                                            .mt(px(4.))
+                                            .pl(px(8.))
+                                            .border_l_2()
+                                            .border_color(theme.foreground.opacity(0.2))
+                                            .text_size(fs(font_size::BODY))
+                                            .child(reason)
+                                    }))
+                                    .children(error.map(|error| {
+                                        div()
+                                            .text_size(fs(font_size::CAPTION))
+                                            .text_color(theme.danger)
+                                            .child(error)
+                                    })),
+                            ),
                     )
                     .child(
                         h_flex()
-                            .flex_none()
+                            .flex_1()
+                            .justify_end()
                             .gap(px(8.))
                             .child(
                                 Button::new(id("invite-decline"), diddy_i18n::t!("Decline"))
@@ -440,31 +454,13 @@ impl InvitesView {
                             )
                             .child(
                                 Button::new(id("invite-accept"), diddy_i18n::t!("Accept"))
-                                    .primary()
+                                    .soft()
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.accept(accept_id.clone(), cx)
                                     })),
                             ),
                     ),
-            )
-            .child(
-                v_flex()
-                    .text_size(fs(font_size::CAPTION))
-                    .text_color(muted)
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(invite_from(invite)),
-                            )
-                            .children(time.map(|time| div().flex_none().child(time))),
-                    )
-                    .children(reason.map(|reason| div().child(reason))),
             )
             .into_any_element()
     }
@@ -495,20 +491,6 @@ impl InvitesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = self.filter;
-        let decline_all = (group == InviteGroup::Public && !invites.is_empty()).then(|| {
-            self.render_bulk_button(
-                "invites-decline-all",
-                diddy_i18n::t!("Decline All"),
-                Bulk::Decline,
-                false,
-                cx,
-            )
-        });
-        let heading = h_flex()
-            .gap(px(8.))
-            .justify_between()
-            .child(section_title(group.label()))
-            .children(decline_all);
         let bulk_error = self
             .bulk_error
             .clone()
@@ -516,16 +498,16 @@ impl InvitesView {
         let body: AnyElement = if invites.is_empty() {
             let (title, text) = group.empty_text();
             let glyph = match group {
-                InviteGroup::Primary => Icon::Mail,
-                InviteGroup::Public => Icon::Info,
+                InviteGroup::Primary => Icon::CheckTwice,
+                InviteGroup::Public => Icon::Mail,
                 InviteGroup::Spam => Icon::Warning,
             };
-            hero(glyph, title, text)
+            EmptyState::new(glyph, title).text(text).into_any_element()
         } else if group == InviteGroup::Spam {
             self.render_spam(invites, theme, cx)
         } else {
             v_flex()
-                .gap(px(4.))
+                .gap(px(8.))
                 .children(
                     invites
                         .iter()
@@ -535,7 +517,6 @@ impl InvitesView {
         };
         v_flex()
             .gap(px(8.))
-            .child(heading)
             .children(bulk_error)
             .child(body)
             .into_any_element()
@@ -604,6 +585,7 @@ impl InvitesView {
             cx.notify();
         }));
         let warning = card(theme)
+            .p(px(16.))
             .items_center()
             .gap(px(8.))
             .child(icon(Icon::Warning, px(48.)).color(theme.foreground.opacity(0.7)))
@@ -660,15 +642,28 @@ impl Render for InvitesView {
         let theme = cx.theme().clone();
         let invites = self.state.read(cx).invites.clone();
         let shown = invites_in(self.filter, &invites, &self.details);
+        let decline_all = (self.filter == InviteGroup::Public && !shown.is_empty()).then(|| {
+            self.render_bulk_button(
+                "invites-decline-all",
+                diddy_i18n::t!("Decline All"),
+                Bulk::Decline,
+                false,
+                cx,
+            )
+        });
+        let filters = self
+            .render_filters(&invites, &theme, cx)
+            .child(div().flex_1())
+            .children(decline_all);
         let column = page_column()
-            .gap(px(24.))
-            .child(self.render_filters(&invites, &theme, cx))
+            .gap(px(16.))
+            .child(filters)
             .child(self.render_group(&shown, &theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(page_header(Icon::Mail, diddy_i18n::t!("Invites"), cx))
+            .child(page_header(Icon::Mail, diddy_i18n::t!("Invites"), None, cx))
             .child(page_body("invites-body").child(column))
             .children(self.render_bulk_confirmation(window, cx))
     }
