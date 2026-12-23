@@ -168,6 +168,9 @@
             ];
             # cmake is only there for crates' build scripts.
             dontUseCmakeConfigure = true;
+            # Build the C libraries the crates vendor, like the release builds;
+            # nixpkgs' cargo hook would demand system ones (aws-lc, SQLite).
+            dontCargoUseSystemLibs = true;
 
             # webrtc-sys only needs the glib headers, nothing links against it.
             buildInputs = runtimeLibs ++ [ pkgs.glib ];
