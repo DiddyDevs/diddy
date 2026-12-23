@@ -10,6 +10,7 @@ on:
       - Cargo.lock
       - .github/workflows/nix.yml
       - '.github/scripts/*nix_inputs.py'
+      - '.github/scripts/*nix_channel.py'
   workflow_dispatch:
 
 permissions:
@@ -31,7 +32,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - run: python3 -m unittest discover -s .github/scripts -p test_nix_inputs.py
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_nix_*.py'
       - id: changes
         if: github.event_name == 'pull_request'
         run: python3 .github/scripts/nix_inputs.py >> "$GITHUB_OUTPUT"
