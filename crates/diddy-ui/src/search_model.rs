@@ -207,6 +207,8 @@ fn switch_items<'a>(
 
 /// Recent entries shown before anything is typed: at most this many.
 const RECENT_LIMIT: usize = 20;
+/// Recent entries of the switcher's first view, which also offers actions.
+const RECENT_WITH_ACTIONS: usize = 8;
 /// Matches shown at most; a few letters match nearly everything.
 const RESULT_LIMIT: usize = 50;
 
@@ -241,6 +243,215 @@ pub fn switch_results(
     }
     scored.sort_unstable_by(compare);
     switch_items(scored.into_iter().map(|(_, _, target)| target), spaces)
+}
+
+/// What the quick switcher can do besides opening a room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickAction {
+    /// Message search for what was typed.
+    SearchMessages(String),
+    CreateRoom,
+    NewMessage,
+    JoinAddress,
+    Explore,
+    Invites,
+    Notifications,
+    Saved,
+    MarkAllRead,
+    Settings,
+}
+
+impl QuickAction {
+    pub fn label(&self) -> String {
+        match self {
+            Self::SearchMessages(term) => {
+                diddy_i18n::t!("Search messages for \"{{term}}\"", term = term)
+            }
+            Self::CreateRoom => diddy_i18n::t!("Create Room").to_owned(),
+            Self::NewMessage => diddy_i18n::t!("New Message").to_owned(),
+            Self::JoinAddress => diddy_i18n::t!("Join with Address").to_owned(),
+            Self::Explore => diddy_i18n::t!("Explore Community").to_owned(),
+            Self::Invites => diddy_i18n::t!("Invites").to_owned(),
+            Self::Notifications => diddy_i18n::t!("Notifications").to_owned(),
+            Self::Saved => diddy_i18n::t!("Saved messages").to_owned(),
+            Self::MarkAllRead => diddy_i18n::t!("Mark all as read").to_owned(),
+            Self::Settings => diddy_i18n::t!("Settings").to_owned(),
+        }
+    }
+}
+
+/// What decides which actions are worth offering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActionContext {
+    pub invites: usize,
+    /// Rooms with unread notifications.
+    pub unread_rooms: usize,
+}
+
+/// The actions for `query`: before anything is typed those of its kind, else
+/// those with a word that starts like the text, and always the message search
+/// for `typed`.
+fn quick_actions(query: &SwitchQuery, typed: &str, context: ActionContext) -> Vec<QuickAction> {
+    use QuickAction::*;
+    let available = |action: &QuickAction| match action {
+        Invites => context.invites > 0,
+        MarkAllRead => context.unread_rooms > 0,
+        _ => true,
+    };
+    let all = [
+        CreateRoom,
+        NewMessage,
+        JoinAddress,
+        Explore,
+        Invites,
+        Notifications,
+        Saved,
+        MarkAllRead,
+        Settings,
+    ]
+    .into_iter()
+    .filter(available);
+    if query.text.is_empty() {
+        return match query.kind {
+            None => all.collect(),
+            Some(SwitchKind::Direct) => vec![NewMessage],
+            Some(SwitchKind::Room) => vec![CreateRoom, JoinAddress, Explore],
+            Some(SwitchKind::Space) => vec![Explore],
+        };
+    }
+    if query.kind.is_some() {
+        return Vec::new();
+    }
+    all.filter(|action| {
+        match_score(&action.label(), &query.text).is_some_and(|score| score.word_start)
+    })
+    .chain([SearchMessages(typed.to_owned())])
+    .collect()
+}
+
+/// The heading over a part of the switcher's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Recent,
+    Rooms,
+    People,
+    Spaces,
+    Actions,
+}
+
+impl Section {
+    fn of(kind: SwitchKind) -> Self {
+        match kind {
+            SwitchKind::Room => Self::Rooms,
+            SwitchKind::Direct => Self::People,
+            SwitchKind::Space => Self::Spaces,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => diddy_i18n::t!("Recent"),
+            Self::Rooms => diddy_i18n::t!("Rooms"),
+            Self::People => diddy_i18n::t!("People"),
+            Self::Spaces => diddy_i18n::t!("Spaces"),
+            Self::Actions => diddy_i18n::t!("Actions"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickEntry {
+    Open(Box<SwitchItem>),
+    Do(QuickAction),
+}
+
+/// What the switcher shows: the entries the selection steps through and the
+/// headings between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickList {
+    pub query: SwitchQuery,
+    pub entries: Vec<QuickEntry>,
+    /// A heading stands before the entry at its index.
+    pub headings: Vec<(usize, Section)>,
+    /// A room, chat or space is listed.
+    pub found: bool,
+}
+
+/// The switcher's list for what was typed. Matches are grouped by kind, the
+/// kind of the best match first, so Enter opens the best one.
+pub fn quick_list(
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+    input: &str,
+    context: ActionContext,
+) -> QuickList {
+    let query = parse_switch_query(input);
+    let mut items = switch_results(rooms, spaces, &query);
+    let found = !items.is_empty();
+    let mut entries = Vec::new();
+    let mut headings = Vec::new();
+    if query.text.is_empty() {
+        let section = query.kind.map_or(Section::Recent, Section::of);
+        if query.kind.is_none() {
+            items.truncate(RECENT_WITH_ACTIONS);
+        }
+        if found {
+            headings.push((0, section));
+        }
+        entries.extend(
+            items
+                .into_iter()
+                .map(|item| QuickEntry::Open(Box::new(item))),
+        );
+    } else {
+        let mut groups: Vec<(SwitchKind, Vec<SwitchItem>)> = Vec::new();
+        for item in items {
+            match groups.iter_mut().find(|(kind, _)| *kind == item.kind) {
+                Some((_, group)) => group.push(item),
+                None => groups.push((item.kind, vec![item])),
+            }
+        }
+        for (kind, group) in groups {
+            headings.push((entries.len(), Section::of(kind)));
+            entries.extend(
+                group
+                    .into_iter()
+                    .map(|item| QuickEntry::Open(Box::new(item))),
+            );
+        }
+    }
+    let actions = quick_actions(&query, input.trim(), context);
+    if !actions.is_empty() {
+        headings.push((entries.len(), Section::Actions));
+        entries.extend(actions.into_iter().map(QuickEntry::Do));
+    }
+    QuickList {
+        query,
+        entries,
+        headings,
+        found,
+    }
+}
+
+/// Where the entry `index` sits among the rows, headings included.
+pub fn entry_row(headings: &[(usize, Section)], index: usize) -> usize {
+    index + headings.iter().filter(|(at, _)| *at <= index).count()
+}
+
+/// The quiet text after a name: where a room is, or who a person is.
+pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
+    if item.kind == SwitchKind::Direct {
+        let username = item.username.as_ref()?;
+        return Some(match &item.server {
+            Some(server) => format!("@{username}:{server}"),
+            None => format!("@{username}"),
+        });
+    }
+    match (&item.top_space, &item.parent) {
+        (Some(top), Some(parent)) if top != parent => Some(format!("{top} › {parent}")),
+        (Some(space), _) | (None, Some(space)) => Some(space.clone()),
+        (None, None) => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -395,6 +606,36 @@ impl SearchFilter {
         } else {
             self.rooms.push(room_id.to_owned());
         }
+    }
+}
+
+/// A term the quick switcher leaves for the message search of Home, until
+/// that page takes it.
+#[derive(Clone, Debug, Default)]
+pub struct Handoff(Option<String>);
+
+impl Handoff {
+    pub fn of(term: String) -> Self {
+        Self(Some(term))
+    }
+
+    /// The term, if the page of `scope` is the one it is meant for. That page
+    /// then searches every room: its picked rooms go, and so does a selection
+    /// still being edited (`picking`), which "Save" would bring back.
+    pub fn take<P>(
+        &mut self,
+        scope: &SearchScope,
+        filter: &mut SearchFilter,
+        picking: &mut Option<P>,
+    ) -> Option<String> {
+        if *scope != SearchScope::Home {
+            return None;
+        }
+        let term = self.0.take()?;
+        filter.global = true;
+        filter.rooms.clear();
+        picking.take();
+        Some(term)
     }
 }
 
@@ -687,6 +928,9 @@ pub const NO_ROOMS_TEXT: &str =
 pub const ENCRYPTED_NOTE: &str = diddy_i18n::t_mark!(
     "Messages in encrypted rooms are not found: your homeserver cannot read them."
 );
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {
@@ -1181,6 +1425,132 @@ mod tests {
             }
         }
         assert_eq!(*list.status(), SearchStatus::End);
+    }
+
+    fn shown(list: &QuickList) -> Vec<String> {
+        list.entries
+            .iter()
+            .map(|entry| match entry {
+                QuickEntry::Open(item) => item.name.clone(),
+                QuickEntry::Do(action) => format!("> {action:?}"),
+            })
+            .collect()
+    }
+
+    fn sections(list: &QuickList) -> Vec<Section> {
+        list.headings.iter().map(|(_, section)| *section).collect()
+    }
+
+    #[test]
+    fn the_first_view_has_recent_rooms_and_every_action_that_applies() {
+        let rooms: Vec<RoomSummary> = (0..30)
+            .map(|i| room(&format!("!{i}"), &format!("room {i}")))
+            .collect();
+        let list = quick_list(&rooms, &[], "", ActionContext::default());
+        assert_eq!(sections(&list), [Section::Recent, Section::Actions]);
+        assert_eq!(list.headings[1].0, RECENT_WITH_ACTIONS);
+        let actions = &shown(&list)[RECENT_WITH_ACTIONS..];
+        assert!(!actions.contains(&"> Invites".to_owned()));
+        assert!(!actions.contains(&"> MarkAllRead".to_owned()));
+        assert!(actions.contains(&"> Saved".to_owned()));
+
+        let context = ActionContext {
+            invites: 2,
+            unread_rooms: 1,
+        };
+        let actions = shown(&quick_list(&[], &[], "", context));
+        assert!(actions.contains(&"> Invites".to_owned()));
+        assert!(actions.contains(&"> MarkAllRead".to_owned()));
+    }
+
+    #[test]
+    fn a_prefix_lists_its_whole_kind_with_the_actions_for_it() {
+        let rooms: Vec<RoomSummary> = (0..12)
+            .map(|i| room(&format!("!{i}"), &format!("room {i}")))
+            .collect();
+        let list = quick_list(&rooms, &[], "#", ActionContext::default());
+        assert_eq!(sections(&list), [Section::Rooms, Section::Actions]);
+        assert_eq!(list.headings[1].0, 12);
+        assert_eq!(
+            &shown(&list)[12..],
+            ["> CreateRoom", "> JoinAddress", "> Explore"]
+        );
+        let list = quick_list(&rooms, &[], "@", ActionContext::default());
+        assert_eq!(shown(&list), ["> NewMessage"]);
+        assert!(!list.found);
+    }
+
+    #[test]
+    fn matches_are_grouped_with_the_best_kind_first() {
+        let rooms = vec![
+            room("!a", "the art of tea"),
+            dm("!b", "Tea Smith", "@tea:x.org"),
+            room("!c", "team"),
+        ];
+        let spaces = vec![space("!s", "Teapots", &[])];
+        let list = quick_list(&rooms, &spaces, "tea", ActionContext::default());
+        assert_eq!(
+            sections(&list),
+            [
+                Section::People,
+                Section::Rooms,
+                Section::Spaces,
+                Section::Actions
+            ]
+        );
+        // The message search keeps the text as typed.
+        assert_eq!(
+            shown(&quick_list(&[], &[], " TeA ", ActionContext::default())),
+            ["> SearchMessages(\"TeA\")"]
+        );
+    }
+
+    #[test]
+    fn actions_are_found_by_the_start_of_their_words() {
+        let context = ActionContext::default();
+        let found = shown(&quick_list(&[], &[], "sett", context));
+        assert_eq!(found, ["> Settings", "> SearchMessages(\"sett\")"]);
+        // Inside a word is not enough.
+        let found = shown(&quick_list(&[], &[], "ttin", context));
+        assert_eq!(found, ["> SearchMessages(\"ttin\")"]);
+        // A prefix asks for rooms, chats or spaces only.
+        assert!(shown(&quick_list(&[], &[], "#sett", context)).is_empty());
+    }
+
+    #[test]
+    fn headings_push_the_rows_down() {
+        let headings = [(0, Section::Recent), (2, Section::Actions)];
+        assert_eq!(entry_row(&headings, 0), 1);
+        assert_eq!(entry_row(&headings, 1), 2);
+        assert_eq!(entry_row(&headings, 2), 4);
+    }
+
+    #[test]
+    fn the_quiet_text_says_where_a_room_is_and_who_a_person_is() {
+        let spaces = vec![
+            space("!top", "Studio", &["!sub"]),
+            SpaceSummary {
+                parent_ids: vec!["!top".into()],
+                ..space("!sub", "Clients", &[])
+            },
+        ];
+        let rooms = vec![
+            in_space(room("!a", "acme"), "!sub"),
+            in_space(room("!g", "general"), "!top"),
+            dm("!d", "Mia", "@mia:x.org"),
+            room("!o", "orphan"),
+        ];
+        let list = switch_results(&rooms, &spaces, &parse_switch_query(""));
+        let texts: Vec<Option<String>> = list.iter().map(switch_subtitle).collect();
+        assert_eq!(
+            texts,
+            [
+                Some("Studio › Clients".to_owned()),
+                Some("Studio".to_owned()),
+                Some("@mia:x.org".to_owned()),
+                None
+            ]
+        );
     }
 
     #[test]

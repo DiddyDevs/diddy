@@ -20,7 +20,7 @@ pub enum LevelStatus {
 }
 
 /// What is directly in one space, as far as it has been loaded.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Level {
     children: Vec<SpaceChild>,
     status: LevelStatus,
@@ -79,7 +79,7 @@ pub enum LobbyRow {
     Tail(usize),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SpaceTree {
     root: String,
     levels: HashMap<String, Level>,
@@ -217,8 +217,14 @@ impl SpaceTree {
                     LevelStatus::More
                 };
             }
-            // What is shown stays; the next change tries again.
-            Err(error) => level.status = refreshing.unwrap_or(LevelStatus::Failed(error)),
+            // What is shown stays; the next change tries again. A refresh
+            // that replaced a load still under way has nothing to fall back
+            // to: nobody answers that load any more.
+            Err(error) => {
+                level.status = refreshing
+                    .filter(|before| *before != LevelStatus::Loading)
+                    .unwrap_or(LevelStatus::Failed(error));
+            }
         }
         true
     }
@@ -375,6 +381,9 @@ pub fn members_line(count: u64) -> Option<String> {
         count => Some(crate::explore_model::members_label(count)),
     }
 }
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {

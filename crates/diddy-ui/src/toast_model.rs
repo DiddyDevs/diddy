@@ -8,7 +8,7 @@ pub const TOAST_DURATION: Duration = Duration::from_secs(5);
 pub const TOAST_MAX_DURATION: Duration = Duration::from_secs(12);
 /// Width of a toast card.
 pub const TOAST_WIDTH: f32 = 360.;
-/// Room for the title and two lines of text.
+/// Room for the title and two lines of text at 100 % text size.
 pub const TOAST_HEIGHT: f32 = 80.;
 /// Lines of the text before it is cut with an ellipsis.
 pub const TOAST_BODY_LINES: usize = 2;
@@ -97,11 +97,11 @@ pub struct Placement {
     pub opacity: f32,
 }
 
-pub fn placement(index: usize, expanded: bool) -> Placement {
+pub fn placement(index: usize, expanded: bool, height: f32) -> Placement {
     let index_f = index as f32;
     if expanded {
         Placement {
-            y: index_f * (TOAST_HEIGHT + TOAST_GAP),
+            y: index_f * (height + TOAST_GAP),
             scale: 1.,
             opacity: 1.,
         }
@@ -114,13 +114,19 @@ pub fn placement(index: usize, expanded: bool) -> Placement {
     }
 }
 
-/// Height of the stack of `count` toasts.
-pub fn stack_height(count: usize, expanded: bool) -> f32 {
+/// Height of the stack of `count` toasts, each `height` high.
+pub fn stack_height(count: usize, expanded: bool, height: f32) -> f32 {
     match count {
         0 => 0.,
-        n if expanded => n as f32 * (TOAST_HEIGHT + TOAST_GAP) - TOAST_GAP,
-        n => TOAST_HEIGHT + (n - 1) as f32 * TOAST_PEEK,
+        n if expanded => n as f32 * (height + TOAST_GAP) - TOAST_GAP,
+        n => height + (n - 1) as f32 * TOAST_PEEK,
     }
+}
+
+/// The height of a card at a rem size of `rem` pixels: it grows with larger
+/// text and keeps its room with smaller.
+pub fn toast_height(rem: f32) -> f32 {
+    TOAST_HEIGHT * (rem / 16.).max(1.)
 }
 
 #[cfg(test)]
@@ -191,28 +197,36 @@ mod tests {
     #[test]
     fn behind_the_front_toast_the_others_peek_out_and_shrink() {
         assert_eq!(
-            placement(0, false),
+            placement(0, false, TOAST_HEIGHT),
             Placement {
                 y: 0.,
                 scale: 1.,
                 opacity: 1.
             }
         );
-        let second = placement(1, false);
+        let second = placement(1, false, TOAST_HEIGHT);
         assert_eq!((second.y, second.opacity), (8., 1.));
         assert!((second.scale - 0.95).abs() < 1e-6);
-        assert_eq!(placement(3, false).opacity, 0.);
-        assert_eq!(placement(30, false).scale, 0.5);
+        assert_eq!(placement(3, false, TOAST_HEIGHT).opacity, 0.);
+        assert_eq!(placement(30, false, TOAST_HEIGHT).scale, 0.5);
     }
 
     #[test]
     fn hovering_fans_the_stack_out() {
-        assert_eq!(placement(2, true).y, 176.);
-        assert_eq!(placement(2, true).scale, 1.);
-        assert_eq!(stack_height(0, false), 0.);
-        assert_eq!(stack_height(1, false), 80.);
-        assert_eq!(stack_height(3, false), 96.);
-        assert_eq!(stack_height(3, true), 3. * 88. - 8.);
+        assert_eq!(placement(2, true, TOAST_HEIGHT).y, 176.);
+        assert_eq!(placement(2, true, TOAST_HEIGHT).scale, 1.);
+        assert_eq!(stack_height(0, false, TOAST_HEIGHT), 0.);
+        assert_eq!(stack_height(1, false, TOAST_HEIGHT), 80.);
+        assert_eq!(stack_height(3, false, TOAST_HEIGHT), 96.);
+        assert_eq!(stack_height(3, true, TOAST_HEIGHT), 3. * 88. - 8.);
+    }
+
+    #[test]
+    fn cards_grow_with_larger_text_only() {
+        assert_eq!(toast_height(16.), 80.);
+        assert_eq!(toast_height(12.), 80.);
+        assert!((toast_height(22.4) - 112.).abs() < 1e-3);
+        assert_eq!(stack_height(2, true, 112.), 232.);
     }
 
     #[test]

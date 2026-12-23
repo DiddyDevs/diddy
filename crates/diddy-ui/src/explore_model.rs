@@ -1,4 +1,8 @@
-use diddy_core::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
+use std::collections::BTreeSet;
+
+use diddy_core::{
+    DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom, RoomAddress, parse_room_address,
+};
 
 /// What Explore shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,14 +148,23 @@ pub fn results_title(term: &str) -> String {
     }
 }
 
-pub fn grid_columns(width: f32) -> usize {
-    if width <= 498. {
-        1
-    } else if width <= 748. {
-        2
-    } else {
-        3
-    }
+/// The space between the cards.
+pub const CARD_GAP: f32 = 12.;
+/// A card narrower than this cuts off too much.
+const MIN_CARD_WIDTH: f32 = 260.;
+
+/// How many cards fit next to each other in `width`, at most four. A card
+/// needs more room at a larger text size: `text_scale` is 1 at 100 %.
+pub fn grid_columns(width: f32, text_scale: f32) -> usize {
+    let card = MIN_CARD_WIDTH * text_scale.max(1.);
+    let fit = ((width + CARD_GAP) / (card + CARD_GAP)).floor();
+    (fit as usize).clamp(1, 4)
+}
+
+/// The room a typed address or matrix.to link names, to offer joining it
+/// instead of searching for the words.
+pub fn typed_address(input: &str) -> Option<RoomAddress> {
+    parse_room_address(input).ok()
 }
 
 /// A count as the `millify` package writes it: "999", "1.2K", "3M".
@@ -191,6 +204,57 @@ pub fn fallback_name(address: &str) -> String {
         address.to_owned()
     } else {
         local.to_owned()
+    }
+}
+
+/// The joins Explore has asked for, and which of their rooms is to be shown.
+#[derive(Clone, Debug, Default)]
+pub struct Joins {
+    /// The keys of the requests under way.
+    running: BTreeSet<String>,
+    /// The join to show the room of: its key, and the room's ID once the
+    /// server has named it.
+    open: Option<(String, Option<String>)>,
+}
+
+impl Joins {
+    pub fn running(&self, key: &str) -> bool {
+        self.running.contains(key)
+    }
+
+    /// The user asks to join; with `open` the room is shown once it is there.
+    /// Returns whether a request is to be sent: one is not sent twice.
+    pub fn ask(&mut self, key: &str, open: bool) -> bool {
+        if open {
+            self.open = Some((key.to_owned(), None));
+        }
+        self.running.insert(key.to_owned())
+    }
+
+    /// The server's answer: the room's ID, or `None` if it did not work.
+    pub fn answered(&mut self, key: &str, room_id: Option<String>) {
+        self.running.remove(key);
+        if let Some((wanted, room)) = &mut self.open
+            && wanted == key
+        {
+            match room_id {
+                Some(id) => *room = Some(id),
+                None => self.open = None,
+            }
+        }
+    }
+
+    /// The user went somewhere else: nothing pulls them away from there.
+    pub fn left(&mut self) {
+        self.open.take();
+    }
+
+    /// The room to show now, once: joined, listed and still waited for.
+    pub fn take_ready(&mut self, listed: impl Fn(&str) -> bool) -> Option<String> {
+        let room_id = self.open.as_ref()?.1.as_deref();
+        let room_id = room_id.filter(|id| listed(id))?.to_owned();
+        self.open = None;
+        Some(room_id)
     }
 }
 
@@ -336,9 +400,11 @@ pub fn member_count_label(count: u64) -> String {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::RoomAddress;
 
     fn room(id: &str) -> PublicRoom {
         PublicRoom {
@@ -461,13 +527,30 @@ mod tests {
         assert_eq!(page_limit_label(48), "Page Limit: 48");
         let labels: Vec<&str> = ROOM_TYPES.iter().map(|t| room_type_label(*t)).collect();
         assert_eq!(labels, ["All", "Spaces", "Rooms"]);
-        assert_eq!(grid_columns(400.), 1);
-        assert_eq!(grid_columns(498.), 1);
-        assert_eq!(grid_columns(600.), 2);
-        assert_eq!(grid_columns(900.), 3);
+        assert_eq!(grid_columns(0., 1.), 1);
+        assert_eq!(grid_columns(400., 1.), 1);
+        assert_eq!(grid_columns(532., 1.), 2);
+        assert_eq!(grid_columns(828., 1.), 3);
+        assert_eq!(grid_columns(2000., 1.), 4);
+        assert_eq!(grid_columns(828., 1.4), 2);
+        assert_eq!(grid_columns(828., 0.8), 3);
         assert_eq!(fallback_name("#cinny:matrix.org"), "cinny");
         assert_eq!(fallback_name("!abc:x.org"), "abc");
         assert_eq!(fallback_name("#:x.org"), "#:x.org");
+    }
+
+    #[test]
+    fn an_address_is_offered_to_join_and_words_are_searched() {
+        for input in [
+            "#rust:matrix.org",
+            " !abc:x.org ",
+            "https://matrix.to/#/#rust:matrix.org",
+        ] {
+            assert!(typed_address(input).is_some(), "{input}");
+        }
+        for input in ["", "rust", "#rust", "@me:x.org", "https://example.org"] {
+            assert_eq!(typed_address(input), None, "{input}");
+        }
     }
 
     #[test]

@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "handoff-any-page-takes-the-term"
+file = "search_model.rs"
+find = "*scope != SearchScope::Home"
+plant = "false"
+rule = "what the switcher hands over is searched by the page of Home"
+
+[[bug]]
+name = "handoff-keeps-the-picked-rooms"
+file = "search_model.rs"
+find = "filter.rooms.clear()"
+plant = "()"
+rule = "a handed term searches every room and drops the selection"
+
+[[bug]]
+name = "handoff-keeps-the-selection-being-edited"
+file = "search_model.rs"
+find = "picking.take()"
+plant = "None"
+rule = "a handed term searches every room and drops the selection"

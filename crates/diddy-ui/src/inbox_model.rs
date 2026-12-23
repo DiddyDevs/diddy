@@ -163,7 +163,7 @@ impl NotificationList {
     }
 }
 
-pub const NO_NOTIFICATIONS: &str = diddy_i18n::t_mark!("No Notifications");
+pub const NO_NOTIFICATIONS: &str = diddy_i18n::t_mark!("You're all caught up");
 pub const NO_NOTIFICATIONS_TEXT: &str =
     diddy_i18n::t_mark!("You don't have any new notifications to display yet.");
 
@@ -192,7 +192,6 @@ pub fn saved_heading(sender: Option<&str>, room: &str, is_direct: bool) -> Strin
     }
 }
 
-pub const SAVED_LOADING: &str = diddy_i18n::t_mark!("Loading...");
 pub const SAVED_GONE: &str =
     diddy_i18n::t_mark!("This message is gone (deleted, or no longer available to you).");
 pub const SAVED_EXPIRED: &str =
@@ -236,7 +235,7 @@ impl InviteGroup {
     pub fn empty_text(self) -> (&'static str, &'static str) {
         match self {
             Self::Primary => (
-                diddy_i18n::t!("No Primary Invites"),
+                diddy_i18n::t!("You're all caught up"),
                 diddy_i18n::t!(
                     "When someone you share a room with sends you an invite, it’ll show up here."
                 ),
@@ -349,12 +348,14 @@ pub fn invite_badges(invite: &InviteSummary, details: Option<&InviteDetails>) ->
     badges
 }
 
-/// The sender line: "From: @alice:example.org".
+/// The sender line: "From: Alice (@alice:example.org)". The ID stays next to
+/// the name, which anyone can choose.
 pub fn invite_from(invite: &InviteSummary) -> String {
-    let sender = invite
-        .inviter_id
-        .as_deref()
-        .unwrap_or(diddy_i18n::t!("Unknown"));
+    let sender = match (&invite.inviter_name, &invite.inviter_id) {
+        (Some(name), Some(id)) => format!("{name} ({id})"),
+        (_, Some(id)) => id.clone(),
+        _ => diddy_i18n::t!("Unknown").to_owned(),
+    };
     diddy_i18n::t!("From: {{sender}}", sender = sender)
 }
 
@@ -640,6 +641,11 @@ mod tests {
             ["Space"]
         );
         assert_eq!(invite_from(&dm), "From: @alice:x");
+        let named = InviteSummary {
+            inviter_name: Some("Alice".into()),
+            ..dm.clone()
+        };
+        assert_eq!(invite_from(&named), "From: Alice (@alice:x)");
         assert_eq!(invite_from(&space), "From: Unknown");
         assert_eq!(invite_reason("hi"), "Reason: hi");
         assert_eq!(spam_count_title(3), "3 Spam Invites");
@@ -654,9 +660,8 @@ mod tests {
         assert_eq!(bulk_confirmation(BulkAction::Block, 1).0, "Block 1 Person?");
         assert_eq!(bulk_confirmation(BulkAction::Block, 4).0, "Block 4 People?");
         assert_eq!(bulk_confirmation(BulkAction::Block, 4).2, "Block All");
-        for group in InviteGroup::ALL {
-            assert!(group.empty_text().0.contains(group.label()));
-        }
+        assert_eq!(InviteGroup::Primary.empty_text().0, "You're all caught up");
+        assert_eq!(InviteGroup::Public.empty_text().0, "No Public Invites");
         assert_eq!(InviteGroup::Public.label(), "Public");
         assert_eq!(InviteGroup::Spam.empty_text().0, "No Spam Invites");
         let invites = [dm.clone(), dm.clone(), space];

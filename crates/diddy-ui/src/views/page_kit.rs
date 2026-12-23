@@ -1,34 +1,71 @@
+//! The parts the pages next to the chat share: the header, the column, cards
+//! and list rows, filter chips, the search field and the states of a list that
+//! has nothing to show yet.
+
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, px};
+use gpui::{
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, SharedString, Stateful, div, px,
+};
 
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Avatar, EmptyState, h_flex, icon, icon_20, v_flex};
+use crate::components::{
+    Avatar, Button, EmptyState, FieldFrame, TextInput, focus, h_flex, icon, skeleton, v_flex,
+};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
-pub const CONTENT_WIDTH: f32 = 964.;
+/// The widest a page's column gets: lines stay short enough to read.
+pub const CONTENT_WIDTH: f32 = 860.;
 
-/// The page header: icon and title in the middle, like the previous
-/// client's balanced `PageHeader`. The page is left by picking something
-/// else in the room list.
-pub fn page_header(glyph: Icon, title: impl Into<SharedString>, cx: &App) -> Div {
+/// The header of a page, as high as the room header: the icon and title at
+/// the start. Add the page's actions as further children.
+pub fn page_header(
+    glyph: Icon,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     h_flex()
         .h(px(HEADER_HEIGHT))
         .flex_none()
-        .px(px(8.))
-        .gap(px(8.))
-        .justify_center()
+        .pl(px(16.))
+        .pr(px(8.))
+        .gap(px(12.))
         .border_b_1()
         .border_color(theme.border)
-        .child(icon_20(glyph))
         .child(
             div()
-                .truncate()
-                .text_size(fs(font_size::HEADLINE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
+                .size(px(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius::ROW)
+                .bg(theme.foreground.opacity(0.06))
+                .child(icon(glyph, px(20.))),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CALLOUT))
+                        .line_height(fs(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.into()),
+                )
+                .children(subtitle.map(|subtitle| {
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION))
+                        .line_height(fs(16.))
+                        .text_color(theme.muted_foreground)
+                        .child(subtitle)
+                })),
         )
 }
 
@@ -40,33 +77,79 @@ pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .px(px(16.))
         .pt(px(16.))
-        .pb(px(100.))
+        .pb(px(48.))
 }
 
 /// The column inside [`page_body`]: its full width, up to [`CONTENT_WIDTH`]
-/// and centred beyond that, as `PageContentCenter`.
+/// and centred beyond that.
 pub fn page_column() -> Div {
     v_flex().w_full().max_w(px(CONTENT_WIDTH)).mx_auto()
 }
 
-/// A small label above a field or a row of chips ("Filter", "Search").
+/// A small label above a field or a group of choices.
 pub fn field_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
         .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.foreground.opacity(0.8))
+        .text_color(theme.muted_foreground)
         .child(text.into())
 }
 
-/// A section title ("Results for …", "Primary").
+/// The title of a part of a page ("Featured Spaces", a room with results).
 pub fn section_title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(fs(font_size::HEADLINE))
+        .min_w_0()
+        .truncate()
+        .text_size(fs(font_size::CALLOUT))
+        .line_height(fs(20.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 
-/// A filter chip: outlined, or filled in `tone` with a check when selected.
+/// The surface the entries of a list sit on. Rows inside keep a little room
+/// to its edge, so their hover fill has round corners of its own.
+pub fn card(theme: &Theme) -> Div {
+    v_flex().rounded(radius::ROW).bg(theme.surface_variant)
+}
+
+/// A [`card`] around [`list_row`]s.
+pub fn list_card(theme: &Theme) -> Div {
+    card(theme).p(px(4.)).gap(px(2.))
+}
+
+/// One clickable entry of a [`list_card`].
+pub fn list_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.list_hover;
+    let row = h_flex()
+        .id(id)
+        .w_full()
+        .px(px(8.))
+        .py(px(8.))
+        .gap(px(12.))
+        .rounded(radius::SMALL)
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover));
+    focus::control(row, theme)
+}
+
+/// The colour family of a chip or a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Accent,
+    Critical,
+}
+
+impl Tone {
+    /// Fill and text colour.
+    pub fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
+        match self {
+            Tone::Accent => (theme.primary_container, theme.primary_on_container),
+            Tone::Critical => (theme.critical_container, theme.critical_on_container),
+        }
+    }
+}
+
+/// A filter chip: outlined, or filled in `tone` while selected.
 pub fn chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -76,71 +159,78 @@ pub fn chip(
 ) -> Stateful<Div> {
     let (fill, text, line) = if selected {
         let (fill, text) = tone.colors(theme);
-        (fill, text, fill)
+        (fill, text, text.opacity(0.35))
     } else {
         (
             gpui::transparent_black(),
-            theme.foreground,
-            theme.foreground.opacity(0.15),
+            theme.foreground.opacity(0.85),
+            theme.foreground.opacity(0.14),
         )
     };
     let hover = theme.list_hover;
-    h_flex()
+    let chip = h_flex()
         .id(id)
         .flex_none()
-        .h(px(28.))
-        .px(px(10.))
-        .gap(px(4.))
-        .rounded(px(8.))
+        .h(fs(28.))
+        .px(px(12.))
+        .gap(px(6.))
+        .rounded_full()
         .border_1()
         .border_color(line)
         .bg(fill)
         .text_color(text)
         .text_size(fs(font_size::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .when(!selected, |el| el.hover(move |el| el.bg(hover)))
-        .children(selected.then(|| icon(Icon::Check, px(14.))))
-        .child(label.into())
+        .child(label.into());
+    focus::control(chip, theme)
 }
 
-/// A small filled pill (folds `Chip variant="SurfaceVariant" radii="Pill"`),
-/// as "Select Rooms" and the order button.
+/// A small filled pill that opens something, as "Select Rooms" or the order
+/// button.
 pub fn pill(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let hover = theme.secondary_hover;
-    h_flex()
+    let pill = h_flex()
         .id(id)
         .flex_none()
-        .h(px(28.))
-        .px(px(10.))
+        .h(fs(28.))
+        .px(px(12.))
         .gap(px(6.))
         .rounded_full()
         .bg(theme.secondary)
         .text_color(theme.foreground)
         .text_size(fs(font_size::CAPTION))
+        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .hover(move |el| el.bg(hover))
+        .hover(move |el| el.bg(hover));
+    focus::control(pill, theme)
 }
 
-/// The colour family of a chip or a note.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Success,
-    Warning,
-    Critical,
+/// A search field: one frame with a magnifier, `input` and `trailing`. The
+/// input has to be [`TextInput::bare`].
+pub fn search_field(
+    input: &Entity<TextInput>,
+    trailing: Option<AnyElement>,
+    theme: &Theme,
+) -> FieldFrame {
+    FieldFrame::new(
+        input.clone(),
+        h_flex()
+            .flex_none()
+            .h(fs(40.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .gap(px(8.))
+            .rounded(radius::CONTROL)
+            .bg(theme.input_background)
+            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(input.clone()))
+            .children(trailing),
+    )
 }
 
-impl Tone {
-    /// Fill and text colour.
-    pub fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
-        match self {
-            Tone::Success => (theme.success_container, theme.success_on_container),
-            Tone::Warning => (theme.warning.opacity(0.18), theme.foreground),
-            Tone::Critical => (theme.critical_container, theme.critical_on_container),
-        }
-    }
-}
-
-/// A rounded box of text in `tone`, for empty results and errors.
+/// A rounded box of text in `tone`, for what went wrong.
 pub fn note(tone: Tone, theme: &Theme) -> Div {
     let (fill, text) = tone.colors(theme);
     v_flex()
@@ -152,21 +242,36 @@ pub fn note(tone: Tone, theme: &Theme) -> Div {
         .text_size(fs(font_size::BODY))
 }
 
-/// The card every listed message or invite sits on.
-pub fn card(theme: &Theme) -> Div {
-    v_flex()
-        .p(px(16.))
-        .rounded(radius::ROW)
-        .bg(theme.surface_variant)
+/// A page or list that could not be loaded: what happened and a button that
+/// tries again.
+pub fn error_state(
+    title: impl Into<SharedString>,
+    error: impl Into<SharedString>,
+    retry: Button,
+) -> AnyElement {
+    EmptyState::new(Icon::Warning, title)
+        .text(error)
+        .action(retry)
+        .into_any_element()
 }
 
-/// The big icon, title and line of a page with nothing to show yet.
-pub fn hero(
-    glyph: Icon,
-    title: impl Into<SharedString>,
-    text: impl Into<SharedString>,
-) -> AnyElement {
-    EmptyState::new(glyph, title).text(text).into_any_element()
+/// Grey rows in the place of a list that is still loading.
+pub fn skeleton_rows(count: usize, theme: &Theme) -> Div {
+    list_card(theme).children((0..count).map(|index| {
+        // Uneven lengths look like text.
+        let line = 220. + ((index * 97) % 180) as f32;
+        h_flex()
+            .px(px(8.))
+            .py(px(8.))
+            .gap(px(12.))
+            .child(skeleton(px(32.), px(32.), theme))
+            .child(
+                v_flex()
+                    .gap(px(8.))
+                    .child(skeleton(px(120.), px(10.), theme))
+                    .child(skeleton(px(line), px(10.), theme)),
+            )
+    }))
 }
 
 /// The room's picture, or the icon of its kind.
@@ -174,6 +279,7 @@ pub fn room_avatar(
     room: Option<&RoomSummary>,
     name: &str,
     room_id: &str,
+    size: f32,
     theme: &Theme,
 ) -> AnyElement {
     match room {
@@ -183,18 +289,22 @@ pub fn room_avatar(
                     .clone()
                     .unwrap_or_else(|| room_id.to_owned()),
             )
-            .image(room.avatar_url.clone())
+            .image(
+                room.avatar_url
+                    .clone()
+                    .or_else(|| room.partner_avatar(None).map(str::to_owned)),
+            )
             .tinted()
-            .radius(radius::CONTROL)
-            .size(px(24.))
+            .radius(radius::SMALL)
+            .size(px(size))
             .into_any_element(),
         _ => div()
-            .size(px(24.))
+            .size(px(size))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(radius::CONTROL)
+            .rounded(radius::SMALL)
             .bg(theme.foreground.opacity(0.07))
             .child(icon(
                 match room.map(|room| (room.is_encrypted, room.is_public)) {
@@ -202,7 +312,7 @@ pub fn room_avatar(
                     Some((true, false)) => Icon::HashLock,
                     _ => Icon::Hash,
                 },
-                px(14.),
+                px((size * 0.6).round()),
             ))
             .into_any_element(),
     }

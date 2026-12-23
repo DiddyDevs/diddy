@@ -1,12 +1,15 @@
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, Focusable, FontWeight, SharedString, Window, anchored, deferred,
-    div, point, px,
+    AnyElement, Div, ElementId, Entity, Focusable, FontWeight, SharedString, Stateful, Window,
+    anchored, deferred, div, point, px,
 };
 
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    Button, FieldFrame, IconButton, IconButtonSize, InputEvent, Modal, TextInput, focus, h_flex,
+    icon, v_flex,
+};
 use crate::explore_model::{ExploreTarget, server_input, server_list, with_server, without_server};
 use crate::icons::Icon;
 use crate::settings;
@@ -55,7 +58,11 @@ impl ExploreNav {
     }
 
     fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder("matrix.org"));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("matrix.org")
+                .bare(true)
+        });
         cx.subscribe_in(
             &input,
             window,
@@ -108,6 +115,35 @@ impl ExploreNav {
         }
     }
 
+    /// A row of the column, as those of the room list.
+    fn row(id: ElementId, glyph: Icon, label: SharedString, theme: &Theme) -> Stateful<Div> {
+        let hover = theme.list_hover;
+        let row = h_flex()
+            .id(id)
+            .h(fs(36.))
+            .w_full()
+            .flex_none()
+            .pl(px(8.))
+            .pr(px(4.))
+            .gap(px(8.))
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .text_size(fs(font_size::BODY))
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |el| el.bg(hover))
+            .child(
+                div()
+                    .size(px(24.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(glyph, px(16.))),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(label));
+        focus::control(row, theme)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn nav_row(
         &self,
@@ -120,25 +156,12 @@ impl ExploreNav {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hover = theme.list_hover;
         let hovered = removable
             .as_ref()
             .is_some_and(|server| self.hovered.as_deref() == Some(server));
         let hover_key = removable.clone();
-        h_flex()
-            .id(id)
-            .h(px(36.))
-            .w_full()
-            .flex_none()
-            .pl(px(8.))
-            .pr(px(4.))
-            .gap(px(8.))
-            .rounded(radius::ROW)
-            .cursor_pointer()
-            .text_size(fs(font_size::BODY))
-            .font_weight(FontWeight::MEDIUM)
+        Self::row(id, glyph, label, theme)
             .when(selected, |el| el.bg(theme.list_active))
-            .when(!selected, |el| el.hover(move |el| el.bg(hover)))
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 let key = if *over { hover_key.clone() } else { None };
                 if this.hovered != key && (*over || this.hovered == hover_key) {
@@ -146,32 +169,18 @@ impl ExploreNav {
                     cx.notify();
                 }
             }))
-            .child(
-                div()
-                    .size(px(24.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(glyph, px(16.)).filled(selected)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .children(removable.filter(|_| hovered).map(|server| {
-                div()
-                    .id(ElementId::Name(format!("explore-remove-{server}").into()))
-                    .size(px(28.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius::CONTROL)
-                    .hover(move |el| el.bg(hover))
-                    .tooltip(|_, cx| crate::components::Tooltip::text(diddy_i18n::t!("Remove"), cx))
-                    .child(icon(Icon::Cross, px(14.)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove_server(server.clone(), cx);
-                    }))
+            // Also on the open one, so it can be reached with the keyboard.
+            .children(removable.filter(|_| hovered || selected).map(|server| {
+                IconButton::new(
+                    ElementId::Name(format!("explore-remove-{server}").into()),
+                    Icon::Cross,
+                    diddy_i18n::t!("Remove"),
+                )
+                .size(IconButtonSize::Small)
+                .danger()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.remove_server(server.clone(), cx);
+                }))
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.open(target.clone(), cx)))
             .into_any_element()
@@ -201,18 +210,15 @@ impl ExploreNav {
                             .font_weight(FontWeight::MEDIUM)
                             .child(diddy_i18n::t!("Server Name")),
                     )
-                    .child(
-                        div()
-                            .h(px(40.))
+                    .child(FieldFrame::new(
+                        dialog.input.clone(),
+                        h_flex()
+                            .h(fs(40.))
                             .px(px(12.))
-                            .flex()
-                            .items_center()
                             .rounded(radius::CONTROL)
                             .bg(theme.input_background)
-                            .border_1()
-                            .border_color(theme.input_border)
-                            .child(dialog.input.clone()),
-                    )
+                            .child(div().flex_1().min_w_0().child(dialog.input.clone())),
+                    ))
                     .children(dialog.error.map(|error| {
                         div()
                             .text_size(fs(font_size::CAPTION))
@@ -293,22 +299,29 @@ impl Render for ExploreNav {
                 )
             })
             .collect();
-        let servers_section = (!servers.is_empty()).then(|| {
-            v_flex()
-                .flex_none()
-                .child(
-                    div()
-                        .h(px(32.))
-                        .pl(px(8.))
-                        .flex()
-                        .items_center()
-                        .text_size(fs(font_size::CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground.opacity(0.75))
-                        .child(diddy_i18n::t!("Servers")),
-                )
-                .children(servers)
-        });
+        let add_server = Self::row(
+            "explore-add-server".into(),
+            Icon::Plus,
+            diddy_i18n::t!("Add Server").into(),
+            &theme,
+        )
+        .text_color(theme.foreground.opacity(0.75))
+        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx)));
+        let servers_section = v_flex()
+            .flex_none()
+            .child(
+                div()
+                    .h(fs(32.))
+                    .pl(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_size(fs(font_size::CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::t!("Servers")),
+            )
+            .children(servers)
+            .child(add_server);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -340,17 +353,7 @@ impl Render for ExploreNav {
                     .pt(px(8.))
                     .gap(px(12.))
                     .child(v_flex().flex_none().children(top))
-                    .children(servers_section)
-                    .child(
-                        v_flex().flex_none().child(
-                            Button::new("explore-add-server", diddy_i18n::t!("Add Server"))
-                                .secondary()
-                                .before(icon(Icon::Plus, px(14.)))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_dialog(window, cx)),
-                                ),
-                        ),
-                    ),
+                    .child(servers_section),
             )
             .children(self.render_dialog(window, &theme, cx))
     }

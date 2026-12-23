@@ -1,0 +1,8 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "lobby-failed-refresh-waits-for-a-superseded-load"
+file = "space_model.rs"
+find = "*before != LevelStatus::Loading"
+plant = "true"
+rule = "a space never waits for an answer that is not coming"

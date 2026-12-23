@@ -1,20 +1,27 @@
+//! The quick switcher (Ctrl/⌘+K): rooms, people and spaces by name, and the
+//! actions one would otherwise look for. The rules are in
+//! [`crate::search_model`].
+
 use std::cell::OnceCell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, Focusable, FontWeight, HighlightStyle,
-    ScrollStrategy, SharedString, StyledText, UniformListScrollHandle, Window, actions, div, hsla,
-    px, uniform_list,
+    Action as _, AnyElement, App, ElementId, Entity, EventEmitter, Focusable, FontWeight,
+    HighlightStyle, ScrollHandle, SharedString, StyledText, Window, actions, div, hsla, px,
 };
 
-use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, unread_badge, v_flex};
+use super::message_search::PendingSearch;
+use super::room_dialogs::RoomDialogs;
+use super::settings::OpenSettings;
+use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, kbd, unread_badge, v_flex};
+use crate::explore_model::ExploreTarget;
 use crate::icons::Icon;
 use crate::search_model::{
-    SwitchItem, SwitchKind, SwitchQuery, match_ranges, parse_switch_query, step_selection,
-    switch_results,
+    ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
+    entry_row, match_ranges, quick_list, shortcut_label, step_selection, switch_subtitle,
 };
-use crate::state::AppState;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 actions!(
@@ -25,17 +32,18 @@ actions!(
     ]
 );
 
-/// The switcher is done: something was opened or the user went away.
-pub struct QuickSearchClosed;
+/// The switcher is done: something was opened or the user went away. The
+/// action, if one was picked, is run by [`run`].
+pub struct QuickSearchClosed(pub Option<QuickAction>);
 
 pub struct QuickSearch {
     state: Entity<AppState>,
     input: Entity<TextInput>,
-    /// The entry Enter opens, an index into the current results.
+    /// The entry Enter opens, an index into the current entries.
     selected: usize,
-    results: OnceCell<Rc<(Vec<SwitchItem>, SwitchQuery)>>,
+    list: OnceCell<Rc<QuickList>>,
     rooms_spaces_revision: u64,
-    scroll: UniformListScrollHandle,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<QuickSearchClosed> for QuickSearch {}
@@ -48,16 +56,16 @@ impl QuickSearch {
             let revision = state.read(cx).rooms_spaces_revision;
             if this.rooms_spaces_revision != revision {
                 this.rooms_spaces_revision = revision;
-                this.results.take();
+                this.list.take();
                 cx.notify();
             }
         })
         .detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
-                .placeholder(diddy_i18n::t!("Search"))
+                .placeholder(diddy_i18n::t!("Where would you like to go?"))
                 .bare(true)
-                .text_size(22.);
+                .text_size(17.);
             // Down arrives as an event instead of moving the cursor.
             input.set_intercept(true);
             input
@@ -67,15 +75,15 @@ impl QuickSearch {
             window,
             |this, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => {
-                    this.results.take();
+                    this.list.take();
                     this.selected = 0;
-                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.scroll.scroll_to_item(0);
                     cx.notify();
                 }
                 InputEvent::PressDown | InputEvent::PressTab => this.step(1, cx),
                 InputEvent::PressUp => this.step(-1, cx),
                 InputEvent::PressEnter { .. } => this.open_selected(cx),
-                InputEvent::PressEscape => cx.emit(QuickSearchClosed),
+                InputEvent::PressEscape => cx.emit(QuickSearchClosed(None)),
                 _ => {}
             },
         )
@@ -85,282 +93,332 @@ impl QuickSearch {
             state,
             input,
             selected: 0,
-            results: OnceCell::new(),
+            list: OnceCell::new(),
             rooms_spaces_revision,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ScrollHandle::new(),
         }
     }
 
-    fn results(&self, cx: &Context<Self>) -> Rc<(Vec<SwitchItem>, SwitchQuery)> {
-        self.results
+    fn list(&self, cx: &Context<Self>) -> Rc<QuickList> {
+        self.list
             .get_or_init(|| {
                 let state = self.state.read(cx);
-                let query = parse_switch_query(self.input.read(cx).value());
-                Rc::new((switch_results(&state.rooms, &state.spaces, &query), query))
+                let context = ActionContext {
+                    invites: state.invites.len(),
+                    unread_rooms: unread_rooms(state).len(),
+                };
+                Rc::new(quick_list(
+                    &state.rooms,
+                    &state.spaces,
+                    self.input.read(cx).value(),
+                    context,
+                ))
             })
             .clone()
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.results(cx).0.len();
-        self.selected = step_selection(self.selected, delta, len);
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        let list = self.list(cx);
+        self.selected = step_selection(self.selected, delta, list.entries.len());
+        // At the first entry its heading comes into view too.
+        let row = if self.selected == 0 {
+            0
+        } else {
+            entry_row(&list.headings, self.selected) + usize::from(shows_no_match(&list))
+        };
+        self.scroll.scroll_to_item(row);
         cx.notify();
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
-        let cached = self.results(cx);
-        if let Some(item) = cached.0.get(self.selected) {
-            self.open(item.id.clone(), cx);
+        let list = self.list(cx);
+        if let Some(entry) = list.entries.get(self.selected) {
+            self.choose(entry.clone(), cx);
         }
     }
 
-    fn open(&mut self, id: String, cx: &mut Context<Self>) {
-        // Moves the rail to where the room is listed; a space opens its list.
-        self.state.update(cx, |state, cx| state.reveal_room(id, cx));
-        cx.emit(QuickSearchClosed);
+    fn choose(&mut self, entry: QuickEntry, cx: &mut Context<Self>) {
+        match entry {
+            QuickEntry::Open(item) => {
+                // Moves the rail to where the room is listed; a space opens
+                // its list.
+                self.state
+                    .update(cx, |state, cx| state.reveal_room(item.id, cx));
+                cx.emit(QuickSearchClosed(None));
+            }
+            QuickEntry::Do(action) => cx.emit(QuickSearchClosed(Some(action))),
+        }
     }
 
-    fn render_item(
+    /// The picture or glyph at the start of a row.
+    fn leading(&self, item: &SwitchItem, theme: &Theme, cx: &App) -> AnyElement {
+        let state = self.state.read(cx);
+        // A person's own picture, which the room may not carry.
+        let avatar_url = item.avatar_url.clone().or_else(|| {
+            let room = state.rooms.iter().find(|room| room.id == item.id)?;
+            let profile = room.dm_user_id.as_deref().and_then(|id| state.profile(id));
+            room.partner_avatar(profile).map(str::to_owned)
+        });
+        if item.kind == SwitchKind::Room && avatar_url.is_none() {
+            let glyph = match (item.is_encrypted, item.is_public) {
+                (_, true) => Icon::HashGlobe,
+                (true, false) => Icon::HashLock,
+                _ => Icon::Hash,
+            };
+            return tile(glyph, theme);
+        }
+        let avatar = Avatar::new(item.name.clone())
+            .seed(item.avatar_seed.clone())
+            .image(avatar_url)
+            .tinted()
+            .size(px(24.));
+        match item.kind {
+            SwitchKind::Direct => avatar.into_any_element(),
+            _ => avatar.radius(radius::SMALL).into_any_element(),
+        }
+    }
+
+    fn render_entry(
         &self,
         index: usize,
-        item: &SwitchItem,
-        marks: &[&str],
+        entry: &QuickEntry,
+        needle: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let selected = index == self.selected;
-        let leading = match item.kind {
-            SwitchKind::Direct | SwitchKind::Space => {
-                let avatar = Avatar::new(item.name.clone())
-                    .seed(item.avatar_seed.clone())
-                    .image(item.avatar_url.clone())
-                    .tinted()
-                    .size(px(24.));
-                if item.kind == SwitchKind::Space {
-                    avatar.radius(radius::CONTROL).into_any_element()
-                } else {
-                    avatar.into_any_element()
-                }
-            }
-            SwitchKind::Room => div()
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(
-                    match (item.is_encrypted, item.is_public) {
-                        (_, true) => Icon::HashGlobe,
-                        (true, false) => Icon::HashLock,
-                        _ => Icon::Hash,
-                    },
-                    px(16.),
-                ))
-                .into_any_element(),
-        };
         let mark = HighlightStyle {
-            background_color: Some(theme.primary.opacity(0.25)),
+            color: Some(theme.primary),
+            font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
         let marked = |text: String| {
-            let ranges = match_ranges(&text, marks.iter().copied());
+            let ranges = match_ranges(&text, [needle]);
             StyledText::new(text).with_highlights(ranges.into_iter().map(|range| (range, mark)))
         };
-        let quiet = theme.foreground.opacity(0.6);
-        let id = item.id.clone();
-        // The top-level space sits at the end like a chat's server; a nearer
-        // space it is listed in follows the name.
-        let inline_parent = item
-            .parent
-            .clone()
-            .filter(|parent| item.top_space.as_ref() != Some(parent));
-        let trailing = item.server.clone().or_else(|| item.top_space.clone());
+        let (leading, label, subtitle, badge): (AnyElement, String, Option<String>, _) = match entry
+        {
+            QuickEntry::Open(item) => (
+                self.leading(item, theme, cx),
+                item.name.clone(),
+                switch_subtitle(item),
+                (item.unread.notifications > 0).then(|| {
+                    unread_badge(
+                        Some(crate::rail::badge_label(item.unread.notifications).into()),
+                        item.unread.highlights > 0,
+                        theme,
+                    )
+                }),
+            ),
+            QuickEntry::Do(action) => {
+                (tile(action_icon(action), theme), action.label(), None, None)
+            }
+        };
+        let hover = theme.list_hover;
+        let entry = entry.clone();
         h_flex()
-            .id(ElementId::NamedInteger(
-                "quick-search-item".into(),
-                index as u64,
-            ))
-            .h(px(40.))
+            .id(ElementId::NamedInteger("quick-entry".into(), index as u64))
             .flex_none()
+            .w_full()
+            .h(fs(40.))
             .px(px(8.))
-            .gap(px(8.))
-            .rounded(radius::ROW)
+            .gap(px(12.))
+            .rounded(radius::CONTROL)
             .cursor_pointer()
-            .when(selected, |el| el.bg(theme.list_active))
-            .hover(|el| el.bg(theme.list_hover))
+            .when(selected, |el| el.bg(theme.primary.opacity(0.16)))
+            .when(!selected, |el| el.hover(move |el| el.bg(hover)))
             .child(leading)
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
                             .text_size(fs(font_size::CALLOUT))
-                            .child(marked(item.name.clone())),
+                            .child(marked(label)),
                     )
-                    .children(item.username.clone().map(|username| {
-                        div()
-                            .flex_none()
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(quiet)
-                            .child(marked(format!("@{username}")))
-                    }))
-                    .children(inline_parent.map(|parent| {
+                    .children(subtitle.map(|subtitle| {
                         div()
                             .min_w_0()
+                            .flex_shrink_1()
                             .truncate()
                             .text_size(fs(font_size::CAPTION))
-                            .text_color(quiet)
-                            .child(format!("— {parent}"))
+                            .text_color(theme.muted_foreground)
+                            .child(marked(subtitle))
                     })),
             )
-            .children(trailing.map(|trailing| {
-                div()
-                    .min_w_0()
-                    .max_w(px(200.))
-                    .truncate()
-                    .text_size(fs(font_size::CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(quiet)
-                    .child(trailing)
-            }))
-            .children((item.unread.notifications > 0).then(|| {
-                unread_badge(
-                    Some(crate::rail::badge_label(item.unread.notifications).into()),
-                    item.unread.highlights > 0,
-                    theme,
-                )
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
+            .children(badge)
+            .when(selected, |el| el.child(kbd("Enter", theme)))
+            .on_click(cx.listener(move |this, _, _, cx| this.choose(entry.clone(), cx)))
             .into_any_element()
+    }
+}
+
+/// The rooms "Mark all as read" covers.
+fn unread_rooms(state: &AppState) -> Vec<String> {
+    state
+        .rooms
+        .iter()
+        .filter(|room| room.unread_notifications > 0 || room.unread_highlights > 0)
+        .map(|room| room.id.clone())
+        .collect()
+}
+
+/// Whether a line above the entries says that no room or person matched.
+fn shows_no_match(list: &QuickList) -> bool {
+    !list.found && !list.query.text.is_empty()
+}
+
+fn action_icon(action: &QuickAction) -> Icon {
+    match action {
+        QuickAction::SearchMessages(_) => Icon::Search,
+        QuickAction::CreateRoom => Icon::Plus,
+        QuickAction::NewMessage => Icon::Mention,
+        QuickAction::JoinAddress => Icon::Link,
+        QuickAction::Explore => Icon::Explore,
+        QuickAction::Invites => Icon::Mail,
+        QuickAction::Notifications => Icon::Bell,
+        QuickAction::Saved => Icon::Bookmark,
+        QuickAction::MarkAllRead => Icon::CheckTwice,
+        QuickAction::Settings => Icon::Setting,
+    }
+}
+
+/// A 24 px square with a glyph, where a row has no picture.
+fn tile(glyph: Icon, theme: &Theme) -> AnyElement {
+    div()
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::SMALL)
+        .bg(theme.foreground.opacity(0.07))
+        .child(icon(glyph, px(14.)))
+        .into_any_element()
+}
+
+/// Does what was picked in the switcher.
+pub fn run(action: &QuickAction, dialogs: &Entity<RoomDialogs>, window: &mut Window, cx: &mut App) {
+    let state = AppState::global(cx);
+    match action {
+        QuickAction::SearchMessages(term) => {
+            PendingSearch::set(term.clone(), cx);
+            state.update(cx, |state, cx| {
+                state.open_page(Page::MessageSearch(SearchScope::Home), cx)
+            });
+        }
+        QuickAction::CreateRoom => {
+            dialogs.update(cx, |dialogs, cx| dialogs.open_create(window, cx));
+        }
+        QuickAction::NewMessage => {
+            state.update(cx, |state, cx| state.open_page(Page::CreateChat, cx));
+        }
+        QuickAction::JoinAddress => {
+            dialogs.update(cx, |dialogs, cx| dialogs.open_join(window, cx));
+        }
+        QuickAction::Explore => {
+            state.update(cx, |state, cx| {
+                state.open_explore(ExploreTarget::Featured, cx)
+            });
+        }
+        QuickAction::Invites => {
+            state.update(cx, |state, cx| state.open_inbox(Page::Invites, cx));
+        }
+        QuickAction::Notifications => {
+            state.update(cx, |state, cx| state.open_inbox(Page::Notifications, cx));
+        }
+        QuickAction::Saved => {
+            state.update(cx, |state, cx| state.open_inbox(Page::Saved, cx));
+        }
+        QuickAction::MarkAllRead => {
+            let state = state.read(cx);
+            let request = state.core().mark_rooms_read(unread_rooms(state));
+            cx.spawn(async move |_| {
+                if let Err(err) = request.await {
+                    tracing::warn!("marking all rooms as read failed: {err:#}");
+                }
+            })
+            .detach();
+        }
+        QuickAction::Settings => window.dispatch_action(OpenSettings.boxed_clone(), cx),
     }
 }
 
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Spotlight-like: in the upper part of the window, not its middle.
+        // In the upper part of the window with a fixed top, so the field does
+        // not move while the number of results changes.
         let height = window.viewport_size().height;
-        let top = (height * 0.16).min(px(160.));
-        let max_height = (height * 0.7).min(px(520.));
-        let list_max_height = (max_height - px(160.)).max(px(120.));
+        let top = (height * 0.14).min(px(160.));
+        let max_height = (height - top - px(32.)).min(px(560.));
         let theme = cx.theme().clone();
-        let cached = self.results(cx);
-        let searching = !cached.1.text.is_empty();
-        let count = cached.0.len();
-        let body = if count == 0 {
-            let (title, text): (SharedString, SharedString) = if searching {
-                (
-                    diddy_i18n::t!("No Match Found").into(),
-                    diddy_i18n::t!("No match found for \"{{query}}\".", query = cached.1.text)
-                        .into(),
-                )
-            } else {
-                (
-                    diddy_i18n::t!("No Rooms").into(),
-                    diddy_i18n::t!("You do not have any Rooms to display yet.").into(),
-                )
-            };
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .py(px(32.))
-                .px(px(16.))
-                .child(
-                    div()
-                        .text_size(fs(font_size::CALLOUT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(fs(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .child(text),
-                )
-                .into_any_element()
-        } else {
-            let list_data = cached.clone();
-            let list_theme = theme.clone();
-            let rows = uniform_list(
-                "quick-search-list",
-                count,
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                    let (results, query) = &*list_data;
-                    let marks: Vec<&str> = if query.text.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![query.text.as_str()]
-                    };
-                    range
-                        .map(|index| {
-                            div()
-                                .pb(px(2.))
-                                .child(this.render_item(
-                                    index,
-                                    &results[index],
-                                    &marks,
-                                    &list_theme,
-                                    cx,
-                                ))
-                                .into_any_element()
-                        })
-                        .collect()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .h(px(count as f32 * 42.).min(list_max_height))
-            .w_full();
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .p(px(8.))
-                .gap(px(2.))
-                .child(
-                    div()
+        let list = self.list(cx);
+        // The list shrinks when a room goes away while it is shown.
+        self.selected = self.selected.min(list.entries.len().saturating_sub(1));
+        let needle = list.query.text.clone();
+
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(list.entries.len() + 6);
+        if shows_no_match(&list) {
+            rows.push(
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(12.))
+                    .text_size(fs(font_size::BODY))
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(diddy_i18n::t!(
+                        "No match found for \"{{query}}\".",
+                        query = needle.clone()
+                    )))
+                    .into_any_element(),
+            );
+        }
+        let mut headings = list.headings.iter().peekable();
+        for (index, entry) in list.entries.iter().enumerate() {
+            while let Some((_, section)) = headings.next_if(|(at, _)| *at == index) {
+                rows.push(
+                    h_flex()
                         .flex_none()
+                        .h(fs(28.))
                         .px(px(8.))
+                        .items_end()
                         .pb(px(4.))
-                        .text_size(fs(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION2))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
-                        .child(if searching {
-                            diddy_i18n::t!("Results")
-                        } else {
-                            diddy_i18n::t!("Recent")
-                        }),
-                )
-                .child(rows)
-                .into_any_element()
+                        .child(section.label())
+                        .into_any_element(),
+                );
+            }
+            rows.push(self.render_entry(index, entry, &needle, &theme, cx));
+        }
+
+        let key = |label: &'static str| kbd(label, &theme);
+        let hint = |keys: Vec<gpui::Div>, text: &'static str| {
+            h_flex().flex_none().gap(px(4.)).children(keys).child(text)
         };
-        let mac = cfg!(target_os = "macos");
-        let hint = h_flex()
+        let footer = h_flex()
             .flex_none()
-            .justify_center()
             .flex_wrap()
+            .gap(px(12.))
             .px(px(16.))
-            .py(px(10.))
+            .py(px(8.))
             .border_t_1()
             .border_color(theme.border)
-            .text_size(fs(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION2))
             .text_color(theme.muted_foreground)
-            .child(diddy_i18n::t!("Type "))
-            .child(div().font_weight(FontWeight::BOLD).child("#"))
-            .child(diddy_i18n::t!("\u{a0}for rooms,\u{a0}"))
-            .child(div().font_weight(FontWeight::BOLD).child("@"))
-            .child(diddy_i18n::t!("\u{a0}for DMs and\u{a0}"))
-            .child(div().font_weight(FontWeight::BOLD).child("*"))
-            .child(diddy_i18n::t!("\u{a0}for spaces. Hotkey:\u{a0}"))
-            .child(div().font_weight(FontWeight::BOLD).child(if mac {
-                "⌘ + k"
-            } else {
-                "Ctrl + k"
-            }));
+            .child(hint(vec![key("↑"), key("↓")], diddy_i18n::t!("Navigate")))
+            .child(hint(vec![key("Enter")], diddy_i18n::t!("Open")))
+            .child(hint(vec![key("Esc")], diddy_i18n::t!("Close")))
+            .child(div().flex_1())
+            .child(hint(vec![key("#")], diddy_i18n::t!("Rooms")))
+            .child(hint(vec![key("@")], diddy_i18n::t!("People")))
+            .child(hint(vec![key("*")], diddy_i18n::t!("Spaces")));
+
         div()
             .id("quick-search")
             .absolute()
@@ -372,37 +430,45 @@ impl Render for QuickSearch {
             .items_center()
             .pt(top)
             .px(px(16.))
-            .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
+            .bg(hsla(0., 0., 0., if theme.dark { 0.55 } else { 0.35 }))
             .occlude()
             .child(
                 v_flex()
-                    .w(px(640.))
+                    .w(px(600.))
                     .max_w_full()
                     .max_h(max_height)
                     .overflow_hidden()
                     .rounded(radius::CARD)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(theme.rim)
                     .bg(theme.popover)
                     .text_color(theme.foreground)
-                    .shadow_lg()
-                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(QuickSearchClosed)))
+                    .shadow(theme.shadow_3())
+                    .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(QuickSearchClosed(None))))
                     .child(
                         h_flex()
                             .flex_none()
-                            .h(px(52.))
-                            .mx(px(12.))
-                            .my(px(8.))
-                            .px(px(8.))
+                            .h(fs(56.))
+                            .px(px(16.))
                             .gap(px(12.))
-                            .child(
-                                icon(Icon::Search, px(24.)).color(theme.foreground.opacity(0.55)),
-                            )
-                            .child(div().flex_1().min_w_0().child(self.input.clone())),
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(icon(Icon::Search, px(20.)).color(theme.muted_foreground))
+                            .child(div().flex_1().min_w_0().child(self.input.clone()))
+                            .child(kbd(shortcut_label(cfg!(target_os = "macos")), &theme)),
                     )
-                    .child(div().h(px(1.)).flex_none().bg(theme.border))
-                    .child(body)
-                    .child(hint),
+                    .child(
+                        v_flex()
+                            .id("quick-search-list")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(px(8.))
+                            .pb(px(8.))
+                            .gap(px(2.))
+                            .children(rows),
+                    )
+                    .child(footer),
             )
     }
 }
