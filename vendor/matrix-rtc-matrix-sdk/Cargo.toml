@@ -20,6 +20,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 async-trait = "0.1"
 log = "0.4"
+# Diddy: media keys are not lost when the access token has just expired (#839).
+diddy-to-device = { path = "../../crates/diddy-to-device" }
 
 # The per-subscription tasks and their wake/retry timers; the SDK brings the
 # runtime.
