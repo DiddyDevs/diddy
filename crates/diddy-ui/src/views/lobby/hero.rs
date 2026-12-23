@@ -3,7 +3,7 @@ use gpui::{AnyElement, FontWeight, div, px};
 
 use super::LobbyView;
 use crate::components::{Avatar, Button, Modal, v_flex};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use diddy_i18n::t;
 
 const HERO_WIDTH: f32 = 466.;
@@ -57,8 +57,8 @@ impl LobbyView {
                         div()
                             .w_full()
                             .text_center()
-                            .text_size(px(font_size::TITLE2))
-                            .line_height(px(28.))
+                            .text_size(fs(font_size::TITLE2))
+                            .line_height(fs(28.))
                             .font_weight(FontWeight::BOLD)
                             .child(name),
                     )
@@ -68,8 +68,8 @@ impl LobbyView {
                             .id("lobby-hero-topic")
                             .w_full()
                             .text_center()
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(22.))
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(22.))
                             .text_color(theme.muted_foreground)
                             .line_clamp(3)
                             .cursor_pointer()
@@ -102,7 +102,7 @@ impl LobbyView {
                         .id("lobby-topic-text")
                         .max_h(px(360.))
                         .overflow_y_scroll()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .text_color(theme.foreground)
                         .child(topic?),
                 )

@@ -8,7 +8,7 @@ use crate::call_state;
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 pub struct CallHeaderButton {
     state: Entity<AppState>,
@@ -63,7 +63,7 @@ impl CallHeaderButton {
                     el.border_1()
                         .border_color(theme.success.opacity(if theme.dark { 0.5 } else { 0.35 }))
                 })
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .hover(move |el| el.opacity(0.9))
                 .child(icon(glyph, px(16.)).filled(true))
@@ -90,14 +90,14 @@ impl CallHeaderButton {
                 .p(px(0.))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(diddy_i18n::t!("Start Call")),
                 )
                 .when(elsewhere, |el| {
                     el.child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.warning)
                             .child(diddy_i18n::text(call_state::START_ENDS_CALL)),
                     )

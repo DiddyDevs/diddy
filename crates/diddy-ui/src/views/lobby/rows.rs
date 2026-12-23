@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::lobby_model::{Dragged, DropTarget, add_buttons};
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use diddy_i18n::t;
 
 /// Between two sections.
@@ -125,8 +125,8 @@ fn suggested_label(theme: &Theme) -> Div {
         .border_color(theme.success_line)
         .bg(theme.success_container)
         .text_color(theme.success_on_container)
-        .text_size(px(font_size::CAPTION2))
-        .line_height(px(16.))
+        .text_size(fs(font_size::CAPTION2))
+        .line_height(fs(16.))
         .font_weight(FontWeight::MEDIUM)
         .child(t!("Suggested"))
 }
@@ -195,7 +195,7 @@ impl LobbyView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(font_size::CALLOUT))
+                    .text_size(fs(font_size::CALLOUT))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
@@ -301,8 +301,8 @@ impl LobbyView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(font_size::CALLOUT))
-                                    .line_height(px(20.))
+                                    .text_size(fs(font_size::CALLOUT))
+                                    .line_height(fs(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(child.name.clone()),
                             )
@@ -312,7 +312,7 @@ impl LobbyView {
                         h_flex()
                             .gap(px(8.))
                             .h(px(18.))
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .children(members.map(|members| div().flex_none().child(members)))
                             .when(both, |el| {
@@ -409,7 +409,7 @@ impl LobbyView {
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .text_color(theme.danger)
                         .child(error),
                 )
@@ -427,13 +427,13 @@ impl LobbyView {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t!("No Rooms")),
                     )
                     .child(
                         div()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .text_color(theme.muted_foreground)
                             .child(t!("This space does not contain any rooms yet.")),
                     ),

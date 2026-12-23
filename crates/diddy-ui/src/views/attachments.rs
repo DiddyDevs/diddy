@@ -20,7 +20,7 @@ use crate::icons::Icon;
 use crate::media_cache;
 use crate::media_model::is_previewable_image;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Most files that can wait at once; pasting a whole folder should not stall the UI.
 const MAX_STAGED: usize = 10;
@@ -515,7 +515,7 @@ fn chip(
         .gap(px(4.))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .font_weight(FontWeight::MEDIUM)
         .when(primary, |el| {
             el.border_1()
@@ -595,7 +595,7 @@ fn media_preview(
                         .bg(chip_bg)
                         .text_color(chip_fg)
                         .hover(move |el| el.bg(hover))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_spoiler(id, cx)))
                         .child(icon(Icon::EyeBlind, px(16.)))
@@ -662,7 +662,7 @@ impl Render for Attachments {
                                     .justify_center()
                                     .bg(theme.primary)
                                     .text_color(theme.primary_foreground)
-                                    .text_size(px(font_size::CAPTION2))
+                                    .text_size(fs(font_size::CAPTION2))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(badge),
                             )
@@ -673,13 +673,13 @@ impl Render for Attachments {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(font_size::BODY))
+                                            .text_size(fs(font_size::BODY))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(staged.name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .text_color(theme.foreground.opacity(0.65))
                                             .child(format_size(staged.size)),
                                     ),
@@ -718,7 +718,7 @@ impl Render for Attachments {
                     ))
                     .child(
                         div()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Files")),
                     ),
@@ -780,7 +780,7 @@ impl Render for Attachments {
                             el.child(
                                 h_flex()
                                     .gap_2()
-                                    .text_size(px(font_size::BODY))
+                                    .text_size(fs(font_size::BODY))
                                     .text_color(theme.danger)
                                     .child(
                                         div().flex_1().min_w_0().child(SharedString::from(notice)),

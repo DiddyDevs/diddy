@@ -8,7 +8,7 @@ use super::Sidebar;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{Theme, font_size, radius};
+use crate::theme::{Theme, font_size, fs, radius};
 
 /// What the room list asks of the views around it.
 pub enum SidebarEvent {
@@ -99,7 +99,7 @@ pub(super) fn live_badge(people: usize, theme: &Theme) -> impl IntoElement + use
         .rounded_full()
         .bg(theme.danger)
         .text_color(theme.danger_foreground)
-        .text_size(px(font_size::CAPTION2))
+        .text_size(fs(font_size::CAPTION2))
         .font_weight(FontWeight::SEMIBOLD)
         .child(live_label(people))
 }
@@ -182,7 +182,6 @@ impl Sidebar {
                     .seed(user.id.clone())
                     .place(crate::avatar_motion_model::AvatarPlace::Calls)
                     .image(user.avatar_url.clone())
-                    .person()
                     .size(px(24.)),
             );
         let name = user.name.clone();
@@ -204,7 +203,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(FontWeight::NORMAL)
                     .opacity(0.85)
                     .group_hover(group, |el| el.opacity(1.))

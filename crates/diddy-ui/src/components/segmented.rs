@@ -1,8 +1,12 @@
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, prelude::*};
+use gpui::{
+    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Window, div, prelude::*,
+    px,
+};
 
-use super::{Button, h_flex};
+use super::{focus, h_flex};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 
@@ -41,26 +45,59 @@ impl SegmentedControl {
 }
 
 impl RenderOnce for SegmentedControl {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut row = h_flex().gap_1();
-        for (index, label) in self.options.into_iter().enumerate() {
-            let selected = index == self.selected;
-            let button = Button::new((self.id, index), label);
-            let button = if selected {
-                button.primary()
-            } else {
-                button.ghost()
-            };
-            let button = button.disabled(self.disabled);
-            let button = match &self.on_select {
-                Some(handler) if !selected => {
-                    let handler = handler.clone();
-                    button.on_click(move |_, window, cx| handler(index, window, cx))
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let hover = theme.ghost_hover;
+        let thumb = if theme.dark {
+            theme.foreground.opacity(0.16)
+        } else {
+            theme.background
+        };
+        h_flex()
+            .flex_none()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(radius::CONTROL)
+            .bg(theme.foreground.opacity(0.07))
+            .when(self.disabled, |el| el.opacity(0.5))
+            .children(self.options.into_iter().enumerate().map(|(index, label)| {
+                let selected = index == self.selected;
+                let option = div()
+                    .id((self.id, index))
+                    .h(fs(26.))
+                    .px(px(12.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(px(7.))
+                    .text_size(fs(font_size::BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground.opacity(if selected { 1. } else { 0.7 }))
+                    .when(selected, |el| {
+                        el.bg(thumb).shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.16),
+                            offset: gpui::point(px(0.), px(1.)),
+                            blur_radius: px(2.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                    })
+                    .child(label);
+                match &self.on_select {
+                    Some(handler) if !self.disabled => {
+                        let handler = handler.clone();
+                        focus::control(option, theme)
+                            .cursor_pointer()
+                            .when(!selected, |el| el.hover(move |el| el.bg(hover)))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if !selected {
+                                    handler(index, window, cx);
+                                }
+                            })
+                    }
+                    _ => option,
                 }
-                _ => button,
-            };
-            row = row.child(button);
-        }
-        row
+            }))
     }
 }

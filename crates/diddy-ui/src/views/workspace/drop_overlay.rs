@@ -3,7 +3,7 @@ use gpui::{AnyElement, ExternalPaths, FontWeight, div, px};
 
 use crate::components::{icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{Theme, font_size, radius};
+use crate::theme::{Theme, font_size, fs, radius};
 
 /// "Drop Files in “studio-chat”"; "Room" stands in for a room without a name.
 pub(super) fn title(room_name: &str) -> String {
@@ -48,13 +48,13 @@ pub(super) fn drop_overlay(room_name: &str, theme: &Theme) -> AnyElement {
                 .child(icon(Icon::File, px(48.)))
                 .child(
                     div()
-                        .text_size(px(font_size::HEADLINE + 3.))
+                        .text_size(fs(font_size::HEADLINE + 3.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title(room_name)),
                 )
                 .child(
                     div()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .child(diddy_i18n::text(HINT)),
                 ),
         )

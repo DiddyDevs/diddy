@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, radius};
+use crate::theme::{ActiveTheme as _, Theme, fs, radius};
 
 /// Which folds variant a soft button wears.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,7 +235,7 @@ pub fn menu_row(
         .rounded(radius::CONTROL)
         .cursor_pointer()
         .text_color(color)
-        .text_size(px(crate::theme::font_size::CALLOUT))
+        .text_size(fs(crate::theme::font_size::CALLOUT))
         .hover(move |el| el.bg(hover))
         .children(glyph.map(|glyph| icon(glyph, px(16.))))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))

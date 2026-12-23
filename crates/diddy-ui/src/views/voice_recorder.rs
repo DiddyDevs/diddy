@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::media_model::format_duration;
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 /// How often the timer redraws while recording.
 const TICK: Duration = Duration::from_millis(90);
@@ -327,7 +327,7 @@ impl Render for VoiceRecorderButton {
                 div()
                     .min_w(px(36.))
                     .flex_none()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .text_color(theme.foreground)
                     .child(format_duration(elapsed)),
             )
@@ -343,7 +343,7 @@ impl Render for VoiceRecorderButton {
                             return el.justify_center().child(
                                 div()
                                     .truncate()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.muted_foreground)
                                     .child(stopped_caption(stopped)),
                             );

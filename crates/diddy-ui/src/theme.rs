@@ -27,6 +27,13 @@ pub fn rem_size(font_scale: u16) -> gpui::Pixels {
     gpui::px(BASE_REM_PX * f32::from(font_scale) / 100.)
 }
 
+/// A size given in px at 100 % text size, as rem so that it follows the "Text
+/// Size" setting. Use it for text sizes, line heights and the height of
+/// anything a line of text has to fit in; plain `px` stays the same size.
+pub const fn fs(px_at_100: f32) -> gpui::Rems {
+    gpui::Rems(px_at_100 / BASE_REM_PX)
+}
+
 pub const fn ui_font() -> &'static str {
     if cfg!(target_os = "macos") {
         ".SystemUIFont"
@@ -59,6 +66,9 @@ pub mod radius {
     pub const ROW: Pixels = px(12.);
     /// Buttons and inputs.
     pub const CONTROL: Pixels = px(10.);
+    /// Icon buttons, menu rows and other small things inside a control's
+    /// or a card's padding.
+    pub const SMALL: Pixels = px(8.);
     /// Sheets and alerts.
     pub const SHEET: Pixels = px(20.);
     pub const CARD_AUTH: Pixels = px(20.);
@@ -319,6 +329,16 @@ impl Theme {
             critical_line: t(CRITICAL + 8),
             monochrome: false,
         }
+    }
+
+    /// Tooltips and other small things that float for a moment.
+    pub fn shadow_1(&self) -> Vec<gpui::BoxShadow> {
+        let alphas = if self.dark {
+            [0.40, 0.24, 0.]
+        } else {
+            [0.10, 0.08, 0.]
+        };
+        layered_shadow(alphas, [(0., 0., 0.5), (2., 8., 0.), (0., 0., 0.)])
     }
 
     pub fn shadow_2(&self) -> Vec<gpui::BoxShadow> {

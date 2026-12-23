@@ -30,7 +30,7 @@ use crate::search_model::{
 use crate::sender_model::sender_color;
 use crate::settings;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_message_time_label;
 
 pub struct MessageSearchView {
@@ -266,7 +266,7 @@ impl MessageSearchView {
                 .bg(theme.secondary)
                 .border_1()
                 .border_color(theme.secondary_line)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
@@ -285,7 +285,7 @@ impl MessageSearchView {
                 .border_1()
                 .border_color(theme.primary.opacity(0.4))
                 .text_color(theme.primary_on_container)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |el| el.bg(hover))
@@ -347,7 +347,7 @@ impl MessageSearchView {
                 .rounded_full()
                 .bg(fill)
                 .text_color(text)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .cursor_pointer()
                 .child(icon(Icon::Hash, px(14.)))
                 .child(div().max_w(px(180.)).truncate().child(name))
@@ -457,7 +457,6 @@ impl MessageSearchView {
                                             .profile(&hit.sender_id)
                                             .and_then(|profile| profile.avatar_url.clone()),
                                     )
-                                    .person()
                                     .size(px(32.)),
                             )
                             .child(
@@ -476,7 +475,7 @@ impl MessageSearchView {
                                     .child(
                                         div()
                                             .flex_none()
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
                                             .child(local_message_time_label(hit.timestamp_ms)),
                                     ),
@@ -494,7 +493,7 @@ impl MessageSearchView {
                                     .bg(theme.secondary)
                                     .border_1()
                                     .border_color(theme.secondary_line)
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .cursor_pointer()
                                     .hover(move |el| el.bg(open_hover))
                                     .child(diddy_i18n::t!("Open"))
@@ -503,7 +502,7 @@ impl MessageSearchView {
                                     })),
                             ),
                     )
-                    .child(div().pl(px(40.)).text_size(px(font_size::BODY)).child(text))
+                    .child(div().pl(px(40.)).text_size(fs(font_size::BODY)).child(text))
                     .into_any_element()
             })
             .collect();
@@ -529,7 +528,6 @@ impl MessageSearchView {
                     diddy_i18n::t!(
                         "Find helpful messages in your community by searching with related keywords."
                     ),
-                    theme,
                 );
             }
             SearchStatus::End if self.list.hits().is_empty() => {
@@ -696,7 +694,7 @@ impl MessageSearchView {
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.foreground)
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.picker = None;
@@ -803,7 +801,7 @@ impl Render for MessageSearchView {
                     .child(
                         h_flex()
                             .gap(px(6.))
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(icon(Icon::Lock, px(14.)))
                             .child(diddy_i18n::text(ENCRYPTED_NOTE)),

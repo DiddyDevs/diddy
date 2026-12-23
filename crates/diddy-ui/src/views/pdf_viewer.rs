@@ -25,7 +25,7 @@ use crate::pdf_model::{
 };
 use crate::pdf_render::PdfDocument;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, img, radius};
+use crate::theme::{ActiveTheme as _, fs, img, radius};
 
 pub enum PdfViewerEvent {
     Closed,
@@ -491,7 +491,7 @@ impl Render for PdfViewer {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(14.))
+                                            .text_size(fs(14.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(self.media.filename.clone()),
                                     )

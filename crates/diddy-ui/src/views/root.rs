@@ -189,6 +189,7 @@ impl DiddyRoot {
             return;
         }
         self.settings_open = true;
+        crate::components::cover_tooltips(window);
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
         let settings = match &self.settings {

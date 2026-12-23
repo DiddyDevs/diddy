@@ -8,7 +8,7 @@ use super::auth;
 use super::connections::OpenConnections;
 use crate::assets::MONO_FONT;
 use crate::components::{Spinner, h_flex, v_flex};
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 /// How long the first sync may take before the card says so.
 pub const SLOW_AFTER: Duration = Duration::from_secs(8);
@@ -151,7 +151,7 @@ fn pill(
         .flex()
         .items_center()
         .rounded_full()
-        .text_size(px(14.))
+        .text_size(fs(14.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(text)
         .cursor_pointer()
@@ -186,8 +186,8 @@ pub fn render(
                 .when(phase.waiting(), |el| el.child(Spinner::new().size(px(24.))))
                 .child(
                     div()
-                        .text_size(px(20.))
-                        .line_height(px(28.))
+                        .text_size(fs(20.))
+                        .line_height(fs(28.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(phase.heading()),
                 ),
@@ -199,13 +199,13 @@ pub fn render(
                 .rounded(px(8.))
                 .bg(theme.window)
                 .font_family(MONO_FONT)
-                .text_size(px(14.))
+                .text_size(fs(14.))
                 .child(server.to_owned()),
         )
         .child(
             div()
-                .text_size(px(14.))
-                .line_height(px(20.))
+                .text_size(fs(14.))
+                .line_height(fs(20.))
                 .child(phase.explanation()),
         )
         .child(
@@ -236,7 +236,7 @@ pub fn render(
         )
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .text_color(theme.muted_foreground)
                 .child(diddy_i18n::t!(
                     "Your account and your local keys are not deleted by this."

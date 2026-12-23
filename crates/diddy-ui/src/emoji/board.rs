@@ -4,7 +4,7 @@ use gpui::{Context, Entity, EventEmitter, FontWeight, Window, div, px};
 
 use super::{EmojiPicker, EmojiPickerEvent, StickerPicker, StickerPickerEvent};
 use crate::components::{h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardTab {
@@ -96,7 +96,7 @@ impl Render for EmojiBoard {
                 .items_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .when(active, |el| {
                     el.bg(theme.foreground.opacity(0.10))

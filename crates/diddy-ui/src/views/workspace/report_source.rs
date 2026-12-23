@@ -9,7 +9,7 @@ use super::Workspace;
 use crate::assets::MONO_FONT;
 use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 use crate::views::message_actions::copy_text;
 use crate::views::message_dialogs::{
     COPY_LABEL, REPORT_FAILED, REPORT_TITLE, REPORT_WARNING, REPORTED, SOURCE_TITLE,
@@ -264,7 +264,7 @@ impl Workspace {
             .rounded(px(8.))
             .bg(theme.primary)
             .text_color(theme.primary_foreground)
-            .text_size(px(12.))
+            .text_size(fs(12.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|el| el.bg(theme.primary_hover))
@@ -282,7 +282,7 @@ impl Workspace {
                 h_flex().flex_1().min_w_0().gap(px(8.)).child(back).child(
                     div()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(fs(14.))
                         .child(diddy_i18n::text(SOURCE_TITLE)),
                 ),
             )

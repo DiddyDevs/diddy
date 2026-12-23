@@ -11,7 +11,7 @@ use crate::avatar_motion_model::AvatarPlace;
 use crate::components::{Avatar, close_on_escape, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::message_model::{reaction_viewer_title, viewer_people, viewer_selection};
-use crate::theme::{ActiveTheme as _, radius};
+use crate::theme::{ActiveTheme as _, fs, radius};
 
 /// Which message's reactions are open and which one is selected.
 #[derive(Clone, Debug)]
@@ -92,13 +92,13 @@ pub fn render(
                 .border_color(border)
                 .bg(fill)
                 .cursor_pointer()
-                .text_size(px(14.))
+                .text_size(fs(14.))
                 .child(reaction_key_element(
                     &group.key,
                     Some(window.current_view()),
                     cx,
                 ))
-                .child(div().text_size(px(13.)).child(group.count.to_string()))
+                .child(div().text_size(fs(13.)).child(group.count.to_string()))
                 .on_click(move |_, window, cx| select(ix, window, cx))
         }));
 
@@ -111,7 +111,6 @@ pub fn render(
                 .seed(user.id.clone())
                 .place(AvatarPlace::MemberList)
                 .image(user.avatar_url.clone())
-                .person()
                 .size(px(24.));
             let name = user.name.clone();
             let hover = theme.list_hover;
@@ -126,7 +125,7 @@ pub fn render(
                 .hover(move |style| style.bg(hover))
                 .on_click(move |_, window, cx| profile(user.clone(), window, cx))
                 .child(avatar)
-                .child(div().min_w_0().truncate().text_size(px(14.)).child(name))
+                .child(div().min_w_0().truncate().text_size(fs(14.)).child(name))
         });
 
     let close = handlers.close.clone();
@@ -168,7 +167,7 @@ pub fn render(
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(16.))
+                                        .text_size(fs(16.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(reaction_viewer_title(&selected.key)),
                                 )

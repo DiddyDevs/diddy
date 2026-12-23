@@ -18,7 +18,7 @@ use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{MAX_TEXT_BYTES, TextPage, text_page, text_too_big};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 pub enum TextViewerEvent {
     Closed,
@@ -181,8 +181,8 @@ impl Render for TextViewer {
                         v_flex()
                             .p_6()
                             .font_family(MONO_FONT)
-                            .text_size(px(13.))
-                            .line_height(px(20.))
+                            .text_size(fs(13.))
+                            .line_height(fs(20.))
                             .children(page.lines.iter().map(|line| {
                                 // An empty line keeps its height.
                                 div().min_h(px(20.)).child(if line.is_empty() {
@@ -267,7 +267,7 @@ impl Render for TextViewer {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(14.))
+                                            .text_size(fs(14.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(self.media.filename.clone()),
                                     )

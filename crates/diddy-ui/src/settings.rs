@@ -48,6 +48,8 @@ impl SettingsStore {
     }
 
     fn apply_redraw(&self, scope: RedrawScope, cx: &mut Context<Self>) {
+        // Refreshes the windows itself when it changed.
+        cx.set_reduce_motion(self.settings.reduce_motion);
         match scope {
             RedrawScope::None => {}
             RedrawScope::NotifyOnly => cx.notify(),
@@ -137,6 +139,8 @@ fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
 /// Call before the theme is initialised.
 pub fn init(path: PathBuf, cx: &mut App) {
     let store = cx.new(|_| SettingsStore::new(path));
+    let reduce_motion = store.read(cx).settings().reduce_motion;
+    cx.set_reduce_motion(reduce_motion);
     cx.set_global(GlobalSettings(store));
 }
 

@@ -4,9 +4,13 @@ mod avatar;
 mod blink;
 mod button;
 mod context_menu;
+mod empty_state;
 mod field_frame;
+pub mod focus;
 mod icon;
+mod icon_button;
 mod modal;
+pub mod motion;
 mod qr_code;
 mod segmented;
 mod spinner;
@@ -20,8 +24,10 @@ mod unread_badge;
 pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
+pub use empty_state::{EmptyState, kbd, skeleton};
 pub use field_frame::FieldFrame;
 pub use icon::{Glyph, icon, icon_20};
+pub use icon_button::{IconButton, IconButtonSize};
 pub use modal::{Alert, FooterButton, Modal, close_on_escape};
 pub use qr_code::qr_code;
 pub use segmented::SegmentedControl;
@@ -32,7 +38,7 @@ pub use status_menu::{
 };
 pub use text_input::{InputEvent, TextInput};
 pub use toggle::Toggle;
-pub use tooltip::Tooltip;
+pub use tooltip::{Tooltip, cover as cover_tooltips};
 pub use unread_badge::unread_badge;
 
 use gpui::{App, Div, Styled, div};
@@ -40,6 +46,7 @@ use gpui::{App, Div, Styled, div};
 /// Call once at startup, before any [`TextInput`] gets focus.
 pub fn init(cx: &mut App) {
     text_input::bind_keys(cx);
+    focus::init(cx);
 }
 
 /// A column.

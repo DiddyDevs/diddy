@@ -29,7 +29,7 @@ use crate::media_model::{
 use crate::originals;
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 /// Asks the workspace to open the full-size viewer for a picture.
 #[derive(Clone, Debug)]
@@ -466,7 +466,7 @@ pub(super) fn file_header(
                 .items_center()
                 .rounded_full()
                 .bg(theme.secondary)
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .child(badge),
         )

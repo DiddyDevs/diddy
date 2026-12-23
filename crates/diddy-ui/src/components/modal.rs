@@ -4,13 +4,14 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement,
     KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, Stateful, Styled, Window, div,
-    hsla, prelude::*, px, rems,
+    hsla, prelude::*, px,
 };
 
 use super::button::ClickHandler;
-use super::{Button, ButtonVariant, h_flex, icon, v_flex};
+use super::motion::{self, From};
+use super::{Button, ButtonVariant, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme, Theme, font_size, radius};
+use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 
 /// Width of an [`Alert`].
 const ALERT_WIDTH: Pixels = px(320.);
@@ -64,10 +65,14 @@ enum DialogKey {
 /// What `key` does in a dialog. A focused text field inside the dialog
 /// answers Escape and Enter itself: its owner hears them as input events,
 /// so the dialog only keeps them from reaching the views behind it.
-fn dialog_key(key: &str, modified: bool, in_text_input: bool) -> DialogKey {
+///
+/// Enter on a control the user walked to with Tab presses that control, not
+/// the dialog's main action.
+fn dialog_key(key: &str, modified: bool, in_text_input: bool, on_control: bool) -> DialogKey {
     match key {
         "escape" | "enter" if modified => DialogKey::Pass,
         "escape" | "enter" if in_text_input => DialogKey::Swallow,
+        "enter" if on_control => DialogKey::Swallow,
         "escape" => DialogKey::Cancel,
         "enter" => DialogKey::Confirm,
         _ => DialogKey::Pass,
@@ -127,6 +132,7 @@ impl DialogFocus {
     /// it into one of the dialog's fields, so keys reach the dialog and not
     /// the view behind it.
     fn new(window: &mut Window, cx: &mut gpui::Context<Self>) -> Self {
+        super::cover_tooltips(window);
         let handle = cx.focus_handle();
         let window_handle = window.window_handle();
         cx.on_release(move |this: &mut Self, cx| {
@@ -198,9 +204,9 @@ fn on_dialog_keys(
     cancel: Option<ClickHandler>,
     confirm: Option<ClickHandler>,
 ) -> Stateful<Div> {
-    element
-        .track_focus(focus)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+    let dialog = focus.clone();
+    focus::trap(element, focus).track_focus(focus).on_key_down(
+        move |event: &KeyDownEvent, window, cx| {
             let in_text_input = window
                 .context_stack()
                 .iter()
@@ -208,17 +214,20 @@ fn on_dialog_keys(
             let modifiers = &event.keystroke.modifiers;
             let modified =
                 modifiers.control || modifiers.platform || modifiers.alt || modifiers.shift;
-            let handler = match dialog_key(&event.keystroke.key, modified, in_text_input) {
-                DialogKey::Pass => return,
-                DialogKey::Swallow => None,
-                DialogKey::Cancel => cancel.as_ref(),
-                DialogKey::Confirm => confirm.as_ref(),
-            };
+            let on_control = !dialog.is_focused(window) && dialog.contains_focused(window, cx);
+            let handler =
+                match dialog_key(&event.keystroke.key, modified, in_text_input, on_control) {
+                    DialogKey::Pass => return,
+                    DialogKey::Swallow => None,
+                    DialogKey::Cancel => cancel.as_ref(),
+                    DialogKey::Confirm => confirm.as_ref(),
+                };
             cx.stop_propagation();
             if let Some(handler) = handler {
                 handler(&ClickEvent::default(), window, cx);
             }
-        })
+        },
+    )
 }
 
 /// A sheet: a header with the title and a round close button, the body and a
@@ -352,8 +361,8 @@ impl RenderOnce for Modal {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(rems_of(font_size::HEADLINE))
-                    .line_height(rems_of(22.))
+                    .text_size(fs(font_size::HEADLINE))
+                    .line_height(fs(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             )
@@ -370,7 +379,7 @@ impl RenderOnce for Modal {
                 .pb(px(20.))
                 .children(self.footer)
         });
-        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(
+        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(motion::appear(
             surface(&theme)
                 .w(self.width)
                 .child(header)
@@ -389,7 +398,10 @@ impl RenderOnce for Modal {
                         .child(v_flex().gap_3().text_sm().children(self.body)),
                 )
                 .children(footer),
-        )
+            "dialog-appears",
+            motion::CALM,
+            From::Below,
+        ))
     }
 }
 
@@ -475,7 +487,7 @@ impl RenderOnce for Alert {
                 .text_left()
                 .children(self.content)
         });
-        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(
+        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(motion::appear(
             surface(&theme)
                 .w(ALERT_WIDTH)
                 .pt(px(24.))
@@ -499,15 +511,15 @@ impl RenderOnce for Alert {
                         )
                         .child(
                             div()
-                                .text_size(rems_of(font_size::CALLOUT))
-                                .line_height(rems_of(20.))
+                                .text_size(fs(font_size::CALLOUT))
+                                .line_height(fs(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(self.title),
                         )
                         .children(self.text.map(|text| {
                             div()
-                                .text_size(rems_of(font_size::BODY))
-                                .line_height(rems_of(18.))
+                                .text_size(fs(font_size::BODY))
+                                .line_height(fs(18.))
                                 .text_color(theme.foreground.opacity(0.75))
                                 .child(text)
                         }))
@@ -521,12 +533,11 @@ impl RenderOnce for Alert {
                         .px(px(20.))
                         .children(self.buttons.into_iter().map(Button::in_sheet)),
                 ),
-        )
+            "dialog-appears",
+            motion::CALM,
+            From::Below,
+        ))
     }
-}
-
-fn rems_of(pixels_at_default: f32) -> gpui::Rems {
-    rems(pixels_at_default / 16.)
 }
 
 fn backdrop(id: ElementId, theme: &Theme) -> Stateful<Div> {
@@ -561,7 +572,7 @@ fn surface(theme: &Theme) -> Div {
 
 fn close_button(theme: &Theme, on_close: ClickHandler) -> impl IntoElement + use<> {
     let hover = theme.foreground.opacity(0.14);
-    div()
+    let button = div()
         .id("sheet-close")
         .flex_none()
         .size(px(32.))
@@ -570,9 +581,10 @@ fn close_button(theme: &Theme, on_close: ClickHandler) -> impl IntoElement + use
         .justify_center()
         .rounded_full()
         .bg(theme.list_hover)
+        .child(icon(Icon::Cross, px(14.)));
+    focus::control(button, theme)
         .cursor_pointer()
         .hover(move |el| el.bg(hover))
-        .child(icon(Icon::Cross, px(14.)))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
             on_close(event, window, cx)
@@ -586,16 +598,19 @@ mod tests {
 
     #[test]
     fn escape_and_enter_belong_to_a_focused_text_field() {
-        assert_eq!(dialog_key("escape", false, false), DialogKey::Cancel);
-        assert_eq!(dialog_key("enter", false, false), DialogKey::Confirm);
+        assert_eq!(dialog_key("escape", false, false, false), DialogKey::Cancel);
+        assert_eq!(dialog_key("enter", false, false, false), DialogKey::Confirm);
         // The field's owner answers them; the views behind the dialog do not.
-        assert_eq!(dialog_key("escape", false, true), DialogKey::Swallow);
-        assert_eq!(dialog_key("enter", false, true), DialogKey::Swallow);
+        assert_eq!(dialog_key("escape", false, true, false), DialogKey::Swallow);
+        assert_eq!(dialog_key("enter", false, true, false), DialogKey::Swallow);
         // Shortcuts and other keys are not the dialog's.
-        assert_eq!(dialog_key("enter", true, false), DialogKey::Pass);
-        assert_eq!(dialog_key("escape", true, false), DialogKey::Pass);
-        assert_eq!(dialog_key("a", false, false), DialogKey::Pass);
-        assert_eq!(dialog_key("space", false, false), DialogKey::Pass);
+        assert_eq!(dialog_key("enter", true, false, false), DialogKey::Pass);
+        assert_eq!(dialog_key("escape", true, false, false), DialogKey::Pass);
+        assert_eq!(dialog_key("a", false, false, false), DialogKey::Pass);
+        assert_eq!(dialog_key("space", false, false, false), DialogKey::Pass);
+        // On a button reached with Tab, Enter presses that one.
+        assert_eq!(dialog_key("enter", false, false, true), DialogKey::Swallow);
+        assert_eq!(dialog_key("escape", false, false, true), DialogKey::Cancel);
     }
 
     #[test]

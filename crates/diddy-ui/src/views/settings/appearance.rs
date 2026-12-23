@@ -224,6 +224,16 @@ impl SettingsView {
                 ),
                 switch_row(
                     cx,
+                    "reduce-motion",
+                    diddy_i18n::t!("Reduce Motion"),
+                    Some(diddy_i18n::t!(
+                        "Menus and dialogs appear without moving, and GIFs stand still."
+                    )),
+                    settings.reduce_motion,
+                    |value, _, cx| prefs::edit(cx, |s| s.reduce_motion = value),
+                ),
+                switch_row(
+                    cx,
                     "dynamic-title",
                     diddy_i18n::t!("Dynamic Page Title"),
                     Some(diddy_i18n::t!(
@@ -244,7 +254,7 @@ impl SettingsView {
                 ),
                 row(
                     cx,
-                    diddy_i18n::t!("Page Zoom"),
+                    diddy_i18n::t!("Text Size"),
                     Some(
                         diddy_i18n::t!(
                             "Between {{min}}% and {{max}}%. Press Enter to apply.",

@@ -5,7 +5,7 @@ use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px, relative};
 
 use super::message_actions::{ActionHandler, MessageAction};
 use crate::components::{h_flex, v_flex};
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 
 pub struct PollCard<'a> {
     pub id: ElementId,
@@ -39,7 +39,7 @@ impl PollCard<'_> {
                 .items_center()
                 .justify_center()
                 .border_2()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .when(multi, |el| el.rounded(px(5.)))
                 .when(!multi, |el| el.rounded_full())
                 .map(|el| {
@@ -100,7 +100,7 @@ impl PollCard<'_> {
                         .relative()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(14.))
+                        .text_size(fs(14.))
                         .when(top, |el| el.font_weight(FontWeight::SEMIBOLD))
                         .child(SharedString::from(answer.text.clone())),
                 )
@@ -109,7 +109,7 @@ impl PollCard<'_> {
                         div()
                             .relative()
                             .flex_none()
-                            .text_size(px(13.))
+                            .text_size(fs(13.))
                             .opacity(0.85)
                             .child(SharedString::from(count_label(count, tally.voters))),
                     )
@@ -129,12 +129,12 @@ impl PollCard<'_> {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(15.))
+                    .text_size(fs(15.))
                     .child(SharedString::from(poll.question.clone())),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(fs(12.))
                     .opacity(0.7)
                     .child(SharedString::from(hint(poll))),
             )
@@ -143,7 +143,7 @@ impl PollCard<'_> {
                 h_flex()
                     .justify_between()
                     .gap_2()
-                    .text_size(px(12.))
+                    .text_size(fs(12.))
                     .opacity(0.75)
                     .child(SharedString::from(footer(&tally, self.failed)))
                     .when(poll.ended, |el| el.child(diddy_i18n::t!("Ended"))),

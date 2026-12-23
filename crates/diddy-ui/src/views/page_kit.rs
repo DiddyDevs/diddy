@@ -3,9 +3,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, div, px};
 
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Avatar, h_flex, icon, icon_20, v_flex};
+use crate::components::{Avatar, EmptyState, h_flex, icon, icon_20, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 pub const CONTENT_WIDTH: f32 = 964.;
 
@@ -26,7 +26,7 @@ pub fn page_header(glyph: Icon, title: impl Into<SharedString>, cx: &App) -> Div
         .child(
             div()
                 .truncate()
-                .text_size(px(font_size::HEADLINE))
+                .text_size(fs(font_size::HEADLINE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.into()),
         )
@@ -52,7 +52,7 @@ pub fn page_column() -> Div {
 /// A small label above a field or a row of chips ("Filter", "Search").
 pub fn field_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.foreground.opacity(0.8))
         .child(text.into())
@@ -61,7 +61,7 @@ pub fn field_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
 /// A section title ("Results for …", "Primary").
 pub fn section_title(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(font_size::HEADLINE))
+        .text_size(fs(font_size::HEADLINE))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
@@ -96,7 +96,7 @@ pub fn chip(
         .border_color(line)
         .bg(fill)
         .text_color(text)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .cursor_pointer()
         .when(!selected, |el| el.hover(move |el| el.bg(hover)))
         .children(selected.then(|| icon(Icon::Check, px(14.))))
@@ -116,7 +116,7 @@ pub fn pill(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .rounded_full()
         .bg(theme.secondary)
         .text_color(theme.foreground)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .cursor_pointer()
         .hover(move |el| el.bg(hover))
 }
@@ -149,7 +149,7 @@ pub fn note(tone: Tone, theme: &Theme) -> Div {
         .rounded(radius::ROW)
         .bg(fill)
         .text_color(text)
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
 }
 
 /// The card every listed message or invite sits on.
@@ -165,30 +165,8 @@ pub fn hero(
     glyph: Icon,
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
-    theme: &Theme,
 ) -> AnyElement {
-    v_flex()
-        .items_center()
-        .gap(px(8.))
-        .py(px(48.))
-        .px(px(16.))
-        .child(icon(glyph, px(48.)).color(theme.foreground.opacity(0.7)))
-        .child(
-            div()
-                .text_size(px(font_size::TITLE2))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_center()
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .max_w(px(360.))
-                .text_size(px(font_size::BODY))
-                .text_color(theme.muted_foreground)
-                .text_center()
-                .child(text.into()),
-        )
-        .into_any_element()
+    EmptyState::new(glyph, title).text(text).into_any_element()
 }
 
 /// The room's picture, or the icon of its kind.

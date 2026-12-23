@@ -11,7 +11,7 @@ use super::CallView;
 use crate::call_state::{self, StreamKey, StreamZoom};
 use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::font_size;
+use crate::theme::{font_size, fs};
 
 /// A press that moved this far is a drag of the picture, not a click.
 const DRAG_THRESHOLD: f32 = 4.;
@@ -388,7 +388,7 @@ impl CallView {
                 tool_button("stream-zoom-reset", zoom.reset_hint(), zoom.is_zoomed())
                     .min_w(px(46.))
                     .px(px(4.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{}%", zoom.percent()))
                     .on_click(cx.listener(|this, _, _, cx| {

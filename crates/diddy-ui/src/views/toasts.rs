@@ -4,7 +4,7 @@ use gpui::{BoxShadow, Context, Entity, FontWeight, MouseButton, Window, div, hsl
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 use crate::toast_model::{self, TOAST_BODY_LINES, TOAST_HEIGHT, TOAST_WIDTH};
 
 pub struct ToastHost {
@@ -110,15 +110,15 @@ impl Render for ToastHost {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(14.))
+                                    .text_size(fs(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(toast.title.clone()),
                             )
                             .child(
                                 div()
                                     .line_clamp(TOAST_BODY_LINES)
-                                    .text_size(px(13.))
-                                    .line_height(px(17.))
+                                    .text_size(fs(13.))
+                                    .line_height(fs(17.))
                                     .text_color(theme.muted_foreground)
                                     .child(toast.body.clone()),
                             ),

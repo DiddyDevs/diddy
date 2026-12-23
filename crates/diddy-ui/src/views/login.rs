@@ -20,7 +20,7 @@ use crate::images::decodable_format;
 use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 const SERVERS: [&str; 5] = [
     "converser.eu",
@@ -618,7 +618,7 @@ impl Render for LoginView {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .text_size(px(13.))
+                        .text_size(fs(13.))
                         .child(diddy_i18n::t!("New here?")),
                 )
                 .child(

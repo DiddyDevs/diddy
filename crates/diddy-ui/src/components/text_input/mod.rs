@@ -23,9 +23,10 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
+use super::focus::FocusNext;
 use super::undo::{EditKind, UndoStack};
 use crate::spelling;
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, fs};
 use diddy_i18n::t;
 use layout::TextLayout;
 
@@ -65,8 +66,6 @@ actions!(
         Enter,
         ShiftEnter,
         SecondaryEnter,
-        FocusNext,
-        FocusPrev,
         ShowCharacterPalette,
     ]
 );
@@ -87,8 +86,6 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-end", SelectToEnd, c),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", ShiftEnter, c),
-        KeyBinding::new("tab", FocusNext, c),
-        KeyBinding::new("shift-tab", FocusPrev, c),
         KeyBinding::new("escape", Cancel, c),
         KeyBinding::new("up", MoveUp, c),
         KeyBinding::new("down", MoveDown, c),
@@ -1084,16 +1081,13 @@ impl TextInput {
         }
     }
 
-    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_next(&mut self, _: &FocusNext, _: &mut Window, cx: &mut Context<Self>) {
         if self.intercept {
             cx.emit(InputEvent::PressTab);
             return;
         }
-        window.focus_next(cx);
-    }
-
-    fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus_prev(cx);
+        // The dialog around the field, or the window, moves the focus.
+        cx.propagate();
     }
 
     fn show_character_palette(
@@ -1616,7 +1610,6 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::shift_enter))
             .on_action(cx.listener(Self::secondary_enter))
             .on_action(cx.listener(Self::focus_next))
-            .on_action(cx.listener(Self::focus_prev))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1635,19 +1628,19 @@ impl Render for TextInput {
                     .border_color(theme.input_border)
                     .bg(theme.input_background)
                     .focus(|style| style.border_color(theme.ring))
-                    .when(!multiline, |el| el.h(px(36.)))
-                    .when(multiline, |el| el.min_h(px(36.)).py(px(7.)))
+                    .when(!multiline, |el| el.h(fs(36.)))
+                    .when(multiline, |el| el.min_h(fs(36.)).py(px(7.)))
             })
             .when(self.bare, |el| {
-                el.when(!multiline, |el| el.h(px(48.)))
+                el.when(!multiline, |el| el.h(fs(48.)))
                     .when(multiline, |el| el.py(px(13.)))
             })
             .map(|el| match self.text_size {
-                Some(size) => el.text_size(px(size)),
+                Some(size) => el.text_size(fs(size)),
                 None => el.text_sm(),
             })
             .when(multiline, |el| {
-                el.line_height(px((self.text_size.unwrap_or(14.) * 1.5).round()))
+                el.line_height(fs((self.text_size.unwrap_or(14.) * 1.5).round()))
             })
             .child(TextElement { input: cx.entity() })
             .children(menu)

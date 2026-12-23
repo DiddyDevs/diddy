@@ -6,7 +6,7 @@ use super::register::{BackToLogin, account_link};
 use super::{auth, oauth};
 use crate::components::{Button, InputEvent, TextInput, v_flex};
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 const LOGOUT_DEVICES: bool = false;
 
@@ -207,7 +207,7 @@ impl ResetPasswordView {
             .gap(px(16.))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(fs(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child(diddy_i18n::t!(
                         "Homeserver {{server}} will send you an email to let you reset your password.",
@@ -241,7 +241,7 @@ impl ResetPasswordView {
             .gap(px(16.))
             .child(
                 div()
-                    .text_size(px(17.))
+                    .text_size(fs(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Verification Request Sent")),
             )
@@ -358,7 +358,7 @@ impl Render for ResetPasswordView {
                     .flex()
                     .justify_center()
                     .gap(px(4.))
-                    .text_size(px(13.))
+                    .text_size(fs(13.))
                     .child(diddy_i18n::t!("Remember your password?"))
                     .child(
                         account_link("reset-password-back", diddy_i18n::t!("Log In"), self.busy)

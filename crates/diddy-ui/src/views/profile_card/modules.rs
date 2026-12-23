@@ -13,7 +13,7 @@ use gpui::{AnyElement, App, Div, ElementId, FontWeight, Hsla, SharedString, Wind
 
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{Theme, font_size, radius};
+use crate::theme::{Theme, font_size, fs, radius};
 
 /// Picks a tab of the tabs layout.
 pub type TabHandler = Rc<dyn Fn(CardTab, &mut Window, &mut App)>;
@@ -64,13 +64,13 @@ fn pill(accent: Option<Hsla>, theme: &Theme) -> Div {
         .border_1()
         .border_color(border)
         .bg(bg)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
 }
 
 fn section(title: impl Into<SharedString>, theme: &Theme) -> Div {
     v_flex().gap(px(6.)).child(
         div()
-            .text_size(px(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.muted_foreground)
             .child(title.into()),
@@ -137,7 +137,7 @@ fn module(
         CardModule::Bio => {
             let bio = diddy?.bio.clone()?;
             let text = div()
-                .text_size(px(if compact {
+                .text_size(fs(if compact {
                     font_size::CAPTION
                 } else {
                     font_size::BODY
@@ -184,13 +184,13 @@ fn module(
                                 .child(
                                     div()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_size(px(font_size::BODY))
+                                        .text_size(fs(font_size::BODY))
                                         .line_clamp(2)
                                         .child(activity.text.clone()),
                                 )
                                 .children(activity.detail.clone().map(|detail| {
                                     div()
-                                        .text_size(px(font_size::CAPTION))
+                                        .text_size(fs(font_size::CAPTION))
                                         .text_color(theme.muted_foreground)
                                         .line_clamp(2)
                                         .child(detail)
@@ -312,7 +312,7 @@ pub(super) fn card_modules(mut data: ModuleData, theme: &Theme) -> Option<AnyEle
                     .justify_center()
                     .gap(px(4.))
                     .rounded(px(7.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .cursor_pointer()
                     .when(selected, |el| el.bg(theme.popover).shadow_sm())
                     .when(!selected, |el| el.text_color(theme.muted_foreground))

@@ -5,7 +5,7 @@ use gpui::{Action as _, App, Div, div, px};
 use super::connections::OpenConnectionsMenu;
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 
 /// The colour of the strip: folds' `Success`, `Warning` and `Critical`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,8 +83,8 @@ pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
                     .min_h(px(24.))
                     .bg(fill)
                     .text_color(text)
-                    .text_size(px(font_size::CAPTION))
-                    .line_height(px(16.))
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(16.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(banner.text)
                     .when(banner.connections, |el| {

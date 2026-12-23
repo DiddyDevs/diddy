@@ -18,7 +18,7 @@ use crate::inbox_model::{
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::profile_model::name_color;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::local_message_time_label;
 use crate::views::page_kit::{
     Tone, card, chip, field_label, note, page_body, page_column, page_header, pill, room_avatar,
@@ -178,7 +178,6 @@ impl NotificationsView {
                         Avatar::new(item.sender_name.clone())
                             .seed(item.sender_id.clone())
                             .image(avatar)
-                            .person()
                             .size(px(32.)),
                     )
                     .child(
@@ -197,7 +196,7 @@ impl NotificationsView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.muted_foreground)
                                     .child(local_message_time_label(item.timestamp_ms)),
                             ),
@@ -216,7 +215,7 @@ impl NotificationsView {
             .child(
                 div()
                     .pl(px(40.))
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .child(item.body.to_plain()),
             )
             .into_any_element()
@@ -293,7 +292,7 @@ impl NotificationsView {
                     .child(diddy_i18n::text(NO_NOTIFICATIONS))
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(diddy_i18n::text(NO_NOTIFICATIONS_TEXT)),
                     )

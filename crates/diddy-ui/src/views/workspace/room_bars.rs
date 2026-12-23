@@ -7,7 +7,7 @@ use gpui::{AnyElement, FontWeight, SharedString, div, px};
 
 use super::Workspace;
 use crate::components::{Button, h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 /// How often the access of the open room is read again; it is only a look at
 /// what the core already knows, but a sync can change it.
@@ -125,7 +125,7 @@ impl Workspace {
                 .p(px(8.))
                 .child(
                     div()
-                        .text_size(px(font_size::CALLOUT))
+                        .text_size(fs(font_size::CALLOUT))
                         .child(diddy_i18n::text(NO_PERMISSION_MESSAGE)),
                 )
                 .into_any_element(),
@@ -177,7 +177,7 @@ impl Workspace {
                     .rounded(crate::theme::radius::CONTROL)
                     .bg(theme.success)
                     .text_color(theme.primary_foreground)
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .child(diddy_i18n::t!("Open New Room"))
@@ -212,12 +212,12 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .child(tombstone.message().to_owned()),
                     )
                     .children(error.map(|message| {
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(message)
                     })),

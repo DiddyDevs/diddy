@@ -13,7 +13,7 @@ use crate::jump_to_time_model::{clamp_choice, date_label, earliest, presets, tim
 use crate::send_later_model::{PickerRange, picked_ms};
 use crate::settings;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -168,7 +168,7 @@ impl JumpToTimeDialog {
 /// A small grey title above a part of the dialog.
 fn caption(text: &'static str, cx: &App) -> gpui::Div {
     div()
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(text)
@@ -219,7 +219,7 @@ impl Render for JumpToTimeDialog {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .cursor_pointer()
                     .when(selected, |el| {
                         el.bg(theme.success_container)
@@ -263,7 +263,7 @@ impl Render for JumpToTimeDialog {
                     )
                     .children(self.error.clone().map(|message| {
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(message)
                     })),

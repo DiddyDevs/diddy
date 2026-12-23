@@ -7,7 +7,7 @@ use super::{CallView, join_call};
 use crate::call_state::end_text;
 use crate::components::{Avatar, Button, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// More than this many participants are folded into "+N Others".
 const SHOWN: usize = 4;
@@ -76,7 +76,6 @@ impl CallView {
                         Avatar::new(person.name.clone())
                             .seed(user_id.clone())
                             .image(person.avatar_url.clone())
-                            .person()
                             .size(px(36.)),
                     )
                     .child(
@@ -84,7 +83,7 @@ impl CallView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CALLOUT - 1.))
+                            .text_size(fs(font_size::CALLOUT - 1.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(person.name),
                     )
@@ -108,7 +107,7 @@ impl CallView {
                     .border_color(theme.border)
                     .hover(|el| el.bg(theme.list_hover))
                     .text_color(theme.muted_foreground)
-                    .text_size(px(font_size::CALLOUT - 1.))
+                    .text_size(fs(font_size::CALLOUT - 1.))
                     .child(div().flex_1().child(label))
                     .child(icon(
                         if self.all_members {
@@ -132,7 +131,7 @@ impl CallView {
                         .min_h(px(24.))
                         .child(
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground.opacity(0.6))
                                 .child(diddy_i18n::t!("Participants")),
@@ -145,7 +144,7 @@ impl CallView {
                                 .rounded_full()
                                 .bg(theme.primary_container)
                                 .text_color(theme.primary_on_container)
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(div().size(px(6.)).rounded_full().bg(theme.primary))
                                 .child(diddy_i18n::t!("{{total}} Live", total = total)),
@@ -273,7 +272,7 @@ impl CallView {
                         .rounded_full()
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .when(connecting, |el| el.opacity(0.7))
                         .when(blocked.is_some() && !connecting, |el| el.opacity(0.4))
@@ -363,7 +362,7 @@ impl CallView {
                             .min_h(px(20.))
                             .px(px(8.))
                             .text_center()
-                            .text_size(px(font_size::CALLOUT - 1.))
+                            .text_size(fs(font_size::CALLOUT - 1.))
                             .children(
                                 message.map(|(text, color)| div().text_color(color).child(text)),
                             ),

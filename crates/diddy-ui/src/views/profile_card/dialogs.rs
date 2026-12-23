@@ -15,7 +15,7 @@ use gpui::{
 use super::ProfileCard;
 use crate::components::{Avatar, Button, InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::profile_card_model::{AwaitedChange, RoomEntry, invite_candidates};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
 
 pub(super) enum CardDialog {
@@ -288,7 +288,7 @@ impl ProfileCard {
                     .child(notice_title(diddy_i18n::t!("Blocked User"), None))
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .child(diddy_i18n::t!(
                                 "You do not receive any messages or invites from this user."
                             )),
@@ -304,7 +304,7 @@ impl ProfileCard {
                 h_flex()
                     .flex_wrap()
                     .gap_1()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .child(label)
                     .child(div().font_weight(FontWeight::BOLD).child(value))
             };
@@ -328,7 +328,7 @@ impl ProfileCard {
                     .child(match notice.reason {
                         Some(reason) => line(diddy_i18n::t!("Reason:"), reason).into_any_element(),
                         None => div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .italic()
                             .child(diddy_i18n::t!("No Reason Provided."))
                             .into_any_element(),
@@ -340,7 +340,7 @@ impl ProfileCard {
         if let Some(error) = self.error.clone() {
             notices.push(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)
                     .into_any_element(),
@@ -435,7 +435,7 @@ impl ProfileCard {
                             } else if sent {
                                 el.child(
                                     div()
-                                        .text_size(px(font_size::CAPTION))
+                                        .text_size(fs(font_size::CAPTION))
                                         .text_color(theme.success)
                                         .child(diddy_i18n::t!("Invited")),
                                 )
@@ -444,7 +444,7 @@ impl ProfileCard {
                                     .hover(|el| el.bg(theme.list_hover))
                                     .child(
                                         div()
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
                                             .child(diddy_i18n::t!("Invite")),
                                     )
@@ -518,9 +518,9 @@ fn notice_title(title: &'static str, when: Option<String>) -> gpui::Div {
         .gap_2()
         .child(
             div()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .children(when.map(|when| div().text_size(px(font_size::CAPTION2)).child(when)))
+        .children(when.map(|when| div().text_size(fs(font_size::CAPTION2)).child(when)))
 }

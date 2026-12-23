@@ -10,7 +10,7 @@ use super::Workspace;
 use crate::components::{Avatar, Button, Modal, Tooltip, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_model::presence_label;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::room_menu;
 
 /// What the header remembers between frames.
@@ -330,7 +330,7 @@ impl Workspace {
                         .id("room-topic-text")
                         .max_h(px(360.))
                         .overflow_y_scroll()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .text_color(theme.foreground)
                         .child(topic),
                 )

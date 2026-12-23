@@ -16,7 +16,7 @@ use super::{GUTTER, MessageIntent, TimelineView, actions};
 use crate::components::{Avatar, Button, h_flex, icon, v_flex};
 use crate::message_model::Available;
 use crate::state_rows_model::{self as rows, UpdateRun};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model as model;
 use diddy_i18n::t;
 
@@ -194,7 +194,7 @@ impl TimelineView {
             .child(
                 div()
                     .text_color(theme.muted_foreground)
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .truncate()
                     .child(SharedString::from(rows::summarize_updates(&run.kinds))),
             )
@@ -240,7 +240,7 @@ impl TimelineView {
             .flex_1()
             .min_w_0()
             .text_color(theme.muted_foreground)
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .child(StyledText::new(text).with_highlights(highlights))
             .into_any_element();
 
@@ -406,16 +406,16 @@ impl TimelineView {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(px(rows::intro::NAME_SIZE))
-                                    .line_height(px(rows::intro::NAME_LINE))
+                                    .text_size(fs(rows::intro::NAME_SIZE))
+                                    .line_height(fs(rows::intro::NAME_LINE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(name)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(rows::intro::TOPIC_SIZE))
-                                    .line_height(px(rows::intro::TOPIC_LINE))
+                                    .text_size(fs(rows::intro::TOPIC_SIZE))
+                                    .line_height(fs(rows::intro::TOPIC_LINE))
                                     .text_color(theme.foreground)
                                     .child(SharedString::from(
                                         rows::intro_topic(topic.as_deref()).to_owned(),
@@ -423,8 +423,8 @@ impl TimelineView {
                             )
                             .children(created.map(|line| {
                                 div()
-                                    .text_size(px(rows::intro::CREATED_SIZE))
-                                    .line_height(px(rows::intro::CREATED_LINE))
+                                    .text_size(fs(rows::intro::CREATED_SIZE))
+                                    .line_height(fs(rows::intro::CREATED_LINE))
                                     .text_color(theme.muted_foreground)
                                     .child(line)
                             })),
@@ -476,7 +476,7 @@ fn state_row_shell(
         .child(
             div()
                 .flex_none()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .child(time),
         )
@@ -507,7 +507,7 @@ fn run_toggle(
         .items_center()
         .rounded(px(6.))
         .opacity(0.8)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.foreground)
         .cursor_pointer()

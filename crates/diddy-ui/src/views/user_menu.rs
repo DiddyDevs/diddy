@@ -5,7 +5,7 @@ use gpui::{AnyElement, App, ClipboardItem, Pixels, Point, Window, div, px};
 use crate::components::{ContextMenu, v_flex};
 use crate::rail::RailSelection;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 const MIN_WIDTH: Pixels = px(232.);
 
@@ -66,7 +66,7 @@ pub fn user_menu(
         .px(px(8.))
         .py(px(4.))
         .truncate()
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.foreground)
         .child(user.name.clone());

@@ -19,7 +19,7 @@ use crate::register_form_model::{
     FormInput, browser_notice, email_sent_message, email_to_send, form_problem,
 };
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 pub(super) struct BackToLogin;
 
@@ -626,7 +626,7 @@ impl RegisterView {
         }
         content.children(browser_notice(&form).map(|notice| {
             div()
-                .text_size(px(13.))
+                .text_size(fs(13.))
                 .text_color(theme.muted_foreground)
                 .child(notice)
         }))
@@ -791,7 +791,7 @@ impl Render for RegisterView {
                 .child(auth::heading(diddy_i18n::t!("Create an Account")))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(fs(13.))
                         .text_color(theme.muted_foreground)
                         .child(server_hint(&server, self.step.is_none())),
                 ),
@@ -801,7 +801,7 @@ impl Render for RegisterView {
             h_flex()
                 .justify_center()
                 .gap_1()
-                .text_size(px(14.))
+                .text_size(fs(14.))
                 .child(diddy_i18n::t!("Already have an account?"))
                 .child({
                     let disabled = self.busy || self.waiting_for_browser;

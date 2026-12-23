@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{FontWeight, SharedString, div, px};
 
 use super::h_flex;
-use crate::theme::{Theme, font_size};
+use crate::theme::{Theme, font_size, fs};
 
 pub fn unread_badge(label: Option<SharedString>, mention: bool, theme: &Theme) -> impl IntoElement {
     let (fill, text) = if mention {
@@ -20,7 +20,7 @@ pub fn unread_badge(label: Option<SharedString>, mention: bool, theme: &Theme) -
             .rounded_full()
             .bg(fill)
             .text_color(text)
-            .text_size(px(font_size::CAPTION2))
+            .text_size(fs(font_size::CAPTION2))
             .font_weight(FontWeight::SEMIBOLD)
             .child(label),
         // A dot has no text to carry it, so the quiet one is a stronger grey.

@@ -7,7 +7,7 @@ use super::message_actions::{ActionHandler, MessageAction};
 use crate::components::{ContextMenu, Tooltip, h_flex};
 use crate::message_menu_model::{MenuItem, menu_groups, quick_reactions};
 use crate::message_model::Available;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -104,8 +104,8 @@ fn quick_reaction_row(
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(20.))
-                .line_height(px(24.))
+                .text_size(fs(20.))
+                .line_height(fs(24.))
                 .hover(move |style| style.bg(hover))
                 .tooltip({
                     let emoji = emoji.clone();

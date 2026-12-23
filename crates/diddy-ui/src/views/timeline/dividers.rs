@@ -2,14 +2,14 @@ use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, SharedString, div, px};
 
 use crate::components::h_flex;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 use diddy_i18n::t;
 
 /// The small capsule text of both dividers: 11 px, 14 px line, semibold.
 fn pill_text(label: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(px(11.))
-        .line_height(px(14.))
+        .text_size(fs(11.))
+        .line_height(fs(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }

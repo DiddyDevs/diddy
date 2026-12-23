@@ -17,7 +17,7 @@ use crate::profile_card_model::{
     group_mutual_rooms, invite_candidates, mutual_rooms_label, server_of, server_url, user_link,
 };
 use crate::profile_model::parse_color;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 const CHIP_HEIGHT: f32 = 26.;
 const MENU_WIDTH: f32 = 200.;
@@ -50,7 +50,7 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
         .border_color(border)
         .bg(bg)
         .text_color(fg)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |el| el.bg(hover))
@@ -95,7 +95,7 @@ fn menu_popover(
                     .border_color(theme.border)
                     .bg(theme.popover)
                     .text_color(theme.foreground)
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .shadow_lg()
                     .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
                     .child(body),
@@ -151,7 +151,7 @@ fn heading(text: &'static str, theme: &Theme) -> Div {
     div()
         .px_2()
         .pt_1()
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
         .child(text)

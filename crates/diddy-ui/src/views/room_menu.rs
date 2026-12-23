@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::rail::Unread;
 use crate::search_model::SearchScope;
 use crate::state::{AppState, Page};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Closes the room menu, or another action of it with the same shape.
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -614,7 +614,7 @@ fn notification_switcher(
         .border_color(theme.rim)
         .bg(theme.menu)
         .text_color(theme.foreground)
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .shadow(theme.shadow_2())
         .children(rows)
 }

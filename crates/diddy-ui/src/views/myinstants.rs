@@ -23,7 +23,7 @@ use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::myinstants_model::{self as model, Tally};
 use crate::soundboard_sync;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 actions!(diddy, [OpenMyInstantsImport]);
 
@@ -565,7 +565,7 @@ impl Render for MyInstantsImport {
                 .child(
                     h_flex().justify_between().gap(px(8.)).child(select).child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(model::selection_line(selected, self.results.len(), more)),
                     ),
@@ -598,7 +598,7 @@ impl Render for MyInstantsImport {
             )
             .child(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .child(model::NOTE),
             );

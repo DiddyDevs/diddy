@@ -3,7 +3,7 @@ use gpui::{AnyElement, App, FontWeight, div, px};
 
 use crate::components::{Button, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 use crate::views::auth::TAGLINE;
 use diddy_i18n::t;
 
@@ -38,15 +38,15 @@ pub(crate) fn welcome_page(cx: &App) -> AnyElement {
         .child(
             div()
                 .mt(px(8.))
-                .text_size(px(22.))
-                .line_height(px(30.))
+                .text_size(fs(22.))
+                .line_height(fs(30.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t!("Welcome to Diddy")),
         )
         .child(
             div()
                 .flex()
-                .text_size(px(15.))
+                .text_size(fs(15.))
                 .text_color(theme.foreground)
                 .child(div().child(format!("{}\u{a0}", diddy_i18n::text(TAGLINE))))
                 .child(link(

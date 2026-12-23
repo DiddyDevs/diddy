@@ -650,7 +650,6 @@ impl Render for RoomDialogs {
                             .child(
                                 Avatar::new(person.name().to_owned())
                                     .seed(person.user_id.clone())
-                                    .person()
                                     .image(person.avatar_url.clone())
                                     .size(px(28.)),
                             )

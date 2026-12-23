@@ -24,7 +24,7 @@ use crate::explore_model::{
 use crate::icons::Icon;
 use crate::search_model::escape_clears;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// The space between cards, folds `config.space.S400`.
 const GRID_GAP: f32 = 16.;
@@ -318,14 +318,14 @@ impl ExploreView {
                 .border_1()
                 .border_color(theme.secondary_line)
                 .bg(theme.secondary)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .child(diddy_i18n::t!("Space"))
         });
         let members = data.member_count.map(|count| {
             h_flex()
                 .gap(px(4.))
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .child(icon(Icon::User, px(12.)))
                 .child(members_label(count))
         });
@@ -363,8 +363,8 @@ impl ExploreView {
                     .child(
                         div()
                             .min_h(topic_height)
-                            .text_size(px(font_size::CAPTION))
-                            .line_height(px(font_size::CAPTION * 1.4))
+                            .text_size(fs(font_size::CAPTION))
+                            .line_height(fs(font_size::CAPTION * 1.4))
                             .line_clamp(3)
                             .child(data.topic.clone()),
                     ),
@@ -373,7 +373,7 @@ impl ExploreView {
             .child(button)
             .children(error.map(|error| {
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)
             }))
@@ -450,7 +450,6 @@ impl ExploreView {
                 diddy_i18n::t!(
                     "Find and explore public rooms and spaces featured by client provider."
                 ),
-                theme,
             ))
             .child(
                 v_flex()
@@ -575,7 +574,7 @@ impl ExploreView {
                 .child(icon(Icon::Info, px(20.)))
                 .child(
                     div()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .child(diddy_i18n::t!("No communities found!")),
                 )
                 .into_any_element(),

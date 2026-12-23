@@ -9,7 +9,7 @@ use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 use super::{Workspace, custom_emoji};
 use crate::components::{Avatar, h_flex, v_flex};
 use crate::emoji;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Most entries shown; the list scrolls inside.
 const MAX_ITEMS: usize = 30;
@@ -560,7 +560,6 @@ impl Workspace {
                     Visual::Person { name, id, avatar } => Avatar::new(name.clone())
                         .seed(id.clone())
                         .image(avatar.clone())
-                        .person()
                         .size(px(24.))
                         .into_any_element(),
                     Visual::Room { name, id, avatar } => Avatar::new(name.clone())
@@ -581,7 +580,7 @@ impl Workspace {
                         .w(px(24.))
                         .flex()
                         .justify_center()
-                        .text_size(px(16.))
+                        .text_size(fs(16.))
                         .child(glyph.clone())
                         .into_any_element(),
                 };
@@ -601,7 +600,7 @@ impl Workspace {
                             .flex_none()
                             .max_w(px(260.))
                             .truncate()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .child(item.label.clone()),
                     )
@@ -612,7 +611,7 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .text_right()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.foreground.opacity(0.65))
                                 .child(detail),
                         )
@@ -657,7 +656,7 @@ impl Workspace {
                         .gap(px(6.))
                         .child(
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(
                                     menu.header

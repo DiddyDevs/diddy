@@ -7,7 +7,7 @@ use crate::call_state::{ANSWER_ENDS_CALL, CallPrefs, answer_joins, incoming_text
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 /// Call colours are the same in every theme, like on phones.
 const GREEN: u32 = 0x30d158;
@@ -149,16 +149,16 @@ fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(15.))
-                        .line_height(px(19.))
+                        .text_size(fs(15.))
+                        .line_height(fs(19.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(17.))
+                        .text_size(fs(13.))
+                        .line_height(fs(17.))
                         .text_color(theme.foreground.opacity(0.6))
                         .child(subtitle),
                 ),

@@ -2,19 +2,17 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, MouseButton, Rems,
-    SharedString, Window, deferred, div, px, rems, rgb,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, MouseButton, SharedString,
+    Window, deferred, div, px, rgb,
 };
 
-use crate::components::{FieldFrame, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    FieldFrame, SegmentedControl, TextInput, Toggle, focus, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme};
 
-/// A size given in px at the default text size, as rem so that it follows the
-/// text size setting.
-pub fn fs(px_at_100: f32) -> Rems {
-    rems(px_at_100 / 16.)
-}
+pub use crate::theme::fs;
 
 /// How much of the text colour a settings card mixes into the surface.
 const CARD_TINT: f32 = 0.03;
@@ -244,49 +242,12 @@ pub fn switch_row(
 }
 
 pub fn switch(
-    cx: &App,
+    _: &App,
     id: impl Into<ElementId>,
     on: bool,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let ring = theme.foreground;
-    div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .w(px(44.))
-        .h(px(24.))
-        .rounded_full()
-        .cursor_pointer()
-        .when(on, |el| el.bg(theme.primary))
-        .when(!on, |el| el.border(px(1.5)).border_color(ring))
-        .child(if on {
-            div()
-                .absolute()
-                .top(px(2.))
-                .left(px(22.))
-                .size(px(20.))
-                .rounded_full()
-                .bg(theme.primary_foreground)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(Icon::Check, px(14.)).color(theme.primary))
-        } else {
-            div()
-                .absolute()
-                .top(px(4.))
-                .left(px(4.))
-                .size(px(14.))
-                .rounded_full()
-                .bg(ring)
-        })
-        .on_click(move |_: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            on_change(!on, window, cx)
-        })
-        .into_any_element()
+    Toggle::new(id, on).on_change(on_change).into_any_element()
 }
 
 /// How a [`button`] looks.
@@ -399,12 +360,12 @@ fn button_sized(
     h_flex()
         .id(id)
         .flex_none()
-        .h(px(if small { 24. } else { 32. }))
+        .h(fs(if small { 24. } else { 32. }))
         .px(px(12.))
         .gap(px(6.))
         .justify_center()
         .when(small, |el| el.rounded_full())
-        .when(!small, |el| el.rounded(px(6.)))
+        .when(!small, |el| el.rounded(crate::theme::radius::SMALL))
         .text_size(fs(12.))
         .line_height(fs(16.))
         .font_weight(FontWeight::MEDIUM)
@@ -412,7 +373,8 @@ fn button_sized(
         .text_color(fg)
         .when(!enabled, |el| el.opacity(0.45))
         .when(enabled, |el| {
-            el.cursor_pointer()
+            focus::control(el, theme)
+                .cursor_pointer()
                 .hover(move |el| el.bg(hover))
                 .active(move |el| el.bg(active))
                 .on_click(move |event, window, cx| {
@@ -424,48 +386,18 @@ fn button_sized(
 }
 
 pub fn segmented(
-    cx: &App,
+    _: &App,
     id: &'static str,
     options: &[&str],
     selected: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let on_select = Rc::new(on_select);
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(9.))
-        .bg(theme.window)
-        .border_1()
-        .border_color(theme.surface_variant_line)
-        .children(options.iter().enumerate().map(|(index, label)| {
-            let on_select = on_select.clone();
-            let is_selected = index == selected;
-            div()
-                .id((id, index))
-                .h(px(26.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .text_size(fs(12.))
-                .cursor_pointer()
-                .when(is_selected, |el| {
-                    el.bg(blend(theme.window, theme.foreground, 0.16))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: gpui::black().opacity(0.2),
-                            offset: gpui::point(px(0.), px(1.)),
-                            blur_radius: px(2.),
-                            spread_radius: px(0.),
-                            inset: false,
-                        }])
-                })
-                .when(!is_selected, |el| el.hover(|el| el.bg(theme.ghost_hover)))
-                .child(SharedString::from(diddy_i18n::text(label).to_string()))
-                .on_click(move |_, window, cx| on_select(index, window, cx))
-        }))
+    let options = options
+        .iter()
+        .map(|label| SharedString::from(diddy_i18n::text(label).to_string()))
+        .collect();
+    SegmentedControl::new(id, options, selected)
+        .on_select(on_select)
         .into_any_element()
 }
 

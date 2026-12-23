@@ -15,7 +15,7 @@ use crate::search_model::{
     switch_results,
 };
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 actions!(
     diddy,
@@ -200,13 +200,13 @@ impl QuickSearch {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .child(marked(item.name.clone())),
                     )
                     .children(item.username.clone().map(|username| {
                         div()
                             .flex_none()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(quiet)
                             .child(marked(format!("@{username}")))
                     }))
@@ -214,7 +214,7 @@ impl QuickSearch {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(quiet)
                             .child(format!("— {parent}"))
                     })),
@@ -224,7 +224,7 @@ impl QuickSearch {
                     .min_w_0()
                     .max_w(px(200.))
                     .truncate()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(quiet)
                     .child(trailing)
@@ -274,13 +274,13 @@ impl Render for QuickSearch {
                 .px(px(16.))
                 .child(
                     div()
-                        .text_size(px(font_size::CALLOUT))
+                        .text_size(fs(font_size::CALLOUT))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(text),
                 )
@@ -327,7 +327,7 @@ impl Render for QuickSearch {
                         .flex_none()
                         .px(px(8.))
                         .pb(px(4.))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(if searching {
                             diddy_i18n::t!("Results")
@@ -347,7 +347,7 @@ impl Render for QuickSearch {
             .py(px(10.))
             .border_t_1()
             .border_color(theme.border)
-            .text_size(px(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION))
             .text_color(theme.muted_foreground)
             .child(diddy_i18n::t!("Type "))
             .child(div().font_weight(FontWeight::BOLD).child("#"))

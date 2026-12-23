@@ -22,7 +22,7 @@ use crate::onboarding_profile_model::{
 };
 use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, verification_unknown};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, radius};
+use crate::theme::{ActiveTheme as _, Theme, fs, radius};
 use diddy_i18n::{t, t_mark};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -517,8 +517,8 @@ impl OnboardingGuide {
                 .gap(px(6.))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(fs(12.))
+                        .line_height(fs(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(label),
                 )
@@ -569,7 +569,7 @@ impl OnboardingGuide {
         let colors = h_flex()
             .gap(px(16.))
             .child(swatches)
-            .child(div().text_size(px(14.)).child(styled_name(
+            .child(div().text_size(fs(14.)).child(styled_name(
                 t!("Your name"),
                 &style,
                 Some(theme.foreground),
@@ -594,8 +594,8 @@ impl OnboardingGuide {
             .gap(px(12.))
             .child(
                 div()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
+                    .text_size(fs(16.))
+                    .line_height(fs(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::text(STEPS[MAKE_IT_YOURS].title)),
             )
@@ -614,8 +614,8 @@ impl OnboardingGuide {
             })
             .children(self.saved.clone().map(|message| {
                 div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
                     .text_color(soft)
                     .child(message)
             }))
@@ -800,12 +800,12 @@ impl OnboardingGuide {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.))
+                                    .text_size(fs(13.))
                                     .child(SharedString::from(room.name.clone())),
                             )
                             .when(!room.space_name.is_empty(), |el| {
                                 el.child(
-                                    div().truncate().text_size(px(12.)).text_color(soft).child(
+                                    div().truncate().text_size(fs(12.)).text_color(soft).child(
                                         SharedString::from(t!(
                                             "in {{name}}",
                                             name = room.space_name
@@ -817,7 +817,7 @@ impl OnboardingGuide {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(fs(12.))
                             .text_color(soft)
                             .child(room_status(room)),
                     )
@@ -826,8 +826,8 @@ impl OnboardingGuide {
             .gap(px(12.))
             .child(
                 div()
-                    .text_size(px(16.))
-                    .line_height(px(22.))
+                    .text_size(fs(16.))
+                    .line_height(fs(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::text(JOIN_TITLE)),
             )
@@ -842,7 +842,7 @@ impl OnboardingGuide {
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.surface_variant.opacity(0.7))
-                        .text_size(px(13.))
+                        .text_size(fs(13.))
                         .child(t!("Connected: profiles of other Diddy users will show up")),
                 )
             })
@@ -881,8 +881,8 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
         .gap(px(12.))
         .child(
             div()
-                .text_size(px(title_size))
-                .line_height(px(title_line))
+                .text_size(fs(title_size))
+                .line_height(fs(title_line))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(diddy_i18n::text(step.title)),
         )
@@ -910,7 +910,7 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                                     .rounded_full()
                                     .bg(theme.primary_container)
                                     .text_color(theme.primary_on_container)
-                                    .text_size(px(13.))
+                                    .text_size(fs(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(SharedString::from((index + 1).to_string())),
                             )
@@ -922,8 +922,8 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                                     .gap(px(4.))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
+                                            .text_size(fs(12.))
+                                            .line_height(fs(16.))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(diddy_i18n::text(title)),
                                     )
@@ -950,8 +950,8 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
 
 fn small_text(text: &'static str, color: gpui::Hsla) -> gpui::Div {
     div()
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .text_size(fs(13.))
+        .line_height(fs(18.))
         .text_color(color)
         .child(text)
 }

@@ -21,7 +21,7 @@ use crate::rail_tiles;
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_order;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu::{self, RoomMenu};
 
@@ -494,7 +494,7 @@ impl Sidebar {
             .pr(px(4.))
             .gap(px(8.))
             .rounded(radius::ROW)
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground.opacity(0.65))
             .hover(move |el| el.bg(hover))

@@ -1,32 +1,31 @@
-//! A right-click menu floating above everything else, drawn like the previous
-//! client's menus (`features/room-nav/RoomNavItem.tsx`): groups of 32 px rows
-//! split by hairlines, each row with its label and an optional 16 px icon at
-//! the end, accent and red ("danger") rows, about 160 px wide. Text is
-//! folds `T300` (13 px).
+//! A menu floating above everything else: groups of rows split by hairlines,
+//! each row with an icon in front of its label and a check mark or a shortcut
+//! behind it, accent and red ("danger") rows. The arrow keys, Enter and Escape
+//! work wherever the keyboard focus is.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, ClickEvent, Hsla, IntoElement, Keystroke, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Styled, Subscription, Window, anchored, deferred, div,
-    point, prelude::*, px,
+    AnchoredPositionMode, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement,
+    Keystroke, ParentElement, Pixels, Point, Rems, RenderOnce, SharedString, Styled, Subscription,
+    Window, anchored, deferred, div, point, prelude::*, px,
 };
 
-use super::{h_flex, icon, v_flex};
+use super::motion::{self, From};
+use super::{h_flex, icon, kbd, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme, Theme, font_size, radius};
+use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub const MENU_WIDTH: Pixels = px(160.);
+pub const MENU_WIDTH: Pixels = px(200.);
 const MAX_WIDTH: Pixels = px(320.);
-const ITEM_HEIGHT: Pixels = px(32.);
-const ITEM_RADIUS: Pixels = px(6.);
-/// Padding around each group and the gap between its rows (folds `S100`).
-const GROUP_PADDING: Pixels = px(4.);
+const ITEM_HEIGHT: Rems = fs(32.);
+/// Padding around each group.
+const GROUP_PADDING: Pixels = px(5.);
 /// Gap between a row and the menu it opens beside it (folds `PopOut`
 /// `offset={5}` of `RoomNotificationSwitcher.tsx`).
 const SUBMENU_GAP: Pixels = px(5.);
@@ -259,36 +258,130 @@ fn groups(is_separator: &[bool]) -> Vec<Range<usize>> {
 }
 
 /// Escape alone closes an open menu; with a modifier it is another shortcut.
+/// What a key does in an open menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuKey {
+    Close,
+    /// Forwards or backwards to the next row.
+    Move(bool),
+    First,
+    Last,
+    /// Press the row the keyboard is on.
+    Press,
+}
+
+/// Escape and the arrows work at once. Enter only when the keyboard is
+/// on a row, so that a menu opened with the mouse over the composer does not
+/// take a key that was not meant for it.
+fn menu_key(keystroke: &Keystroke, on_a_row: bool) -> Option<MenuKey> {
+    if closes_menu(keystroke) {
+        return Some(MenuKey::Close);
+    }
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "down" => Some(MenuKey::Move(true)),
+        "up" => Some(MenuKey::Move(false)),
+        "home" => Some(MenuKey::First),
+        "end" => Some(MenuKey::Last),
+        "enter" if on_a_row => Some(MenuKey::Press),
+        _ => None,
+    }
+}
+
+/// The row after (or before) `current` that can be pressed, going around at
+/// the ends. Without a current row the first one, or the last one backwards.
+fn next_row(current: Option<usize>, pressable: &[bool], forward: bool) -> Option<usize> {
+    let count = pressable.len();
+    let start = match (current, forward) {
+        (Some(ix), true) => ix + 1,
+        (Some(ix), false) => ix + count.saturating_sub(1),
+        (None, true) => 0,
+        (None, false) => count.saturating_sub(1),
+    };
+    (0..count)
+        .map(|step| (start + if forward { step } else { count - step }) % count)
+        .find(|ix| pressable[*ix])
+}
+
 fn closes_menu(keystroke: &Keystroke) -> bool {
     keystroke.key == "escape" && !keystroke.modifiers.modified()
 }
 
-/// Hears Escape while the menu is drawn, wherever the keyboard focus is: the
-/// menu takes no focus, so the key would otherwise only reach the view that
+thread_local! {
+    /// How many menus are open.
+    static OPEN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether a menu is open somewhere; tooltips stay away from it then.
+pub(super) fn any_open() -> bool {
+    OPEN.get() > 0
+}
+
+/// Hears the menu's keys while it is drawn, wherever the keyboard focus is:
+/// the menu takes no focus, so they would otherwise only reach the view that
 /// has it. Kept as the menu's element state, so it goes with the menu.
-struct EscapeWatch {
+struct MenuKeys {
     /// The menu's latest `on_dismiss`.
-    dismiss: Rc<RefCell<Dismiss>>,
+    dismiss: Dismiss,
+    /// The menu's latest rows without the separators: what each does, and
+    /// whether it leaves the menu open. `None` for a disabled one.
+    rows: Vec<Option<(Handler, bool)>>,
+    /// The row the keyboard is on.
+    current: Option<usize>,
     _keys: Subscription,
 }
 
-impl EscapeWatch {
-    fn new(dismiss: Dismiss, window: &Window, cx: &mut App) -> Self {
-        let dismiss = Rc::new(RefCell::new(dismiss));
-        let current = dismiss.clone();
+impl MenuKeys {
+    fn new(dismiss: Dismiss, window: &Window, cx: &mut Context<Self>) -> Self {
+        OPEN.set(OPEN.get() + 1);
+        cx.on_release(|_, _| OPEN.set(OPEN.get().saturating_sub(1)))
+            .detach();
         let menu_window = window.window_handle();
+        let this = cx.entity().downgrade();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() == menu_window && closes_menu(&event.keystroke) {
-                // The Escape closes the menu and nothing else.
-                cx.stop_propagation();
-                let dismiss = current.borrow().clone();
-                dismiss(window, cx);
+            if window.window_handle() != menu_window {
+                return;
             }
+            let Some(this) = this.upgrade() else { return };
+            let Some(key) = menu_key(&event.keystroke, this.read(cx).current.is_some()) else {
+                return;
+            };
+            // The key is the menu's and nobody else's.
+            cx.stop_propagation();
+            Self::press(&this, key, window, cx);
         });
         Self {
             dismiss,
+            rows: Vec::new(),
+            current: None,
             _keys: keys,
         }
+    }
+
+    fn press(this: &Entity<Self>, key: MenuKey, window: &mut Window, cx: &mut App) {
+        let menu = this.read(cx);
+        let dismiss = menu.dismiss.clone();
+        let pressable: Vec<bool> = menu.rows.iter().map(Option::is_some).collect();
+        let next = match key {
+            MenuKey::Close => return dismiss(window, cx),
+            MenuKey::Press => {
+                let row = menu.current.and_then(|ix| menu.rows.get(ix).cloned());
+                if let Some((handler, keeps_open)) = row.flatten() {
+                    handler(&ClickEvent::default(), window, cx);
+                    if !keeps_open {
+                        dismiss(window, cx);
+                    }
+                }
+                return;
+            }
+            MenuKey::Move(forward) => next_row(menu.current, &pressable, forward),
+            MenuKey::First => next_row(None, &pressable, true),
+            MenuKey::Last => next_row(None, &pressable, false),
+        };
+        this.update(cx, |menu, _| menu.current = next);
+        window.refresh();
     }
 }
 
@@ -309,13 +402,17 @@ fn tone_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyElement {
+/// `icons` says whether any row of the menu has an icon: the others then leave
+/// room for one, so that all labels start at the same edge.
+fn render_item(
+    ix: usize,
+    item: Item,
+    current: bool,
+    icons: bool,
+    dismiss: Dismiss,
+    theme: &Theme,
+) -> AnyElement {
     let (color, hover, active) = tone_colors(item.tone, theme);
-    let trailing = if item.checked {
-        Some(Icon::Check)
-    } else {
-        item.icon
-    };
     let handler = item.handler;
     let keeps_open = item.keeps_open;
     h_flex()
@@ -323,10 +420,11 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
         .relative()
         .h(ITEM_HEIGHT)
         .flex_none()
-        .gap(px(8.))
+        .gap(px(10.))
         .px(px(8.))
-        .rounded(ITEM_RADIUS)
+        .rounded(radius::SMALL)
         .text_color(color)
+        .when(current, |el| el.bg(hover))
         .when(item.disabled, |el| el.opacity(0.5))
         .when(item.pressed, |el| el.bg(active))
         .when(!item.disabled, |el| {
@@ -341,18 +439,26 @@ fn render_item(ix: usize, item: Item, dismiss: Dismiss, theme: &Theme) -> AnyEle
                     }
                 })
         })
-        .child(div().flex_1().min_w_0().truncate().child(item.label))
-        .children(item.shortcut.map(|keys| {
+        .children(icons.then(|| {
             div()
+                .size(px(18.))
                 .flex_none()
-                .text_color(theme.muted_foreground)
-                .child(keys)
+                .children(item.icon.map(|glyph| {
+                    icon(glyph, px(18.))
+                        .filled(item.filled)
+                        .color(if item.tone == Tone::Default {
+                            color.opacity(0.8)
+                        } else {
+                            color
+                        })
+                }))
         }))
-        .children(trailing.map(|glyph| {
-            icon(glyph, px(16.))
-                .filled(item.filled && !item.checked)
-                .color(color)
-        }))
+        .child(div().flex_1().min_w_0().truncate().child(item.label))
+        .children(item.shortcut.map(|keys| kbd(keys, theme)))
+        .children(
+            item.checked
+                .then(|| icon(Icon::Check, px(16.)).color(theme.primary)),
+        )
         .children(item.submenu.map(|submenu| {
             div().absolute().top_0().left_full().child(
                 deferred(
@@ -373,10 +479,32 @@ impl RenderOnce for ContextMenu {
         crate::plugin_page::cover();
         let theme = cx.theme().clone();
         let dismiss = self.on_dismiss.clone();
-        let watch = window.use_keyed_state("context-menu-escape", cx, |window, cx| {
-            EscapeWatch::new(dismiss.clone(), window, cx)
+        let keys = window.use_keyed_state("context-menu-keys", cx, |window, cx| {
+            MenuKeys::new(dismiss.clone(), window, cx)
         });
-        *watch.read(cx).dismiss.borrow_mut() = dismiss.clone();
+        let rows: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => {
+                    Some((!item.disabled).then(|| (item.handler.clone(), item.keeps_open)))
+                }
+                Entry::Separator => None,
+            })
+            .collect();
+        let current = keys.update(cx, |keys, _| {
+            keys.dismiss = dismiss.clone();
+            keys.rows = rows;
+            // The rows can change while the menu is open.
+            keys.current = keys
+                .current
+                .filter(|ix| keys.rows.get(*ix).is_some_and(Option::is_some));
+            keys.current
+        });
+        let icons = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some()));
         let ranges = groups(
             &self
                 .entries
@@ -394,6 +522,7 @@ impl RenderOnce for ContextMenu {
             .collect();
         let hairline = || div().h(px(1.)).flex_none().bg(theme.border);
         let mut body: Vec<AnyElement> = Vec::new();
+        let mut row = 0;
         if let Some(header) = self.header {
             body.push(div().p(GROUP_PADDING).child(header).into_any_element());
         }
@@ -403,17 +532,27 @@ impl RenderOnce for ContextMenu {
             }
             let rows = range.filter_map(|ix| {
                 let item = items[ix].take()?;
-                Some(render_item(ix, item, self.on_dismiss.clone(), &theme))
+                let is_current = current == Some(row);
+                row += 1;
+                Some(render_item(
+                    ix,
+                    item,
+                    is_current,
+                    icons,
+                    self.on_dismiss.clone(),
+                    &theme,
+                ))
             });
             body.push(
                 v_flex()
                     .p(GROUP_PADDING)
-                    .gap(GROUP_PADDING)
+                    .gap(px(1.))
                     .children(rows)
                     .into_any_element(),
             );
         }
 
+        let from = if self.above { From::Below } else { From::Above };
         deferred(
             anchored()
                 .anchor(match (self.above, self.align_end) {
@@ -424,7 +563,7 @@ impl RenderOnce for ContextMenu {
                 })
                 .position(self.position)
                 .snap_to_window_with_margin(px(8.))
-                .child(
+                .child(motion::appear(
                     v_flex()
                         .id("context-menu")
                         .occlude()
@@ -436,11 +575,14 @@ impl RenderOnce for ContextMenu {
                         .border_color(theme.rim)
                         .bg(theme.menu)
                         .text_color(theme.foreground)
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .shadow(theme.shadow_2())
                         .on_mouse_down_out(move |_, window, cx| dismiss(window, cx))
                         .children(body),
-                ),
+                    "context-menu-appears",
+                    motion::QUICK,
+                    from,
+                )),
         )
         .with_priority(1)
     }
@@ -463,6 +605,33 @@ mod tests {
         assert!(!closes_menu(&Keystroke::parse("shift-escape").unwrap()));
         assert!(!closes_menu(&Keystroke::parse("ctrl-escape").unwrap()));
         assert!(!closes_menu(&Keystroke::parse("enter").unwrap()));
+    }
+
+    #[test]
+    fn the_arrows_skip_disabled_rows_and_go_around() {
+        let rows = [false, true, false, true];
+        assert_eq!(next_row(None, &rows, true), Some(1));
+        assert_eq!(next_row(Some(1), &rows, true), Some(3));
+        assert_eq!(next_row(Some(3), &rows, true), Some(1));
+        assert_eq!(next_row(None, &rows, false), Some(3));
+        assert_eq!(next_row(Some(3), &rows, false), Some(1));
+        assert_eq!(next_row(Some(1), &rows, false), Some(3));
+        assert_eq!(next_row(None, &[false, false], true), None);
+        assert_eq!(next_row(None, &[], false), None);
+        assert_eq!(next_row(Some(0), &[true], true), Some(0));
+    }
+
+    #[test]
+    fn enter_belongs_to_the_menu_once_the_keyboard_is_on_a_row() {
+        let key =
+            |name: &'static str, on_a_row| menu_key(&Keystroke::parse(name).unwrap(), on_a_row);
+        assert_eq!(key("enter", false), None);
+        assert_eq!(key("enter", true), Some(MenuKey::Press));
+        assert_eq!(key("shift-enter", true), None);
+        assert_eq!(key("down", false), Some(MenuKey::Move(true)));
+        assert_eq!(key("up", true), Some(MenuKey::Move(false)));
+        assert_eq!(key("escape", false), Some(MenuKey::Close));
+        assert_eq!(key("a", true), None);
     }
 
     #[test]

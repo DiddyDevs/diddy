@@ -9,7 +9,7 @@ use crate::components::{Button, InputEvent, TextInput, Toggle, h_flex, icon, v_f
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 const CONTENT_WIDTH: f32 = 520.;
 
@@ -110,7 +110,7 @@ impl Render for CreateChatView {
         let this = cx.entity().downgrade();
         let label = |text: &'static str| {
             div()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .child(text)
         };
@@ -121,7 +121,7 @@ impl Render for CreateChatView {
                 .child(icon(Icon::Warning, px(16.)))
                 .child(
                     div()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(text),
                 )
@@ -139,13 +139,13 @@ impl Render for CreateChatView {
                     .child(icon(Icon::Mention, px(40.)))
                     .child(
                         div()
-                            .text_size(px(font_size::TITLE2))
+                            .text_size(fs(font_size::TITLE2))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Create Chat")),
                     )
                     .child(
                         div()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .text_color(theme.muted_foreground)
                             .text_center()
                             .child(diddy_i18n::t!(
@@ -184,12 +184,12 @@ impl Render for CreateChatView {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(font_size::BODY))
+                                            .text_size(fs(font_size::BODY))
                                             .child(diddy_i18n::t!("End-to-End Encryption")),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .text_color(theme.muted_foreground)
                                             .child(
                                                 diddy_i18n::t!(
@@ -237,8 +237,8 @@ impl Render for CreateChatView {
                     .child(icon(Icon::Mention, px(20.)))
                     .child(
                         div()
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(20.))
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Create Chat")),
                     )

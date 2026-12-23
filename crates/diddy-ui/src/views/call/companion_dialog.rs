@@ -15,7 +15,7 @@ use crate::components::{Button, Modal, Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::settings::kit;
 
 /// The dialog has nothing more to do.
@@ -91,10 +91,10 @@ fn choice(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(px(font_size::BODY)).child(title))
+                .child(div().text_size(fs(font_size::BODY)).child(title))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(hint),
                 ),
@@ -183,7 +183,7 @@ impl CompanionDialog {
         h_flex()
             .items_start()
             .gap(px(8.))
-            .text_size(px(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION))
             .text_color(theme.muted_foreground)
             .child(icon(glyph, px(16.)))
             .child(div().flex_1().min_w_0().child(text))
@@ -195,7 +195,7 @@ impl CompanionDialog {
         };
         if devices.is_empty() {
             return div()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(cx.theme().muted_foreground)
                 .child(diddy_i18n::t!(
                     "No other device of yours was found. Sign in to Diddy on your phone first."
@@ -274,7 +274,7 @@ impl CompanionDialog {
             )
             .child(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Which phone")),
             )

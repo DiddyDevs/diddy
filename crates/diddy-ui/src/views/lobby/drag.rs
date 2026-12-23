@@ -11,7 +11,7 @@ use gpui::{
 use super::LobbyView;
 use crate::components::{Spinner, h_flex};
 use crate::lobby_model::{Dragged, DropTarget, drop_move};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use diddy_i18n::t;
 
 /// This close to the top or bottom edge, dragging scrolls the list.
@@ -49,7 +49,7 @@ impl Render for DragLabel {
             .border_color(theme.border)
             .bg(theme.menu)
             .text_color(theme.foreground)
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .shadow(theme.shadow_2())
             .child(self.name.clone())
@@ -74,7 +74,7 @@ pub(super) fn reordering_pill(theme: &Theme) -> AnyElement {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.menu)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .shadow(theme.shadow_2())
                 .child(Spinner::new())
