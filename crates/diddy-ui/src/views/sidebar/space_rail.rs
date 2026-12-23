@@ -4,18 +4,18 @@ use std::rc::Rc;
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnchoredPositionMode, AnyElement, Bounds, ClickEvent, Context, ElementId, FontWeight,
-    MouseButton, Pixels, SharedString, Window, anchored, canvas, deferred, div, point, px, size,
+    AnyElement, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, MouseButton, Pixels,
+    Point, SharedString, StyleRefinement, Window, canvas, div, point, px,
 };
 
 use super::Sidebar;
 use super::membership::Menu;
-use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::components::{self, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
-use crate::rail_tiles::{self, AddEntry, SpaceTile};
+use crate::rail_tiles::{self, SpaceTile};
 use crate::space_order::{Dragged, DropTarget, Zone};
-use crate::state::Page;
+use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::VerifySession;
 use crate::views::settings::OpenDevicesSettings;
@@ -33,10 +33,8 @@ const SELECTED_PILL: f32 = 28.;
 /// What is open on the rail.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct RailTiles {
-    /// The "+" popover is open.
-    add_open: bool,
-    /// It was open when the "+" was pressed: the click closes it.
-    add_was_open: bool,
+    /// The menu of the "+" is open.
+    pub(super) add_open: bool,
     /// Where a dragged tile would land, while one is dragged.
     pub(super) drop_hint: Option<(DropTarget, Zone)>,
 }
@@ -181,10 +179,10 @@ impl Sidebar {
             .children(count.map(|count| {
                 div()
                     .absolute()
-                    .top(px(-5.))
-                    .right(px(-5.))
-                    .min_w(px(18.))
-                    .h(px(18.))
+                    .top(px(-6.))
+                    .right(px(-7.))
+                    .min_w(fs(18.))
+                    .h(fs(18.))
                     .px(px(5.))
                     .flex()
                     .items_center()
@@ -221,13 +219,13 @@ impl Sidebar {
         .into_any_element()
     }
 
-    /// "+": a quiet glyph that turns accent on hover and while its popover
-    /// with "Create Space" and "Join with Address" is open
-    /// (`CreateTab.tsx`, `SidebarAddAvatar`).
+    /// "+": a quiet glyph that turns accent on hover and while its menu with
+    /// "Create Space" and "Join with Address" is open.
     fn render_add_tile(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let open = self.rail_tiles.add_open;
         let (hover, accent) = (theme.list_hover, theme.primary);
-        let popover = open.then(|| self.render_add_popover(theme, cx));
+        let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        let for_menu = bounds.clone();
         let tile = div()
             .id("rail-create")
             .relative()
@@ -245,106 +243,28 @@ impl Sidebar {
             .when(open, |el| el.bg(hover))
             .hover(move |el| el.bg(hover).text_color(accent))
             .child(icon(Icon::Plus, px(24.)))
-            // A press outside closes the popover before the "+" hears of
-            // it, so the "+" remembers whether it was open: a second click
-            // closes it.
+            // A press outside closes the menu before the "+" hears of it, so
+            // the "+" remembers whether it was open: a second click closes it.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.rail_tiles.add_was_open = open),
+                cx.listener(move |this, _, _, _| this.membership.menu_was_open = open),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if !std::mem::take(&mut this.rail_tiles.add_was_open) {
-                    this.rail_tiles.add_open = true;
-                    cx.notify();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if std::mem::take(&mut this.membership.menu_was_open) {
+                    return this.close_menu(cx);
                 }
-            }))
-            .children(popover);
+                if let Some(at) = beside(for_menu.get()) {
+                    this.open_menu(at, Menu::RailAdd, cx);
+                }
+            }));
         rail_tile_frame(
             tile,
-            Rc::default(),
+            bounds,
             diddy_i18n::text(rail_tiles::ADD_TOOLTIP).into(),
             false,
             TILE,
             theme,
         )
-    }
-
-    /// The two cards of the "+" popover, beside the tile and centred on it,
-    /// like folds `PopOut position="Right" align="Center"`.
-    fn render_add_popover(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let hover = theme.list_hover;
-        let muted = theme.foreground.opacity(0.65);
-        let cards: Vec<_> = AddEntry::ALL
-            .into_iter()
-            .map(|entry| {
-                let dialogs = self.membership.dialogs();
-                h_flex()
-                    .id(match entry {
-                        AddEntry::CreateSpace => "rail-add-create-space",
-                        AddEntry::JoinWithAddress => "rail-add-join",
-                    })
-                    .w_full()
-                    .p(px(12.))
-                    .gap(px(12.))
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(hover))
-                    .child(icon(entry.icon(), px(24.)))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(fs(font_size::CALLOUT))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(entry.title()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(font_size::BODY))
-                                    .text_color(muted)
-                                    .child(entry.description()),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.rail_tiles.add_open = false;
-                        cx.notify();
-                        dialogs.update(cx, |dialogs, cx| match entry {
-                            AddEntry::CreateSpace => dialogs.open_create_space(window, cx),
-                            AddEntry::JoinWithAddress => dialogs.open_join(window, cx),
-                        });
-                    }))
-            })
-            .collect();
-        let tile = Bounds::new(point(px(0.), px(0.)), size(px(TILE), px(TILE)));
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Local)
-                .attach(tile, Anchor::RightCenter)
-                .anchor(Anchor::LeftCenter)
-                .offset(point(px(POP_OUT_GAP), px(0.)))
-                .snap_to_window_with_margin(px(8.))
-                .child(
-                    v_flex()
-                        .id("rail-add-popover")
-                        .occlude()
-                        .overflow_hidden()
-                        .rounded(radius::ROW)
-                        .border_1()
-                        .border_color(theme.rim)
-                        .bg(theme.menu)
-                        .text_color(theme.foreground)
-                        .shadow(theme.shadow_2())
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.rail_tiles.add_open = false;
-                            cx.notify();
-                        }))
-                        .children(cards),
-                ),
-        )
-        .with_priority(1)
-        .into_any_element()
     }
 
     /// One 42 px tile of the space rail. A right click opens `menu` beside
@@ -388,15 +308,13 @@ impl Sidebar {
             .when(selected, |el| el.bg(selected_bg))
             .hover(move |el| el.bg(hover))
             .child(body)
-            .children(badge.map(|badge| div().absolute().top(px(-5.)).right(px(-5.)).child(badge)))
+            .children(badge.map(|badge| div().absolute().top(px(-6.)).right(px(-7.)).child(badge)))
             .on_click(on_click)
             .when_some(menu, |el, menu| {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                        let at = for_menu.get().map_or(event.position, |tile| {
-                            point(tile.right() + px(POP_OUT_GAP), tile.top())
-                        });
+                        let at = beside(for_menu.get()).unwrap_or(event.position);
                         this.open_menu(at, menu.clone(), cx)
                     }),
                 )
@@ -409,6 +327,64 @@ impl Sidebar {
         };
         rail_tile_frame(inner, bounds, tooltip, selected, size, theme)
     }
+}
+
+/// The space rail, a separate view of the same [`Sidebar`] state: it sits
+/// outside the card, on the window background.
+pub struct SpaceRail {
+    sidebar: Entity<Sidebar>,
+}
+
+impl SpaceRail {
+    pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
+        // Not whenever the sidebar redraws: that is for every row the pointer
+        // crosses and every frame of a moving picture in it.
+        cx.observe(&AppState::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        let mut tiles = sidebar.read(cx).rail_tiles.clone();
+        cx.observe(&sidebar, move |_, sidebar, cx| {
+            let now = &sidebar.read(cx).rail_tiles;
+            if tiles != *now {
+                tiles = now.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+        let mut folded = crate::settings::get(cx).folded_categories.clone();
+        cx.observe(&crate::settings::store(cx), move |_, store, cx| {
+            let now = &store.read(cx).settings().folded_categories;
+            if folded != *now {
+                folded = now.clone();
+                cx.notify();
+            }
+        })
+        .detach();
+        Self { sidebar }
+    }
+}
+
+/// The rail as a cached view: typing and the cursor blink redraw the
+/// workspace but reuse the rail until the room list notifies (#559).
+pub fn cached_rail(rail: &Entity<SpaceRail>) -> impl IntoElement {
+    rail.clone().cached(
+        StyleRefinement::default()
+            .w(px(super::RAIL_WIDTH))
+            .h_full()
+            .flex_none(),
+    )
+}
+
+impl Render for SpaceRail {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.render_rail(cx))
+    }
+}
+
+/// Where the menu of the tile drawn at `tile` opens: beside it, level with its
+/// top.
+fn beside(tile: Option<Bounds<Pixels>>) -> Option<Point<Pixels>> {
+    tile.map(|tile| point(tile.right() + px(POP_OUT_GAP), tile.top()))
 }
 
 /// The group of a tile, for its pill to show while the pointer is on it.
@@ -441,7 +417,7 @@ fn rail_tile_frame(
         .when(!selected, |el| {
             el.opacity(0.).group_hover(TILE_GROUP, |el| el.opacity(1.))
         });
-    let tile = tile
+    let tile = focus::control(tile, theme)
         .group(TILE_GROUP)
         .child(pill)
         .child(
@@ -459,7 +435,12 @@ fn rail_tile_frame(
         .into_any_element()
 }
 
-/// The badge of a rail tile that sums rooms, if any of them is unread.
+/// The badge of a rail tile that sums rooms, if any of them is unread: set
+/// apart from the picture under it by a ring in the window's colour.
 pub(super) fn rail_badge(unread: rail::Unread, theme: &Theme) -> Option<AnyElement> {
-    (!unread.is_empty()).then(|| super::room_badge(unread, theme).into_any_element())
+    (!unread.is_empty()).then(|| {
+        let count = rail::badge_label(unread.notifications.max(unread.highlights));
+        components::ringed_badge(count.into(), unread.highlights > 0, theme.window_bg, theme)
+            .into_any_element()
+    })
 }

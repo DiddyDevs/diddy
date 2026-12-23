@@ -75,7 +75,10 @@ pub use quick_search::ToggleQuickSearch;
 pub use root::DiddyRoot;
 pub use security::{SecurityCenter, VerifySession};
 pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};
-pub use sidebar::{Sidebar, SidebarEvent, SpaceRail};
+pub use sidebar::{
+    NextRoom, NextUnreadRoom, PreviousRoom, PreviousUnreadRoom, Sidebar, SidebarEvent, SpaceRail,
+    step_room,
+};
 pub use toasts::ToastHost;
 pub use workspace::Workspace;
 pub(crate) use workspace::bind_composer_keys;

@@ -1,26 +1,26 @@
-//! The sidebar's part of room membership: the left rooms,
-//! the menus to leave rooms, and the ⋮ menus of the list's header.
+//! The sidebar's part of room membership: the left rooms and the menus of
+//! rooms, spaces and the list's header.
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use diddy_core::LeftRoomSummary;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, ElementId, Entity, FontWeight, MouseButton, Pixels, Point,
-    canvas, div, point, px,
+    div, px,
 };
 
 use super::Sidebar;
-use crate::components::{Avatar, Button, ContextMenu, h_flex, icon};
+use super::rows::category_header;
+use crate::components::{Avatar, Button, ContextMenu, focus, h_flex};
 use crate::icons::Icon;
 use crate::list_menu::{self, JoinAllState, ListMenu, SpaceEntry};
-use crate::rail::{self, RailSelection};
+use crate::rail::{self, RailSelection, Unread};
 use crate::rail_tiles;
 use crate::settings as prefs;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_order;
+use crate::state::Page;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu::{self, RoomMenu};
@@ -28,10 +28,8 @@ use crate::views::room_menu::{self, RoomMenu};
 pub(super) struct SidebarMembership {
     dialogs: Entity<RoomDialogs>,
     menu: Option<(Point<Pixels>, Menu)>,
-    /// Where the header's ⋮ button was drawn last; its menu hangs below it.
-    menu_button: Rc<Cell<Bounds<Pixels>>>,
-    /// The menu was open when the ⋮ that opened it was pressed: the click
-    /// closes it.
+    /// The menu was open when the button that opened it was pressed: the
+    /// click closes it.
     pub(super) menu_was_open: bool,
     /// "Join All Rooms" of each space, while it runs and shows its result.
     join_all: HashMap<String, JoinAllState>,
@@ -48,12 +46,16 @@ pub(super) struct SidebarMembership {
 }
 
 /// What the open context menu is about.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Menu {
-    /// The ⋮ of Home's or the direct messages' header.
+    /// Home's title.
     Home,
-    /// The ⋮ of a space's header.
+    /// A space's title.
     Space(String),
+    /// The "+" of Home's header.
+    Add,
+    /// The "+" of the rail.
+    RailAdd,
     /// A right click on the rail's Home tile.
     RailHome,
     /// A right click on a space's tile in the rail.
@@ -70,13 +72,11 @@ pub(super) enum Menu {
 impl Menu {
     pub(super) fn from_list(menu: ListMenu) -> Self {
         match menu {
-            ListMenu::MarkAsRead => Self::Home,
+            ListMenu::Home => Self::Home,
             ListMenu::Space(id) => Self::Space(id),
         }
     }
 }
-
-const MENU_OFFSET: Pixels = px(6.);
 
 impl SidebarMembership {
     pub(super) fn dialogs(&self) -> Entity<RoomDialogs> {
@@ -87,7 +87,6 @@ impl SidebarMembership {
         Self {
             dialogs,
             menu: None,
-            menu_button: Rc::default(),
             menu_was_open: false,
             join_all: HashMap::new(),
             can_invite: None,
@@ -96,11 +95,26 @@ impl SidebarMembership {
             switcher_open: false,
         }
     }
+
+    pub(super) fn menu_open(&self, menu: &Menu) -> bool {
+        matches!(&self.menu, Some((_, open)) if open == menu)
+    }
 }
 
 impl Sidebar {
     pub(super) fn open_menu(&mut self, at: Point<Pixels>, menu: Menu, cx: &mut Context<Self>) {
         self.open_menu_at(at, false, menu, cx);
+    }
+
+    /// The menu of a room listed elsewhere, such as on the home page.
+    pub(in crate::views) fn open_room_menu(
+        &mut self,
+        at: Point<Pixels>,
+        room_id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(at, Menu::Room { room_id, name }, cx);
     }
 
     pub(super) fn open_menu_below(
@@ -131,6 +145,7 @@ impl Sidebar {
             }
             _ => {}
         }
+        self.rail_tiles.add_open = menu == Menu::RailAdd;
         self.membership.menu = Some((at, menu));
         self.membership.menu_align_end = align_end;
         self.membership.switcher_open = false;
@@ -160,6 +175,7 @@ impl Sidebar {
 
     pub(in crate::views) fn close_menu(&mut self, cx: &mut Context<Self>) {
         self.membership.menu = None;
+        self.rail_tiles.add_open = false;
         cx.notify();
     }
 
@@ -169,54 +185,6 @@ impl Sidebar {
             Some((_, Menu::Room { room_id, .. })) => Some(room_id),
             _ => None,
         }
-    }
-
-    pub(super) fn render_list_menu_button(
-        &self,
-        menu: Menu,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let open = self
-            .membership
-            .menu
-            .as_ref()
-            .is_some_and(|(_, open)| matches!(open, Menu::Home | Menu::Space(_)));
-        let bounds = self.membership.menu_button.clone();
-        let recorded = bounds.clone();
-        div()
-            .id("list-menu")
-            .relative()
-            .size(px(36.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(radius::CONTROL)
-            .cursor_pointer()
-            .hover(|el| el.bg(theme.list_hover))
-            .when(open, |el| el.bg(theme.ghost_active))
-            .child(icon(Icon::VerticalDots, px(20.)))
-            .child(
-                canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
-            // A press outside closes the open menu before the button hears
-            // of it, so the button remembers whether its menu was open.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.membership.menu_was_open = open),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if std::mem::take(&mut this.membership.menu_was_open) {
-                    this.membership.menu = None;
-                    cx.notify();
-                    return;
-                }
-                let button = bounds.get();
-                let at = point(button.right(), button.bottom() + MENU_OFFSET);
-                this.open_menu(at, menu.clone(), cx)
-            }))
     }
 
     fn load_can_invite(&mut self, space_id: String, cx: &mut Context<Self>) {
@@ -414,7 +382,7 @@ impl Sidebar {
         context
     }
 
-    /// Home's only entry, "Mark as Read" (`HomeTab.tsx`, `home/Home.tsx`).
+    /// The menu of the rail's Home tile: "Mark as Read".
     fn render_home_menu(&self, context: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
         let home = RailSelection::Home;
         let state = self.state.read(cx);
@@ -430,6 +398,77 @@ impl Sidebar {
                 },
             )
             .disabled(nothing_unread)
+    }
+
+    /// The menu of Home's title: also the way to the Inbox's pages.
+    fn render_title_menu(&self, context: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        let pages = [
+            (Page::Notifications, Icon::Inbox),
+            (Page::Invites, Icon::Mail),
+            (Page::Saved, Icon::Bookmark),
+        ];
+        let context = self.render_home_menu(context, cx).separator();
+        pages.into_iter().fold(context, |context, (page, glyph)| {
+            let label = rail::inbox_page_title(&page).unwrap_or_default();
+            let state = self.state.clone();
+            context.item_with_icon(label, glyph, move |_, _, cx| {
+                let page = page.clone();
+                state.update(cx, |state, cx| state.open_inbox(page, cx));
+            })
+        })
+    }
+
+    /// The menu of Home's "+".
+    fn render_add_menu(&self, context: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        let view = cx.weak_entity();
+        let (create, join) = (self.membership.dialogs(), self.membership.dialogs());
+        let state = self.state.clone();
+        context
+            .item_with_icon(
+                diddy_i18n::t!("New Message"),
+                Icon::Message,
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.open_create_chat(cx)).ok();
+                },
+            )
+            .item_with_icon(
+                diddy_i18n::t!("Create Room"),
+                Icon::Hash,
+                move |_, window, cx| {
+                    create.update(cx, |dialogs, cx| dialogs.open_create(window, cx))
+                },
+            )
+            .separator()
+            .item_with_icon(
+                diddy_i18n::t!("Join with Address"),
+                Icon::Link,
+                move |_, window, cx| join.update(cx, |dialogs, cx| dialogs.open_join(window, cx)),
+            )
+            .item_with_icon(
+                diddy_i18n::t!("Explore Community"),
+                Icon::Explore,
+                move |_, _, cx| {
+                    state.update(cx, |state, cx| state.open_page(Page::Explore, cx));
+                },
+            )
+    }
+
+    /// The menu of the rail's "+".
+    fn render_rail_add_menu(&self, context: ContextMenu) -> ContextMenu {
+        let (create, join) = (self.membership.dialogs(), self.membership.dialogs());
+        context
+            .item_with_icon(
+                diddy_i18n::t!("Create Space"),
+                Icon::Space,
+                move |_, window, cx| {
+                    create.update(cx, |dialogs, cx| dialogs.open_create_space(window, cx))
+                },
+            )
+            .item_with_icon(
+                diddy_i18n::t!("Join with Address"),
+                Icon::Link,
+                move |_, window, cx| join.update(cx, |dialogs, cx| dialogs.open_join(window, cx)),
+            )
     }
 
     fn rejoin(&mut self, room_id: String, cx: &mut Context<Self>) {
@@ -458,19 +497,20 @@ impl Sidebar {
             return Vec::new();
         }
         let folded = rail::is_folded(&state.toggled_categories(cx), rail::HOME_LEFT_ROOMS);
-        // Set apart from the rooms above, like a category of the previous
-        // client (`config.space.S400`).
+        let header = category_header(
+            "left-rooms",
+            diddy_i18n::t!("Left Rooms ({{count}})", count = left.len()).into(),
+            folded,
+            Unread::default(),
+            None,
+            false,
+            &theme,
+            cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_LEFT_ROOMS, cx)),
+        );
         let header = div()
-            .pt(px(16.))
+            .pt(px(12.))
             .flex_none()
-            .child(self.category_header(
-                "left-rooms".into(),
-                diddy_i18n::t!("Left Rooms ({{count}})", count = left.len()).into(),
-                folded,
-                0.,
-                &theme,
-                cx.listener(|this, _, _, cx| this.toggle_category(rail::HOME_LEFT_ROOMS, cx)),
-            ))
+            .child(focus::control(header, &theme))
             .into_any_element();
         let mut rows = vec![header];
         if !folded {
@@ -488,12 +528,12 @@ impl Sidebar {
         let hover = theme.list_hover;
         h_flex()
             .id(ElementId::Name(format!("left-{}", room.room_id).into()))
-            .h(px(36.))
+            .h(fs(38.))
             .flex_none()
             .pl(px(8.))
             .pr(px(4.))
             .gap(px(8.))
-            .rounded(radius::ROW)
+            .rounded(radius::CONTROL)
             .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground.opacity(0.65))
@@ -530,11 +570,7 @@ impl Sidebar {
         let dismiss = {
             let view = view.clone();
             move |_: &mut gpui::Window, cx: &mut gpui::App| {
-                view.update(cx, |this, cx| {
-                    this.membership.menu = None;
-                    cx.notify();
-                })
-                .ok();
+                view.update(cx, |this, cx| this.close_menu(cx)).ok();
             }
         };
         let mut context = ContextMenu::new(position, dismiss.clone());
@@ -543,12 +579,13 @@ impl Sidebar {
         }
         let dialogs = self.membership.dialogs.clone();
         Some(match menu {
-            Menu::Home => self.render_home_menu(context, cx).align_end(),
+            Menu::Home => self.render_title_menu(context, cx),
+            Menu::Add => self.render_add_menu(context, cx),
+            Menu::RailAdd => self.render_rail_add_menu(context),
             Menu::RailHome => self.render_home_menu(context, cx),
             Menu::Space(space_id) => {
                 let groups = list_menu::space_menu(prefs::get(cx).developer_tools);
                 self.render_space_menu(context, space_id, groups, cx)
-                    .align_end()
             }
             Menu::Lobby(space_id) => {
                 self.render_space_menu(context, space_id, list_menu::lobby_menu(), cx)

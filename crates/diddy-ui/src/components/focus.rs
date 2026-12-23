@@ -47,14 +47,18 @@ fn tab_direction(keystroke: &Keystroke) -> Option<bool> {
     (keystroke.key == "tab" && !others).then_some(!modifiers.shift)
 }
 
+/// Whether the keyboard is in a dialog.
+pub fn in_dialog(window: &Window) -> bool {
+    window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains(DIALOG_CONTEXT))
+}
+
 /// Tab in a text field: the dialog around it decides where the focus goes,
 /// or it goes to the next control of the window.
 pub(super) fn leave_field(forward: bool, window: &mut Window, cx: &mut App) {
-    let in_dialog = window
-        .context_stack()
-        .iter()
-        .any(|context| context.contains(DIALOG_CONTEXT));
-    if in_dialog {
+    if in_dialog(window) {
         cx.propagate();
     } else if forward {
         window.focus_next(cx);

@@ -3,11 +3,15 @@ use std::time::{Duration, Instant};
 use diddy_core::{ConnectionProfile, Presence};
 use gpui::prelude::*;
 use gpui::{
-    Entity, EventEmitter, FocusHandle, FontWeight, Hsla, KeyDownEvent, SharedString, Window, div,
-    px,
+    Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, SharedString,
+    Stateful, Window, div, px,
 };
 
-use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, unread_badge, v_flex};
+use super::motion::{self, From};
+use super::{
+    Avatar, IconButton, InputEvent, TextInput, focus, h_flex, icon, status_icon, unread_badge,
+    v_flex,
+};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
@@ -29,7 +33,7 @@ pub enum StatusMenuEvent {
     Close,
 }
 
-const MENU_WIDTH: f32 = 340.;
+const MENU_WIDTH: f32 = 300.;
 
 /// One status of the list.
 pub struct StatusOption {
@@ -192,7 +196,7 @@ impl StatusMenu {
             .find(|profile| profile.current)
             .map(|profile| profile.server.as_str());
         h_flex()
-            .p(px(4.))
+            .p(px(8.))
             .gap(px(12.))
             .child(
                 Avatar::new(self.account.name.clone())
@@ -224,79 +228,52 @@ impl StatusMenu {
 
     fn render_options(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .gap(px(4.))
+            .gap(px(1.))
             .children(STATUS_OPTIONS.iter().map(|option| {
                 let presence = option.presence;
                 let selected = presence == self.selected;
-                h_flex()
-                    .id(SharedString::from(format!("presence-{}", option.label)))
-                    .min_h(px(32.))
-                    .when(option.description.is_some(), |el| {
-                        el.min_h(px(44.)).py(px(6.))
-                    })
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = presence;
-                        cx.emit(StatusMenuEvent::PresenceSelected(presence));
-                        cx.notify();
-                    }))
-                    .child(status_icon(presence, px(12.)))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .line_height(fs(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(diddy_i18n::text(option.label)),
-                            )
-                            .children(option.description.map(|description| {
-                                div()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .line_height(fs(15.6))
-                                    .text_color(theme.muted_foreground)
-                                    .child(diddy_i18n::text(description))
-                            })),
-                    )
-                    .children(selected.then(|| icon(Icon::Check, px(16.))))
+                menu_row(
+                    ElementId::Name(format!("presence-{}", option.label).into()),
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = presence;
+                    cx.emit(StatusMenuEvent::PresenceSelected(presence));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(18.))
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .child(status_icon(presence, px(12.))),
+                )
+                .child(two_lines(
+                    diddy_i18n::text(option.label),
+                    option.description.map(diddy_i18n::text),
+                    theme,
+                ))
+                .children(selected.then(|| icon(Icon::Check, px(16.)).color(theme.primary)))
             }))
     }
 
-    fn render_message(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_message(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_message = !self.message.read(cx).value().is_empty();
         h_flex()
-            .px(px(4.))
-            .pt(px(4.))
+            .p(px(4.))
             .gap(px(4.))
             .child(div().flex_1().min_w_0().child(self.message.clone()))
             .when(has_message, |el| {
                 el.child(
-                    div()
-                        .id("clear-status")
-                        .size(px(28.))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .rounded(radius::CONTROL)
-                        .cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .hover(|el| el.bg(theme.list_hover))
-                        .tooltip(|_, cx| super::Tooltip::text(t!("Clear status"), cx))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                    IconButton::new("clear-status", Icon::Cross, t!("Clear status")).on_click(
+                        cx.listener(|this, _, window, cx| {
                             this.message
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             cx.emit(StatusMenuEvent::ClearStatus);
                             cx.notify();
-                        }))
-                        .child(icon(Icon::Cross, px(16.))),
+                        }),
+                    ),
                 )
             })
     }
@@ -311,42 +288,25 @@ impl StatusMenu {
                 .read(cx)
                 .account_unread(&profile.id)
                 .filter(|unread| !current && !unread.is_empty());
-            let (hover_bg, hover_fg) = (theme.primary, theme.primary_foreground);
-            h_flex()
-                .id(SharedString::from(format!("account-{}", profile.id)))
-                .w_full()
-                .min_h(px(32.))
-                .p(px(8.))
-                .gap(px(8.))
-                .rounded(px(8.))
-                .when(current, |el| el.bg(theme.list_active))
-                .when(!current, |el| {
-                    el.cursor_pointer()
-                        .hover(move |el| el.bg(hover_bg).text_color(hover_fg))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(StatusMenuEvent::SwitchAccount(id.clone()))
-                        }))
-                })
+            let row_id = ElementId::Name(format!("account-{}", profile.id).into());
+            menu_row(row_id, theme)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(if current {
+                        StatusMenuEvent::Close
+                    } else {
+                        StatusMenuEvent::SwitchAccount(id.clone())
+                    })
+                }))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(fs(font_size::BODY))
-                                .line_height(fs(18.))
-                                .child(profile.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(fs(font_size::CAPTION))
-                                .line_height(fs(16.))
-                                .opacity(0.65)
-                                .child(crate::views::connection_hint(profile)),
-                        ),
+                    icon(Icon::User, px(18.))
+                        .filled(current)
+                        .color(theme.foreground.opacity(0.8)),
                 )
+                .child(two_lines(
+                    profile.name.clone(),
+                    Some(crate::views::connection_hint(profile)),
+                    theme,
+                ))
                 .children(unread.map(|unread| {
                     unread_badge(
                         Some(crate::rail::badge_label(unread.notifications).into()),
@@ -354,29 +314,11 @@ impl StatusMenu {
                         theme,
                     )
                 }))
-                .child(if current {
-                    div()
-                        .size(px(8.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme.success)
-                        .into_any_element()
-                } else {
-                    icon(Icon::ArrowRight, px(16.)).into_any_element()
-                })
+                .children(current.then(|| icon(Icon::Check, px(16.)).color(theme.primary)))
         });
         v_flex()
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .text_size(fs(font_size::CAPTION))
-                    .line_height(fs(16.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .opacity(0.7)
-                    .child(t!("Connections")),
-            )
-            .child(v_flex().p(px(8.)).gap(px(4.)).children(rows))
+            .gap(px(1.))
+            .children(rows)
             .when(self.accounts_failed, |el| {
                 el.child(
                     div()
@@ -391,36 +333,54 @@ impl StatusMenu {
     }
 }
 
-/// A row of the last group: an icon, then the label.
-fn action_row(
-    id: &'static str,
-    glyph: Icon,
-    label: &'static str,
-    hover: (Hsla, Hsla),
-) -> gpui::Stateful<gpui::Div> {
-    h_flex()
+/// A row in the look of [`ContextMenu`](super::ContextMenu)'s.
+fn menu_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
+    let (hover, pressed) = (theme.list_hover, theme.ghost_active);
+    let row = h_flex()
         .id(id)
         .w_full()
-        .min_h(px(32.))
-        .p(px(8.))
-        .gap(px(8.))
-        .rounded(px(8.))
+        .min_h(fs(32.))
+        .px(px(8.))
+        .py(px(4.))
+        .gap(px(10.))
+        .rounded(radius::SMALL)
         .cursor_pointer()
-        .hover(move |el| el.bg(hover.0).text_color(hover.1))
-        .child(icon(glyph, px(18.)))
-        .child(
+        .hover(move |el| el.bg(hover))
+        .active(move |el| el.bg(pressed));
+    focus::control(row, theme)
+}
+
+/// A row's label, with a quiet line of explanation under it.
+fn two_lines(
+    label: impl Into<SharedString>,
+    detail: Option<impl Into<SharedString>>,
+    theme: &Theme,
+) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().truncate().line_height(fs(18.)).child(label.into()))
+        .children(detail.map(|detail| {
             div()
-                .text_size(fs(font_size::BODY))
-                .line_height(fs(18.))
-                .child(label),
-        )
+                .text_size(fs(font_size::CAPTION))
+                .line_height(fs(16.))
+                .text_color(theme.muted_foreground)
+                .child(detail.into())
+        }))
+}
+
+fn action_row(id: &'static str, glyph: Icon, label: &'static str, theme: &Theme) -> Stateful<Div> {
+    menu_row(id, theme)
+        .child(icon(glyph, px(18.)).color(theme.foreground.opacity(0.8)))
+        .child(div().flex_1().min_w_0().truncate().child(label))
 }
 
 impl Render for StatusMenu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let hover = (theme.primary, theme.primary_foreground);
-        v_flex()
+        let group = || v_flex().p(px(5.)).gap(px(1.));
+        let hairline = || div().h(px(1.)).flex_none().bg(theme.border);
+        let menu = v_flex()
             .id("status-menu")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
@@ -435,38 +395,36 @@ impl Render for StatusMenu {
             .border_color(theme.rim)
             .bg(theme.menu)
             .text_color(theme.foreground)
+            .text_size(fs(font_size::BODY))
             .shadow(theme.shadow_2())
+            .child(group().child(self.render_header(&theme)))
+            .child(hairline())
             .child(
-                v_flex()
-                    .p(px(8.))
-                    .gap(px(4.))
-                    .child(self.render_header(&theme))
-                    .child(self.render_options(&theme, cx))
-                    .child(self.render_message(&theme, cx)),
+                group()
+                    .child(self.render_message(cx))
+                    .child(self.render_options(&theme, cx)),
             )
-            .child(self.render_accounts(&theme, cx))
-            .child(div().my(px(4.)).h(px(1.)).bg(theme.border))
+            .child(hairline())
             .child(
-                v_flex()
-                    .p(px(8.))
-                    .gap(px(4.))
-                    .child(
-                        action_row(
-                            "open-connections",
-                            Icon::Plus,
-                            t!("Add an account or server …"),
-                            hover,
-                        )
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenConnections)),
-                        ),
+                group().child(self.render_accounts(&theme, cx)).child(
+                    action_row(
+                        "open-connections",
+                        Icon::Plus,
+                        t!("Add an account or server …"),
+                        &theme,
                     )
-                    .child(
-                        action_row("open-settings", Icon::Setting, t!("Settings"), hover).on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenSettings)),
-                        ),
-                    ),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenConnections))),
+                ),
             )
+            .child(hairline())
+            .child(
+                group().child(
+                    action_row("open-settings", Icon::Setting, t!("Settings"), &theme).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(StatusMenuEvent::OpenSettings)),
+                    ),
+                ),
+            );
+        motion::appear(menu, "status-menu-appears", motion::QUICK, From::Below)
     }
 }
 

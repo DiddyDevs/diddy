@@ -24,6 +24,7 @@ mod desktop;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;
+pub mod home_model;
 pub mod icons;
 mod idle;
 mod image_pos_model;
@@ -75,6 +76,7 @@ mod register_form_model;
 mod retention_model;
 pub mod rich_text;
 pub mod room_list_rows;
+mod room_preview;
 mod room_upgrade_model;
 mod saved_store;
 pub mod search_model;
@@ -118,6 +120,8 @@ use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
 use gpui::{App, WindowOptions};
 
+use room_list_rows::Step;
+
 pub use assets::DiddyAssets;
 pub use state::AppState;
 pub use views::{OpenConnections, OpenSettings};
@@ -153,17 +157,17 @@ pub fn init(
     // With nothing focused, a key goes to the window's outermost element
     // only, which is not the one with the root's action listeners.
     cx.on_action(|_: &views::ToggleQuickSearch, cx| {
-        let window = cx
-            .active_window()
-            .or_else(|| cx.windows().first().copied())
-            .and_then(|window| window.downcast::<views::DiddyRoot>());
-        if let Some(window) = window {
+        if let Some(window) = main_window(cx) {
             // The window is busy with this key event until it returns.
             cx.defer(move |cx| {
                 let _ = window.update(cx, |root, window, cx| root.toggle_quick_search(window, cx));
             });
         }
     });
+    cx.on_action(|_: &views::NextRoom, cx| step_room(Step::Next, cx));
+    cx.on_action(|_: &views::PreviousRoom, cx| step_room(Step::Previous, cx));
+    cx.on_action(|_: &views::NextUnreadRoom, cx| step_room(Step::NextUnread, cx));
+    cx.on_action(|_: &views::PreviousUnreadRoom, cx| step_room(Step::PreviousUnread, cx));
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::get(cx).hour24_clock);
@@ -221,11 +225,36 @@ fn key_bindings() -> Vec<gpui::KeyBinding> {
     } else {
         "ctrl-k"
     };
-    vec![gpui::KeyBinding::new(
-        quick_search,
-        views::ToggleQuickSearch,
-        None,
-    )]
+    vec![
+        gpui::KeyBinding::new(quick_search, views::ToggleQuickSearch, None),
+        gpui::KeyBinding::new("alt-down", views::NextRoom, None),
+        gpui::KeyBinding::new("alt-up", views::PreviousRoom, None),
+        gpui::KeyBinding::new("alt-shift-down", views::NextUnreadRoom, None),
+        gpui::KeyBinding::new("alt-shift-up", views::PreviousUnreadRoom, None),
+    ]
+}
+
+/// The window a shortcut is for.
+fn main_window(cx: &App) -> Option<gpui::WindowHandle<views::DiddyRoot>> {
+    cx.active_window()
+        .or_else(|| cx.windows().first().copied())
+        .and_then(|window| window.downcast::<views::DiddyRoot>())
+}
+
+/// Opens another room of the list, unless the settings, a page or a dialog is
+/// over it.
+fn step_room(step: Step, cx: &mut App) {
+    if let Some(window) = main_window(cx) {
+        // The window is busy with this key event until it returns.
+        cx.defer(move |cx| {
+            let shown = window.update(cx, |root, window, cx| {
+                root.shows_rooms(cx) && !components::focus::in_dialog(window)
+            });
+            if shown.unwrap_or(false) {
+                views::step_room(step, cx);
+            }
+        });
+    }
 }
 
 /// Removes our call membership right away on quit instead of letting it expire.
@@ -322,7 +351,7 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings.len(), 5);
         let keystroke = &bindings[0].keystrokes()[0];
         assert_eq!(keystroke.key(), "k");
         let modifiers = keystroke.modifiers();

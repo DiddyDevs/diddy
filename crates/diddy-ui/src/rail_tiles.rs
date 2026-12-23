@@ -3,7 +3,6 @@ use std::rc::Rc;
 
 use diddy_core::{RoomSummary, SpaceSummary};
 
-use crate::icons::Icon;
 use crate::list_menu::SpaceEntry;
 use crate::rail::{SpaceIndex, Unread};
 
@@ -89,41 +88,6 @@ pub fn space_tile_menu(pinned: bool) -> Vec<Vec<SpaceEntry>> {
         first.push(Unpin);
     }
     vec![first, vec![Invite, CopyLink, Settings]]
-}
-
-/// A card of the "+" popover.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddEntry {
-    CreateSpace,
-    JoinWithAddress,
-}
-
-impl AddEntry {
-    /// In the popover's order.
-    pub const ALL: [Self; 2] = [Self::CreateSpace, Self::JoinWithAddress];
-
-    /// `nav.create.createSpace` and `nav.create.joinWithAddress`.
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::CreateSpace => diddy_i18n::t!("Create Space"),
-            Self::JoinWithAddress => diddy_i18n::t!("Join with Address"),
-        }
-    }
-
-    /// `nav.create.buildASpaceFor` and `nav.create.becomeAPartOf`.
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::CreateSpace => diddy_i18n::t!("Build a space for your community."),
-            Self::JoinWithAddress => diddy_i18n::t!("Become a part of existing community."),
-        }
-    }
-
-    pub fn icon(self) -> Icon {
-        match self {
-            Self::CreateSpace => Icon::Space,
-            Self::JoinWithAddress => Icon::Link,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -271,15 +235,5 @@ mod tests {
             ]
         );
         assert_eq!(SpaceEntry::Settings.label(), "Space Settings");
-    }
-
-    #[test]
-    fn the_add_popover_offers_create_then_join() {
-        let titles: Vec<_> = AddEntry::ALL.iter().map(|entry| entry.title()).collect();
-        assert_eq!(titles, ["Create Space", "Join with Address"]);
-        assert_eq!(
-            AddEntry::JoinWithAddress.description(),
-            "Become a part of existing community."
-        );
     }
 }

@@ -5,27 +5,21 @@ use diddy_core::{JoinAll, RoomSummary, SpaceSummary};
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 
-/// Which menu the header's ⋮ opens.
+/// Which menu the title in the header opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListMenu {
-    /// Home.
-    MarkAsRead,
+    Home,
     /// The space with this ID.
     Space(String),
 }
 
-/// The menu of `selection`'s header; `None` hides the ⋮.
+/// The menu of `selection`'s header; without one the title is just a title.
 pub fn list_menu(selection: &RailSelection) -> Option<ListMenu> {
     match selection {
-        RailSelection::Home => Some(ListMenu::MarkAsRead),
+        RailSelection::Home => Some(ListMenu::Home),
         RailSelection::Space(id) => Some(ListMenu::Space(id.clone())),
         RailSelection::Inbox => None,
     }
-}
-
-/// Whether the header shows a chevron after its title, as a space's does.
-pub fn shows_chevron(selection: &RailSelection) -> bool {
-    matches!(selection, RailSelection::Space(_))
 }
 
 /// The rooms "Mark as Read" marks: the unread ones the list's badge counts
@@ -184,15 +178,13 @@ mod tests {
     }
 
     #[test]
-    fn home_only_marks_as_read_and_the_inbox_has_no_menu() {
-        assert_eq!(list_menu(&RailSelection::Home), Some(ListMenu::MarkAsRead));
+    fn home_and_spaces_have_a_menu_and_the_inbox_has_none() {
+        assert_eq!(list_menu(&RailSelection::Home), Some(ListMenu::Home));
         assert_eq!(
             list_menu(&RailSelection::Space("!s".into())),
             Some(ListMenu::Space("!s".into()))
         );
         assert_eq!(list_menu(&RailSelection::Inbox), None);
-        assert!(shows_chevron(&RailSelection::Space("!s".into())));
-        assert!(!shows_chevron(&RailSelection::Home));
     }
 
     #[test]

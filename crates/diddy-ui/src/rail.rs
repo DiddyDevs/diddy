@@ -77,6 +77,15 @@ impl Unread {
     }
 }
 
+impl std::iter::Sum for Unread {
+    fn sum<I: Iterator<Item = Self>>(all: I) -> Self {
+        all.fold(Self::default(), |sum, unread| Self {
+            notifications: sum.notifications.saturating_add(unread.notifications),
+            highlights: sum.highlights.saturating_add(unread.highlights),
+        })
+    }
+}
+
 /// One row of the room list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListEntry<'a> {

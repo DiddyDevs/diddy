@@ -352,9 +352,15 @@ impl DiddyRoot {
 impl DiddyRoot {
     /// Opens or closes the quick switcher; ignored while signed out or while
     /// the settings are open.
-    pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the user sees the rooms: signed in, without the settings or the
+    /// introduction over them.
+    pub fn shows_rooms(&self, cx: &gpui::App) -> bool {
         let signed_in = matches!(self.state.read(cx).session, SessionState::LoggedIn { .. });
-        if signed_in && !self.settings_open && self.intro.is_none() {
+        signed_in && !self.settings_open && self.intro.is_none()
+    }
+
+    pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_rooms(cx) {
             self.workspace.update(cx, |workspace, cx| {
                 workspace.toggle_quick_search(window, cx)
             });

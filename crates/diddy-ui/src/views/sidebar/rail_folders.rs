@@ -10,7 +10,7 @@ use gpui::{
 use super::Sidebar;
 use super::membership::Menu;
 use super::space_rail::{TILE, Tile, rail_badge};
-use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Avatar, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::RailSelection;
 use crate::rail_tiles::{self, SpaceTile};
@@ -210,7 +210,7 @@ impl Sidebar {
             .bg(folder_fill(theme))
             .border_1()
             .border_color(folder_line(theme))
-            .child(close)
+            .child(focus::control(close, theme))
             .children(elements)
             .child(top)
             .child(bottom)

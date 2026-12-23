@@ -361,12 +361,10 @@ impl RoomEntry {
     }
 }
 
-/// Where the top right corner of a room's menu goes when its "⋮" button
-/// opens it: 10 px below the button and 5 px past its right edge (folds
-/// `PopOut position="Bottom" align="End" alignOffset={-5}`, default offset
-/// 10).
+/// Where the top right corner of a menu goes when a button opens it: under the
+/// button, in line with its right edge.
 pub fn corner_below(button: Bounds<Pixels>) -> Point<Pixels> {
-    point(button.right() + px(5.), button.bottom() + px(10.))
+    point(button.right(), button.bottom() + px(6.))
 }
 
 pub fn mode_label(level: NotificationLevel) -> &'static str {
@@ -726,7 +724,7 @@ mod tests {
     #[test]
     fn the_button_menu_hangs_below_the_button() {
         let button = Bounds::new(point(px(200.), px(100.)), gpui::size(px(24.), px(24.)));
-        assert_eq!(corner_below(button), point(px(229.), px(134.)));
+        assert_eq!(corner_below(button), point(px(224.), px(130.)));
     }
 
     #[test]

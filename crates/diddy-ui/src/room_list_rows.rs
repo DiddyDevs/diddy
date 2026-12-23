@@ -1,21 +1,21 @@
 //! The room list as rows of a virtual list: only the rows in view are built,
-//! so a long list costs no more to draw than a short one. The rows come in
-//! the order the sidebar always stacked them; which rooms and categories
-//! there are is decided in [`crate::rail`].
+//! so a long list costs no more to draw than a short one. Which rooms and
+//! categories there are is decided in [`crate::rail`]. Going through them with
+//! the keyboard is in here too.
 //!
 //! Kept free of GPUI so the order and the scroll anchoring can be tested.
 
 use diddy_core::RoomSummary;
+
+use crate::rail::Unread;
 
 /// One row of the room list.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     /// The Inbox's pages.
     Inbox,
-    /// Home's Create Room, Join with Address, New Message and Message Search.
-    HomeNav,
-    /// Lobby and Search above a space's rooms.
-    SpaceActions,
+    /// How many invitations wait for an answer, above Home's rooms.
+    Invites(usize),
     /// "No rooms here."
     Empty,
     /// A foldable category.
@@ -24,6 +24,13 @@ pub enum Row {
     Room { room: RoomSummary, active: bool },
     /// Home's left rooms, with their own header.
     LeftRooms,
+}
+
+/// What the "+" of a category header makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Add {
+    Room,
+    Chat,
 }
 
 /// A category header: `category` is what folding it toggles, `gap` sets it
@@ -35,6 +42,9 @@ pub struct Header {
     pub category: String,
     pub folded: bool,
     pub gap: bool,
+    pub add: Option<Add>,
+    /// What is unread in it while it is folded; [`rows`] counts it.
+    pub unread: Unread,
 }
 
 impl Row {
@@ -43,8 +53,7 @@ impl Row {
     pub fn key(&self) -> String {
         match self {
             Row::Inbox => "inbox".into(),
-            Row::HomeNav => "home-nav".into(),
-            Row::SpaceActions => "space-actions".into(),
+            Row::Invites(_) => "invites".into(),
             Row::Empty => "empty".into(),
             Row::Header(header) => format!("header:{}:{}:{}", header.id, header.folded, header.gap),
             Row::Room { room, .. } => format!("room:{}", room.id),
@@ -59,15 +68,15 @@ pub struct Section {
     pub rooms: Vec<RoomSummary>,
 }
 
-/// Everything the list shows, top to bottom, as the sidebar stacked it.
+/// Everything the list shows, top to bottom.
 #[derive(Default)]
 pub struct Parts {
     pub inbox: bool,
-    pub home_nav: bool,
+    /// Home's pending invitations.
+    pub invites: usize,
     /// Home's Favourites, then the Rooms header (its rooms are `entries`).
     pub favourites: Option<Section>,
     pub rooms_header: Option<Header>,
-    pub space_actions: bool,
     pub empty: bool,
     /// The rooms and categories of [`crate::rail::room_list`].
     pub entries: Vec<Entry>,
@@ -103,14 +112,11 @@ pub fn rows(parts: Parts) -> Vec<Row> {
     if parts.inbox {
         rows.push(Row::Inbox);
     }
-    if parts.home_nav {
-        rows.push(Row::HomeNav);
+    if parts.invites > 0 {
+        rows.push(Row::Invites(parts.invites));
     }
     section(&mut rows, parts.favourites);
     rows.extend(parts.rooms_header.map(Row::Header));
-    if parts.space_actions {
-        rows.push(Row::SpaceActions);
-    }
     if parts.empty {
         rows.push(Row::Empty);
     }
@@ -126,13 +132,143 @@ pub fn rows(parts: Parts) -> Vec<Row> {
     if parts.left_rooms {
         rows.push(Row::LeftRooms);
     }
+    count_folded(&mut rows);
     rows
+}
+
+/// Sums what is unread below each folded header. Its unread rooms are still
+/// listed, so the rows up to the next header have them all.
+fn count_folded(rows: &mut [Row]) {
+    let mut below = Vec::new();
+    for ix in (0..rows.len()).rev() {
+        match &mut rows[ix] {
+            Row::Room { room, .. } => below.push(Unread::of(room)),
+            Row::Header(header) => {
+                if header.folded {
+                    header.unread = below.iter().copied().sum();
+                }
+                below.clear();
+            }
+            _ => below.clear(),
+        }
+    }
+}
+
+/// Where a shortcut goes from the open room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Previous,
+    NextUnread,
+    PreviousUnread,
+}
+
+/// The room `step` opens, of those listed. The plain steps end at the ends of
+/// the list; those to unread rooms go around, so that they find every one.
+pub fn step_room<'a>(rows: &'a [Row], selected: Option<&str>, step: Step) -> Option<&'a str> {
+    let mut rooms: Vec<&RoomSummary> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Room { room, .. } => Some(room),
+            _ => None,
+        })
+        .collect();
+    if matches!(step, Step::Previous | Step::PreviousUnread) {
+        rooms.reverse();
+    }
+    let at = rooms
+        .iter()
+        .position(|room| selected == Some(room.id.as_str()));
+    let (before, after) = match at {
+        Some(at) => (&rooms[..at], &rooms[at + 1..]),
+        None => (&rooms[..0], &rooms[..]),
+    };
+    let found = match step {
+        Step::Next | Step::Previous => after.first(),
+        Step::NextUnread | Step::PreviousUnread => after
+            .iter()
+            .chain(before)
+            .find(|room| !Unread::of(room).is_empty()),
+    };
+    found.map(|room| room.id.as_str())
+}
+
+/// What a key does while the list has the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKey {
+    Down,
+    Up,
+    First,
+    Last,
+    /// Opens the room or folds the category.
+    Press,
+    /// Folds (`true`) or unfolds the category.
+    Fold(bool),
+    Menu,
+}
+
+/// `key` as GPUI names it; `shift` and `other` say which modifiers are held.
+pub fn list_key(key: &str, shift: bool, other: bool) -> Option<ListKey> {
+    if other {
+        return None;
+    }
+    if shift {
+        return (key == "f10").then_some(ListKey::Menu);
+    }
+    Some(match key {
+        "down" => ListKey::Down,
+        "up" => ListKey::Up,
+        "home" => ListKey::First,
+        "end" => ListKey::Last,
+        "enter" | "space" => ListKey::Press,
+        "left" => ListKey::Fold(true),
+        "right" => ListKey::Fold(false),
+        "menu" => ListKey::Menu,
+        _ => return None,
+    })
+}
+
+/// Whether the keyboard stops at `row`.
+fn is_stop(row: &Row) -> bool {
+    matches!(row, Row::Invites(_) | Row::Header(_) | Row::Room { .. })
+}
+
+/// Where the row the keyboard was on is in the new list: a category stays the
+/// same one when it is folded.
+pub fn keep_stop(old: &[Row], new: &[Row], current: usize) -> Option<usize> {
+    let same = |row: &Row| match (old.get(current), row) {
+        (Some(Row::Room { room: old, .. }), Row::Room { room, .. }) => old.id == room.id,
+        (Some(Row::Header(old)), Row::Header(header)) => old.id == header.id,
+        (Some(Row::Invites(_)), Row::Invites(_)) => true,
+        _ => false,
+    };
+    new.iter().position(same)
+}
+
+/// The row the keyboard is on when it comes to the list: the open room, or
+/// the first row there is.
+pub fn first_stop(rows: &[Row]) -> Option<usize> {
+    rows.iter()
+        .position(|row| matches!(row, Row::Room { active: true, .. }))
+        .or_else(|| rows.iter().position(is_stop))
+}
+
+/// Where `key` moves the keyboard from `current`; it stays at the ends.
+pub fn move_stop(rows: &[Row], current: usize, key: ListKey) -> Option<usize> {
+    let stop = |ix: &usize| rows.get(*ix).is_some_and(is_stop);
+    match key {
+        ListKey::Down => (current + 1..rows.len()).find(stop),
+        ListKey::Up => (0..current.min(rows.len())).rev().find(stop),
+        ListKey::First => (0..rows.len()).find(stop),
+        ListKey::Last => (0..rows.len()).rev().find(stop),
+        ListKey::Press | ListKey::Fold(_) | ListKey::Menu => None,
+    }
 }
 
 /// Where the row that was at the top of the view, `top`, is in `new`: rows
 /// that come or go above it do not move what the user looks at. `None` when
 /// it is gone, or when another space or Home was opened (`same_list` false),
-/// for the list to keep its pixel offset as the old scrolled column did.
+/// for the list to keep its pixel offset.
 pub fn anchor(old: &[String], new: &[String], top: usize, same_list: bool) -> Option<usize> {
     if !same_list {
         return None;
@@ -160,6 +296,8 @@ mod tests {
             category: id.into(),
             folded: false,
             gap,
+            add: None,
+            unread: Unread::default(),
         }
     }
 
@@ -170,7 +308,7 @@ mod tests {
     #[test]
     fn home_rows_come_in_the_sidebar_order() {
         let rows = rows(Parts {
-            home_nav: true,
+            invites: 2,
             favourites: Some(Section {
                 header: header("home-favourites", false),
                 rooms: vec![summary("!fav")],
@@ -192,7 +330,7 @@ mod tests {
         assert_eq!(
             keys(&rows),
             [
-                "home-nav",
+                "invites",
                 "header:home-favourites:false:false",
                 "room:!fav",
                 "header:home-rooms:false:false",
@@ -216,9 +354,8 @@ mod tests {
     }
 
     #[test]
-    fn space_rows_put_the_actions_first_and_the_direct_chats_last() {
+    fn space_rows_put_the_direct_chats_last() {
         let rows = rows(Parts {
-            space_actions: true,
             entries: vec![
                 Entry::Room(summary("!a")),
                 Entry::Header(header("space-sub", true)),
@@ -233,7 +370,6 @@ mod tests {
         assert_eq!(
             keys(&rows),
             [
-                "space-actions",
                 "room:!a",
                 "header:space-sub:false:true",
                 "room:!c",
@@ -244,13 +380,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_list_says_so_below_its_actions() {
+    fn an_empty_list_says_so() {
         let rows = rows(Parts {
-            space_actions: true,
             empty: true,
             ..Default::default()
         });
-        assert_eq!(keys(&rows), ["space-actions", "empty"]);
+        assert_eq!(keys(&rows), ["empty"]);
         let inbox = super::rows(Parts {
             inbox: true,
             ..Default::default()
@@ -260,16 +395,14 @@ mod tests {
 
     #[test]
     fn the_row_at_the_top_stays_in_view_when_rows_above_it_change() {
-        let old: Vec<String> = ["home-nav", "room:!a", "room:!b", "room:!c"]
+        let old: Vec<String> = ["invites", "room:!a", "room:!b", "room:!c"]
             .map(String::from)
             .to_vec();
         // A room above it left.
-        let new: Vec<String> = ["home-nav", "room:!b", "room:!c"]
-            .map(String::from)
-            .to_vec();
+        let new: Vec<String> = ["invites", "room:!b", "room:!c"].map(String::from).to_vec();
         assert_eq!(anchor(&old, &new, 2, true), Some(1));
         // One arrived above it.
-        let new: Vec<String> = ["home-nav", "room:!0", "room:!a", "room:!b", "room:!c"]
+        let new: Vec<String> = ["invites", "room:!0", "room:!a", "room:!b", "room:!c"]
             .map(String::from)
             .to_vec();
         assert_eq!(anchor(&old, &new, 2, true), Some(3));
@@ -277,5 +410,136 @@ mod tests {
         assert_eq!(anchor(&old, &new[..2], 2, true), None);
         assert_eq!(anchor(&old, &new, 2, false), None);
         assert_eq!(anchor(&[], &new, 0, true), None);
+    }
+
+    fn unread(id: &str, notifications: u64, highlights: u64) -> RoomSummary {
+        RoomSummary {
+            unread_notifications: notifications,
+            unread_highlights: highlights,
+            ..summary(id)
+        }
+    }
+
+    #[test]
+    fn a_folded_header_counts_what_is_unread_below_it() {
+        let folded = |id| Header {
+            folded: true,
+            ..header(id, false)
+        };
+        let rows = rows(Parts {
+            entries: vec![
+                Entry::Header(folded("a")),
+                Entry::Room(unread("!1", 2, 0)),
+                Entry::Room(unread("!2", 3, 1)),
+                Entry::Header(header("b", true)),
+                Entry::Room(unread("!3", 5, 0)),
+                Entry::Header(folded("c")),
+            ],
+            ..Default::default()
+        });
+        let counts: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Header(header) => {
+                    Some((header.unread.notifications, header.unread.highlights))
+                }
+                _ => None,
+            })
+            .collect();
+        // An open one shows its rooms' own badges.
+        assert_eq!(counts, [(5, 1), (0, 0), (0, 0)]);
+    }
+
+    fn listed() -> Vec<Row> {
+        rows(Parts {
+            rooms_header: Some(header("rooms", false)),
+            entries: ["!a", "!b", "!c", "!d"]
+                .map(|id| {
+                    let new = u64::from(id == "!a" || id == "!d");
+                    Entry::Room(unread(id, new, 0))
+                })
+                .into(),
+            left_rooms: true,
+            selected: Some("!c".into()),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_shortcuts_go_through_the_listed_rooms() {
+        let rows = listed();
+        let step = |from: &str, step| step_room(&rows, Some(from), step);
+        assert_eq!(step("!b", Step::Next), Some("!c"));
+        assert_eq!(step("!b", Step::Previous), Some("!a"));
+        assert_eq!(step("!d", Step::Next), None);
+        assert_eq!(step("!a", Step::Previous), None);
+        // Unread ones are found on the other side of the list too.
+        assert_eq!(step("!b", Step::NextUnread), Some("!d"));
+        assert_eq!(step("!d", Step::NextUnread), Some("!a"));
+        assert_eq!(step("!b", Step::PreviousUnread), Some("!a"));
+        assert_eq!(step("!a", Step::PreviousUnread), Some("!d"));
+        // From a page or a room that is not listed: the ends.
+        assert_eq!(step_room(&rows, None, Step::Next), Some("!a"));
+        assert_eq!(step("!gone", Step::Previous), Some("!d"));
+        assert_eq!(step_room(&[], None, Step::Next), None);
+    }
+
+    #[test]
+    fn the_open_room_is_not_the_next_unread_one() {
+        let rows = rows(Parts {
+            entries: vec![Entry::Room(unread("!a", 1, 0)), Entry::Room(summary("!b"))],
+            ..Default::default()
+        });
+        assert_eq!(step_room(&rows, Some("!a"), Step::NextUnread), None);
+    }
+
+    #[test]
+    fn the_keyboard_starts_at_the_open_room_and_skips_what_is_no_row() {
+        let rows = listed();
+        // rooms header, !a, !b, !c, !d, left rooms
+        assert_eq!(first_stop(&rows), Some(3));
+        assert_eq!(first_stop(&rows[..2]), Some(0));
+        assert_eq!(first_stop(&[Row::Empty]), None);
+        assert_eq!(move_stop(&rows, 3, ListKey::Down), Some(4));
+        assert_eq!(move_stop(&rows, 4, ListKey::Down), None);
+        assert_eq!(move_stop(&rows, 1, ListKey::Up), Some(0));
+        assert_eq!(move_stop(&rows, 0, ListKey::Up), None);
+        assert_eq!(move_stop(&rows, 2, ListKey::Last), Some(4));
+        assert_eq!(move_stop(&rows, 2, ListKey::First), Some(0));
+        assert_eq!(move_stop(&rows, 2, ListKey::Press), None);
+        // The list got shorter meanwhile.
+        assert_eq!(move_stop(&rows, 40, ListKey::Down), None);
+    }
+
+    #[test]
+    fn the_keyboard_stays_on_a_category_it_folds() {
+        let old = listed();
+        let folded = Header {
+            folded: true,
+            ..header("rooms", false)
+        };
+        let new = vec![
+            Row::Invites(1),
+            Row::Header(folded),
+            Row::Room {
+                room: summary("!d"),
+                active: false,
+            },
+        ];
+        assert_eq!(keep_stop(&old, &new, 0), Some(1));
+        assert_eq!(keep_stop(&old, &new, 4), Some(2));
+        assert_eq!(keep_stop(&old, &new, 2), None);
+        assert_eq!(keep_stop(&[], &new, 0), None);
+    }
+
+    #[test]
+    fn keys_with_modifiers_are_other_shortcuts() {
+        assert_eq!(list_key("down", false, false), Some(ListKey::Down));
+        assert_eq!(list_key("left", false, false), Some(ListKey::Fold(true)));
+        assert_eq!(list_key("f10", true, false), Some(ListKey::Menu));
+        assert_eq!(list_key("f10", false, false), None);
+        assert_eq!(list_key("down", true, false), None);
+        assert_eq!(list_key("down", false, true), None);
+        assert_eq!(list_key("a", false, false), None);
     }
 }
