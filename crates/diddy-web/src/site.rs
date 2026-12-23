@@ -94,13 +94,53 @@ const PUBLIC: &[(&str, &[u8])] = &[
         "/og-rooftop.png",
         include_bytes!("../assets/og-rooftop.png"),
     ),
+    (
+        "/og-balloon.png",
+        include_bytes!("../assets/og-balloon.png"),
+    ),
 ];
 
 const STYLE: &str = include_str!("style.css");
-const ROOFTOP: &[u8] = include_bytes!("../assets/rooftop.webp");
-const MANROPE_LATIN: &[u8] = include_bytes!("../assets/fonts/manrope-latin-wght-normal.woff2");
-const MANROPE_LATIN_EXT: &[u8] =
-    include_bytes!("../assets/fonts/manrope-latin-ext-wght-normal.woff2");
+
+macro_rules! asset {
+    ($name:literal, $file:literal) => {
+        ($name, include_bytes!(concat!("../assets/", $file)))
+    };
+}
+
+/// Files served under `/assets/` with their hash in the name. The pages ask for them by the
+/// name here, the styles as `{name}`.
+const HASHED: &[(&str, &[u8])] = &[
+    asset!("figtree.woff2", "fonts/figtree-latin.woff2"),
+    asset!("bagel-fat-one.woff2", "fonts/bagel-fat-one-latin.woff2"),
+    asset!("call-1100.webp", "img/call-1100.webp"),
+    asset!("call-2000.webp", "img/call-2000.webp"),
+    asset!("poker-1400.webp", "img/poker-1400.webp"),
+    asset!("crew.webp", "img/crew.webp"),
+    asset!("balloon-diddy.webp", "img/balloon-diddy.webp"),
+    asset!("app-diddy-1280.webp", "img/app-diddy-1280.webp"),
+    asset!("app-diddy-2400.webp", "img/app-diddy-2400.webp"),
+    asset!("balloon-butter.webp", "img/balloon-butter.webp"),
+    asset!("app-butter-1280.webp", "img/app-butter-1280.webp"),
+    asset!("app-butter-2400.webp", "img/app-butter-2400.webp"),
+    asset!("balloon-easter.webp", "img/balloon-easter.webp"),
+    asset!("app-easter-1280.webp", "img/app-easter-1280.webp"),
+    asset!("app-easter-2400.webp", "img/app-easter-2400.webp"),
+    asset!("balloon-newyear.webp", "img/balloon-newyear.webp"),
+    asset!("app-newyear-1280.webp", "img/app-newyear-1280.webp"),
+    asset!("app-newyear-2400.webp", "img/app-newyear-2400.webp"),
+    asset!("balloon-green.webp", "img/balloon-green.webp"),
+    asset!("app-green-1280.webp", "img/app-green-1280.webp"),
+    asset!("app-green-2400.webp", "img/app-green-2400.webp"),
+    asset!("face-juno.webp", "img/face-juno.webp"),
+    asset!("face-mochi.webp", "img/face-mochi.webp"),
+    asset!("face-luna.webp", "img/face-luna.webp"),
+    asset!("face-pixel.webp", "img/face-pixel.webp"),
+    asset!("face-otis.webp", "img/face-otis.webp"),
+    asset!("face-wren.webp", "img/face-wren.webp"),
+    asset!("face-kiki.webp", "img/face-kiki.webp"),
+    asset!("face-ferris.webp", "img/face-ferris.webp"),
+];
 
 /// The download page and the release it was rendered with.
 type RenderedDownload = (Option<Arc<Release>>, Arc<Entry>);
@@ -122,28 +162,22 @@ impl Site {
                 Entry::new(path, rules::content_type(path), content.to_vec()),
             );
         }
-        let mut hashed = |name: &str, content: &[u8]| {
+        let mut assets = Assets::default();
+        let mut style = STYLE.to_owned();
+        let mut hash = |name: &'static str, content: &[u8]| {
             let path = format!("/assets/{}", rules::hashed_name(name, content));
             files.insert(
                 path.clone(),
                 Entry::new(&path, rules::content_type(name), content.to_vec()),
             );
+            assets.insert(name, path.clone());
             path
         };
-        let rooftop = hashed("rooftop.webp", ROOFTOP);
-        let style = STYLE
-            .replace(
-                "{manrope-latin}",
-                &hashed("manrope-latin.woff2", MANROPE_LATIN),
-            )
-            .replace(
-                "{manrope-latin-ext}",
-                &hashed("manrope-latin-ext.woff2", MANROPE_LATIN_EXT),
-            )
-            .replace("{rooftop}", &rooftop);
-        let style = hashed("style.css", style.as_bytes());
-
-        let assets = Assets { style, rooftop };
+        for (name, content) in HASHED {
+            let path = hash(name, content);
+            style = style.replace(&format!("{{{name}}}"), &path);
+        }
+        hash("style.css", style.as_bytes());
         let home = Entry::new(
             "/",
             "text/html; charset=utf-8",
@@ -269,4 +303,36 @@ fn serve(entry: &Entry, accept: Option<&str>, status: StatusCode) -> Response<Fu
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(value));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `/assets/` link of the pages and the styles leads to a file.
+    #[test]
+    fn asset_links_lead_somewhere() {
+        let site = Site::new(Arc::new(Releases::new().expect("client")));
+        let style = site.assets.url("style.css");
+        let text = |body: &Bytes| String::from_utf8(body.to_vec()).expect("text");
+        let download = pages::download(&site.assets, None);
+        for page in [
+            text(&site.home.identity),
+            text(&site.files[style].identity),
+            download,
+        ] {
+            let links: Vec<&str> = page
+                .split("/assets/")
+                .skip(1)
+                .map(|rest| rest.split(['"', ')', ' ']).next().unwrap_or_default())
+                .collect();
+            assert!(!links.is_empty());
+            for link in links {
+                assert!(
+                    site.files.contains_key(&format!("/assets/{link}")),
+                    "{link}"
+                );
+            }
+        }
+    }
 }

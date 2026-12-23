@@ -1,8 +1,8 @@
 # diddy-web
 
 The website at <https://diddy.zip>: the landing page and `/download`, rendered on the server by one
-Rust binary with every file compiled in. No JavaScript: the example views switch with radio buttons
-and the FAQ uses `<details>`, so the pages work with HTML and CSS alone.
+Rust binary with every file compiled in. No JavaScript: the theme picker is a group
+of radio buttons, and `html:has(#theme-…:checked)` in the CSS recolours the page and swaps the pictures.
 
 ```sh
 cargo run -p diddy-web          # serves on :8080 (PORT)
@@ -19,8 +19,25 @@ cargo test -p diddy-web
   assets under `/assets/` are cached for a year; GET and HEAD only, security headers on every
   response, unknown paths get the landing page with 404. `/healthz` answers `ok`.
 
-`assets/` holds the images, the two Manrope subsets (Latin and Latin Extended) and `licenses.txt`,
-the third-party notices for the icons and the font.
+`assets/` holds the images, the Latin subsets of Bagel Fat One (headings) and Figtree (text) and
+`licenses.txt`, the third-party notices for the icons and the fonts. `og.png` and `og-rooftop.png`
+are the pictures of older link previews and stay for them.
+
+## Pictures
+
+`assets/img/app-*` and `call-*` are screenshots of the real app at twice the size, in a made-up
+community on a local homeserver; `poker-*` is the page of the games plugin (`diddy-games`).
+A new theme on the page needs `app-<id>-{1280,2400}.webp`, `balloon-<id>.webp`, an entry in `THEMES`
+(`src/pages.rs`) and its colours in `src/style.css`; a test finds a missing one.
+
+The balloon letter and the crew are rendered with Blender (Cycles) from the scripts in `art/`:
+
+```sh
+cd crates/diddy-web/art
+chromium --headless --window-size=1024,1024 --screenshot=letter.png letter.html
+python3 letter.py                                         # letter.npz, the inflated logo
+blender -b --factory-startup -P hero.py -- diddy 1200 64  # hero-diddy.png
+```
 
 ## Image
 
