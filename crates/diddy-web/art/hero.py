@@ -11,6 +11,7 @@ T = {
     "easter": ("#7440ff", "#b79dff", "#ffd84d"),
     "newyear": ("#1f55ff", "#8db2ff", "#ffd23f"),
     "green": ("#0fae5c", "#7df0b2", "#ffe27a"),
+    "daaark": ("#08080c", "#346bf1", "#346bf1"),
 }
 a = sys.argv[sys.argv.index("--") + 1 :]
 res = int(a[1])
@@ -19,6 +20,13 @@ for t in a[0].split(","):
     reset((res, res), int(a[2]))
     studio(soft)
     d = mat(col, 0.18)
+    if t == "daaark":
+        # Black on black: the edges have to draw the letter.
+        d = mat(col, 0.12)
+        C.scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.12
+        light((-2.6, 1.6, 2.2), (0, 0, 1), 1.6, 700, soft, 3)
+        light((3.4, 1.8, 1.6), (0, 0, 1), 1.6, 700, soft, 3)
+        light((0, 2.5, 4.5), (0, 0, 1.2), 2.5, 500, soft)
     cream = mat("#fff6ea", 0.3)
     ink = mat("#241a2b", 0.45, 0.3)
     ac = mat(acc, 0.2)

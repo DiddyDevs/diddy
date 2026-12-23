@@ -1,5 +1,6 @@
 //! The pages, rendered on the server. There is no JavaScript: the theme picker is a group of
 //! radio buttons, and the CSS recolours the page and swaps the pictures for the checked one.
+//! Until one is checked, the page follows the light or dark setting of the device.
 
 use std::collections::HashMap;
 
@@ -7,14 +8,12 @@ use maud::{DOCTYPE, Markup, html};
 
 use crate::icons::{self, icon};
 use crate::release::{Format, REPOSITORY, Release};
-use crate::rules::megabytes;
+use crate::rules::{Language, megabytes};
+use crate::texts::Texts;
 
+const SITE: &str = "https://diddy.zip";
 const GITHUB: &str = "https://github.com/DiddyDevs/diddy";
 const MAIL: &str = "mail@diddy.zip";
-const SHARE_TEXT: &str =
-    "A free Matrix chat app for Linux, macOS and Windows, with calls, card games and themes.";
-const SHARE_IMAGE_ALT: &str =
-    "The Diddy logo as a glossy pink balloon letter wearing headphones, next to the app.";
 const NIX: &str = "nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config";
 
 /// The hashed URLs of the files under `/assets/`, by their plain name.
@@ -32,49 +31,37 @@ impl Assets {
     }
 }
 
-struct Head<'a> {
-    title: &'a str,
-    description: &'a str,
-    url: &'a str,
+/// Which version of a page: its language, and whether the visitor asked for that language by the
+/// path. If so, the links keep it; otherwise the browser decides again on the next page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub language: Language,
+    pub explicit: bool,
 }
 
-fn document(assets: &Assets, head: &Head, page: Page, body: Markup) -> Markup {
-    html! {
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (head.title) }
-                meta name="description" content=(head.description);
-                meta name="theme-color" content="#ff5c9e";
-                link rel="canonical" href=(head.url);
-                link rel="preload" href=(assets.url("bagel-fat-one.woff2")) as="font" type="font/woff2" crossorigin;
-                link rel="preload" href=(assets.url("figtree.woff2")) as="font" type="font/woff2" crossorigin;
-                link rel="stylesheet" href=(assets.url("style.css"));
-                link rel="license" href="/licenses.txt" title="Third-party licenses";
-                link rel="icon" type="image/svg+xml" href="/favicon.svg";
-                meta property="og:type" content="website";
-                meta property="og:site_name" content="Diddy";
-                meta property="og:title" content=(head.title);
-                meta property="og:description" content=(SHARE_TEXT);
-                meta property="og:url" content=(head.url);
-                meta property="og:image" content="https://diddy.zip/og-balloon.png";
-                meta property="og:image:alt" content=(SHARE_IMAGE_ALT);
-                meta name="twitter:card" content="summary_large_image";
-            }
-            body #top {
-                (navigation(page))
-                (body)
-                footer.site-footer {
-                    div.wrap {
-                        (brand(page))
-                        a href={ "mailto:" (MAIL) } { (MAIL) }
-                        a href=(GITHUB) { "Source code" }
-                        a href="/licenses.txt" { "Licenses" }
-                    }
-                }
-            }
+impl View {
+    /// In the order of [`View::index`].
+    pub const ALL: [Self; 4] = [
+        Self::new(Language::English, false),
+        Self::new(Language::English, true),
+        Self::new(Language::German, false),
+        Self::new(Language::German, true),
+    ];
+
+    const fn new(language: Language, explicit: bool) -> Self {
+        Self { language, explicit }
+    }
+
+    pub fn index(self) -> usize {
+        self.language as usize * 2 + usize::from(self.explicit)
+    }
+
+    /// The link to a page in this view.
+    fn link(self, page: Page) -> String {
+        if self.explicit {
+            page.path_in(self.language)
+        } else {
+            page.path().to_owned()
         }
     }
 }
@@ -85,59 +72,141 @@ enum Page {
     Download,
 }
 
-fn brand(page: Page) -> Markup {
+impl Page {
+    /// Where the browser picks the language.
+    fn path(self) -> &'static str {
+        match self {
+            Self::Home => "/",
+            Self::Download => "/download",
+        }
+    }
+
+    fn path_in(self, language: Language) -> String {
+        format!("/{}{}", language.tag(), self.path().trim_end_matches('/'))
+    }
+
+    fn title(self, texts: &Texts) -> &'static str {
+        match self {
+            Self::Home => texts.home_title,
+            Self::Download => texts.download_title,
+        }
+    }
+
+    fn description(self, texts: &Texts) -> &'static str {
+        match self {
+            Self::Home => texts.home_description,
+            Self::Download => texts.download_description,
+        }
+    }
+}
+
+fn document(assets: &Assets, view: View, page: Page, body: Markup) -> String {
+    let texts = view.language.texts();
+    let tag = view.language.tag();
+    let url = format!("{SITE}{}", page.path_in(view.language));
     html! {
-        a.brand href=(if page == Page::Home { "#top" } else { "/" }) aria-label="Diddy home" {
+        (DOCTYPE)
+        html lang=(tag) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (page.title(texts)) }
+                meta name="description" content=(page.description(texts));
+                meta name="theme-color" media="(prefers-color-scheme: light)" content="#ff5c9e";
+                meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000";
+                link rel="canonical" href=(url);
+                @for language in Language::ALL {
+                    link rel="alternate" hreflang=(language.tag()) href={ (SITE) (page.path_in(language)) };
+                }
+                link rel="alternate" hreflang="x-default" href={ (SITE) (page.path()) };
+                link rel="preload" href=(assets.url("bagel-fat-one.woff2")) as="font" type="font/woff2" crossorigin;
+                link rel="preload" href=(assets.url("figtree.woff2")) as="font" type="font/woff2" crossorigin;
+                @for (scheme, theme) in [("light", THEMES[0]), ("dark", THEMES[1])] {
+                    link rel="preload" href=(assets.url(&format!("balloon-{theme}.webp"))) as="image"
+                        type="image/webp" media={ "(prefers-color-scheme: " (scheme) ")" };
+                }
+                link rel="stylesheet" href=(assets.url("style.css"));
+                link rel="license" href="/licenses.txt";
+                link rel="icon" type="image/svg+xml" href="/favicon.svg";
+                meta property="og:type" content="website";
+                meta property="og:site_name" content="Diddy";
+                meta property="og:locale" content=(match view.language {
+                    Language::English => "en_US",
+                    Language::German => "de_DE",
+                });
+                meta property="og:title" content=(page.title(texts));
+                meta property="og:description" content=(texts.share_text);
+                meta property="og:url" content=(url);
+                meta property="og:image" content={ (SITE) "/og-balloon-" (tag) ".png" };
+                meta property="og:image:alt" content=(texts.share_image_alt);
+                meta name="twitter:card" content="summary_large_image";
+            }
+            body #top {
+                (navigation(view, page))
+                (body)
+                footer.site-footer {
+                    div.wrap {
+                        (brand(view, page))
+                        a href={ "mailto:" (MAIL) } { (MAIL) }
+                        a href=(GITHUB) { (texts.source_code) }
+                        a href="/licenses.txt" { (texts.licenses) }
+                    }
+                }
+            }
+        }
+    }
+    .into_string()
+}
+
+fn brand(view: View, page: Page) -> Markup {
+    let home = view.link(Page::Home);
+    html! {
+        a.brand href=(if page == Page::Home { "#top" } else { &home }) aria-label=(view.language.texts().home_label) {
             img src="/favicon.svg" width="40" height="40" alt="";
             "Diddy"
         }
     }
 }
 
-fn navigation(page: Page) -> Markup {
-    let home = if page == Page::Home { "" } else { "/" };
+fn navigation(view: View, page: Page) -> Markup {
+    let texts = view.language.texts();
+    let home = match page {
+        Page::Home => String::new(),
+        Page::Download => view.link(Page::Home),
+    };
+    let (other, name) = match view.language {
+        Language::English => (Language::German, "Deutsch"),
+        Language::German => (Language::English, "English"),
+    };
     html! {
         header.wrap.site-header {
-            (brand(page))
-            nav aria-label="Main" {
-                a href={ (home) "#calls" } { "Calls" }
-                a href={ (home) "#features" } { "Features" }
-                a href={ (home) "#faq" } { "FAQ" }
-                a href=(GITHUB) aria-label="Diddy on GitHub" { (icons::github(24)) }
+            (brand(view, page))
+            nav aria-label=(texts.nav_label) {
+                a.section href={ (home) "#calls" } { (texts.nav_calls) }
+                a.section href={ (home) "#features" } { (texts.nav_features) }
+                a.section href={ (home) "#faq" } { (texts.nav_faq) }
+                a href=(page.path_in(other)) lang=(other.tag()) hreflang=(other.tag()) { (name) }
+                a href=(GITHUB) aria-label=(texts.github_label) { (icons::github(24)) }
             }
         }
     }
 }
 
-/// A theme of the app that the page can wear.
-struct Theme {
-    id: &'static str,
-    name: &'static str,
-}
+/// The themes of the app that the page can wear. The first is the page's own in light mode, the
+/// second in dark mode; the styles say so as well.
+const THEMES: [&str; 6] = ["diddy", "daaark", "butter", "easter", "newyear", "green"];
 
-/// The first one is checked when the page opens.
-const THEMES: [Theme; 5] = [
-    Theme {
-        id: "diddy",
-        name: "Diddy",
-    },
-    Theme {
-        id: "butter",
-        name: "Butter",
-    },
-    Theme {
-        id: "easter",
-        name: "Easter",
-    },
-    Theme {
-        id: "newyear",
-        name: "New Year",
-    },
-    Theme {
-        id: "green",
-        name: "Green & Black",
-    },
-];
+/// The letter in the colours of `themes`.
+fn balloon(assets: &Assets, themes: &[&str]) -> Markup {
+    html! {
+        div.balloon {
+            @for theme in themes {
+                img.themed.(theme) src=(assets.url(&format!("balloon-{theme}.webp")))
+                    width="1200" height="1200" alt="" loading="lazy";
+            }
+        }
+    }
+}
 
 /// One of the crew that also chats in the screenshots.
 fn face(assets: &Assets, name: &str) -> Markup {
@@ -146,192 +215,109 @@ fn face(assets: &Assets, name: &str) -> Markup {
     }
 }
 
-struct Question {
-    face: &'static str,
-    question: &'static str,
-    answer: &'static str,
-}
-
-const QUESTIONS: [Question; 4] = [
-    Question {
-        face: "otis",
-        question: "What is Matrix?",
-        answer: "An open network for messaging and calls. You choose a server for your account and can talk to people on other connected servers, even if they use a different app.",
-    },
-    Question {
-        face: "luna",
-        question: "Can I use my existing account?",
-        answer: "Yes. Sign in with your Matrix account and homeserver. Have another signed-in device or your recovery key handy to restore your encrypted chats.",
-    },
-    Question {
-        face: "pixel",
-        question: "Which version should I download?",
-        answer: "The installer for your operating system on the download page. Nightly builds let you try new features early and may have bugs.",
-    },
-    Question {
-        face: "wren",
-        question: "Is Diddy free?",
-        answer: "Yes. It is free and open source under the AGPL-3.0 license. You can read the code, report issues and contribute on GitHub.",
-    },
+const CALL_ICONS: [icons::Icon; 5] = [
+    icons::SPADE,
+    icons::TV,
+    icons::MONITOR_UP,
+    icons::AUDIO_LINES,
+    icons::SMARTPHONE,
 ];
-
-/// What people do in a call besides talking.
-const CALLS: [(icons::Icon, &str, &str); 5] = [
-    (
-        icons::SPADE,
-        "Play a round",
-        "Poker, Last Card, blackjack and roulette.",
-    ),
-    (
-        icons::TV,
-        "Watch together",
-        "YouTube videos, in step for everybody.",
-    ),
-    (
-        icons::MONITOR_UP,
-        "Share your screen",
-        "Or the camera, or both.",
-    ),
-    (
-        icons::AUDIO_LINES,
-        "Use the soundboard",
-        "Add your own clips.",
-    ),
-    (
-        icons::SMARTPHONE,
-        "Bring your phone",
-        "It can be your camera and microphone.",
-    ),
-];
-
-struct Feature {
-    face: &'static str,
-    name: &'static str,
-    text: &'static str,
-}
-
-const FEATURES: [Feature; 3] = [
-    Feature {
-        face: "mochi",
-        name: "Messages",
-        text: "Encrypted rooms and direct messages, threads, replies, reactions, polls, voice messages, your own emoji and stickers. Write now and send later.",
-    },
-    Feature {
-        face: "kiki",
-        name: "Profiles",
-        text: "A status, a nameplate, a frame and effects for your profile. Several accounts side by side, without signing out.",
-    },
-    Feature {
-        face: "ferris",
-        name: "The app itself",
-        text: "Written in Rust and drawn on the graphics card. Fifteen built-in themes, or your own colours, gradient, picture or video behind the chat.",
-    },
-];
+const FEATURE_FACES: [&str; 3] = ["mochi", "kiki", "ferris"];
+const QUESTION_FACES: [&str; 4] = ["otis", "luna", "pixel", "wren"];
 
 /// The landing page; also the body of the 404 response.
-pub fn home(assets: &Assets) -> String {
-    let head = Head {
-        title: "Diddy, a Matrix chat app for Linux, macOS and Windows",
-        description: "A free, open-source Matrix chat app for Linux, macOS and Windows with encrypted rooms, calls, card games and fifteen themes.",
-        url: "https://diddy.zip/",
-    };
+pub fn home(assets: &Assets, view: View) -> String {
+    let texts = view.language.texts();
+    let tag = view.language.tag();
+    let download = view.link(Page::Download);
     let body = html! {
         main {
             section.hero aria-labelledby="headline" {
                 div.wrap.stage {
                     div.intro {
-                        h1 #headline { "Matrix chat with calls, card games and fifteen themes" }
-                        p { "Diddy is a free desktop app for Linux, macOS and Windows. Sign in with any Matrix account." }
+                        h1 #headline { (texts.headline) }
+                        p { (texts.intro) }
                         div.actions {
-                            a.button href="/download" { (icon(icons::DOWNLOAD, 20)) "Download" }
+                            a.button href=(download) { (icon(icons::DOWNLOAD, 20)) (texts.download) }
                             a.button.quiet href=(GITHUB) { (icons::github(20)) "GitHub" }
                         }
                         fieldset.themes {
-                            legend { "Try a theme on this page" }
-                            @for (index, theme) in THEMES.iter().enumerate() {
-                                label.(theme.id) {
-                                    input type="radio" name="theme" id={ "theme-" (theme.id) } checked[index == 0];
-                                    span { (theme.name) }
+                            legend { (texts.theme_legend) }
+                            @for (theme, name) in THEMES.iter().zip(texts.themes) {
+                                label.(theme) {
+                                    input type="radio" name="theme" id={ "theme-" (theme) };
+                                    span { (name) }
                                 }
                             }
                         }
                     }
-                    div.balloon {
-                        @for (index, theme) in THEMES.iter().enumerate() {
-                            img.themed.(theme.id) src=(assets.url(&format!("balloon-{}.webp", theme.id)))
-                                width="1200" height="1200" alt="" loading=[(index > 0).then_some("lazy")];
-                        }
-                    }
+                    (balloon(assets, &THEMES))
                 }
                 div.wrap.window {
-                    @for (index, theme) in THEMES.iter().enumerate() {
-                        @let large = assets.url(&format!("app-{}-2400.webp", theme.id));
-                        @let small = assets.url(&format!("app-{}-1280.webp", theme.id));
-                        img.themed.(theme.id) src=(large) srcset={ (small) " 1280w, " (large) " 2400w" }
+                    @for (theme, name) in THEMES.iter().zip(texts.themes) {
+                        @let large = assets.url(&format!("app-{tag}-{theme}-2400.webp"));
+                        @let small = assets.url(&format!("app-{tag}-{theme}-1280.webp"));
+                        img.themed.(theme) src=(large) srcset={ (small) " 1280w, " (large) " 2400w" }
                             sizes="(max-width: 700px) 900px, (max-width: 1360px) 92vw, 1240px"
-                            width="2400" height="1520" loading=[(index > 0).then_some("lazy")]
-                            alt={ "Diddy in the theme " (theme.name) ": a room where friends plan to watch a meteor shower" };
+                            width="2400" height="1520" loading="lazy" alt={ (texts.window_alt) (name) };
                     }
                 }
             }
-            (calls(assets))
+            (calls(assets, view.language))
             section.features #features aria-labelledby="features-title" {
                 div.wrap {
-                    h2 #features-title { "What else is in it" }
-                    @for feature in &FEATURES {
-                        article {
-                            (face(assets, feature.face))
-                            h3 { (feature.name) }
-                            p { (feature.text) }
-                        }
+                    h2 #features-title { (texts.features_title) }
+                    @for (name, (title, text)) in FEATURE_FACES.iter().zip(texts.features) {
+                        article { (face(assets, name)) h3 { (title) } p { (text) } }
                     }
                 }
             }
             section.faq #faq aria-labelledby="questions" {
                 div.wrap {
-                    h2 #questions { "Before you ask" }
+                    h2 #questions { (texts.faq_title) }
                     div.chat {
-                        @for entry in &QUESTIONS {
-                            div.ask { (face(assets, entry.face)) h3 { (entry.question) } }
-                            div.reply { p { (entry.answer) } (face(assets, "juno")) }
+                        @for (name, (question, answer)) in QUESTION_FACES.iter().zip(texts.questions) {
+                            div.ask { (face(assets, name)) h3 { (question) } }
+                            div.reply { p { (answer) } (face(assets, "juno")) }
                         }
                     }
                 }
             }
             section.finale aria-labelledby="get" {
                 div.wrap {
-                    h2 #get { "Come on in" }
+                    h2 #get { (texts.finale) }
                     div.actions {
-                        @for system in &SYSTEMS {
-                            a.button href="/download" { ((system.logo)()) (system.name) }
+                        @for system in &systems(texts) {
+                            a.button href=(download) { ((system.logo)()) (system.name) }
                         }
                     }
                 }
-                img.crew src=(assets.url("crew.webp")) width="2400" height="520" loading="lazy"
-                    alt="The Diddy crew in a row: a bird, a cookie, a rabbit, a bear, a pink ball with headphones, a robot, a turnip, a crab and a starfish";
+                img.crew src=(assets.url("crew.webp")) width="2400" height="520" loading="lazy" alt=(texts.crew_alt);
             }
         }
     };
-    document(assets, &head, Page::Home, body).into_string()
+    document(assets, view, Page::Home, body)
 }
 
-fn calls(assets: &Assets) -> Markup {
-    let large = assets.url("call-2000.webp");
-    let small = assets.url("call-1100.webp");
+fn calls(assets: &Assets, language: Language) -> Markup {
+    let texts = language.texts();
+    let tag = language.tag();
+    let large = assets.url(&format!("call-{tag}-2000.webp"));
+    let small = assets.url(&format!("call-{tag}-1100.webp"));
     html! {
         section.calls #calls aria-labelledby="calls-title" {
             div.wrap {
-                h2 #calls-title { "Calls you stay in after the talking is done" }
+                h2 #calls-title { (texts.calls_title) }
                 div.pictures {
                     img.call src=(large) srcset={ (small) " 1100w, " (large) " 2000w" }
                         sizes="(max-width: 700px) 92vw, 980px" width="2000" height="1267" loading="lazy"
-                        alt="A call with six people in Diddy";
-                    img.poker src=(assets.url("poker-1400.webp")) width="1400" height="891" loading="lazy"
-                        alt="A poker table with five players, as it appears in a call";
+                        alt=(texts.call_alt);
+                    img.poker src=(assets.url(&format!("poker-{tag}.webp"))) width="1400" height="891"
+                        loading="lazy" alt=(texts.poker_alt);
                 }
                 ul {
-                    @for (symbol, name, text) in CALLS {
-                        li { (icon(symbol, 28)) h3 { (name) } p { (text) } }
+                    @for (symbol, (title, text)) in CALL_ICONS.iter().zip(texts.calls) {
+                        li { (icon(*symbol, 28)) h3 { (title) } p { (text) } }
                     }
                 }
             }
@@ -349,88 +335,76 @@ struct System {
     warning: Option<&'static str>,
 }
 
-const SYSTEMS: [System; 3] = [
-    System {
-        name: "Windows",
-        arch: "x64",
-        format: Format::Windows,
-        label: ".exe",
-        logo: icons::windows,
-        warning: Some(
-            "The installer is not code-signed. If Windows warns you, choose “More info”, then “Run anyway”.",
-        ),
-    },
-    System {
-        name: "macOS",
-        arch: "Apple silicon",
-        format: Format::Mac,
-        label: ".dmg",
-        logo: icons::apple,
-        warning: Some(
-            "The app is not notarised. If macOS blocks it, allow it in System Settings under Privacy & Security.",
-        ),
-    },
-    System {
-        name: "Linux",
-        arch: "x86_64",
-        format: Format::AppImage,
-        label: "AppImage",
-        logo: icons::linux,
-        warning: None,
-    },
-];
-
-const LINUX_ALTERNATIVES: [(Format, &str, &str); 3] = [
-    (Format::Deb, ".deb", "Debian and Ubuntu"),
-    (Format::Rpm, ".rpm", "Fedora and openSUSE"),
-    (Format::Flatpak, "Flatpak", "Flatpak bundle"),
-];
+fn systems(texts: &Texts) -> [System; 3] {
+    [
+        System {
+            name: "Windows",
+            arch: "x64",
+            format: Format::Windows,
+            label: ".exe",
+            logo: icons::windows,
+            warning: Some(texts.windows_warning),
+        },
+        System {
+            name: "macOS",
+            arch: texts.apple_silicon,
+            format: Format::Mac,
+            label: ".dmg",
+            logo: icons::apple,
+            warning: Some(texts.mac_warning),
+        },
+        System {
+            name: "Linux",
+            arch: "x86_64",
+            format: Format::AppImage,
+            label: "AppImage",
+            logo: icons::linux,
+            warning: None,
+        },
+    ]
+}
 
 /// The download page with the installers of `release`, or a link to GitHub when there is none.
-pub fn download(assets: &Assets, release: Option<&Release>) -> String {
-    let head = Head {
-        title: "Download Diddy for Windows, macOS and Linux",
-        description: "Get the official Diddy desktop installers and SHA-256 checksums for Windows, macOS and Linux.",
-        url: "https://diddy.zip/download",
-    };
-    let releases = format!("https://github.com/{REPOSITORY}/releases");
+pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> String {
+    let texts = view.language.texts();
+    let alternatives = [
+        (Format::Deb, ".deb", texts.deb),
+        (Format::Rpm, ".rpm", texts.rpm),
+        (Format::Flatpak, "Flatpak", texts.flatpak),
+    ];
     let body = html! {
         main.download {
             div.wrap.stage {
                 div.intro {
-                    h1 { "Download Diddy" }
+                    h1 { (texts.download_headline) }
                     @if let Some(release) = release {
                         p {
-                            strong { (if release.nightly { "Nightly" } else { "Stable" }) }
+                            strong { (if release.nightly { texts.nightly } else { texts.stable }) }
                             " " a href=(release.page_url()) { (release.tag) }
-                            @if release.nightly { br; "Nightly builds may have bugs." }
+                            @if release.nightly { br; (texts.nightly_note) }
                         }
                     }
                 }
-                div.balloon {
-                    img src=(assets.url("balloon-diddy.webp")) width="1200" height="1200" alt="";
-                }
+                (balloon(assets, &THEMES[..2]))
             }
             div.wrap.sheet {
                 @if let Some(release) = release {
                     ul {
-                        @for system in &SYSTEMS {
+                        @for system in &systems(texts) {
                             @let file = release.package(system.format);
                             li {
                                 ((system.logo)())
                                 h2 { (system.name) }
-                                p { (system.arch) ", " (megabytes(file.bytes)) }
-                                a.button href=(file.url) aria-label={ "Download " (system.name) " " (system.label) } {
+                                p { (system.arch) ", " (megabytes(file.bytes, view.language)) }
+                                a.button href=(file.url) aria-label={ (texts.download) ": " (system.name) " " (system.label) } {
                                     (icon(icons::DOWNLOAD, 20)) (system.label)
                                 }
                                 @if let Some(warning) = system.warning {
                                     p.warning { (warning) }
                                 } @else {
                                     div.formats {
-                                        @for (format, label, title) in LINUX_ALTERNATIVES {
-                                            a href=(release.package(format).url) aria-label={ "Download Linux " (label) } {
-                                                strong { (label) } " " (title)
-                                            }
+                                        @for (format, label, title) in alternatives {
+                                            a href=(release.package(format).url) { strong { (label) } " " (title) }
                                         }
                                     }
                                 }
@@ -438,25 +412,23 @@ pub fn download(assets: &Assets, release: Option<&Release>) -> String {
                         }
                     }
                 } @else {
-                    p.missing role="status" {
-                        "We couldn’t load the installers. You can still download Diddy from GitHub Releases."
-                    }
+                    p.missing role="status" { (texts.no_release) }
                 }
                 div.nix {
-                    h2 { "Nix and NixOS" }
+                    h2 { (texts.nix_title) }
                     pre tabindex="0" { code { (NIX) } }
-                    a href={ (GITHUB) "#nix-and-nixos" } { "How to add it to your system flake" }
+                    a href={ (GITHUB) "#nix-and-nixos" } { (texts.nix_link) }
                 }
                 div.links {
                     @if let Some(release) = release {
-                        a href=(release.package(Format::Checksums).url) { "SHA-256 checksums" }
+                        a href=(release.package(Format::Checksums).url) { (texts.checksums) }
                     }
-                    a href=(releases) { "All releases" }
+                    a href={ "https://github.com/" (REPOSITORY) "/releases" } { (texts.all_releases) }
                 }
             }
         }
     };
-    document(assets, &head, Page::Download, body).into_string()
+    document(assets, view, Page::Download, body)
 }
 
 #[cfg(test)]
@@ -464,13 +436,44 @@ mod tests {
     use super::*;
     use crate::release::{select_release, tests::release};
 
+    const ENGLISH: View = View::ALL[0];
+    const GERMAN: View = View::ALL[3];
+
     #[test]
-    fn home_has_no_scripts_and_one_checked_theme() {
-        let page = home(&Assets::default());
-        assert!(page.starts_with("<!DOCTYPE html>"));
-        assert!(!page.contains("<script"));
-        assert_eq!(page.matches(" checked").count(), 1);
-        assert!(page.contains(r#"id="theme-diddy" checked"#));
+    fn views_know_their_place() {
+        for (index, view) in View::ALL.into_iter().enumerate() {
+            assert_eq!(view.index(), index);
+        }
+    }
+
+    #[test]
+    fn home_has_no_scripts_and_leaves_the_theme_to_the_device() {
+        for view in View::ALL {
+            let page = home(&Assets::default(), view);
+            assert!(page.starts_with("<!DOCTYPE html>"));
+            assert!(!page.contains("<script"));
+            assert!(!page.contains(" checked"));
+        }
+    }
+
+    #[test]
+    fn links_keep_a_language_that_was_asked_for() {
+        let page = home(&Assets::default(), ENGLISH);
+        assert!(page.contains(r#"<html lang="en">"#));
+        assert!(page.contains(r#"href="/download""#));
+        assert!(page.contains(r#"href="/de" lang="de""#));
+
+        let page = home(&Assets::default(), GERMAN);
+        assert!(page.contains(r#"<html lang="de">"#));
+        assert!(page.contains(r#"href="/de/download""#));
+        assert!(!page.contains(r#"href="/download""#));
+        assert!(page.contains(r#"href="/en" lang="en""#));
+
+        let page = download(&Assets::default(), GERMAN, None);
+        assert!(page.contains(r##"href="/de#faq""##));
+        assert!(page.contains(r#"href="/en/download" lang="en""#));
+        assert!(page.contains(r#"rel="canonical" href="https://diddy.zip/de/download""#));
+        assert!(page.contains(r#"hreflang="x-default" href="https://diddy.zip/download""#));
     }
 
     /// The CSS shows a theme's pictures and colours by its id; one it does not know would leave
@@ -478,8 +481,7 @@ mod tests {
     #[test]
     fn the_styles_know_every_theme() {
         let style = include_str!("style.css");
-        for theme in &THEMES {
-            let id = theme.id;
+        for id in THEMES {
             assert!(
                 style.contains(&format!("html:has(#theme-{id}:checked) .themed.{id}")),
                 "{id}: pictures"
@@ -492,19 +494,25 @@ mod tests {
     fn download_lists_every_package() {
         let data = serde_json::json!([release("v0.1.0-nightly3", true)]);
         let picked = select_release(&data).expect("complete");
-        let page = download(&Assets::default(), Some(&picked));
-        for format in Format::ALL {
-            assert!(page.contains(&picked.package(format).url), "{format:?}");
+        for view in View::ALL {
+            let page = download(&Assets::default(), view, Some(&picked));
+            for format in Format::ALL {
+                assert!(page.contains(&picked.package(format).url), "{format:?}");
+            }
+            assert!(page.contains("<strong>Nightly</strong>"));
+            assert!(!page.contains("<script"));
         }
+        let page = download(&Assets::default(), ENGLISH, Some(&picked));
         assert!(page.contains("Nightly builds may have bugs."));
         assert!(page.contains("3.0 MB"));
-        assert!(page.contains("<strong>Nightly</strong>"));
-        assert!(!page.contains("<script"));
+        let page = download(&Assets::default(), GERMAN, Some(&picked));
+        assert!(page.contains("Nightly-Versionen können Fehler haben."));
+        assert!(page.contains("3,0 MB"));
     }
 
     #[test]
     fn download_without_release_points_to_github() {
-        let page = download(&Assets::default(), None);
+        let page = download(&Assets::default(), ENGLISH, None);
         assert!(page.contains("We couldn’t load the installers."));
         assert!(page.contains(r#"href="https://github.com/DiddyDevs/diddy/releases""#));
         assert!(!page.contains("SHA-256 checksums</a>"));

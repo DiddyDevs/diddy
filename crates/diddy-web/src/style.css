@@ -12,16 +12,24 @@
   src: url({figtree.woff2}) format("woff2");
 }
 
-/* The page wears the checked theme: `--ground` is its colour, `--tint` the pale and `--deep`
-   the dark version. Text is `--ink` on the first two and white on the last. */
+/* The page wears the checked theme, or the one for the light or dark setting of the device
+   while none is checked: Diddy or DAAARK. `--ground` is its colour, `--tint` the pale and
+   `--deep` the dark version. */
 
 :root {
   color-scheme: light;
-  --ink: #1d1022;
   --ground: #ff5c9e;
+  /* Text on the ground, the tint and the paper. */
+  --ink: #1d1022;
   --tint: #ffe4ee;
+  --paper: #fff;
   --deep: #200e1c;
-  --swatch: #f0147e;
+  /* Headings and icons on `--deep`. */
+  --accent: var(--ground);
+  --button: #1d1022;
+  --quiet: #fff;
+  --line: #1d1022;
+  --edge: 0 0 transparent;
   font: 500 1.0625rem/1.55 "Figtree", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   scroll-behavior: smooth;
@@ -46,15 +54,54 @@ html:has(#theme-green:checked) {
   --tint: #d9f8e6;
   --deep: #08170f;
 }
+html:has(#theme-daaark:checked) {
+  color-scheme: dark;
+  --ground: #000;
+  --ink: #f5f5f5;
+  --tint: #141416;
+  --paper: #0a0a0b;
+  --deep: #0d0d10;
+  --accent: #7ea2ff;
+  --button: #346bf1;
+  --quiet: #232326;
+  --line: #38383d;
+  --edge: 0 0 0 1px #ffffff24;
+}
+@media (prefers-color-scheme: dark) {
+  html:not(:has(.themes :checked)) {
+    color-scheme: dark;
+    --ground: #000;
+    --ink: #f5f5f5;
+    --tint: #141416;
+    --paper: #0a0a0b;
+    --deep: #0d0d10;
+    --accent: #7ea2ff;
+    --button: #346bf1;
+    --quiet: #232326;
+    --line: #38383d;
+    --edge: 0 0 0 1px #ffffff24;
+  }
+}
 .themed {
   display: none;
 }
 html:has(#theme-diddy:checked) .themed.diddy,
+html:has(#theme-daaark:checked) .themed.daaark,
 html:has(#theme-butter:checked) .themed.butter,
 html:has(#theme-easter:checked) .themed.easter,
 html:has(#theme-newyear:checked) .themed.newyear,
 html:has(#theme-green:checked) .themed.green {
   display: block;
+}
+@media (prefers-color-scheme: light) {
+  html:not(:has(.themes :checked)) .themed.diddy {
+    display: block;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  html:not(:has(.themes :checked)) .themed.daaark {
+    display: block;
+  }
 }
 
 /* Base */
@@ -146,14 +193,14 @@ a {
   min-height: 56px;
   padding: 8px 26px;
   border-radius: 99px;
-  background: var(--ink);
+  background: var(--button);
   color: #fff;
   font-weight: 700;
   text-decoration: none;
   transition: transform 0.18s;
 }
 .button.quiet {
-  background: #fff;
+  background: var(--quiet);
   color: var(--ink);
 }
 .button:hover {
@@ -236,6 +283,10 @@ a {
   position: relative;
   z-index: 1;
 }
+/* German needs more letters for the same line. */
+.hero h1:lang(de) {
+  font-size: clamp(2.7rem, 4.7vw, 4.4rem);
+}
 .intro p {
   margin-top: 22px;
   max-width: min(30em, 92%);
@@ -263,7 +314,8 @@ a {
   }
 }
 .themes {
-  margin-top: 28px;
+  margin-top: 26px;
+  max-width: 560px;
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
@@ -297,14 +349,29 @@ a {
   cursor: pointer;
 }
 .themes label:hover {
-  background: #ffffff59;
+  background: color-mix(in srgb, #fff 35%, transparent);
 }
 .themes label:has(:checked) {
   background: var(--ink);
-  color: #fff;
+  color: var(--ground);
+}
+@media (prefers-color-scheme: light) {
+  html:not(:has(.themes :checked)) .themes .diddy {
+    background: var(--ink);
+    color: var(--ground);
+  }
+}
+@media (prefers-color-scheme: dark) {
+  html:not(:has(.themes :checked)) .themes .daaark {
+    background: var(--ink);
+    color: var(--ground);
+  }
 }
 .themes .diddy {
   --swatch: #f0147e;
+}
+.themes .daaark {
+  --swatch: #000;
 }
 .themes .butter {
   --swatch: #ffab00;
@@ -322,7 +389,9 @@ a {
   width: 100%;
   border-radius: clamp(12px, 1.6vw, 22px);
   background: var(--deep);
-  box-shadow: 0 40px 70px -30px color-mix(in srgb, var(--ink) 55%, transparent);
+  box-shadow:
+    var(--edge),
+    0 40px 70px -30px #1d102299;
 }
 .hero {
   /* The window reaches into the dark section below. */
@@ -338,7 +407,7 @@ a {
 }
 .calls h2 {
   max-width: 13em;
-  color: var(--ground);
+  color: var(--accent);
 }
 .pictures {
   display: grid;
@@ -348,6 +417,7 @@ a {
 .pictures img {
   width: 100%;
   border-radius: clamp(10px, 1.4vw, 18px);
+  box-shadow: var(--edge);
 }
 .call {
   grid-area: 1 / 4 / 2 / 13;
@@ -356,7 +426,9 @@ a {
   grid-area: 1 / 1 / 2 / 6;
   align-self: end;
   margin-bottom: -7%;
-  box-shadow: 0 0 0 clamp(6px, 0.9vw, 12px) var(--deep);
+  box-shadow:
+    var(--edge),
+    0 0 0 clamp(6px, 0.9vw, 12px) var(--deep);
 }
 .calls ul {
   display: grid;
@@ -365,7 +437,7 @@ a {
   margin-top: clamp(72px, 9vw, 130px);
 }
 .calls li svg {
-  color: var(--ground);
+  color: var(--accent);
 }
 .calls li h3 {
   margin-top: 14px;
@@ -392,7 +464,7 @@ a {
   padding-block: 26px;
 }
 .features article + article {
-  border-top: 2px solid var(--ink);
+  border-top: 2px solid var(--line);
 }
 .features .face {
   width: 150px;
@@ -409,7 +481,7 @@ a {
 /* FAQ, as a chat */
 
 .faq {
-  background: #fff;
+  background: var(--paper);
   padding-block: clamp(64px, 8vw, 120px);
 }
 .faq .wrap {
@@ -450,7 +522,7 @@ a {
 }
 .chat p {
   max-width: 34em;
-  background: var(--ink);
+  background: var(--button);
   color: #fff;
   border-bottom-right-radius: 6px;
 }
@@ -493,7 +565,8 @@ a {
   position: relative;
   padding: clamp(24px, 4vw, 56px);
   border-radius: 28px;
-  background: #fff;
+  background: var(--paper);
+  box-shadow: var(--edge);
 }
 .sheet ul {
   display: grid;
@@ -582,10 +655,18 @@ a {
   }
 }
 @media (max-width: 700px) {
+  /* Leaves room for the long words of German. */
+  h1,
+  .hero h1:lang(de) {
+    font-size: clamp(2.1rem, 11.4vw, 3.6rem);
+  }
+  h2 {
+    font-size: clamp(1.9rem, 9.4vw, 3rem);
+  }
   .site-header {
     padding-block: 14px;
   }
-  .site-header nav a:nth-child(-n + 2) {
+  .site-header .section {
     display: none;
   }
   .stage,
@@ -616,7 +697,7 @@ a {
   .poker {
     grid-row: 2;
     margin: 12px 0 0;
-    box-shadow: none;
+    box-shadow: var(--edge);
   }
   .calls ul {
     grid-template-columns: 1fr;

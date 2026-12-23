@@ -9,6 +9,7 @@ mod pages;
 mod release;
 mod rules;
 mod site;
+mod texts;
 
 use std::convert::Infallible;
 use std::sync::Arc;
