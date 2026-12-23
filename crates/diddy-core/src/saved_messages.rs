@@ -233,7 +233,9 @@ fn save(
         .find(|item| item.room_id == room_id && item.event_id == event_id);
     // Newer than its removal marker even when this device's clock is behind
     // the one that removed it.
-    let saved_ts = marker.map_or(now, |marker| now.max(marker.removed_ts_ms + 1));
+    let saved_ts = marker.map_or(now, |marker| {
+        now.max(marker.removed_ts_ms.saturating_add(1))
+    });
     let mut entries = Entries::default();
     entries.add_list(list);
     entries.add(room_id, event_id, Mark::Saved, saved_ts);
@@ -252,7 +254,7 @@ fn remove(list: &SavedList, room_id: &str, event_id: &str, now: u64) -> Option<S
         room_id,
         event_id,
         Mark::Removed,
-        now.max(current.saved_ts_ms + 1),
+        now.max(current.saved_ts_ms.saturating_add(1)),
     );
     Some(entries.build(now))
 }
@@ -555,5 +557,19 @@ mod tests {
         assert!(check_ids("!a:x", "$1").is_ok());
         assert!(check_ids("a:x", "$1").is_err());
         assert!(check_ids("!a:x", "").is_err());
+    }
+
+    #[test]
+    fn a_stored_time_at_the_maximum_does_not_overflow() {
+        let marked = SavedList {
+            removed: vec![removed("!r", "$a", u64::MAX)],
+            ..SavedList::default()
+        };
+        assert!(save(&marked, "!r", "$a", NOW).is_ok());
+        let kept = SavedList {
+            saved: vec![saved("!r", "$a", u64::MAX)],
+            ..SavedList::default()
+        };
+        assert!(remove(&kept, "!r", "$a", NOW).is_some());
     }
 }

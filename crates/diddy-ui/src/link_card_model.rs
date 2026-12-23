@@ -2,6 +2,7 @@
 //! picture is, how the accent colour is read.
 
 use crate::membership_model::compact_count;
+use crate::timeline_model::time_in;
 use chrono::Datelike;
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
@@ -65,7 +66,8 @@ pub fn post_date_label<Tz: chrono::TimeZone>(tz: &Tz, seconds: i64) -> Option<St
 where
     Tz::Offset: std::fmt::Display,
 {
-    let time = tz.timestamp_opt(seconds, 0).single()?;
+    let ms = u64::try_from(seconds).ok()?.checked_mul(1000)?;
+    let time = time_in(ms, tz)?;
     let date = diddy_core::dates::month_first_date(time.year(), time.month(), time.day());
     Some(format!("{} · {date}", time.format("%-I:%M %p")))
 }

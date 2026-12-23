@@ -4,7 +4,7 @@
 use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone};
 use diddy_core::{LatestMessage, PreviewText, dates};
 
-use crate::timeline_model::clock_label_with;
+use crate::timeline_model::{clock_label_with, time_in};
 
 /// The last message on one line: "You: see you there", "Mia: Photo". A direct
 /// chat does not repeat the name its row already shows.
@@ -45,10 +45,14 @@ impl RowClock {
     /// then "Yesterday", the weekday for a week, the day and month for this
     /// year and the whole date before that.
     pub fn label(&self, at_ms: u64) -> String {
-        i64::try_from(at_ms)
-            .ok()
-            .and_then(|ms| Local.timestamp_millis_opt(ms).single())
-            .map_or_else(String::new, |time| self.label_of(&time))
+        self.label_in(at_ms, &Local)
+    }
+
+    fn label_in<Tz: TimeZone>(&self, at_ms: u64, tz: &Tz) -> String
+    where
+        Tz::Offset: std::fmt::Display,
+    {
+        time_in(at_ms, tz).map_or_else(String::new, |time| self.label_of(&time))
     }
 
     fn label_of<Tz: TimeZone>(&self, time: &DateTime<Tz>) -> String
@@ -128,5 +132,30 @@ mod tests {
         assert_eq!(clock(true).label_of(&at(2026, 12, 17)), "Thu");
         assert_eq!(clock(true).label_of(&at(2026, 12, 16)), "16 Dec");
         assert_eq!(clock(true).label_of(&at(2025, 12, 30)), "30 Dec 2025");
+    }
+
+    #[test]
+    fn a_time_past_the_year_9999_has_no_label() {
+        let clock = RowClock {
+            today: NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+            hour24: true,
+        };
+        for hours in [14, -12, 0] {
+            let tz = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
+            for ms in [0, 1, 253_402_300_799_999] {
+                assert!(!clock.label_in(ms, &tz).is_empty());
+            }
+            for ms in [
+                253_402_300_800_000,
+                8_210_266_876_740_000,
+                8_210_266_876_799_999,
+                8_210_266_876_800_000,
+                i64::MAX as u64,
+                u64::MAX,
+            ] {
+                assert_eq!(clock.label_in(ms, &tz), "");
+                assert_eq!(clock.label(ms), "");
+            }
+        }
     }
 }

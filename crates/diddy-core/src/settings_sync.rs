@@ -158,7 +158,7 @@ pub fn stamp_changes(before: &Values, after: &Values, at: &Stamps, now: u64) -> 
     for key in SYNCED_KEYS {
         if before.get(key) != after.get(key) {
             let last = at.get(key).copied().unwrap_or(0);
-            next.insert(key.to_owned(), now.max(last + 1));
+            next.insert(key.to_owned(), now.max(last.saturating_add(1)));
         }
     }
     next
@@ -428,6 +428,14 @@ mod tests {
             stamps(&[("hour24_clock", NOW + 51), ("theme", 7)])
         );
         assert_eq!(stamp_changes(&after, &after, &at, NOW), at);
+    }
+
+    #[test]
+    fn a_stamp_at_the_maximum_does_not_overflow() {
+        let before = values(json!({ "hour24_clock": false }));
+        let after = values(json!({ "hour24_clock": true }));
+        let at = stamps(&[("hour24_clock", u64::MAX)]);
+        assert_eq!(stamp_changes(&before, &after, &at, NOW), at);
     }
 
     #[test]
