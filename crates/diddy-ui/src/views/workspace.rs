@@ -898,7 +898,8 @@ impl Render for Workspace {
                     "Your session has expired. Sign out and sign in again."
                 ))
         });
-        let sync = super::sync_banner::render(&self.state.read(cx).sync, cx);
+        let state = self.state.read(cx);
+        let sync = super::sync_banner::render(&state.sync, state.session_expired, cx);
         let notices = sync.into_iter().chain(expired);
         let update_card = super::update_banner::render(&self.state, cx);
         // macOS: the row under the traffic lights that drags the window.

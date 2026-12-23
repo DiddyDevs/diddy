@@ -419,4 +419,4 @@ fn refusal(error: &str, description: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

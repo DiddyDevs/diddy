@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "sync-state-running-is-not-held"
+file = "sync_state.rs"
+find = "state == SyncState::Running && self.reported == Some(SyncState::Offline)"
+plant = "false"
+rule = "Running after Offline is reported only when it held"
+
+[[bug]]
+name = "sync-state-dropped-running-stays-held"
+file = "sync_state.rs"
+find = "self.holding = hold"
+plant = "self.holding |= hold"
+rule = "Running after Offline is reported only when it held"
+
+[[bug]]
+name = "sync-state-wait-never-ends"
+file = "sync_state.rs"
+find = "self.report(SyncState::Running)"
+plant = "None"
+rule = "what is reported at the end is the last state of the service"
+
+[[bug]]
+name = "sync-state-repeats"
+file = "sync_state.rs"
+find = "self.reported.as_ref() == Some(&state)"
+plant = "false"
+rule = "no state is reported twice in a row"
