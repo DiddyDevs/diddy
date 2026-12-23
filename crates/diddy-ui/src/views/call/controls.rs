@@ -16,7 +16,7 @@ use crate::call_state;
 use crate::companion_model::{LineButton, bar_line, button_label};
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Windows narrower than this drop the hairlines and the word "Leave".
 const COMPACT_WIDTH: f32 = 760.;
@@ -164,7 +164,7 @@ impl CallView {
                             .items_center()
                             .justify_center()
                             .rounded(radius::CONTROL)
-                            .text_size(px(22.))
+                            .text_size(fs(22.))
                             .child(emoji)
                             .when(showing, |el| el.opacity(0.4))
                             .when(!showing, |el| {
@@ -423,7 +423,7 @@ impl CallView {
             .bg(theme.danger)
             .text_color(theme.danger_foreground)
             .hover(|el| el.opacity(0.9))
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .child(icon(Icon::PhoneDown, px(20.)).filled(true))
             .when(!compact, |el| el.child(leave_label))
@@ -444,7 +444,7 @@ impl CallView {
                 .border_color(theme.border)
                 .bg(theme.material)
                 .shadow(shadow(&theme, 1))
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(if warning {
                     theme.warning
                 } else {

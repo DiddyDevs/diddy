@@ -18,7 +18,7 @@ use gpui::{ImageSource, ObjectFit};
 use crate::components::icon;
 use crate::icons::Icon;
 use crate::media_cache;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 
 use super::code::{self, Token};
 use super::code_text::CodeText;
@@ -295,7 +295,7 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                 _ => 14.,
             };
             div()
-                .text_size(px(size))
+                .text_size(fs(size))
                 .font_weight(FontWeight::BOLD)
                 .child(paragraph(content, ctx, path))
                 .into_any_element()
@@ -553,7 +553,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                 .bg(theme.background)
                 .border_b_1()
                 .border_color(theme.surface_variant_line)
-                .text_size(px(13.))
+                .text_size(fs(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     div()
@@ -587,7 +587,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                         .child(
                             div()
                                 .p(px(8.))
-                                .text_size(px(13.))
+                                .text_size(fs(13.))
                                 .whitespace_nowrap()
                                 .child(content),
                         ),

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use diddy_core::{EventContent, EventItem, MessageStyle, UserRef};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, EventEmitter, div, px};
+use gpui::{AnyElement, Context, EventEmitter, div};
 
 use super::message_actions::MessageIntent;
 use crate::link_card_model::card_urls;
@@ -17,7 +17,7 @@ use crate::rich_text::{
     SELECTION_CONTEXT, clear_active, copy_active, rich_text_element_in,
 };
 use crate::state::AppState;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 
 pub const JUMBO_EMOJI_SIZE: f32 = 22.5;
 const JUMBO_LINE_HEIGHT: f32 = 30.;
@@ -190,8 +190,8 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
             }
         })
         .when(rich.emoji_only(), |el| {
-            el.text_size(px(JUMBO_EMOJI_SIZE))
-                .line_height(px(JUMBO_LINE_HEIGHT))
+            el.text_size(fs(JUMBO_EMOJI_SIZE))
+                .line_height(fs(JUMBO_LINE_HEIGHT))
         })
         .when(*style == MessageStyle::Notice, |el| {
             el.text_color(theme.muted_foreground)

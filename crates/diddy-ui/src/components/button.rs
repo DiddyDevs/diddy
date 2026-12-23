@@ -6,9 +6,9 @@ use gpui::{
     SharedString, Styled, Window, img, prelude::*, px,
 };
 
-use super::{Spinner, h_flex};
+use super::{Spinner, focus, h_flex};
 use crate::components::icon::Glyph;
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, fs};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -235,12 +235,13 @@ impl RenderOnce for Button {
 
         h_flex()
             .id(self.id)
+            .flex_none()
             .h(if self.pill || self.tall {
-                px(40.)
+                fs(40.)
             } else if self.large {
-                px(48.)
+                fs(48.)
             } else {
-                px(32.)
+                fs(32.)
             })
             .px(if self.large || self.sheet {
                 px(16.)
@@ -263,7 +264,7 @@ impl RenderOnce for Button {
             .text_color(fg)
             .map(|el| {
                 if self.large {
-                    el.text_size(px(16.))
+                    el.text_size(fs(16.))
                 } else {
                     el.text_sm()
                 }
@@ -271,7 +272,8 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .when(self.disabled, |el| el.opacity(0.5))
             .when(!inert, |el| {
-                el.cursor_pointer()
+                focus::control(el, theme)
+                    .cursor_pointer()
                     .hover(|el| el.bg(hover))
                     .active(|el| el.bg(active))
             })

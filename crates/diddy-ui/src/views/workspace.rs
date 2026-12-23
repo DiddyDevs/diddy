@@ -31,7 +31,7 @@ use crate::icons::Icon;
 use crate::plugins;
 use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
 
 mod actions;
@@ -798,8 +798,8 @@ impl Workspace {
                                     .truncate()
                                     .min_w_0()
                                     .max_w(px(280.))
-                                    .text_size(px(font_size::CALLOUT))
-                                    .line_height(px(20.))
+                                    .text_size(fs(font_size::CALLOUT))
+                                    .line_height(fs(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(room.title().to_owned()),
                             )
@@ -807,7 +807,7 @@ impl Workspace {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.foreground.opacity(0.75))
                                     .child(format!("· {count}"))
                             })),
@@ -818,8 +818,8 @@ impl Workspace {
                             .id("room-topic")
                             .truncate()
                             .cursor_pointer()
-                            .text_size(px(font_size::CAPTION))
-                            .line_height(px(16.))
+                            .text_size(fs(font_size::CAPTION))
+                            .line_height(fs(16.))
                             .text_color(theme.foreground.opacity(0.75))
                             .hover(|el| el.opacity(0.5))
                             .child(topic.lines().next().unwrap_or_default().to_owned())
@@ -885,7 +885,7 @@ impl Workspace {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(font_size::BODY))
+                                .text_size(fs(font_size::BODY))
                                 .text_color(theme.foreground.opacity(0.5))
                                 .child(diddy_i18n::t!("Search")),
                         )
@@ -898,7 +898,7 @@ impl Workspace {
                                 .rounded(px(5.))
                                 // 8 % under the keycap's 75 % opacity.
                                 .bg(theme.foreground.opacity(0.06))
-                                .text_size(px(font_size::CAPTION2))
+                                .text_size(fs(font_size::CAPTION2))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground.opacity(0.75))
                                 .child(crate::search_model::shortcut_label(cfg!(
@@ -1128,7 +1128,7 @@ impl Workspace {
                         div()
                             .id("composer-notice")
                             .mt(px(4.))
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(if self.slash.is_success(&notice) {
                                 theme.muted_foreground
                             } else {
@@ -1240,7 +1240,7 @@ impl Workspace {
                             div()
                                 .flex_1()
                                 .truncate()
-                                .text_size(px(font_size::HEADLINE - 2.))
+                                .text_size(fs(font_size::HEADLINE - 2.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(diddy_i18n::t!("Chat")),
                         )

@@ -16,7 +16,7 @@ use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_day_label;
 
 pub(super) const PANEL_WIDTH: Pixels = px(400.);
@@ -130,7 +130,7 @@ pub fn drawer_header(
         .child(
             div()
                 .flex_1()
-                .text_size(px(font_size::CALLOUT))
+                .text_size(fs(font_size::CALLOUT))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
@@ -186,7 +186,7 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
         .child(
             h_flex()
                 .gap_2()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .child(
                     line(thread.root_sender.clone())
                         .flex_1()
@@ -208,10 +208,10 @@ fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use
                         .map(|unread| thread_unread_badge(unread, theme)),
                 ),
         )
-        .child(line(thread.root_snippet.clone()).text_size(px(font_size::BODY)))
+        .child(line(thread.root_snippet.clone()).text_size(fs(font_size::BODY)))
         .child(
             line(latest)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .when(thread.unread.is_none(), |el| {
                     el.text_color(theme.muted_foreground)
                 }),

@@ -7,7 +7,7 @@ use gpui::{App, Div, div, px};
 use crate::components::{Button, h_flex, icon};
 use crate::icons::Icon;
 use crate::settings;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// What the card says and whether trying again can help.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub(super) fn render(cx: &App) -> Option<Div> {
         .border_1()
         .border_color(theme.warning_line)
         .text_color(theme.warning_on_container)
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .shadow_lg()
         .child(icon(Icon::Warning, px(16.)))
         .child(div().flex_1().min_w_0().child(notice.text))

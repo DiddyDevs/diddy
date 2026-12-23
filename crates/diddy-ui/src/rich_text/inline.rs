@@ -22,7 +22,7 @@ use gpui::{
 };
 
 use crate::media_cache;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 
 use super::flow::{
     self, Action, BoxKind, Flow, FlowContext, Look, MentionContext, Segment, SlotContent,
@@ -625,7 +625,7 @@ fn note_element(
     // The cell's top is where the line's ascent starts; both texts share the baseline.
     let origin = point(cell.origin.x, cell.origin.y + ascent - ascent * scale);
     let mut element = div()
-        .text_size(px(flow::NOTE_SIZE))
+        .text_size(fs(flow::NOTE_SIZE))
         .line_height(height)
         .font_weight(FontWeight::NORMAL)
         .text_color(palette.muted)

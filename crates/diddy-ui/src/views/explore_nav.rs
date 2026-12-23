@@ -11,7 +11,7 @@ use crate::explore_model::{ExploreTarget, server_input, server_list, with_server
 use crate::icons::Icon;
 use crate::settings;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 pub struct ExploreNav {
     state: Entity<AppState>,
@@ -135,7 +135,7 @@ impl ExploreNav {
             .gap(px(8.))
             .rounded(radius::ROW)
             .cursor_pointer()
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .when(selected, |el| el.bg(theme.list_active))
             .when(!selected, |el| el.hover(move |el| el.bg(hover)))
@@ -189,7 +189,7 @@ impl ExploreNav {
                 this.dialog = None;
                 cx.notify();
             }))
-            .child(div().text_size(px(font_size::BODY)).child(diddy_i18n::t!(
+            .child(div().text_size(fs(font_size::BODY)).child(diddy_i18n::t!(
                 "Add server name to explore public communities."
             )))
             .child(
@@ -197,7 +197,7 @@ impl ExploreNav {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .child(diddy_i18n::t!("Server Name")),
                     )
@@ -215,7 +215,7 @@ impl ExploreNav {
                     )
                     .children(dialog.error.map(|error| {
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(error)
                     })),
@@ -302,7 +302,7 @@ impl Render for ExploreNav {
                         .pl(px(8.))
                         .flex()
                         .items_center()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground.opacity(0.75))
                         .child(diddy_i18n::t!("Servers")),
@@ -324,8 +324,8 @@ impl Render for ExploreNav {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(20.))
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Explore Community")),
                     ),

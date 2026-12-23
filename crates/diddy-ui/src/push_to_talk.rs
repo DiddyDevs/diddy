@@ -124,6 +124,11 @@ fn active_key(cx: &App) -> Option<Hotkey> {
         .and_then(|ui| ui.active.clone())
 }
 
+/// Whether `key` is what the user holds to talk in the call at the moment.
+pub(crate) fn uses_key(key: &str, cx: &App) -> bool {
+    active_key(cx).is_some_and(|hotkey| hotkey.is_released_by(key))
+}
+
 /// A key press in a Diddy window; `typing` while a text field has focus.
 pub(crate) fn key_down(event: &KeyDownEvent, typing: bool, cx: &mut App) {
     if event.is_held {

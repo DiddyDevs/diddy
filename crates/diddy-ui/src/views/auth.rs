@@ -9,7 +9,7 @@ use super::titlebar;
 use crate::assets::LOGO_MARK;
 use crate::components::{FieldFrame, Glyph, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{self, ActiveTheme as _};
+use crate::theme::{self, ActiveTheme as _, fs};
 
 /// What Diddy says about itself under the sign-in card, on the welcome page
 /// and in About.
@@ -91,8 +91,8 @@ pub fn splash(cx: &App) -> Div {
                 .child(Spinner::new().size(px(36.)))
                 .child(
                     div()
-                        .text_size(px(15.))
-                        .line_height(px(22.))
+                        .text_size(fs(15.))
+                        .line_height(fs(22.))
                         .child(diddy_i18n::t!("Preparing your login …")),
                 )
                 .child(connections_button(cx)),
@@ -100,8 +100,8 @@ pub fn splash(cx: &App) -> Div {
         .child(
             h_flex().flex_none().justify_center().p(px(16.)).child(
                 div()
-                    .text_size(px(22.))
-                    .line_height(px(28.))
+                    .text_size(fs(22.))
+                    .line_height(fs(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Diddy")),
             ),
@@ -129,8 +129,8 @@ pub fn connections_button(cx: &App) -> Stateful<Div> {
         .px(px(16.))
         .gap(px(4.))
         .rounded_full()
-        .text_size(px(12.))
-        .line_height(px(16.))
+        .text_size(fs(12.))
+        .line_height(fs(16.))
         .text_color(theme.foreground)
         .cursor_pointer()
         .hover(|el| el.bg(theme.ghost_hover))
@@ -232,7 +232,7 @@ fn header(cx: &App, right: AnyElement) -> Div {
         )
         .child(
             div()
-                .text_size(px(20.))
+                .text_size(fs(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.foreground)
                 .child(diddy_i18n::t!("Diddy")),
@@ -246,7 +246,7 @@ fn footer(cx: &App) -> Div {
     h_flex()
         .gap(px(16.))
         .pb(px(8.))
-        .text_size(px(13.))
+        .text_size(fs(13.))
         .text_color(theme.foreground)
         .child(diddy_i18n::text(TAGLINE))
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -260,7 +260,7 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement) -> Div {
         .gap(px(4.))
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label),
         )
@@ -307,7 +307,7 @@ pub fn row_button(
 pub fn heading(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
     div()
-        .text_size(px(22.))
+        .text_size(fs(22.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -321,7 +321,7 @@ pub fn or_divider(cx: &App) -> Div {
         .child(div().flex_1().h(px(1.)).bg(theme.card_line))
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(fs(15.))
                 .text_color(theme.foreground)
                 .child(diddy_i18n::t!("OR")),
         )
@@ -337,7 +337,7 @@ pub fn text_link(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .text_size(px(12.))
+        .text_size(fs(12.))
         .text_color(color)
         .cursor_pointer()
         .child(label.into())

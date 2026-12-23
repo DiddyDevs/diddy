@@ -168,7 +168,7 @@ pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div 
         .gap(px(8.))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::theme::fs(13.))
                 .text_color(hint_color)
                 .child(diddy_i18n::text(WAITING_HINT)),
         )

@@ -18,7 +18,7 @@ use crate::assets::MONO_FONT;
 use crate::components::{h_flex, v_flex};
 use crate::link_cache;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme, fs};
 use crate::track_player::{self, Playback, Track};
 use crate::watchers::{self, Watched};
 
@@ -164,7 +164,7 @@ fn render_bot_card(
                         .children(group.items.iter().map(|item| {
                             v_flex()
                                 .gap(px(2.))
-                                .text_size(px(13.))
+                                .text_size(fs(13.))
                                 .child(code(&item.usage, &theme))
                                 .child(SharedString::from(item.desc.clone()))
                         }))
@@ -209,9 +209,9 @@ fn render_bot_card(
         BotCard::Stats(stats) => {
             let mut parts = vec![
                 div()
-                    .text_size(px(15.))
+                    .text_size(fs(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(20.))
+                    .line_height(fs(20.))
                     .child(SharedString::from(stats.title.clone()))
                     .into_any_element(),
             ];
@@ -250,7 +250,7 @@ fn card_frame(max_width: f32, theme: &Theme) -> gpui::Div {
 
 fn section_title(text: &str) -> AnyElement {
     div()
-        .text_size(px(12.))
+        .text_size(fs(12.))
         .font_weight(FontWeight::BOLD)
         .opacity(0.7)
         .child(SharedString::from(text.to_uppercase()))
@@ -259,8 +259,8 @@ fn section_title(text: &str) -> AnyElement {
 
 fn hint(text: &str) -> AnyElement {
     div()
-        .text_size(px(12.5))
-        .line_height(px(18.))
+        .text_size(fs(12.5))
+        .line_height(fs(18.))
         .opacity(0.75)
         .child(SharedString::from(text.to_owned()))
         .into_any_element()
@@ -275,16 +275,16 @@ fn code(text: &str, theme: &Theme) -> AnyElement {
         .rounded(px(6.))
         .bg(theme.list_active)
         .font_family(MONO_FONT)
-        .text_size(px(12.5))
+        .text_size(fs(12.5))
         .child(SharedString::from(text.to_owned()))
         .into_any_element()
 }
 
 fn title(text: &str) -> AnyElement {
     div()
-        .text_size(px(15.))
+        .text_size(fs(15.))
         .font_weight(FontWeight::SEMIBOLD)
-        .line_height(px(20.))
+        .line_height(fs(20.))
         .line_clamp(2)
         .child(SharedString::from(text.to_owned()))
         .into_any_element()
@@ -292,7 +292,7 @@ fn title(text: &str) -> AnyElement {
 
 fn subtitle(text: &str) -> AnyElement {
     div()
-        .text_size(px(13.))
+        .text_size(fs(13.))
         .opacity(0.75)
         .truncate()
         .child(SharedString::from(text.to_owned()))
@@ -338,7 +338,7 @@ fn card_actions(
                     .rounded_full()
                     .border_1()
                     .border_color(line)
-                    .text_size(px(13.))
+                    .text_size(fs(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(disabled, |el| el.opacity(0.5))
                     .when(!disabled, |el| {
@@ -389,7 +389,7 @@ fn cover(
             .into_any_element(),
         None => tile
             .bg(theme.list_active)
-            .text_size(px(28.))
+            .text_size(fs(28.))
             .child("🎵")
             .into_any_element(),
     }
@@ -411,7 +411,7 @@ fn state_chip(state: TrackState, theme: &Theme) -> AnyElement {
         .rounded_full()
         .bg(bg)
         .text_color(fg)
-        .text_size(px(11.))
+        .text_size(fs(11.))
         .font_weight(FontWeight::BOLD)
         .child(
             div()
@@ -538,7 +538,7 @@ fn track_progress(
                     .rounded(px(6.))
                     .bg(theme.foreground)
                     .text_color(theme.background)
-                    .text_size(px(11.))
+                    .text_size(fs(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(bot_card::format_card_time(
                         f64::from(fraction) * duration,
@@ -564,7 +564,7 @@ fn track_progress(
 fn times_row(texts: Vec<String>) -> AnyElement {
     h_flex()
         .justify_between()
-        .text_size(px(12.))
+        .text_size(fs(12.))
         .opacity(0.75)
         .children(texts.into_iter().map(SharedString::from))
         .into_any_element()
@@ -653,7 +653,7 @@ fn player_button(
         .gap(px(6.))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(13.))
+        .text_size(fs(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .when(disabled, |el| el.opacity(0.5))
         .when(!disabled, |el| {
@@ -780,7 +780,7 @@ fn render_player(
                         };
                         h_flex()
                             .gap(px(8.))
-                            .text_size(px(14.))
+                            .text_size(fs(14.))
                             .min_w_0()
                             .child(
                                 div()
@@ -838,7 +838,7 @@ fn render_player(
 
 fn eyebrow(text: &str) -> AnyElement {
     div()
-        .text_size(px(11.))
+        .text_size(fs(11.))
         .font_weight(FontWeight::BOLD)
         .opacity(0.65)
         .truncate()
@@ -1028,7 +1028,7 @@ fn volume_panel(
                         .flex_none()
                         .w(px(38.))
                         .text_right()
-                        .text_size(px(12.5))
+                        .text_size(fs(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(format!("{value}%"))),
                 ),
@@ -1065,7 +1065,7 @@ fn more_panel(
                         .flex()
                         .items_center()
                         .bg(theme.list_active)
-                        .text_size(px(13.))
+                        .text_size(fs(13.))
                         .when(disabled, |el| el.opacity(0.5))
                         .when(!disabled, |el| {
                             el.cursor_pointer()
@@ -1088,7 +1088,7 @@ fn queue_row(index: usize, item: &QueueItem) -> AnyElement {
     };
     h_flex()
         .gap(px(8.))
-        .text_size(px(14.))
+        .text_size(fs(14.))
         .min_w_0()
         .child(
             div()
@@ -1108,7 +1108,7 @@ fn queue_row(index: usize, item: &QueueItem) -> AnyElement {
         .children(item.duration.map(|duration| {
             div()
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .opacity(0.6)
                 .child(SharedString::from(bot_card::format_card_time(duration)))
         }))
@@ -1163,7 +1163,7 @@ fn bar_chart(chart: &Chart, theme: &Theme) -> AnyElement {
             };
             v_flex()
                 .gap(px(3.))
-                .text_size(px(13.))
+                .text_size(fs(13.))
                 .child(
                     h_flex()
                         .gap(px(8.))
@@ -1186,7 +1186,7 @@ fn bar_chart(chart: &Chart, theme: &Theme) -> AnyElement {
                         .children(item.sub.as_ref().map(|sub| {
                             div()
                                 .flex_none()
-                                .text_size(px(12.))
+                                .text_size(fs(12.))
                                 .opacity(0.65)
                                 .child(SharedString::from(sub.clone()))
                         }))
@@ -1260,7 +1260,7 @@ fn render_note(key: &str, note: &bot_card::NoteCard, max_width: f32, theme: &The
             .rounded_full()
             .border_1()
             .border_color(fg)
-            .text_size(px(13.))
+            .text_size(fs(13.))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .hover(|style| style.bg(hsla(0., 0., 0.5, 0.18)))
@@ -1279,11 +1279,11 @@ fn render_note(key: &str, note: &bot_card::NoteCard, max_width: f32, theme: &The
         .border_color(line)
         .bg(bg)
         .text_color(fg)
-        .text_size(px(14.))
+        .text_size(fs(14.))
         .children(note.icon.as_ref().map(|icon| {
             div()
                 .flex_none()
-                .text_size(px(16.))
+                .text_size(fs(16.))
                 .child(SharedString::from(icon.clone()))
         }))
         .child(div().min_w_0().child(SharedString::from(note.text.clone())))
@@ -1335,8 +1335,8 @@ fn render_music_card(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(26.))
-                    .line_height(px(30.))
+                    .text_size(fs(26.))
+                    .line_height(fs(30.))
                     .font_weight(FontWeight::BOLD)
                     .children(
                         card.lyrics
@@ -1347,7 +1347,7 @@ fn render_music_card(
             .children(card.time.map(|time| {
                 div()
                     .flex_none()
-                    .text_size(px(14.))
+                    .text_size(fs(14.))
                     .opacity(0.55)
                     .child(SharedString::from(music_card::music_clock(time)))
             }))
@@ -1373,7 +1373,7 @@ fn render_music_card(
     let service = h_flex()
         .mt(px(2.))
         .gap(px(2.))
-        .text_size(px(15.))
+        .text_size(fs(15.))
         .font_weight(FontWeight::SEMIBOLD)
         .opacity(0.5)
         .when(card.service == MusicService::Apple, |el| {
@@ -1401,13 +1401,13 @@ fn render_music_card(
                     div()
                         .truncate()
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(17.))
+                        .text_size(fs(17.))
                         .child(SharedString::from(card.title.clone())),
                 )
                 .children(card.artist.as_ref().map(|artist| {
                     div()
                         .truncate()
-                        .text_size(px(15.))
+                        .text_size(fs(15.))
                         .opacity(0.85)
                         .child(SharedString::from(artist.clone()))
                 }))
@@ -1424,7 +1424,7 @@ fn render_music_card(
         .overflow_hidden()
         .bg(gpui::rgb(0x2b2b2b))
         .text_color(white)
-        .line_height(px(20.))
+        .line_height(fs(20.))
         .cursor_pointer()
         .on_click(move |_, _, cx| cx.open_url(&url))
         .children(backdrop)

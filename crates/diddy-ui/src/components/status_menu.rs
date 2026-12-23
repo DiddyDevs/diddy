@@ -10,7 +10,7 @@ use gpui::{
 use super::{Avatar, InputEvent, TextInput, h_flex, icon, status_icon, unread_badge, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme, Theme, font_size, radius};
+use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 use diddy_i18n::{t, t_mark};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,16 +206,16 @@ impl StatusMenu {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(font_size::BODY))
-                            .line_height(px(18.))
+                            .text_size(fs(font_size::BODY))
+                            .line_height(fs(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.account.name.clone()),
                     )
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(font_size::CAPTION))
-                            .line_height(px(16.))
+                            .text_size(fs(font_size::CAPTION))
+                            .line_height(fs(16.))
                             .text_color(theme.muted_foreground)
                             .child(account_subtitle(&self.account.user_id, server)),
                     ),
@@ -252,15 +252,15 @@ impl StatusMenu {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(font_size::CAPTION))
-                                    .line_height(px(16.))
+                                    .text_size(fs(font_size::CAPTION))
+                                    .line_height(fs(16.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(diddy_i18n::text(option.label)),
                             )
                             .children(option.description.map(|description| {
                                 div()
-                                    .text_size(px(font_size::CAPTION))
-                                    .line_height(px(15.6))
+                                    .text_size(fs(font_size::CAPTION))
+                                    .line_height(fs(15.6))
                                     .text_color(theme.muted_foreground)
                                     .child(diddy_i18n::text(description))
                             })),
@@ -334,15 +334,15 @@ impl StatusMenu {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(font_size::BODY))
-                                .line_height(px(18.))
+                                .text_size(fs(font_size::BODY))
+                                .line_height(fs(18.))
                                 .child(profile.name.clone()),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(font_size::CAPTION))
-                                .line_height(px(16.))
+                                .text_size(fs(font_size::CAPTION))
+                                .line_height(fs(16.))
                                 .opacity(0.65)
                                 .child(crate::views::connection_hint(profile)),
                         ),
@@ -370,8 +370,8 @@ impl StatusMenu {
                 div()
                     .px(px(8.))
                     .py(px(4.))
-                    .text_size(px(font_size::CAPTION))
-                    .line_height(px(16.))
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .opacity(0.7)
                     .child(t!("Connections")),
@@ -381,7 +381,7 @@ impl StatusMenu {
                 el.child(
                     div()
                         .p(px(8.))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.danger)
                         .child(t!(
                             "The connection list could not be loaded. Your account is unchanged."
@@ -410,8 +410,8 @@ fn action_row(
         .child(icon(glyph, px(18.)))
         .child(
             div()
-                .text_size(px(font_size::BODY))
-                .line_height(px(18.))
+                .text_size(fs(font_size::BODY))
+                .line_height(fs(18.))
                 .child(label),
         )
 }

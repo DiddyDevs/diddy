@@ -21,7 +21,7 @@ use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, PlayState};
 use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
-use crate::theme::{ActiveTheme as _, img};
+use crate::theme::{ActiveTheme as _, fs, img};
 use crate::video_model::play_label;
 use crate::video_player::{self, VideoPlayback};
 use crate::watchers::{self, Watched};
@@ -347,7 +347,7 @@ pub(super) fn playback_controls(
         .child(
             div()
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .child(SharedString::from(audio_time(
                     state.position,
                     state.duration,

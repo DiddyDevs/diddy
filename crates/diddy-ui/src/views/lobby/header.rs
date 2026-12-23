@@ -4,7 +4,7 @@ use gpui::{AnyElement, Div, FontWeight, MouseButton, Stateful, canvas, div, px};
 use super::LobbyView;
 use crate::components::{Avatar, Tooltip, h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::sidebar::HEADER_HEIGHT;
 use diddy_i18n::t;
 
@@ -81,8 +81,8 @@ impl LobbyView {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(font_size::CALLOUT))
-                        .line_height(px(20.))
+                        .text_size(fs(font_size::CALLOUT))
+                        .line_height(fs(20.))
                         .font_weight(FontWeight::BOLD)
                         .child(name),
                 )

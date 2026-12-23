@@ -10,7 +10,7 @@ use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::myinstants::OpenMyInstantsImport;
 use crate::views::settings::kit;
 
@@ -131,7 +131,7 @@ impl SoundboardMenu {
             .bg(theme.surface_variant)
             .child(match &clip.emoji {
                 Some(emoji) => div()
-                    .text_size(px(20.))
+                    .text_size(fs(20.))
                     .child(emoji.clone())
                     .into_any_element(),
                 None => icon(Icon::Play, px(16.)).into_any_element(),
@@ -141,7 +141,7 @@ impl SoundboardMenu {
                     .w_full()
                     .text_center()
                     .truncate()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .child(name.clone()),
             )
             .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
@@ -174,7 +174,7 @@ impl Render for SoundboardMenu {
         let note = |text: SharedString| {
             div()
                 .px(px(4.))
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
@@ -194,7 +194,7 @@ impl Render for SoundboardMenu {
                     .pl(px(4.))
                     .child(
                         div()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Soundboard")),
                     )
@@ -230,7 +230,7 @@ impl Render for SoundboardMenu {
                 el.child(
                     div()
                         .px(px(4.))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.danger)
                         .child(error),
                 )

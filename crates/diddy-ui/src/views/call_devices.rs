@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Window, div, px};
 use crate::components::{Button, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 const KINDS: [(CallDeviceKind, &str, &str); 3] = [
     (
@@ -414,8 +414,8 @@ impl DevicePicker {
             .shadow(theme.shadow_2())
             .child(
                 div()
-                    .text_size(px(crate::theme::font_size::BODY))
-                    .line_height(px(18.))
+                    .text_size(fs(crate::theme::font_size::BODY))
+                    .line_height(fs(18.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(diddy_i18n::text(title)),
             )
@@ -434,7 +434,7 @@ impl DevicePicker {
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(crate::theme::radius::CONTROL)
-                            .text_size(px(crate::theme::font_size::BODY))
+                            .text_size(fs(crate::theme::font_size::BODY))
                             .when(!self.switching, |el| {
                                 el.cursor_pointer()
                                     .hover(|el| el.bg(theme.list_hover))
@@ -453,7 +453,7 @@ impl DevicePicker {
             )
             .children(status.map(|status| {
                 div()
-                    .text_size(px(crate::theme::font_size::CAPTION))
+                    .text_size(fs(crate::theme::font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .child(status)
             }))

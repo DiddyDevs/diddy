@@ -20,7 +20,7 @@ use crate::inbox_model::{
     invite_reason, invites_in, senders, senders_to_block, spam_count_title,
 };
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_message_time_label;
 use crate::views::page_kit::{
     Tone, card, chip, field_label, hero, note, page_body, page_column, page_header, section_title,
@@ -363,7 +363,7 @@ impl InvitesView {
                     .rounded(radius::CONTROL)
                     .bg(fill)
                     .text_color(text)
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .child(badge.label())
                     .into_any_element()
@@ -416,12 +416,12 @@ impl InvitesView {
                             .children(topic.map(|topic| {
                                 div()
                                     .truncate()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .child(topic)
                             }))
                             .children(error.map(|error| {
                                 div()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.danger)
                                     .child(error)
                             })),
@@ -450,7 +450,7 @@ impl InvitesView {
             )
             .child(
                 v_flex()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(muted)
                     .child(
                         h_flex()
@@ -520,7 +520,7 @@ impl InvitesView {
                 InviteGroup::Public => Icon::Info,
                 InviteGroup::Spam => Icon::Warning,
             };
-            hero(glyph, title, text, theme)
+            hero(glyph, title, text)
         } else if group == InviteGroup::Spam {
             self.render_spam(invites, theme, cx)
         } else {
@@ -609,7 +609,7 @@ impl InvitesView {
             .child(icon(Icon::Warning, px(48.)).color(theme.foreground.opacity(0.7)))
             .child(
                 div()
-                    .text_size(px(font_size::TITLE2))
+                    .text_size(fs(font_size::TITLE2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(spam_count_title(invites.len())),
             )
@@ -617,7 +617,7 @@ impl InvitesView {
                 div()
                     .max_w(px(420.))
                     .text_center()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .text_color(theme.muted_foreground)
                     .child(diddy_i18n::text(SPAM_WARNING)),
             )
@@ -649,7 +649,7 @@ fn count_badge(count: usize, fill: Hsla, text: Hsla) -> AnyElement {
         .rounded_full()
         .bg(fill)
         .text_color(text)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .child(SharedString::from(count.to_string()))
         .into_any_element()

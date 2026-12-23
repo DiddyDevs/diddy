@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::Theme;
+use crate::theme::{Theme, fs};
 use crate::timeline_model::{
     TYPING_DOTS_CYCLE, TYPING_DOTS_FPS, TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease,
     typing_dot_opacity, typing_pill_rise,
@@ -81,7 +81,7 @@ pub fn typing_pill(
         .border_1()
         .border_color(theme.border)
         .text_color(theme.foreground)
-        .text_size(px(12.))
+        .text_size(fs(12.))
         .child(typing_dots(theme))
         .child(text)
         .child(
@@ -142,7 +142,7 @@ pub fn float_chip(
         .border_1()
         .border_color(border)
         .text_color(text)
-        .text_size(px(12.))
+        .text_size(fs(12.))
         .font_weight(FontWeight::MEDIUM)
         .shadow(capsule_shadow())
         .cursor_pointer()

@@ -8,7 +8,7 @@ use gpui::{
 use super::Workspace;
 use crate::components::{Tooltip, h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 /// What the toolbar and the hotkeys apply to the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -967,7 +967,7 @@ impl Workspace {
             .px(px(8.))
             .pb(px(4.))
             .gap(px(2.))
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .children(
                 inline

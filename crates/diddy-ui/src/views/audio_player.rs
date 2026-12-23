@@ -14,7 +14,7 @@ use crate::audio_model::{
 use crate::components::{Spinner, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_model::audio_badge;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::track_player::{self, Playback, Track};
 use crate::watchers::{self, Watched};
 
@@ -208,7 +208,7 @@ pub(super) fn render_voice(
                     div()
                         .flex_none()
                         .min_w(px(34.))
-                        .text_size(px(13.))
+                        .text_size(fs(13.))
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(time))
                 }))
@@ -224,7 +224,7 @@ pub(super) fn render_voice(
                         .justify_center()
                         .rounded(px(11.))
                         .bg(theme.ghost_hover)
-                        .text_size(px(12.))
+                        .text_size(fs(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .child(SharedString::from(rate_label(rate)))
@@ -300,7 +300,7 @@ pub(super) fn render_audio(
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .text_size(px(font_size::CAPTION))
+                                                .text_size(fs(font_size::CAPTION))
                                                 .child(SharedString::from(audio_time(
                                                     shown, duration,
                                                 ))),
@@ -373,7 +373,7 @@ fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyEl
         .gap(px(6.))
         .rounded(px(8.))
         .bg(theme.secondary)
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .font_weight(FontWeight::MEDIUM)
         .when(!busy, |el| {
             el.cursor_pointer().hover(move |style| style.bg(hover))

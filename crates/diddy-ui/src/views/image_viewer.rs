@@ -18,7 +18,7 @@ use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
 use crate::originals;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 use crate::video_model::{play_label, skip_fraction};
 use crate::video_player;
 
@@ -401,7 +401,7 @@ impl Render for ImageViewer {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(fs(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(self.media.filename.clone()),
@@ -468,7 +468,7 @@ impl ImageViewer {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .text_size(px(13.))
+                .text_size(fs(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ON_DARK_SOFT)
                 .cursor_pointer()
@@ -503,7 +503,7 @@ impl ImageViewer {
             div()
                 .flex_none()
                 .px_1()
-                .text_size(px(12.))
+                .text_size(fs(12.))
                 .text_color(ON_DARK_SOFT)
                 .child(SharedString::from(audio_time(
                     state.position,

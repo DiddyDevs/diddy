@@ -17,7 +17,7 @@ use crate::inbox_model::{
 };
 use crate::saved_store::{self, SavedStore};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::local_message_time_label;
 use crate::views::page_kit::{Tone, card, hero, note, page_body, page_column, page_header};
 
@@ -184,14 +184,14 @@ impl SavedView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(heading),
                         )
                         .children(time.map(|time| {
                             div()
                                 .flex_none()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(time)
                         })),
@@ -199,7 +199,7 @@ impl SavedView {
             })
             .child(
                 div()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .when(missing, |el| el.text_color(theme.muted_foreground))
                     .child(text),
             )
@@ -259,7 +259,6 @@ impl SavedView {
                 Icon::Bookmark,
                 diddy_i18n::text(SAVED_EMPTY_TITLE),
                 diddy_i18n::text(SAVED_EMPTY_TEXT),
-                theme,
             );
         }
         v_flex()

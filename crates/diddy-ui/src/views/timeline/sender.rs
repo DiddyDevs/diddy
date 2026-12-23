@@ -7,7 +7,7 @@ use crate::components::{Tooltip, h_flex};
 use crate::sender_model::{TagIcon, hashed_names, sender_color, tag_icon};
 use crate::settings;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme, fs};
 use crate::views::message_actions::{MessageIntent, sender_link};
 use crate::views::styled_name::{name_style_of, styled_name};
 use diddy_i18n::t;
@@ -46,8 +46,8 @@ fn bot_tag(theme: &Theme) -> AnyElement {
         .rounded(px(5.))
         .bg(theme.primary_container)
         .text_color(theme.primary_on_container)
-        .text_size(px(10.))
-        .line_height(px(10.))
+        .text_size(fs(10.))
+        .line_height(fs(10.))
         .font_weight(FontWeight::BOLD)
         .child(t!("BOT"))
         .tooltip(|_, cx| Tooltip::text(t!("This account is a bot"), cx))
@@ -76,8 +76,8 @@ fn tag_icon_element(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(14.))
-        .line_height(px(16.))
+        .text_size(fs(14.))
+        .line_height(fs(16.))
         .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
         .child(content)
         .into_any_element()

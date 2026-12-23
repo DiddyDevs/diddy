@@ -39,7 +39,7 @@ use crate::search_model::SearchScope;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_model::changed_rows;
 use crate::state::{AppState, Page, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 pub const RAIL_WIDTH: f32 = 66.;
 const LIST_WIDTH: f32 = 272.;
@@ -324,7 +324,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .child(label),
             )
@@ -380,8 +380,8 @@ impl Sidebar {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CAPTION))
-                            .line_height(px(16.))
+                            .text_size(fs(font_size::CAPTION))
+                            .line_height(fs(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             // folds `Text priority="300"`.
                             .text_color(theme.foreground.opacity(0.75))
@@ -602,8 +602,8 @@ impl Sidebar {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(20.))
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -636,7 +636,7 @@ impl Sidebar {
                     .rounded(radius::CONTROL)
                     .bg(theme.primary_container)
                     .text_color(theme.primary_on_container)
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .cursor_pointer()
                     .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Dismiss"), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -710,7 +710,7 @@ impl Sidebar {
             }
             Row::Empty => div()
                 .p_2()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .text_color(theme.muted_foreground)
                 .child(diddy_i18n::t!("No rooms here."))
                 .into_any_element(),
@@ -834,7 +834,7 @@ impl Sidebar {
                 .gap(px(8.))
                 .rounded(radius::ROW)
                 .cursor_pointer()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(if invites > 0 {
                     FontWeight::SEMIBOLD
                 } else {
@@ -916,14 +916,14 @@ impl Sidebar {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_center()
                             .child(title),
                     )
                     .child(
                         div()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .text_center()
                             .child(line),
                     ),
@@ -1078,7 +1078,7 @@ impl Sidebar {
             .gap(px(8.))
             .rounded(radius::ROW)
             .cursor_pointer()
-            .text_size(px(font_size::BODY))
+            .text_size(fs(font_size::BODY))
             .font_weight(weight)
             .when(active, |el| el.bg(theme.list_active))
             .when(!active, |el| el.hover(move |el| el.bg(hover)))
@@ -1336,16 +1336,16 @@ impl Sidebar {
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(px(font_size::BODY))
-                                                        .line_height(px(18.))
+                                                        .text_size(fs(font_size::BODY))
+                                                        .line_height(fs(18.))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .child(own_name),
                                                 )
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(px(font_size::CAPTION))
-                                                        .line_height(px(16.))
+                                                        .text_size(fs(font_size::CAPTION))
+                                                        .line_height(fs(16.))
                                                         .text_color(theme.muted_foreground)
                                                         .child(status),
                                                 ),

@@ -8,7 +8,7 @@ use crate::call_state::{self, CallLock};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// The three signal bars, with the ping to the call server under them.
 fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
@@ -41,8 +41,8 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
         )
         .children(session.ping_ms.map(|ms| {
             div()
-                .text_size(px(10.))
-                .line_height(px(11.))
+                .text_size(fs(10.))
+                .line_height(fs(11.))
                 .text_color(color)
                 .child(diddy_i18n::t!("{{ms}} ms", ms = ms))
         }))
@@ -68,7 +68,7 @@ fn encryption_lock(session: &CallSessionView, theme: &Theme) -> impl IntoElement
         .child(icon(glyph, px(16.)).filled(true))
         .children(missing.map(|count| {
             div()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(count.to_string())
         }))
@@ -168,14 +168,14 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(font_size::BODY))
+                                    .text_size(fs(font_size::BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(diddy_i18n::t!("In voice chat")),
                             )
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.foreground.opacity(0.6))
                                     .child(diddy_i18n::t!(
                                         "Connected to {{room_name}}",
@@ -190,7 +190,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             .gap(px(4.))
                             .px(px(4.))
                             .text_color(theme.foreground.opacity(0.8))
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .child(icon(Icon::User, px(16.)).filled(true))
                             .child(people.to_string()),

@@ -4,7 +4,7 @@ use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px};
 
 use crate::components::{h_flex, icon};
 use crate::icons::Icon;
-use crate::theme::{Theme, font_size};
+use crate::theme::{Theme, font_size, fs};
 
 pub const UNSUPPORTED: &str = diddy_i18n::t_mark!("Unsupported message");
 pub const BROKEN: &str = diddy_i18n::t_mark!("Broken message");
@@ -117,7 +117,7 @@ pub fn location_content(geo_uri: &str, theme: &Theme) -> AnyElement {
                 .rounded_full()
                 .bg(theme.primary_container)
                 .text_color(theme.primary_on_container)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(|el| el.bg(theme.primary_container.opacity(0.85)))

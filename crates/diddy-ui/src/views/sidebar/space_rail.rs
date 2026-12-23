@@ -16,7 +16,7 @@ use crate::rail::{self, RailSelection};
 use crate::rail_tiles::{self, AddEntry, SpaceTile};
 use crate::space_order::{Dragged, DropTarget, Zone};
 use crate::state::Page;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::VerifySession;
 use crate::views::settings::OpenDevicesSettings;
 
@@ -192,7 +192,7 @@ impl Sidebar {
                     .rounded_full()
                     .bg(theme.warning)
                     .text_color(gpui::black())
-                    .text_size(px(font_size::CAPTION2))
+                    .text_size(fs(font_size::CAPTION2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(rail::badge_label(count as u64))
             }));
@@ -295,13 +295,13 @@ impl Sidebar {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(px(font_size::CALLOUT))
+                                    .text_size(fs(font_size::CALLOUT))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(entry.title()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(font_size::BODY))
+                                    .text_size(fs(font_size::BODY))
                                     .text_color(muted)
                                     .child(entry.description()),
                             ),

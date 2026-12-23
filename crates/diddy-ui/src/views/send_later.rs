@@ -22,7 +22,7 @@ use crate::send_later_model::{
 };
 use crate::settings;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -222,7 +222,7 @@ impl Render for SendLaterDialog {
                     .bg(theme.secondary)
                     .border_1()
                     .border_color(theme.secondary_line)
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .when(!busy, |el| {
                         el.cursor_pointer().hover(|el| el.bg(theme.secondary_hover))
                     })
@@ -235,7 +235,7 @@ impl Render for SendLaterDialog {
                     )
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(format_send_at(pick.at_ms, opened, hour24, &Local)),
                     )
@@ -289,13 +289,13 @@ impl Render for SendLaterDialog {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(font_size::CAPTION))
+                                        .text_size(fs(font_size::CAPTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(text.title),
                                 )
                                 .into_any_element(),
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(text.text)
                                 .into_any_element(),
@@ -310,7 +310,7 @@ impl Render for SendLaterDialog {
                                             .items_center()
                                             .rounded_full()
                                             .bg(theme.secondary)
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .cursor_pointer()
                                             .hover(|el| el.bg(theme.secondary_hover))
                                             .child(switch_label)
@@ -331,7 +331,7 @@ impl Render for SendLaterDialog {
                 })
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(diddy_i18n::t!(
                             "Text messages only: attachments cannot be scheduled."
@@ -351,7 +351,7 @@ impl Render for SendLaterDialog {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .child(diddy_i18n::t!("Pick date and time")),
@@ -387,13 +387,13 @@ impl Render for SendLaterDialog {
                     .children(picker)
                     .children(check.message().map(|message| {
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(message)
                     }))
                     .children(self.error.clone().map(|message| {
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(message)
                     })),
@@ -588,7 +588,7 @@ impl Render for ScheduledBar {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .font_weight(FontWeight::BOLD)
                         .when(failed > 0, |el| el.text_color(theme.danger))
                         .child(if failed > 0 {
@@ -607,7 +607,7 @@ impl Render for ScheduledBar {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .when(!self.open && failed == 0, |el| {
                             el.child(diddy_i18n::t!(
@@ -705,7 +705,7 @@ impl Render for ScheduledBar {
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().truncate().text_size(px(font_size::BODY)).child(
+                                .child(div().truncate().text_size(fs(font_size::BODY)).child(
                                     if row.preview.is_empty() {
                                         diddy_i18n::t!("Message").to_owned()
                                     } else {
@@ -714,7 +714,7 @@ impl Render for ScheduledBar {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(font_size::CAPTION))
+                                        .text_size(fs(font_size::CAPTION))
                                         // The reason is read in full.
                                         .map(|el| {
                                             if failed {
@@ -741,7 +741,7 @@ impl Render for ScheduledBar {
                 .children(self.error.clone().map(|error| {
                     div()
                         .p(px(4.))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.danger)
                         .child(error)
                 }))

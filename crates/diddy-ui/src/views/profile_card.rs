@@ -38,7 +38,7 @@ use crate::profile_card_model::{
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     CardLayout, CardTab, CardTheme, card_layout, hero_size, meta_chips, shown_layout,
@@ -872,7 +872,7 @@ fn pill(
         .gap(px(6.))
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .font_weight(FontWeight::MEDIUM)
         .map(|el| {
             if busy {

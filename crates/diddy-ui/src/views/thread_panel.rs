@@ -39,7 +39,7 @@ use crate::message_model::{
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
     is_group_start, is_shown, neighbours,
@@ -825,7 +825,7 @@ impl ThreadPanel {
                             .px_3()
                             .pt_1()
                             .pb_2()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
                             .child(thread_reply_count_label(replies)),
@@ -1292,7 +1292,7 @@ impl Render for ThreadPanel {
                 div()
                     .px_3()
                     .pt_2()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)
             }))

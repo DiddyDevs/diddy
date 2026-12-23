@@ -17,7 +17,7 @@ use crate::link_card_model::{
     picture_box, post_date_label, post_stats,
 };
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 
 /// The cards of a message, as a row under it. `None` if `urls` is empty,
 /// previews are off for this room, or the message is still sending.
@@ -210,7 +210,7 @@ fn page_card(
         .gap(px(4.))
         .child(
             div()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .truncate()
                 .child(SharedString::from(site)),
@@ -221,7 +221,7 @@ fn page_card(
                     .id(ElementId::Name(SharedString::from(format!(
                         "card-title-{key}"
                     ))))
-                    .text_size(px(14.))
+                    .text_size(fs(14.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.success)
                     .line_clamp(2)
@@ -234,7 +234,7 @@ fn page_card(
         .when_some(preview.description.clone(), |el, text| {
             el.child(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .line_clamp(3)
                     .child(SharedString::from(text)),
@@ -246,7 +246,7 @@ fn page_card(
                     .id(ElementId::Name(SharedString::from(format!(
                         "card-url-{key}"
                     ))))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.success)
                     .truncate()
                     .cursor_pointer()
@@ -302,7 +302,7 @@ fn post_card(
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child("X"),
                 )
@@ -325,7 +325,7 @@ fn post_card(
                             .rounded(px(8.))
                             .child(
                                 div()
-                                    .text_size(px(font_size::CAPTION))
+                                    .text_size(fs(font_size::CAPTION))
                                     .text_color(theme.muted_foreground)
                                     .child(diddy_i18n::t!("Quoted post")),
                             )
@@ -410,7 +410,7 @@ fn post_body(
                                 .items_center()
                                 .child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(fs(14.))
                                         .font_weight(FontWeight::BOLD)
                                         .hover(|style| style.underline())
                                         .child(SharedString::from(post.author.clone())),
@@ -418,7 +418,7 @@ fn post_body(
                                 .when(post.verified, |el| {
                                     el.child(
                                         div()
-                                            .text_size(px(font_size::CAPTION))
+                                            .text_size(fs(font_size::CAPTION))
                                             .text_color(theme.primary)
                                             .child("✓"),
                                     )
@@ -426,7 +426,7 @@ fn post_body(
                         )
                         .child(
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(SharedString::from(format!("@{}", post.handle))),
                         ),
@@ -439,7 +439,7 @@ fn post_body(
         .when(!post.text.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(14.))
+                    .text_size(fs(14.))
                     .child(SharedString::from(post.text.clone())),
             )
         })
@@ -448,7 +448,7 @@ fn post_body(
             el.child(
                 div()
                     .mt(px(4.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(date)),
             )
@@ -456,7 +456,7 @@ fn post_body(
         .when(!stats.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(stats.join(" · "))),
             )

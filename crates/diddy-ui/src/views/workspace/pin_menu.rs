@@ -10,7 +10,7 @@ use super::Workspace;
 use super::header::{header_button, record_bounds};
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
 
 /// What the header knows about the selected room's pins.
@@ -245,7 +245,7 @@ impl Workspace {
                     .rounded_full()
                     .bg(theme.foreground.opacity(0.85))
                     .text_color(theme.background)
-                    .text_size(px(font_size::CAPTION2))
+                    .text_size(fs(font_size::CAPTION2))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(count.to_string())
             }))
@@ -293,11 +293,11 @@ impl Workspace {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(font_size::HEADLINE))
+                                .text_size(fs(font_size::HEADLINE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(diddy_i18n::t!("No Pinned Messages")),
                         )
-                        .child(div().text_center().text_size(px(font_size::BODY)).child(diddy_i18n::t!(
+                        .child(div().text_center().text_size(fs(font_size::BODY)).child(diddy_i18n::t!(
                             "Users with sufficient power level can pin a message from its context menu."
                         ))),
                 )
@@ -323,7 +323,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(font_size::CALLOUT))
+                            .text_size(fs(font_size::CALLOUT))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Pinned Messages")),
                     )
@@ -404,7 +404,7 @@ impl Workspace {
                     .cursor_pointer()
                     .bg(chip)
                     .hover(move |el| el.bg(hover))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .child(diddy_i18n::t!("Open"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let (room_id, event_id) = (open_room.clone(), open_event.clone());
@@ -442,7 +442,6 @@ impl Workspace {
                     Avatar::new(name.clone())
                         .seed(sender_id)
                         .image(avatar_url)
-                        .person()
                         .size(px(32.)),
                 )
                 .child(
@@ -454,14 +453,14 @@ impl Workspace {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(font_size::BODY))
+                                .text_size(fs(font_size::BODY))
                                 .font_weight(FontWeight::BOLD)
                                 .child(name),
                         )
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(local_header_time_label(timestamp_ms)),
                         ),
@@ -470,15 +469,15 @@ impl Workspace {
         };
         let body = body.map(|body| match body {
             PinBody::Text(text) => div()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .line_clamp(3)
                 .child(text),
             PinBody::Note(note) => div()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .text_color(theme.muted_foreground)
                 .child(note),
             PinBody::Failed => div()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .text_color(theme.danger)
                 .child(diddy_i18n::t!("Failed to load message!")),
         });

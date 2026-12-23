@@ -15,7 +15,7 @@ use crate::create_model::{
 };
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use diddy_i18n::{t, t_mark};
 
 /// How long the typing pauses before the address is checked.
@@ -568,7 +568,7 @@ impl RoomDialogs {
                 .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(t!("Pick a unique address to make it discoverable.")),
                 )
@@ -586,7 +586,7 @@ impl RoomDialogs {
                 )
                 .children(note.map(|(text, color)| {
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(color)
                         .child(text)
                 })),
@@ -616,7 +616,7 @@ impl RoomDialogs {
                         .child(div().font_weight(FontWeight::MEDIUM).child(title))
                         .child(
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(text),
                         ),
@@ -641,7 +641,7 @@ impl RoomDialogs {
                 .px(px(10.))
                 .h(px(26.))
                 .rounded_full()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .child(text)
         };
         let picked = form.founders.iter().map(|founder| {
@@ -665,7 +665,7 @@ impl RoomDialogs {
                     .rounded(radius::CONTROL)
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.list_hover))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .child(user_id)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.add_founder(add.clone(), window, cx)
@@ -676,7 +676,7 @@ impl RoomDialogs {
             .child(div().font_weight(FontWeight::MEDIUM).child(t!("Founders")))
             .child(
                 div()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .child(t!(
                         "Special privileged users can be assigned during creation. These users \
@@ -717,7 +717,7 @@ impl RoomDialogs {
                 .h(px(26.))
                 .rounded(radius::CONTROL)
                 .cursor_pointer()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .when(selected, |el| {
                     el.bg(theme.primary_container)
                         .text_color(theme.primary_on_container)
@@ -740,7 +740,7 @@ impl RoomDialogs {
 
 fn label(text: &'static str) -> Div {
     div()
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -795,7 +795,7 @@ fn tile(
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .opacity(0.75)
                         .child(text),
                 ),

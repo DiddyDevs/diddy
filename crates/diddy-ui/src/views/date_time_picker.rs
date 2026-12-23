@@ -7,7 +7,7 @@ use gpui::{AnyElement, App, FontWeight, ScrollHandle, SharedString, div, px};
 use crate::components::{h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::send_later_model::{PickerRange, days_in_month, hour_12};
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 /// Takes the local date and time a click picked.
 pub type OnPick = Rc<dyn Fn(NaiveDateTime, &mut App)>;
@@ -34,7 +34,7 @@ pub fn value_chip(
         .rounded(px(8.))
         .border_1()
         .border_color(theme.surface_variant_line)
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .cursor_pointer()
         .when(open, |el| el.bg(theme.list_hover))
         .hover(|el| el.bg(theme.list_hover))
@@ -60,7 +60,7 @@ fn chip(
         .flex()
         .items_center()
         .rounded(px(6.))
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .when(selected, |el| {
             el.bg(theme.primary_container)
                 .text_color(theme.primary_on_container)
@@ -90,7 +90,7 @@ fn pick_chip(
 fn column_title(title: &'static str, cx: &App) -> gpui::Div {
     div()
         .px(px(8.))
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(title)

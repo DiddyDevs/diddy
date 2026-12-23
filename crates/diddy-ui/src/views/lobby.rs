@@ -29,7 +29,7 @@ use crate::space_model::{
     LevelRequest, LobbyRow, SpaceTree, changed_rows, fold_key, lobby_rows, row_key, section_open,
 };
 use crate::state::{AppState, Page};
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 const CONTENT_WIDTH: Pixels = px(964.);
 /// How far outside the window rows are drawn ahead.
@@ -323,7 +323,7 @@ impl Render for LobbyView {
                     .py_2()
                     .gap_2()
                     .items_start()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .text_color(theme.danger)
                     .child(div().flex_1().min_w_0().child(error))
                     .child(

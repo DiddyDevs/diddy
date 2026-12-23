@@ -18,7 +18,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme, radius};
+use crate::theme::{ActiveTheme as _, Theme, fs, radius};
 use crate::verification_model::{
     FailureAction, STEPS, cancel_title, failure_actions, flow_step, flow_subject, flow_text,
     flow_title,
@@ -1583,8 +1583,8 @@ fn emoji_grid(emojis: &[diddy_core::EmojiEntry], theme: &Theme) -> AnyElement {
                 .border_color(theme.border)
                 .child(
                     div()
-                        .text_size(px(40.))
-                        .line_height(px(48.))
+                        .text_size(fs(40.))
+                        .line_height(fs(48.))
                         .child(emoji.symbol.clone()),
                 )
                 .child(

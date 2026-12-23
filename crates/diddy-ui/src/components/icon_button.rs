@@ -1,0 +1,163 @@
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Window, div, prelude::*, px,
+};
+
+use super::{Tooltip, focus, icon};
+use crate::icons::Icon;
+use crate::theme::{ActiveTheme as _, radius};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// How large an [`IconButton`] is: the box one can hit and the icon in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconButtonSize {
+    /// 24 px, inside a row or a chip.
+    Small,
+    /// 32 px, in headers and bars.
+    #[default]
+    Medium,
+    /// 40 px, for the few main actions of a bar.
+    Large,
+}
+
+impl IconButtonSize {
+    /// Box and icon.
+    const fn metrics(self) -> (f32, f32) {
+        match self {
+            Self::Small => (24., 16.),
+            Self::Medium => (32., 20.),
+            Self::Large => (40., 24.),
+        }
+    }
+}
+
+/// A button that is only an icon. It always says in a tooltip what it does.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    glyph: Icon,
+    label: SharedString,
+    size: IconButtonSize,
+    active: bool,
+    disabled: bool,
+    danger: bool,
+    round: bool,
+    badge: Option<AnyElement>,
+    on_click: Option<ClickHandler>,
+}
+
+impl IconButton {
+    /// `label` is what it does, for the tooltip.
+    pub fn new(id: impl Into<ElementId>, glyph: Icon, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            glyph,
+            label: label.into(),
+            size: IconButtonSize::default(),
+            active: false,
+            disabled: false,
+            danger: false,
+            round: false,
+            badge: None,
+            on_click: None,
+        }
+    }
+
+    pub fn size(mut self, size: IconButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// What it opens is open: a quiet fill and the filled icon.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Turns red under the pointer, for removing something.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    /// A circle instead of a rounded square.
+    pub fn round(mut self) -> Self {
+        self.round = true;
+        self
+    }
+
+    /// Something small at the top right corner, such as an unread badge.
+    pub fn badge(mut self, badge: Option<impl IntoElement>) -> Self {
+        self.badge = badge.map(IntoElement::into_any_element);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (side, glyph) = self.size.metrics();
+        let rest = theme
+            .foreground
+            .opacity(if self.active { 1. } else { 0.72 });
+        let (hover_fill, hover_text) = if self.danger {
+            (theme.danger.opacity(0.14), theme.danger)
+        } else {
+            (theme.ghost_hover, theme.foreground)
+        };
+        let pressed = theme.ghost_active;
+        let label = self.label;
+        let button = div()
+            .id(self.id)
+            .relative()
+            .flex_none()
+            .size(px(side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|el| {
+                if self.round {
+                    el.rounded_full()
+                } else {
+                    el.rounded(radius::SMALL)
+                }
+            })
+            .text_color(rest)
+            .when(self.active, |el| el.bg(theme.list_active))
+            .tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+            .child(icon(self.glyph, px(glyph)).filled(self.active))
+            .children(
+                self.badge
+                    .map(|badge| div().absolute().top(px(-4.)).right(px(-4.)).child(badge)),
+            );
+        if self.disabled {
+            return button.opacity(0.4);
+        }
+        focus::control(button, theme)
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover_fill).text_color(hover_text))
+            .active(move |el| el.bg(pressed))
+            .when_some(self.on_click, |el, handler| {
+                el.on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    handler(event, window, cx)
+                })
+            })
+    }
+}

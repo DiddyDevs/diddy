@@ -26,7 +26,7 @@ use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
 use crate::state::{AppState, StateChange, member_online};
-use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 pub(super) const PANEL_WIDTH: Pixels = px(280.);
 /// Same as the room header, so the two hairlines line up.
@@ -384,8 +384,8 @@ impl MemberPanel {
                         .px(px(8.))
                         .items_end()
                         .pb(px(4.))
-                        .text_size(px(font_size::CAPTION2))
-                        .line_height(px(14.))
+                        .text_size(fs(font_size::CAPTION2))
+                        .line_height(fs(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .opacity(0.6)
                         .child(MemberRow::header_text(label, *count))
@@ -442,7 +442,7 @@ impl MemberPanel {
                 .rounded_full()
                 .bg(bg)
                 .text_color(fg)
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .child(member_result_label(found))
@@ -577,8 +577,8 @@ fn render_member(
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(font_size::BODY))
-                        .line_height(px(18.))
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(18.))
                         .text_color(color)
                         .child(super::styled_name::styled_name(
                             name,
@@ -590,8 +590,8 @@ fn render_member(
                     el.child(
                         div()
                             .truncate()
-                            .text_size(px(font_size::CAPTION2))
-                            .line_height(px(13.))
+                            .text_size(fs(font_size::CAPTION2))
+                            .line_height(fs(13.))
                             .text_color(theme.muted_foreground)
                             .child(diddy_i18n::t!("Bot")),
                     )
@@ -667,7 +667,7 @@ impl Render for MemberPanel {
             Some(_) if self.list.matched == 0 && query.is_empty() => div()
                 .p(px(12.))
                 .text_center()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .child(no_members_label(self.filter))
                 .into_any_element(),
             // The search chip already says "No Results".
@@ -709,8 +709,8 @@ impl Render for MemberPanel {
                             .flex_1()
                             .min_w_0()
                             .gap(px(4.))
-                            .text_size(px(font_size::CALLOUT))
-                            .line_height(px(20.))
+                            .text_size(fs(font_size::CALLOUT))
+                            .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
                             .child(diddy_i18n::t!("Members"))

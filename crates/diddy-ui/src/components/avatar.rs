@@ -64,7 +64,6 @@ pub struct Avatar {
     tinted: bool,
     radius: Option<Pixels>,
     letters: usize,
-    person: bool,
     presence_ring: Option<Hsla>,
     place: Option<AvatarPlace>,
 }
@@ -80,7 +79,6 @@ impl Avatar {
             tinted: false,
             radius: None,
             letters: 0,
-            person: false,
             presence_ring: None,
             place: None,
         }
@@ -99,11 +97,6 @@ impl Avatar {
     /// Rounded square instead of a circle.
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = Some(radius);
-        self
-    }
-
-    pub fn person(mut self) -> Self {
-        self.person = true;
         self
     }
 
@@ -191,7 +184,7 @@ impl RenderOnce for Avatar {
         let label = if self.letters > 0 {
             self.name.chars().take(self.letters).collect::<String>()
         } else {
-            initials(&self.name)
+            initials(&self.name, f32::from(self.size) >= TWO_LETTERS_FROM)
         };
         let round = |el: gpui::Div| match radius {
             Some(radius) => el.rounded(radius),
@@ -224,16 +217,16 @@ impl RenderOnce for Avatar {
                         .size(self.size)
                         .bg(fill)
                         .text_color(text)
-                        .text_size(self.size * 0.42)
+                        .text_size(
+                            self.size
+                                * if label.chars().count() > 1 {
+                                    0.38
+                                } else {
+                                    0.42
+                                },
+                        )
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if self.person {
-                            crate::components::icon(crate::icons::Icon::User, self.size * 0.55)
-                                .filled(true)
-                                .color(text)
-                                .into_any_element()
-                        } else {
-                            label.into_any_element()
-                        }),
+                        .child(label),
                 ))
             })
             .children(self.presence.map(|presence| {
@@ -257,13 +250,25 @@ fn picture_rounding(radius: Option<Pixels>) -> Pixels {
     radius.unwrap_or(px(9999.))
 }
 
-fn initials(name: &str) -> String {
-    let name = match name.strip_prefix(['@', '#', '!', '+']) {
-        Some(id) => id.split(':').next().unwrap_or(id),
-        None => name,
+/// From this size on there is room for two initials.
+const TWO_LETTERS_FROM: f32 = 32.;
+
+/// The first letter of `name`, and that of its last word when there is room
+/// for `two`: with many people of the same first name, "AL" and "AK" tell
+/// them apart.
+fn initials(name: &str, two: bool) -> String {
+    let (name, is_id) = match name.strip_prefix(['@', '#', '!', '+']) {
+        Some(id) => (id.split(':').next().unwrap_or(id), true),
+        None => (name, false),
     };
-    let first = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
-    first.to_uppercase().collect()
+    let first_of = |text: &str| text.chars().find(|c| c.is_alphanumeric());
+    let mut words = name.split_whitespace().filter_map(first_of);
+    let first = words.next().unwrap_or('?');
+    let last = words.next_back().filter(|_| two && !is_id);
+    first
+        .to_uppercase()
+        .chain(last.into_iter().flat_map(char::to_uppercase))
+        .collect()
 }
 
 #[cfg(test)]
@@ -309,11 +314,24 @@ mod tests {
 
     #[test]
     fn initials_are_one_upper_case_letter_without_sigils() {
+        let initials = |name| initials(name, false);
         assert_eq!(initials("Rust Matrix"), "R");
         assert_eq!(initials("@alice:example.org"), "A");
         assert_eq!(initials("#diddy"), "D");
         assert_eq!(initials("élan vital"), "É");
+        assert_eq!(initials("🎂 party"), "P");
         assert_eq!(initials(""), "?");
         assert_eq!(initials("  "), "?");
+    }
+
+    #[test]
+    fn large_avatars_have_the_first_and_the_last_initial() {
+        let initials = |name| initials(name, true);
+        assert_eq!(initials("Ava Laurent"), "AL");
+        assert_eq!(initials("ruth b. abernathy"), "RA");
+        assert_eq!(initials("tom"), "T");
+        assert_eq!(initials("@alice:example.org"), "A");
+        assert_eq!(initials("Kai 🎉"), "K");
+        assert_eq!(initials(""), "?");
     }
 }

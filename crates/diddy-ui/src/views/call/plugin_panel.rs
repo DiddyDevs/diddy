@@ -17,7 +17,7 @@ use crate::plugin_page_model::{
     Presentation, choice_value, chosen_label, player_height, plugin_icon, range_value,
     slider_fraction, slider_value, toggle_value,
 };
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 impl CallView {
     /// One button for each plugin that supplies one, in plugin id order.
@@ -131,7 +131,7 @@ impl CallView {
             let link = error.link.clone();
             h_flex()
                 .gap(px(8.))
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.danger)
                 .child(div().min_w_0().child(error.text.clone()))
                 .children(link.map(|link| {
@@ -144,7 +144,7 @@ impl CallView {
             (!panel.controls.is_empty()).then(|| self.plugin_controls(&plugin, &panel, cx));
         let hint = (!panel.hint.is_empty()).then(|| {
             div()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .child(panel.hint.clone())
         });
@@ -207,7 +207,7 @@ impl CallView {
                 el.child(
                     h_flex()
                         .gap(px(8.))
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .children(rest),
                 )
@@ -397,7 +397,7 @@ impl CallView {
             .border_1()
             .border_color(theme.border)
             .cursor_pointer()
-            .text_size(px(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION))
             .text_color(theme.foreground)
             .when(open, |el| el.bg(hover))
             .hover(move |el| el.bg(hover))
@@ -508,7 +508,7 @@ fn plugin_tabs(front: &str, cx: &gpui::App) -> Option<AnyElement> {
                     .gap(px(4.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
                     .when(id == front, |el| {
                         el.bg(theme.primary.opacity(0.12)).text_color(theme.primary)
@@ -537,7 +537,7 @@ fn plugin_header(plugin: &str, panel: &CallPanel, cx: &gpui::App) -> impl IntoEl
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(panel.title.clone()),
         )
@@ -575,7 +575,7 @@ fn plugin_toast(plugin: Option<String>, toast: &CallToast, cx: &gpui::App) -> An
         .border_1()
         .border_color(theme.border)
         .bg(theme.material)
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .child(icon(Icon::Info, px(16.)))
         .children(plugin.map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)))
         .child(div().min_w_0().truncate().child(toast.text.clone()))
@@ -595,7 +595,7 @@ fn browser_card(plugin: String, panel: &CallPanel, cx: &gpui::App) -> AnyElement
         .child(icon(plugin_icon(&panel.icon), px(28.)).color(theme.muted_foreground))
         .child(
             div()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(panel.browser_text.clone()),
         )

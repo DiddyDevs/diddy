@@ -18,7 +18,7 @@ use crate::call_volume_model::{MemberVolume, Sound};
 use crate::components::ContextMenu;
 use crate::components::{Avatar, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme, font_size};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::views::user_menu::user_menu;
 
 /// One tile of the stage: a person or a screen share.
@@ -68,7 +68,7 @@ fn share_card(text: String, small: bool, theme: &Theme) -> impl IntoElement + us
             div()
                 .max_w_full()
                 .truncate()
-                .text_size(px(if small {
+                .text_size(fs(if small {
                     font_size::CAPTION
                 } else {
                     font_size::BODY
@@ -85,7 +85,7 @@ fn share_card(text: String, small: bool, theme: &Theme) -> impl IntoElement + us
                 .rounded_full()
                 .bg(theme.primary)
                 .text_color(theme.primary_foreground)
-                .text_size(px(font_size::CALLOUT - 1.))
+                .text_size(fs(font_size::CALLOUT - 1.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(diddy_i18n::t!("Watch")),
         )
@@ -153,7 +153,7 @@ fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
                     h_flex()
                         .gap(px(8.))
                         .text_color(foreground.opacity(0.7))
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .child(icon(Icon::Phone, px(16.)).filled(true))
                         .child(diddy_i18n::t!("Calling\u{2026}")),
@@ -162,7 +162,7 @@ fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
                     div()
                         .max_w_full()
                         .truncate()
-                        .text_size(px(font_size::TITLE1))
+                        .text_size(fs(font_size::TITLE1))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(tile.name.clone()),
                 ),
@@ -493,10 +493,10 @@ impl CallView {
                 h_flex()
                     .justify_between()
                     .gap(px(8.))
-                    .child(div().text_size(px(font_size::BODY)).child(sound.title()))
+                    .child(div().text_size(fs(font_size::BODY)).child(sound.title()))
                     .child(
                         div()
-                            .text_size(px(font_size::CAPTION))
+                            .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(volume.label()),
                     ),
@@ -647,7 +647,7 @@ impl CallView {
             .when(tile.image.is_none() && tile.share && !unwatched, |el| {
                 el.child(
                     div()
-                        .text_size(px(font_size::CALLOUT - 1.))
+                        .text_size(fs(font_size::CALLOUT - 1.))
                         .text_color(theme.muted_foreground)
                         .child(diddy_i18n::t!("Waiting for the stream\u{2026}")),
                 )
@@ -665,7 +665,7 @@ impl CallView {
                         .rounded(px(5.))
                         .bg(rgb(0xe5484d))
                         .text_color(gpui::white())
-                        .text_size(px(font_size::CAPTION2))
+                        .text_size(fs(font_size::CAPTION2))
                         .font_weight(FontWeight::BOLD)
                         .child(if key == "local-preview" {
                             "PREVIEW"
@@ -687,7 +687,7 @@ impl CallView {
                         .rounded_full()
                         .bg(tag_bg)
                         .text_color(tag_text)
-                        .text_size(px(if small { 18. } else { 28. }))
+                        .text_size(fs(if small { 18. } else { 28. }))
                         .child(emoji),
                 )
             })
@@ -715,7 +715,7 @@ impl CallView {
                         .rounded_full()
                         .bg(tag_bg)
                         .text_color(tag_text)
-                        .text_size(px(if small {
+                        .text_size(fs(if small {
                             font_size::CAPTION
                         } else {
                             font_size::BODY
@@ -830,7 +830,7 @@ impl CallView {
             .bg(rgba(0x121212a8))
             .hover(|el| el.bg(rgba(0x121212e0)))
             .text_color(rgb(0xf2f2f2))
-            .text_size(px(font_size::CAPTION))
+            .text_size(fs(font_size::CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .child(diddy_i18n::t!("Stop watching"))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -879,7 +879,7 @@ impl CallView {
             .child(
                 div()
                     .mr(px(4.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(label)
                     .child(diddy_i18n::t!("In the call")),
@@ -912,7 +912,7 @@ impl CallView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(font_size::CALLOUT - 1.))
+                            .text_size(fs(font_size::CALLOUT - 1.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(person.name),
                     )

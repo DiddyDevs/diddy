@@ -47,7 +47,7 @@ use crate::emoji;
 use crate::icons::Icon;
 use crate::rich_text::{MentionContext, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
     is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
@@ -909,7 +909,7 @@ impl TimelineView {
                 .gap(px(4.))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .child(label)
         };
@@ -953,7 +953,7 @@ impl TimelineView {
                 div()
                     .px(px(12.))
                     .pt(px(4.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)
             }))
@@ -1500,7 +1500,7 @@ impl TimelineView {
             div()
                 .id(ElementId::named_usize("header-time", ix))
                 .flex_none()
-                .text_size(px(font_size::CAPTION))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .tooltip(move |_, cx| {
                     Tooltip::text(
@@ -1536,7 +1536,7 @@ impl TimelineView {
             } else {
                 column
                     .pt(px(1.))
-                    .text_size(px(font_size::CAPTION2))
+                    .text_size(fs(font_size::CAPTION2))
                     .text_color(theme.muted_foreground)
                     .invisible()
                     .group_hover(group.clone(), |style| style.visible())
@@ -1555,7 +1555,6 @@ impl TimelineView {
                         .seed(event.sender.id.clone())
                         .place(crate::avatar_motion_model::AvatarPlace::Chat)
                         .image(event.sender.avatar_url.clone())
-                        .person()
                         .size(AVATAR_SIZE),
                 ),
             )
@@ -1566,8 +1565,8 @@ impl TimelineView {
                     .top(px(3.))
                     .left(px(0.))
                     .whitespace_nowrap()
-                    .text_size(px(font_size::CAPTION2))
-                    .line_height(px(16.))
+                    .text_size(fs(font_size::CAPTION2))
+                    .line_height(fs(16.))
                     .text_color(theme.muted_foreground)
                     .invisible()
                     .group_hover(group.clone(), |style| style.visible())
@@ -1583,7 +1582,7 @@ impl TimelineView {
                 .child(
                     div()
                         .min_w_0()
-                        .text_size(px(15.))
+                        .text_size(fs(15.))
                         .child(sender::sender_name(
                             ElementId::named_usize("sender", ix),
                             &event.sender,
@@ -1737,8 +1736,8 @@ impl TimelineView {
             .pt(px(model::row_padding_top(self.layout, group_start)))
             .pb(px(4.))
             .rounded(radius::ROW)
-            .text_size(px(15.))
-            .line_height(px(22.))
+            .text_size(fs(15.))
+            .line_height(fs(22.))
             .when(for_me, |row| row.bg(theme.primary.opacity(0.08)))
             .hover(|style| style.bg(hover_bg))
             .when(highlighted, |row| row.bg(theme.primary_container))
@@ -1918,13 +1917,13 @@ pub(super) fn load_failure_notice(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(font_size::BODY))
+                                .text_size(fs(font_size::BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(text),
                         )
                         .children(detail.map(|detail| {
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .line_clamp(2)
                                 .child(detail)

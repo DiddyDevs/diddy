@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, Window, div, px};
 
 use super::Workspace;
 use crate::components::{Avatar, Button, Modal, h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 /// Most faces in the row.
 const MAX_FACES: usize = 4;
@@ -135,7 +135,6 @@ impl Workspace {
                                 Avatar::new(user.name.clone())
                                     .seed(user.id.clone())
                                     .image(user.avatar_url.clone())
-                                    .person()
                                     .size(px(18.)),
                             )
                     }),
@@ -150,7 +149,7 @@ impl Workspace {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .child(text),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -187,7 +186,7 @@ impl Workspace {
             div()
                 .px(px(8.))
                 .py(px(12.))
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .text_color(cx.theme().muted_foreground)
                 .child(diddy_i18n::t!("Nobody has read this yet."))
         });
@@ -207,7 +206,6 @@ impl Workspace {
                         .seed(user.id.clone())
                         .place(crate::avatar_motion_model::AvatarPlace::MemberList)
                         .image(user.avatar_url.clone())
-                        .person()
                         .size(px(32.)),
                 )
                 .child(
@@ -215,7 +213,7 @@ impl Workspace {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(font_size::BODY))
+                        .text_size(fs(font_size::BODY))
                         .child(user.name.clone()),
                 )
                 .on_click(cx.listener(move |this, _, window: &mut Window, cx| {

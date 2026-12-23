@@ -4,7 +4,7 @@ use gpui::{
     point, px,
 };
 
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, fs};
 
 /// Whether the window draws under the system's title bar.
 pub(crate) const OVERLAY: bool = cfg!(target_os = "macos");
@@ -84,7 +84,7 @@ pub(crate) fn row(title: Option<String>, cx: &App) -> Option<Div> {
                     window.start_window_move();
                 }
             })
-            .text_size(px(12.))
+            .text_size(fs(12.))
             .text_color(theme.foreground.opacity(0.7))
             .children(title.map(|title| div().truncate().child(title))),
     )

@@ -10,7 +10,7 @@ use super::widgets::menu_row;
 use crate::components::{Spinner, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 pub struct DeviceMenu {
     kind: CallDeviceKind,
@@ -114,7 +114,7 @@ impl Render for DeviceMenu {
             div()
                 .px(px(12.))
                 .py(px(6.))
-                .text_size(px(font_size::BODY))
+                .text_size(fs(font_size::BODY))
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
@@ -164,7 +164,7 @@ impl Render for DeviceMenu {
                 div()
                     .px(px(12.))
                     .pt(px(4.))
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.title()),
             )
@@ -172,7 +172,7 @@ impl Render for DeviceMenu {
             .children(self.error.clone().map(|error| {
                 div()
                     .px(px(12.))
-                    .text_size(px(font_size::CAPTION))
+                    .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)
             }))

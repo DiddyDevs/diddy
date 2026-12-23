@@ -8,7 +8,7 @@ use crate::components::{Avatar, Button, InputEvent, Modal, TextInput, h_flex, ic
 use crate::icons::Icon;
 use crate::lobby_model::{Candidate, candidates};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use diddy_i18n::t;
 
 const LIST_HEIGHT: f32 = 320.;
@@ -192,7 +192,7 @@ impl Render for AddExisting {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(
                     div()
-                        .text_size(px(font_size::CAPTION))
+                        .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
                         .child(text),
                 )

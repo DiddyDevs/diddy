@@ -25,7 +25,7 @@ use crate::images;
 use crate::message_model::{
     Available, ReactionTooltip, is_custom_reaction, thread_unread_count_label,
 };
-use crate::theme::{ActiveTheme, Theme, font_size};
+use crate::theme::{ActiveTheme, Theme, font_size, fs};
 use crate::timeline_model::quote_geometry;
 
 /// What the user asked for on one message.
@@ -329,7 +329,7 @@ pub fn reaction_chips(
             .border_color(border)
             .bg(fill)
             .text_color(text)
-            .text_size(px(font_size::CALLOUT))
+            .text_size(fs(font_size::CALLOUT))
             .when(interactive, |el| {
                 el.cursor_pointer()
                     .hover(move |style| style.bg(fill_hover))
@@ -351,7 +351,7 @@ pub fn reaction_chips(
             .child(reaction_key_element(&group.key, view, cx))
             .child(
                 div()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .child(group.count.to_string()),
             )
             .into_any_element()
@@ -427,7 +427,7 @@ pub fn reply_quote(
         .min_w_0()
         .pl(indent)
         .gap(px(8.))
-        .text_size(px(font_size::CAPTION))
+        .text_size(fs(font_size::CAPTION))
         .cursor_pointer()
         // The bend: from the reply's avatar up and over to the quote.
         .child(
@@ -453,7 +453,7 @@ pub fn reply_quote(
                     .gap(px(4.))
                     .opacity(0.3)
                     .hover(|style| style.opacity(0.5))
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .child(icon(Icon::Thread, px(12.)))
                     .child(diddy_i18n::t!("Thread")),
@@ -597,7 +597,7 @@ pub fn composer_bar(
                         .child(icon(Icon::Thread, px(12.)))
                         .child(
                             div()
-                                .text_size(px(font_size::CAPTION))
+                                .text_size(fs(font_size::CAPTION))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(diddy_i18n::t!("Thread")),
                         ),
@@ -613,7 +613,7 @@ pub fn composer_bar(
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(font_size::BODY))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(name),
                     ),
@@ -623,7 +623,7 @@ pub fn composer_bar(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .text_color(muted)
                     .child(text),
             ),
@@ -634,7 +634,7 @@ pub fn composer_bar(
             .child(icon(Icon::Pencil, px(16.)))
             .child(
                 div()
-                    .text_size(px(font_size::BODY))
+                    .text_size(fs(font_size::BODY))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Editing message")),
             ),

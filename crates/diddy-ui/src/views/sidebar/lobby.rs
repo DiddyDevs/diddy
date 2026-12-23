@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::rail::RailSelection;
 use crate::search_model::SearchScope;
 use crate::state::Page;
-use crate::theme::{Theme, font_size, radius};
+use crate::theme::{Theme, font_size, fs, radius};
 
 impl Sidebar {
     pub(super) fn space_actions(
@@ -85,7 +85,7 @@ fn quick_button(
         .justify_center()
         .rounded(radius::ROW)
         .cursor_pointer()
-        .text_size(px(font_size::BODY))
+        .text_size(fs(font_size::BODY))
         .font_weight(FontWeight::MEDIUM)
         .when(selected, |el| el.bg(theme.list_active))
         .when(!selected, |el| {

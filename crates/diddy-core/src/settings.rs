@@ -319,7 +319,7 @@ pub struct Settings {
     pub light_theme: String,
     pub dark_theme: String,
     pub accent: Accent,
-    /// Text size in percent of the default size ("Page Zoom").
+    /// Text size in percent of the default size ("Text Size").
     #[serde(deserialize_with = "deserialize_font_scale")]
     pub font_scale: u16,
     /// Interface language: `system` or a language code.
@@ -327,6 +327,9 @@ pub struct Settings {
     /// This device has shown the introductory Matrix tour.
     pub matrix_intro_seen: bool,
     pub monochrome_mode: bool,
+    /// Menus, dialogs and switches change without moving, and moving pictures
+    /// stand still.
+    pub reduce_motion: bool,
     /// Colours of the "Custom" theme as `#RRGGBB`.
     pub custom_accent: String,
     pub custom_background: String,
@@ -496,6 +499,7 @@ impl Default for Settings {
             language: LANGUAGE_SYSTEM.into(),
             matrix_intro_seen: false,
             monochrome_mode: false,
+            reduce_motion: false,
             custom_accent: CUSTOM_ACCENT_DEFAULT.into(),
             custom_background: CUSTOM_BACKGROUND_DEFAULT.into(),
             custom_text: CUSTOM_TEXT_DEFAULT.into(),
