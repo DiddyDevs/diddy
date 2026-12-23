@@ -6,22 +6,26 @@ use std::rc::Rc;
 use diddy_core::{Core, RoomThreads, ThreadListEntry, ThreadListState};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, SharedString,
-    StyleRefinement, WeakEntity, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, Rems, StyleRefinement,
+    WeakEntity, Window, div, px, uniform_list,
 };
 
 use super::message_actions::thread_unread_badge;
-use crate::components::{Button, Spinner, Tooltip, h_flex, icon_20, v_flex};
+use crate::components::{
+    Avatar, Button, EmptyState, IconButton, Spinner, focus, h_flex, skeleton, skeleton_circle,
+    v_flex,
+};
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use crate::timeline_model::local_day_label;
+use crate::timeline_model::local_header_time_label;
 
 pub(super) const PANEL_WIDTH: Pixels = px(400.);
-/// Every row has the same three lines, so the list can be virtualised.
-const ROW_HEIGHT: Pixels = px(72.);
+/// Every row has the same three lines, so the list can be virtualised. Grows
+/// with the text size.
+const ROW_HEIGHT: Rems = fs(80.);
 
 pub enum ThreadListEvent {
     Close,
@@ -42,6 +46,10 @@ impl ThreadList {
         let state = AppState::global(cx);
         let core = state.read(cx).core().clone();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // Profiles bring the avatars.
+        redraw_on(&state, cx, |_, change, _| {
+            matches!(change, StateChange::Profile(_))
+        });
         Self {
             core,
             state,
@@ -77,51 +85,62 @@ impl ThreadList {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = cx.weak_entity();
-        uniform_list("thread-list", threads.list.len(), move |range, _, cx| {
-            let below = threads.list.len().saturating_sub(range.end);
-            load_near_end(&panel, below as f32 * f32::from(ROW_HEIGHT), paging, cx);
-            let theme = cx.theme().clone();
-            range
-                .map(|ix| {
-                    let thread = &threads.list[ix];
-                    let root_event_id = thread.root_event_id.clone();
-                    let panel = panel.clone();
-                    let hover = theme.list_hover;
-                    div()
-                        .id(("thread", ix))
-                        .h(ROW_HEIGHT)
-                        .w_full()
-                        .cursor_pointer()
-                        .hover(move |el| el.bg(hover))
-                        .on_click(move |_, _, cx| {
-                            let root_event_id = root_event_id.clone();
-                            panel
-                                .update(cx, |_, cx| {
-                                    cx.emit(ThreadListEvent::Open { root_event_id })
-                                })
-                                .ok();
-                        })
-                        .child(render_row(thread, &theme))
-                })
-                .collect::<Vec<_>>()
-        })
+        let state = self.state.clone();
+        uniform_list(
+            "thread-list",
+            threads.list.len(),
+            move |range, window, cx| {
+                let below = threads.list.len().saturating_sub(range.end);
+                let row_height = f32::from(ROW_HEIGHT.to_pixels(window.rem_size()));
+                load_near_end(&panel, below as f32 * row_height, paging, cx);
+                let theme = cx.theme().clone();
+                range
+                    .map(|ix| {
+                        let thread = &threads.list[ix];
+                        let root_event_id = thread.root_event_id.clone();
+                        let panel = panel.clone();
+                        let hover = theme.list_hover;
+                        let row = div()
+                            .id(("thread", ix))
+                            .h(ROW_HEIGHT)
+                            .w_full()
+                            .rounded(radius::ROW)
+                            .child(render_row(thread, &state, &theme, cx));
+                        div().px(px(8.)).child(
+                            focus::control(row, &theme)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(hover))
+                                .on_click(move |_, _, cx| {
+                                    let root_event_id = root_event_id.clone();
+                                    panel
+                                        .update(cx, |_, cx| {
+                                            cx.emit(ThreadListEvent::Open { root_event_id })
+                                        })
+                                        .ok();
+                                }),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
         .flex_1()
+        .pt(px(4.))
         .into_any_element()
     }
 }
 
+/// The header of a drawer: its name on the left, the way out on the right.
 pub fn drawer_header(
     title: &'static str,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     theme: &Theme,
     at_edge: bool,
 ) -> impl IntoElement {
-    let hover = theme.list_hover;
     h_flex()
         .h(px(54.))
         .flex_none()
         .pl(px(16.))
-        .pr(px(8.))
+        .pr(px(12.))
         .gap(px(8.))
         .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
         .bg(theme.background.opacity(0.78))
@@ -130,22 +149,15 @@ pub fn drawer_header(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .truncate()
                 .text_size(fs(font_size::CALLOUT))
+                .line_height(fs(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
         .child(
-            div()
-                .id("drawer-close")
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .hover(move |el| el.bg(hover))
-                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
-                .child(icon_20(Icon::Cross))
+            IconButton::new("drawer-close", Icon::Cross, diddy_i18n::t!("Close"))
                 .on_click(on_close),
         )
 }
@@ -171,51 +183,136 @@ fn paging(state: &ThreadListState) -> Paging {
     }
 }
 
-fn render_row(thread: &ThreadListEntry, theme: &Theme) -> impl IntoElement + use<> {
+/// Who took part, as far as the list knows: whoever started the thread and
+/// whoever wrote last.
+fn participants<'a>(root: &'a str, latest: Option<&'a str>) -> Vec<&'a str> {
+    let mut people = vec![root];
+    people.extend(latest.filter(|latest| *latest != root));
+    people.retain(|id| !id.is_empty());
+    people
+}
+
+/// The avatar of `user_id`, by their profile.
+fn face(user_id: &str, name: &str, size: f32, state: &Entity<AppState>, cx: &mut App) -> Avatar {
+    let image = state.update(cx, |state, cx| {
+        state.ensure_profile(user_id, cx);
+        state.profile(user_id).and_then(|p| p.avatar_url.clone())
+    });
+    Avatar::new(name.to_owned())
+        .seed(user_id.to_owned())
+        .image(image)
+        .size(px(size))
+}
+
+fn render_row(
+    thread: &ThreadListEntry,
+    state: &Entity<AppState>,
+    theme: &Theme,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     let line = |text: String| div().min_w_0().truncate().child(text);
+    let unread = thread.unread.is_some();
     let latest = match &thread.latest {
-        Some(latest) => format!("↳ {}: {}", latest.sender, latest.snippet),
+        Some(latest) => format!("{}: {}", latest.sender, latest.snippet),
         None => diddy_i18n::t!("No replies").to_owned(),
     };
-    v_flex()
+    let faces: Vec<_> = participants(&thread.root_sender_id, thread.latest_sender_id.as_deref())
+        .into_iter()
+        .map(|id| {
+            let name = match &thread.latest {
+                Some(latest) if id != thread.root_sender_id => &latest.sender,
+                _ => &thread.root_sender,
+            };
+            face(id, name, 16., state, cx)
+        })
+        .collect();
+    let avatar = face(&thread.root_sender_id, &thread.root_sender, 32., state, cx);
+    h_flex()
         .h_full()
-        .px(px(16.))
-        .justify_center()
-        .border_b_1()
-        .border_color(theme.border)
+        .px(px(8.))
+        .py(px(8.))
+        .gap(px(10.))
+        .items_start()
+        .child(avatar)
         .child(
-            h_flex()
-                .gap_2()
-                .text_size(fs(font_size::CAPTION))
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
                 .child(
-                    line(thread.root_sender.clone())
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD),
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            line(thread.root_sender.clone())
+                                .flex_1()
+                                .text_size(fs(font_size::BODY))
+                                .line_height(fs(18.))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(fs(font_size::CAPTION2))
+                                .text_color(theme.muted_foreground)
+                                .child(local_header_time_label(thread.last_activity_ms)),
+                        ),
                 )
                 .child(
-                    div()
-                        .flex_none()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            thread_reply_count_label(thread.reply_count),
-                            local_day_label(thread.last_activity_ms)
-                        )),
+                    line(thread.root_snippet.clone())
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(18.)),
                 )
-                .children(
-                    thread
-                        .unread
-                        .map(|unread| thread_unread_badge(unread, theme)),
+                .child(
+                    h_flex()
+                        .gap(px(6.))
+                        .text_size(fs(font_size::CAPTION))
+                        .line_height(fs(18.))
+                        .child(h_flex().flex_none().gap(px(2.)).children(faces))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .when(unread, |el| el.text_color(theme.primary))
+                                .child(thread_reply_count_label(thread.reply_count)),
+                        )
+                        .child(
+                            line(latest)
+                                .flex_1()
+                                .when(!unread, |el| el.text_color(theme.muted_foreground)),
+                        )
+                        .children(
+                            thread
+                                .unread
+                                .map(|unread| thread_unread_badge(unread, theme)),
+                        ),
                 ),
         )
-        .child(line(thread.root_snippet.clone()).text_size(fs(font_size::BODY)))
-        .child(
-            line(latest)
-                .text_size(fs(font_size::CAPTION))
-                .when(thread.unread.is_none(), |el| {
-                    el.text_color(theme.muted_foreground)
-                }),
+}
+
+/// Rows in the shape of threads while the first page loads.
+fn loading_rows(theme: &Theme) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .px(px(16.))
+        .pt(px(4.))
+        .children(
+            [(120., 260.), (90., 200.), (140., 230.)].map(|(name, text)| {
+                h_flex()
+                    .h(ROW_HEIGHT)
+                    .py(px(8.))
+                    .gap(px(10.))
+                    .items_start()
+                    .child(skeleton_circle(px(32.), theme))
+                    .child(
+                        v_flex()
+                            .gap(px(8.))
+                            .child(skeleton(px(name), px(10.), theme))
+                            .child(skeleton(px(text), px(10.), theme))
+                            .child(skeleton(px(name), px(10.), theme)),
+                    )
+            }),
         )
+        .into_any_element()
 }
 
 /// The list as a cached view: typing in the composer redraws the workspace
@@ -240,40 +337,48 @@ impl Render for ThreadList {
             .map_or(ThreadListState::Loading, |threads| {
                 threads.list_state.clone()
             });
-        let note = |text: SharedString| {
-            div()
-                .px(px(16.))
-                .py_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
         let paging = paging(&list_state);
+        let listed = threads
+            .as_ref()
+            .is_some_and(|threads| !threads.list.is_empty());
         let body = match threads.filter(|threads| !threads.list.is_empty()) {
             Some(threads) => self.render_list(threads, paging, cx),
-            None if list_state == (ThreadListState::Ready { has_more: false }) => {
-                note(diddy_i18n::t!("No threads in this room yet.").into()).into_any_element()
-            }
+            None if list_state == (ThreadListState::Ready { has_more: false }) => div()
+                .flex_1()
+                .child(
+                    EmptyState::new(Icon::Thread, diddy_i18n::t!("No threads yet"))
+                        .text(diddy_i18n::t!(
+                            "Use \"Reply in Thread\" on a message to start one."
+                        ))
+                        .compact(),
+                )
+                .into_any_element(),
             None => {
                 // Nothing to scroll: the end is on screen.
                 load_near_end(&cx.weak_entity(), 0., paging, cx);
-                div().flex_1().into_any_element()
+                match list_state {
+                    ThreadListState::Failed(_) => div().flex_1().into_any_element(),
+                    _ => loading_rows(&theme),
+                }
             }
         };
         let footer = match list_state {
             // Older threads load as the end of the list comes near.
-            ThreadListState::Loading | ThreadListState::Ready { has_more: true } => Some(
-                h_flex()
-                    .p_3()
-                    .justify_center()
-                    .child(Spinner::new())
-                    .into_any_element(),
-            ),
+            ThreadListState::Loading | ThreadListState::Ready { has_more: true } => {
+                listed.then(|| {
+                    h_flex()
+                        .p_3()
+                        .justify_center()
+                        .child(Spinner::new())
+                        .into_any_element()
+                })
+            }
             ThreadListState::Ready { has_more: false } => None,
             ThreadListState::Failed(error) => Some(
                 v_flex()
                     .p_3()
                     .gap_2()
+                    .items_start()
                     .text_sm()
                     .child(div().text_color(theme.danger).child(diddy_i18n::t!(
                         "Could not load the threads: {{error}}",
@@ -281,6 +386,7 @@ impl Render for ThreadList {
                     )))
                     .child(
                         Button::new("threads-retry", diddy_i18n::t!("Retry"))
+                            .secondary()
                             .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                     )
                     .into_any_element(),
@@ -307,6 +413,14 @@ impl Render for ThreadList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn participants_are_the_starter_and_the_last_to_reply() {
+        assert_eq!(participants("@a:x", Some("@b:x")), ["@a:x", "@b:x"]);
+        assert_eq!(participants("@a:x", Some("@a:x")), ["@a:x"]);
+        assert_eq!(participants("@a:x", None), ["@a:x"]);
+        assert!(participants("", None).is_empty());
+    }
 
     #[test]
     fn only_a_list_with_older_threads_loads_on() {

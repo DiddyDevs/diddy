@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, Stateful, Styled, Window, div,
-    hsla, prelude::*, px,
+    KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Stateful, Styled,
+    Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
+    size,
 };
 
 use super::button::ClickHandler;
@@ -193,14 +194,19 @@ pub fn close_on_escape(
 ) -> Stateful<Div> {
     let focus = dialog_focus(id, window, cx);
     let cancel: ClickHandler = Rc::new(move |_, window, cx| close(window, cx));
-    on_dialog_keys(element, &focus, Some(cancel), None)
+    on_dialog_keys(element, &focus, Vec::new(), Some(cancel), None)
 }
 
 /// Escape and Enter inside a dialog: `cancel` and `confirm` when they are
 /// set, and neither reaches the views behind the dialog.
+///
+/// `parts` are the focus handles around the pieces of a sheet's body: they only
+/// tell where the keyboard is, so Enter is not "on a control" while one of
+/// them has the focus itself.
 fn on_dialog_keys(
     element: Stateful<Div>,
     focus: &FocusHandle,
+    parts: Vec<FocusHandle>,
     cancel: Option<ClickHandler>,
     confirm: Option<ClickHandler>,
 ) -> Stateful<Div> {
@@ -214,7 +220,9 @@ fn on_dialog_keys(
             let modifiers = &event.keystroke.modifiers;
             let modified =
                 modifiers.control || modifiers.platform || modifiers.alt || modifiers.shift;
-            let on_control = !dialog.is_focused(window) && dialog.contains_focused(window, cx);
+            let on_control = !dialog.is_focused(window)
+                && dialog.contains_focused(window, cx)
+                && !parts.iter().any(|part| part.is_focused(window));
             let handler =
                 match dialog_key(&event.keystroke.key, modified, in_text_input, on_control) {
                     DialogKey::Pass => return,
@@ -230,6 +238,123 @@ fn on_dialog_keys(
     )
 }
 
+/// How tall the fade over the end of a scrolled body is.
+const FADE: f32 = 28.;
+
+/// Whether a body scrolled to `offset` (zero or negative) of at most `max` has
+/// more content below what is on screen.
+fn more_below(offset: f32, max: f32) -> bool {
+    max + offset > 0.5
+}
+
+/// Where a sheet's body is scrolled to and where its keyboard is, kept as
+/// element state, so it goes with the dialog.
+#[derive(Default)]
+struct BodyScroll {
+    scroll: ScrollHandle,
+    /// One handle around every piece of the body.
+    parts: Vec<FocusHandle>,
+    /// What had the focus when the body last looked.
+    focused: Option<FocusHandle>,
+}
+
+impl BodyScroll {
+    /// Brings the piece with the focused control on screen after Tab moved
+    /// the focus to it.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut App) {
+        let focused = window.focused(cx);
+        if focused == self.focused {
+            return;
+        }
+        self.focused = focused;
+        if !window.last_input_was_keyboard() {
+            return;
+        }
+        if let Some(part) = self
+            .parts
+            .iter()
+            .position(|part| part.contains_focused(window, cx))
+        {
+            self.scroll.scroll_to_item(part);
+        }
+    }
+}
+
+/// The body of a sheet or alert: scrolls between what is above and below it
+/// when the window is too short and follows the keyboard. A hairline shows
+/// where content is scrolled out, with a fade while more follows.
+fn scroll_body(
+    id: &ElementId,
+    content: Vec<AnyElement>,
+    frame: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Div, Vec<FocusHandle>) {
+    let key = ElementId::NamedChild(Arc::new(id.clone()), "dialog-body".into());
+    let state = window.use_keyed_state(key, cx, |_, _| BodyScroll::default());
+    let count = content.len();
+    let (scroll, parts) = state.update(cx, |state, cx| {
+        state.parts.resize_with(count, || cx.focus_handle());
+        state.follow_focus(window, cx);
+        (state.scroll.clone(), state.parts.clone())
+    });
+    let pieces = content
+        .into_iter()
+        .zip(&parts)
+        .map(|(piece, part)| v_flex().flex_none().track_focus(part).child(piece));
+    let body = frame(
+        v_flex()
+            .id("dialog-body")
+            .flex_shrink(1.)
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .children(pieces),
+    );
+    let (surface, line) = (theme.menu, theme.border);
+    let edges = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // Painted after the body is laid out, so it is never a frame late.
+            let offset = f32::from(scroll.offset().y);
+            let hairline = |top: Pixels| {
+                fill(
+                    gpui::Bounds::new(point(bounds.left(), top), size(bounds.size.width, px(1.))),
+                    line,
+                )
+            };
+            if offset < -0.5 {
+                window.paint_quad(hairline(bounds.top()));
+            }
+            if more_below(offset, f32::from(scroll.max_offset().y)) {
+                let end = bounds.bottom() - px(FADE);
+                window.paint_quad(fill(
+                    gpui::Bounds::new(point(bounds.left(), end), size(bounds.size.width, px(FADE))),
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(surface.opacity(0.), 0.),
+                        linear_color_stop(surface, 1.),
+                    ),
+                ));
+                window.paint_quad(hairline(bounds.bottom() - px(1.)));
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let wrapper = v_flex()
+        .relative()
+        .flex_shrink(1.)
+        .min_h_0()
+        .child(body)
+        .child(edges);
+    (wrapper, parts)
+}
+
 /// A sheet: a header with the title and a round close button, the body and a
 /// row of pill buttons.
 ///
@@ -241,7 +366,9 @@ fn on_dialog_keys(
 /// The sheet takes the keyboard focus when it opens (unless one of its fields
 /// has it): Escape does what the close button does, Enter presses the one
 /// primary footer [`Button`]. The body scrolls between the fixed header and
-/// footer when the window is too short for it.
+/// footer when the window is too short for it; Tab scrolls to the control it
+/// reaches, one child of the sheet at a time, so give long forms one child per
+/// field.
 #[derive(IntoElement)]
 pub struct Modal {
     id: ElementId,
@@ -374,34 +501,37 @@ impl RenderOnce for Modal {
                 .flex_wrap()
                 .justify_end()
                 .gap(px(8.))
-                .pt(px(24.))
+                .pt(px(16.))
                 .px(px(20.))
                 .pb(px(20.))
                 .children(self.footer)
         });
-        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(motion::appear(
-            surface(&theme)
-                .w(self.width)
-                .child(header)
-                .child(
-                    // Scrolls between the fixed header and footer when the
-                    // window is shorter than the sheet.
-                    div()
-                        .id("dialog-body")
-                        .flex_shrink(1.)
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_y_scroll()
-                        .pt(px(8.))
-                        .px(px(20.))
-                        .when(!has_footer, |el| el.pb(px(20.)))
-                        .child(v_flex().gap_3().text_sm().children(self.body)),
-                )
-                .children(footer),
-            "dialog-appears",
-            motion::CALM,
-            From::Below,
-        ))
+        let (body, parts) = scroll_body(
+            &self.id,
+            self.body,
+            |body| {
+                body.gap(px(12.))
+                    .text_sm()
+                    .pt(px(8.))
+                    .px(px(20.))
+                    .pb(px(if has_footer { 8. } else { 20. }))
+            },
+            &theme,
+            window,
+            cx,
+        );
+        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm).child(
+            motion::appear(
+                surface(&theme)
+                    .w(self.width)
+                    .child(header)
+                    .child(body)
+                    .children(footer),
+                "dialog-appears",
+                motion::CALM,
+                From::Below,
+            ),
+        )
     }
 }
 
@@ -480,63 +610,66 @@ impl RenderOnce for Alert {
             let handler = |ix: Option<usize>| ix.and_then(|ix| self.buttons[ix].press_handler());
             (handler(cancel), handler(confirm))
         };
-        let content = (!self.content.is_empty()).then(|| {
-            v_flex()
-                .gap_2()
-                .text_sm()
-                .text_left()
-                .children(self.content)
-        });
-        on_dialog_keys(backdrop(self.id, &theme), &focus, cancel, confirm).child(motion::appear(
-            surface(&theme)
-                .w(ALERT_WIDTH)
-                .pt(px(24.))
-                .pb(px(20.))
-                .text_center()
-                .child(
-                    // Scrolls above the fixed buttons when the window is
-                    // shorter than the alert.
-                    v_flex()
-                        .id("dialog-body")
-                        .flex_shrink(1.)
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .gap(px(12.))
-                        .px(px(20.))
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .justify_center()
-                                .child(crate::theme::img(crate::assets::APP_ICON).size(px(64.))),
-                        )
-                        .child(
-                            div()
-                                .text_size(fs(font_size::CALLOUT))
-                                .line_height(fs(20.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.title),
-                        )
-                        .children(self.text.map(|text| {
-                            div()
-                                .text_size(fs(font_size::BODY))
-                                .line_height(fs(18.))
-                                .text_color(theme.foreground.opacity(0.75))
-                                .child(text)
-                        }))
-                        .children(content),
-                )
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .gap(px(8.))
-                        .pt(px(20.))
-                        .px(px(20.))
-                        .children(self.buttons.into_iter().map(Button::in_sheet)),
-                ),
-            "dialog-appears",
-            motion::CALM,
-            From::Below,
-        ))
+        let heading = v_flex()
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .justify_center()
+                    .child(crate::theme::img(crate::assets::APP_ICON).size(px(64.))),
+            )
+            .child(
+                div()
+                    .text_size(fs(font_size::CALLOUT))
+                    .line_height(fs(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title),
+            )
+            .children(self.text.map(|text| {
+                div()
+                    .text_size(fs(font_size::BODY))
+                    .line_height(fs(18.))
+                    .text_color(theme.foreground.opacity(0.75))
+                    .child(text)
+            }));
+        let content = std::iter::once(heading.into_any_element())
+            .chain(self.content.into_iter().map(|extra| {
+                v_flex()
+                    .text_sm()
+                    .text_left()
+                    .child(extra)
+                    .into_any_element()
+            }))
+            .collect();
+        let (body, parts) = scroll_body(
+            &self.id,
+            content,
+            |body| body.gap(px(12.)).px(px(20.)),
+            &theme,
+            window,
+            cx,
+        );
+        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm).child(
+            motion::appear(
+                surface(&theme)
+                    .w(ALERT_WIDTH)
+                    .pt(px(24.))
+                    .pb(px(20.))
+                    .text_center()
+                    .child(body)
+                    .child(
+                        v_flex()
+                            .flex_none()
+                            .gap(px(8.))
+                            .pt(px(20.))
+                            .px(px(20.))
+                            .children(self.buttons.into_iter().map(Button::in_sheet)),
+                    ),
+                "dialog-appears",
+                motion::CALM,
+                From::Below,
+            ),
+        )
     }
 }
 
@@ -595,6 +728,16 @@ fn close_button(theme: &Theme, on_close: ClickHandler) -> impl IntoElement + use
 mod tests {
     use super::*;
     use ButtonVariant::*;
+
+    #[test]
+    fn the_footer_marks_content_that_follows() {
+        assert!(!more_below(0., 0.));
+        assert!(more_below(0., 120.));
+        assert!(more_below(-60., 120.));
+        assert!(!more_below(-120., 120.));
+        // Rounding leftovers are not content.
+        assert!(!more_below(-119.8, 120.));
+    }
 
     #[test]
     fn escape_and_enter_belong_to_a_focused_text_field() {

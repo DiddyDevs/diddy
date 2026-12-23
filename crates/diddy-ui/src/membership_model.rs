@@ -19,23 +19,9 @@ fn filter_label(filter: Membership) -> &'static str {
     }
 }
 
-fn sort_label(sort: MemberSort) -> &'static str {
-    match sort {
-        MemberSort::AToZ => diddy_i18n::t!("A to Z"),
-        MemberSort::ZToA => diddy_i18n::t!("Z to A"),
-        MemberSort::Newest => diddy_i18n::t!("Newest"),
-        MemberSort::Oldest => diddy_i18n::t!("Oldest"),
-    }
-}
-
 /// Tooltip of the filter button.
 pub fn filter_title(filter: Membership) -> String {
     diddy_i18n::t!("Show: {{filter}}", filter = filter_label(filter))
-}
-
-/// Tooltip of the sort button.
-pub fn sort_title(sort: MemberSort) -> String {
-    diddy_i18n::t!("Sort: {{sort}}", sort = sort_label(sort))
 }
 
 /// Shown when nobody has the chosen membership.
@@ -224,10 +210,13 @@ pub fn member_badge(presence: Option<Presence>) -> Option<Presence> {
     presence.filter(|presence| *presence != Presence::Invisible)
 }
 
-pub const MEMBER_SEARCH_MIN: u64 = 20;
-
-pub fn member_search_visible(joined: u64, query: &str) -> bool {
-    joined >= MEMBER_SEARCH_MIN || !query.is_empty()
+/// The second line of a member's row: their status message, else that they
+/// are a bot.
+pub fn member_subtitle(status_message: Option<&str>, bot: bool) -> Option<String> {
+    status_message
+        .and_then(|status| status.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map(str::to_owned)
+        .or_else(|| bot.then(|| diddy_i18n::t!("Bot").to_owned()))
 }
 
 /// The chip in the member search: "No Results", "1 Result", "n Results".
@@ -497,7 +486,6 @@ mod tests {
     #[test]
     fn filter_and_sort_wording() {
         assert_eq!(filter_title(Membership::Joined), "Show: Joined");
-        assert_eq!(sort_title(MemberSort::AToZ), "Sort: A to Z");
         assert_eq!(
             no_members_label(Membership::Kicked),
             "No \"Kicked\" Members"
@@ -516,10 +504,15 @@ mod tests {
     }
 
     #[test]
-    fn member_search_shows_from_twenty_members_or_while_typing() {
-        assert!(!member_search_visible(19, ""));
-        assert!(member_search_visible(20, ""));
-        assert!(member_search_visible(3, "al"));
+    fn the_second_line_is_the_status_or_that_it_is_a_bot() {
+        assert_eq!(
+            member_subtitle(Some("  \n At lunch \nback soon"), false).as_deref(),
+            Some("At lunch")
+        );
+        assert_eq!(member_subtitle(Some("  "), false), None);
+        assert_eq!(member_subtitle(None, false), None);
+        assert_eq!(member_subtitle(Some(""), true).as_deref(), Some("Bot"));
+        assert_eq!(member_subtitle(Some("Away"), true).as_deref(), Some("Away"));
     }
 
     #[test]

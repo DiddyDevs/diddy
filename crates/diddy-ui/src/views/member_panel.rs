@@ -7,20 +7,20 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Stateful, StyleRefinement,
-    UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    MouseDownEvent, Pixels, Point, Rems, SharedString, StyleRefinement, UniformListScrollHandle,
+    WeakEntity, Window, div, px, uniform_list,
 };
 
-use super::user_menu::user_menu;
+use super::user_menu::{message_user, user_menu};
 use crate::components::{
-    Avatar, Button, ContextMenu, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon, icon_20,
-    v_flex,
+    Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
+    Tooltip, focus, h_flex, icon, skeleton, skeleton_circle, v_flex,
 };
 use crate::icons::Icon;
 use crate::membership_model::{
     MemberList, MemberQuery, MemberRow, MemberSearchIndex, compact_count, filter_title,
-    member_badge, member_result_label, member_rows_indexed, member_search_visible,
-    no_members_label, sort_title,
+    member_badge, member_result_label, member_rows_indexed, member_subtitle, member_tag,
+    no_members_label,
 };
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
@@ -32,9 +32,9 @@ pub(super) const PANEL_WIDTH: Pixels = px(280.);
 /// Same as the room header, so the two hairlines line up.
 const HEADER_HEIGHT: Pixels = px(54.);
 /// Headers and members share it: the list is virtualised with uniform rows.
-const ROW_HEIGHT: Pixels = px(36.);
-/// folds `Avatar size="200"`.
-const AVATAR_SIZE: Pixels = px(24.);
+/// Grows with the text size.
+const ROW_HEIGHT: Rems = fs(44.);
+const AVATAR_SIZE: Pixels = px(32.);
 
 pub enum MemberPanelEvent {
     Close,
@@ -46,8 +46,8 @@ pub enum MemberPanelEvent {
 
 /// The open menu of the drawer, where it was opened.
 enum Menu {
-    Filter(Point<Pixels>),
-    Sort(Point<Pixels>),
+    /// Which memberships to show, and in which order.
+    View(Point<Pixels>),
     User(Point<Pixels>, UserRef),
 }
 
@@ -143,16 +143,22 @@ impl MemberPanel {
 
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder(diddy_i18n::t!("Type name..."))
+                .placeholder(diddy_i18n::t!("Search members"))
                 .bare(true)
                 .text_size(font_size::BODY)
         });
-        cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.rebuild_rows(cx);
-                this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-            }
-        })
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.rebuild_rows(cx);
+                    this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+                }
+                InputEvent::PressEscape => this.clear_search(window, cx),
+                _ => {}
+            },
+        )
         .detach();
 
         core.open_members(room_id.clone());
@@ -315,7 +321,14 @@ impl MemberPanel {
         cx.notify();
     }
 
-    /// The filter, sort or person menu, while one is open.
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.search.focus_handle(cx).focus(window, cx);
+        self.rebuild_rows(cx);
+    }
+
+    /// The view or person menu, while one is open.
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
         let view = cx.weak_entity();
         let close = {
@@ -329,27 +342,26 @@ impl MemberPanel {
             }
         };
         Some(match self.menu.as_ref()? {
-            Menu::Filter(position) => Membership::ALL.into_iter().fold(
-                ContextMenu::new(*position, close).align_end(),
-                |menu, filter| {
-                    let view = view.clone();
-                    menu.item(filter.label(), None, false, move |_, _, cx| {
-                        view.update(cx, |this, cx| this.set_filter(filter, cx)).ok();
-                    })
-                    .checked(filter == self.filter)
-                },
-            ),
-            Menu::Sort(position) => {
+            Menu::View(position) => {
                 let current = Self::sort(cx);
-                MemberSort::ALL.into_iter().fold(
+                let menu = Membership::ALL.into_iter().fold(
                     ContextMenu::new(*position, close).align_end(),
-                    |menu, sort| {
+                    |menu, filter| {
+                        let view = view.clone();
+                        menu.item(filter.label(), None, false, move |_, _, cx| {
+                            view.update(cx, |this, cx| this.set_filter(filter, cx)).ok();
+                        })
+                        .checked(filter == self.filter)
+                    },
+                );
+                MemberSort::ALL
+                    .into_iter()
+                    .fold(menu.separator(), |menu, sort| {
                         menu.item(sort.label(), None, false, move |_, _, cx| {
                             prefs::edit(cx, |settings| settings.member_sort = sort);
                         })
                         .checked(sort == current)
-                    },
-                )
+                    })
             }
             Menu::User(position, user) => {
                 let profile_user = user.clone();
@@ -383,12 +395,16 @@ impl MemberPanel {
                         .h(ROW_HEIGHT)
                         .px(px(8.))
                         .items_end()
-                        .pb(px(4.))
+                        .pb(px(6.))
                         .text_size(fs(font_size::CAPTION2))
                         .line_height(fs(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .opacity(0.6)
-                        .child(MemberRow::header_text(label, *count))
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            div()
+                                .truncate()
+                                .child(MemberRow::header_text(label, *count)),
+                        )
                         .into_any_element(),
                     MemberRow::Member { index, offline } => {
                         let member = &members.members[*index];
@@ -398,7 +414,10 @@ impl MemberPanel {
                             typing: typing.contains(&member.user_id),
                             selected: selected.as_deref() == Some(member.user_id.as_str()),
                         };
-                        render_member(member, row, &state, &panel, &theme, cx)
+                        let tag = member_tag(member.power_level, &members.power_tags)
+                            .label()
+                            .into();
+                        render_member(member, row, tag, &state, &panel, &theme, cx)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -428,73 +447,133 @@ impl MemberPanel {
         let typed = !self.search.read(cx).value().is_empty();
         let chip = typed.then(|| {
             let found = self.list.matched;
-            let (bg, fg) = if found > 0 {
-                (theme.success_container, theme.success_on_container)
-            } else {
-                (theme.critical_container, theme.critical_on_container)
-            };
-            h_flex()
+            let chip = h_flex()
                 .id("member-search-clear")
                 .flex_none()
-                .h(px(24.))
-                .px(px(8.))
+                .min_h(fs(22.))
+                .pl(px(8.))
+                .pr(px(6.))
                 .gap(px(4.))
                 .rounded_full()
-                .bg(bg)
-                .text_color(fg)
-                .text_size(fs(font_size::CAPTION))
+                .bg(theme.foreground.opacity(0.08))
+                .text_color(theme.muted_foreground)
+                .text_size(fs(font_size::CAPTION2))
                 .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
                 .child(member_result_label(found))
-                .child(icon(Icon::Cross, px(12.)).color(fg))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.search
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.search.focus_handle(cx).focus(window, cx);
-                    this.rebuild_rows(cx);
-                }))
+                .child(icon(Icon::Cross, px(12.)));
+            focus::control(chip, theme)
+                .cursor_pointer()
+                .hover(|el| el.opacity(0.8))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
         });
-        h_flex()
-            .h(px(40.))
-            .mx(px(8.))
-            .mt(px(8.))
-            .pl(px(12.))
-            .pr(px(8.))
+        let field = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(fs(36.))
+            .pl(px(10.))
+            .pr(px(6.))
             .gap(px(8.))
-            .flex_none()
             .overflow_hidden()
             .rounded(radius::CONTROL)
             .bg(theme.surface_variant)
-            .child(icon(Icon::Search, px(12.)).color(theme.muted_foreground))
+            .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .children(chip)
+            .children(chip);
+        let view = cx.weak_entity();
+        h_flex()
+            .flex_none()
+            .px(px(8.))
+            .pt(px(8.))
+            .gap(px(4.))
+            .child(field)
+            .child(
+                IconButton::new(
+                    "member-view",
+                    Icon::Filter,
+                    diddy_i18n::t!("Filter and sort"),
+                )
+                .active(
+                    matches!(self.menu, Some(Menu::View(_))) || self.filter != Membership::Joined,
+                )
+                .on_click(move |event: &ClickEvent, _, cx| {
+                    let position = event.position();
+                    view.update(cx, |this, cx| this.open_menu(Menu::View(position), cx))
+                        .ok();
+                }),
+            )
+    }
+
+    /// Says which members the list shows when it is not the joined ones.
+    fn render_filter_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.filter != Membership::Joined).then(|| {
+            let chip = h_flex()
+                .id("member-filter-reset")
+                .flex_none()
+                .min_h(fs(24.))
+                .pl(px(10.))
+                .pr(px(8.))
+                .gap(px(6.))
+                .rounded_full()
+                .bg(theme.primary_container)
+                .text_color(theme.primary_on_container)
+                .text_size(fs(font_size::CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .child(filter_title(self.filter))
+                .child(icon(Icon::Cross, px(12.)));
+            let chip = focus::control(chip, theme)
+                .cursor_pointer()
+                .hover(|el| el.opacity(0.85))
+                .on_click(cx.listener(|this, _, _, cx| this.set_filter(Membership::Joined, cx)));
+            h_flex()
+                .flex_none()
+                .px(px(8.))
+                .pt(px(8.))
+                .child(chip)
+                .into_any_element()
+        })
+    }
+
+    /// What is there instead of the list.
+    fn render_empty(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        if query.is_empty() {
+            let empty = EmptyState::new(Icon::User, no_members_label(self.filter)).compact();
+            if self.filter == Membership::Joined {
+                return empty.into_any_element();
+            }
+            return empty
+                .action(
+                    Button::new("member-empty-joined", diddy_i18n::t!("Show Joined"))
+                        .secondary()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_filter(Membership::Joined, cx)),
+                        ),
+                )
+                .into_any_element();
+        }
+        EmptyState::new(Icon::Search, diddy_i18n::t!("No Results"))
+            .compact()
+            .action(
+                Button::new("member-empty-clear", diddy_i18n::t!("Clear Search"))
+                    .secondary()
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx))),
+            )
+            .into_any_element()
     }
 }
 
-/// A quiet 36 px icon button of the header, as in the room header; drawn
-/// pressed while its menu is open or its choice is not the default.
-fn header_button(
-    id: &'static str,
-    glyph: Icon,
-    tooltip: impl Into<SharedString>,
-    pressed: bool,
-    theme: &Theme,
-) -> Stateful<gpui::Div> {
-    let hover = theme.list_hover;
-    let tooltip = tooltip.into();
-    div()
-        .id(id)
-        .size(px(36.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(radius::CONTROL)
-        .cursor_pointer()
-        .when(pressed, |el| el.bg(theme.list_active))
-        .hover(move |el| el.bg(hover))
-        .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
-        .child(icon_20(glyph))
+/// Rows in the shape of members while the list loads.
+fn loading_rows(theme: &Theme) -> AnyElement {
+    v_flex()
+        .px(px(8.))
+        .children([120., 90., 140., 100., 130., 80.].map(|width| {
+            h_flex()
+                .h(ROW_HEIGHT)
+                .px(px(8.))
+                .gap(px(10.))
+                .child(skeleton_circle(AVATAR_SIZE, theme))
+                .child(skeleton(px(width), px(10.), theme))
+        }))
+        .into_any_element()
 }
 
 struct RowData {
@@ -507,6 +586,7 @@ struct RowData {
 fn render_member(
     member: &MemberSummary,
     row: RowData,
+    tag: SharedString,
     state: &Entity<AppState>,
     panel: &WeakEntity<MemberPanel>,
     theme: &Theme,
@@ -518,12 +598,21 @@ fn render_member(
     let status = profile
         .and_then(|p| p.diddy.as_ref())
         .and_then(|d| d.status);
-    let known = state.presences.get(&member.user_id).map(|p| p.state);
-    let matrix = if state.own_user_id() == Some(member.user_id.as_str()) {
-        known.or(Some(state.own_presence.presence))
+    let own = state.own_user_id() == Some(member.user_id.as_str());
+    let known = state.presences.get(&member.user_id);
+    let matrix = if own {
+        known.map(|p| p.state).or(Some(state.own_presence.presence))
     } else {
-        known
+        known.map(|p| p.state)
     };
+    let subtitle = member_subtitle(
+        if own {
+            state.own_presence.status_message.as_deref()
+        } else {
+            known.and_then(|p| p.status_msg.as_deref())
+        },
+        member.bot,
+    );
     // The drawer shows the Diddy name style only, not the tag colour.
     let color =
         sender_color(&member.user_id, profile, None, false, theme).unwrap_or(theme.foreground);
@@ -534,7 +623,8 @@ fn render_member(
         .seed(member.user_id.clone())
         .place(crate::avatar_motion_model::AvatarPlace::MemberList)
         .image(member.avatar_url.clone())
-        .size(AVATAR_SIZE);
+        .size(AVATAR_SIZE)
+        .presence_ring(theme.side_panel);
     let avatar = match member_badge(shown_presence(matrix, status)) {
         Some(presence) => avatar.presence(presence),
         None => avatar,
@@ -545,21 +635,71 @@ fn render_member(
         avatar_url: member.avatar_url.clone(),
     };
     let menu_user = user.clone();
-    let (open, menu) = (panel.clone(), panel.clone());
+    let more_user = user.clone();
+    let (open, menu, more) = (panel.clone(), panel.clone(), panel.clone());
     let (hover, active) = (theme.list_hover, theme.list_active);
+    // Offline members step back, but stay readable.
     let dimmed = row.offline && !row.selected;
-    h_flex()
+    let name_color = if dimmed { color.opacity(0.72) } else { color };
+    let role = match member.role() {
+        MemberRole::Admin => Some((theme.warning, true)),
+        MemberRole::Moderator => Some((theme.muted_foreground, false)),
+        MemberRole::Member => None,
+    };
+    let message_id = member.user_id.clone();
+    let actions = h_flex()
+        .absolute()
+        .right(px(6.))
+        .top_0()
+        .bottom_0()
+        .invisible()
+        .group_hover("member-row", |el| el.visible())
+        .child(
+            h_flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(radius::CONTROL)
+                .bg(theme.popover)
+                .shadow(theme.shadow_1())
+                .when(!own, |el| {
+                    el.child(
+                        IconButton::new(
+                            ("member-message", row.index),
+                            Icon::Message,
+                            diddy_i18n::t!("Message"),
+                        )
+                        .size(IconButtonSize::Small)
+                        .on_click(move |_, _, cx| message_user(message_id.clone(), cx)),
+                    )
+                })
+                .child(
+                    IconButton::new(
+                        ("member-more", row.index),
+                        Icon::HorizontalDots,
+                        diddy_i18n::t!("More options"),
+                    )
+                    .size(IconButtonSize::Small)
+                    .on_click(move |event: &ClickEvent, _, cx| {
+                        let user = more_user.clone();
+                        let position = event.position();
+                        more.update(cx, |this, cx| {
+                            this.open_menu(Menu::User(position, user), cx)
+                        })
+                        .ok();
+                    }),
+                ),
+        );
+    let element = h_flex()
         .id(("member", row.index))
+        .group("member-row")
+        .relative()
         .h(ROW_HEIGHT)
         .w_full()
         .px(px(8.))
-        .gap(px(8.))
+        .gap(px(10.))
         .rounded(radius::CONTROL)
-        .cursor_pointer()
         .when(row.selected, |el| el.bg(active))
-        .when(dimmed, |el| el.opacity(0.5))
-        .hover(move |el| el.bg(if row.selected { active } else { hover }).opacity(1.))
-        .when(plate.is_some(), |el| el.relative().overflow_hidden())
+        .when(plate.is_some(), |el| el.overflow_hidden())
         .children(plate.map(|plate| {
             super::profile_decor::nameplate_backdrop(
                 &plate,
@@ -569,7 +709,12 @@ fn render_member(
                 cx,
             )
         }))
-        .child(avatar)
+        .child(
+            div()
+                .flex_none()
+                .when(dimmed, |el| el.opacity(0.65))
+                .child(avatar),
+        )
         .child(
             v_flex()
                 .flex_1()
@@ -579,32 +724,37 @@ fn render_member(
                         .truncate()
                         .text_size(fs(font_size::BODY))
                         .line_height(fs(18.))
-                        .text_color(color)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(name_color)
                         .child(super::styled_name::styled_name(
                             name,
                             &name_style,
-                            Some(color),
+                            Some(name_color),
                         )),
                 )
-                .when(member.bot, |el| {
-                    el.child(
-                        div()
-                            .truncate()
-                            .text_size(fs(font_size::CAPTION2))
-                            .line_height(fs(13.))
-                            .text_color(theme.muted_foreground)
-                            .child(diddy_i18n::t!("Bot")),
-                    )
-                }),
+                .children(subtitle.map(|subtitle| {
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION2))
+                        .line_height(fs(15.))
+                        .text_color(theme.muted_foreground)
+                        .child(subtitle)
+                })),
         )
         .when(row.typing, |el| el.child(typing_badge(theme)))
-        .when(member.role() == MemberRole::Admin, |el| {
+        .when_some(role, |el, (color, filled)| {
             el.child(
-                icon(Icon::ShieldUser, px(16.))
-                    .filled(true)
-                    .color(theme.warning),
+                div()
+                    .id(("member-role", row.index))
+                    .flex_none()
+                    .child(icon(Icon::ShieldUser, px(16.)).filled(filled).color(color))
+                    .tooltip(move |_, cx| Tooltip::text(tag.clone(), cx)),
             )
         })
+        .child(actions);
+    focus::control(element, theme)
+        .cursor_pointer()
+        .hover(move |el| el.bg(if row.selected { active } else { hover }))
         .on_click(move |_, _, cx| {
             let user = user.clone();
             open.update(cx, |_, cx| cx.emit(MemberPanelEvent::MemberClicked(user)))
@@ -649,43 +799,25 @@ impl Render for MemberPanel {
         let incomplete = self.members.as_ref().is_some_and(|list| list.incomplete);
         let joined = self.joined_count(cx);
         let query = self.search.read(cx).value().to_owned();
-        let show_search = member_search_visible(joined, &query);
         let note = |text: SharedString| {
             div()
-                .px_3()
-                .py_2()
-                .text_sm()
+                .px(px(16.))
+                .pt(px(8.))
+                .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
+        let loading = self.error.is_none() && (self.loading_historic || self.members.is_none());
         let body = match &self.members {
-            _ if self.loading_historic && self.error.is_none() => h_flex()
-                .p_4()
-                .justify_center()
-                .child(Spinner::new())
-                .into_any_element(),
-            Some(_) if self.list.matched == 0 && query.is_empty() => div()
-                .p(px(12.))
-                .text_center()
-                .text_size(fs(font_size::BODY))
-                .child(no_members_label(self.filter))
-                .into_any_element(),
-            // The search chip already says "No Results".
-            Some(_) if self.list.rows.is_empty() => div().into_any_element(),
+            _ if loading => loading_rows(&theme),
+            Some(_) if self.list.rows.is_empty() => self.render_empty(&query, cx),
             Some(members) => self.render_list(members.clone(), cx),
-            None if self.error.is_none() => h_flex()
-                .p_4()
-                .justify_center()
-                .child(Spinner::new())
-                .into_any_element(),
             None => div().into_any_element(),
         };
         let title_tooltip =
             SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
-        let search = show_search.then(|| self.render_search(&theme, cx));
-        let filter_open = matches!(self.menu, Some(Menu::Filter(_)));
-        let sort_open = matches!(self.menu, Some(Menu::Sort(_)));
-        let sort = Self::sort(cx);
+        let search = self.render_search(&theme, cx);
+        let filter_chip = self.render_filter_chip(&theme, cx);
 
         v_flex()
             .w(PANEL_WIDTH)
@@ -699,8 +831,8 @@ impl Render for MemberPanel {
                     .h(HEADER_HEIGHT)
                     .flex_none()
                     .pl(px(16.))
-                    .pr(px(8.))
-                    .gap(px(8.))
+                    .pr(px(12.))
+                    .gap(px(4.))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -708,87 +840,54 @@ impl Render for MemberPanel {
                             .id("member-title")
                             .flex_1()
                             .min_w_0()
-                            .gap(px(4.))
+                            .gap(px(8.))
                             .text_size(fs(font_size::CALLOUT))
                             .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
-                            .child(diddy_i18n::t!("Members"))
+                            .child(div().min_w_0().truncate().child(diddy_i18n::t!("Members")))
                             .child(
                                 div()
+                                    .flex_none()
                                     .font_weight(FontWeight::NORMAL)
-                                    .opacity(0.6)
+                                    .text_color(theme.muted_foreground)
                                     .child(compact_count(joined)),
                             ),
                     )
+                    .when(can_invite, |el| {
+                        el.child(
+                            IconButton::new(
+                                "member-invite",
+                                Icon::UserPlus,
+                                diddy_i18n::t!("Invite"),
+                            )
+                            .on_click({
+                                let view = cx.weak_entity();
+                                move |_, _, cx| {
+                                    view.update(cx, |_, cx| cx.emit(MemberPanelEvent::Invite))
+                                        .ok();
+                                }
+                            }),
+                        )
+                    })
                     .child(
-                        h_flex()
-                            .flex_none()
-                            .gap(px(4.))
-                            .child(
-                                header_button(
-                                    "member-filter",
-                                    Icon::Filter,
-                                    filter_title(self.filter),
-                                    filter_open || self.filter != Membership::Joined,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, event: &ClickEvent, _, cx| {
-                                        this.open_menu(Menu::Filter(event.position()), cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                header_button(
-                                    "member-sort",
-                                    Icon::Sort,
-                                    sort_title(sort),
-                                    sort_open,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, event: &ClickEvent, _, cx| {
-                                        this.open_menu(Menu::Sort(event.position()), cx)
-                                    },
-                                )),
-                            )
-                            .when(can_invite, |el| {
-                                el.child(
-                                    header_button(
-                                        "member-invite",
-                                        Icon::UserPlus,
-                                        diddy_i18n::t!("Invite"),
-                                        false,
-                                        &theme,
-                                    )
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| {
-                                            cx.emit(MemberPanelEvent::Invite)
-                                        }),
-                                    ),
-                                )
-                            })
-                            .child(
-                                header_button(
-                                    "member-close",
-                                    Icon::Cross,
-                                    diddy_i18n::t!("Close"),
-                                    false,
-                                    &theme,
-                                )
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.emit(MemberPanelEvent::Close)),
-                                ),
-                            ),
+                        IconButton::new("member-close", Icon::Cross, diddy_i18n::t!("Close"))
+                            .on_click({
+                                let view = cx.weak_entity();
+                                move |_, _, cx| {
+                                    view.update(cx, |_, cx| cx.emit(MemberPanelEvent::Close))
+                                        .ok();
+                                }
+                            }),
                     ),
             )
-            .children(search)
+            .child(search)
+            .children(filter_chip)
             .children(self.error.clone().map(|error| {
                 v_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
+                    .px(px(16.))
+                    .py(px(8.))
+                    .gap(px(8.))
                     .items_start()
                     .child(div().text_sm().text_color(theme.danger).child(error))
                     .child(

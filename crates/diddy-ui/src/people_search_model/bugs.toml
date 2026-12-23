@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "people-keeps-older-results"
+file = "people_search_model.rs"
+find = "self.found.clear()"
+plant = "()"
+rule = "what the directory found was found for what is in the field"
+
+[[bug]]
+name = "people-takes-a-late-answer"
+file = "people_search_model.rs"
+find = "ticket == self.serial"
+plant = "true"
+rule = "what the directory found was found for what is in the field"

@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
-use super::image_viewer::{ImageViewer, ViewerEvent};
+use super::image_viewer::{self, ImageViewer, ViewerEvent, ViewerSource};
 use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::onboarding::OnboardingGuide;
@@ -407,8 +407,9 @@ impl Workspace {
         cx.subscribe_in(
             &timeline,
             window,
-            |this, _, OpenViewer(media): &OpenViewer, window, cx| {
-                this.open_viewer(media.clone(), window, cx)
+            |this, timeline, OpenViewer(media): &OpenViewer, window, cx| {
+                let source = ViewerSource::room(timeline.clone(), cx);
+                this.open_viewer(media.clone(), source, window, cx)
             },
         )
         .detach();
@@ -1194,6 +1195,7 @@ impl Workspace {
     fn open_viewer(
         &mut self,
         media: diddy_core::MediaContent,
+        source: ViewerSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1201,7 +1203,8 @@ impl Workspace {
             .then(|| crate::media_model::file_viewer(media.mimetype.as_deref(), &media.filename))
             .flatten();
         if file_viewer == Some(crate::media_model::FileViewer::Text) {
-            let viewer = cx.new(|cx| TextViewer::new(media, window, cx));
+            let credit = image_viewer::credit_of(&source.entries(cx), &media);
+            let viewer = cx.new(|cx| TextViewer::new(media, window, cx).credited(credit));
             cx.subscribe_in(
                 &viewer,
                 window,
@@ -1217,7 +1220,8 @@ impl Workspace {
             return;
         }
         if file_viewer == Some(crate::media_model::FileViewer::Pdf) {
-            let viewer = cx.new(|cx| PdfViewer::new(media, window, cx));
+            let credit = image_viewer::credit_of(&source.entries(cx), &media);
+            let viewer = cx.new(|cx| PdfViewer::new(media, window, cx).credited(credit));
             cx.subscribe_in(
                 &viewer,
                 window,
@@ -1232,7 +1236,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let viewer = cx.new(|cx| ImageViewer::new(media, window, cx));
+        let viewer = cx.new(|cx| ImageViewer::new(media, window, cx).among(source, cx));
         cx.subscribe_in(
             &viewer,
             window,
