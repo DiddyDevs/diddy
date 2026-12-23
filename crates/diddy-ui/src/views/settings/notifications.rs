@@ -7,12 +7,12 @@ use diddy_core::{CoreFuture, NotificationDefaults, NotifyMode, NotifyModes, Noti
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
-use super::SettingsView;
 use super::kit::{
     self, Tone, button, card, error_line, fs, row, row_between, row_with, section_with, segmented,
     switch_row,
 };
-use crate::components::{InputEvent, TextInput, h_flex};
+use super::{Page, SettingsView};
+use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -75,10 +75,35 @@ enum Email {
     On(bool),
 }
 
+/// The group of the page a change was made in, where its error shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Area {
+    System,
+    Defaults,
+    Mentions,
+    Keywords,
+}
+
+impl Area {
+    fn of(target: NotifyTarget) -> Self {
+        match target {
+            NotifyTarget::MentionUserId
+            | NotifyTarget::ContainsDisplayName
+            | NotifyTarget::ContainsUsername
+            | NotifyTarget::MentionRoom
+            | NotifyTarget::ContainsRoom => Self::Mentions,
+            NotifyTarget::DirectChats
+            | NotifyTarget::DirectChatsEncrypted
+            | NotifyTarget::Rooms
+            | NotifyTarget::RoomsEncrypted => Self::Defaults,
+        }
+    }
+}
+
 pub struct NotificationsState {
     keyword: Entity<TextInput>,
     busy: bool,
-    error: Option<SharedString>,
+    error: Option<(Area, SharedString)>,
     email: Email,
 }
 
@@ -130,6 +155,7 @@ impl SettingsView {
     /// Runs one change at a time and keeps its error on screen.
     fn notification_change(
         &mut self,
+        area: Area,
         request: impl FnOnce(&diddy_core::Core) -> CoreFuture<()>,
         cx: &mut Context<Self>,
     ) {
@@ -143,7 +169,8 @@ impl SettingsView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.notifications.busy = false;
-                this.notifications.error = result.err().map(|err| format!("{err:#}").into());
+                this.notifications.error =
+                    result.err().map(|err| (area, format!("{err:#}").into()));
                 cx.notify();
             })
             .ok();
@@ -167,7 +194,9 @@ impl SettingsView {
                 this.notifications.busy = false;
                 match result {
                     Ok(()) => this.notifications.email = Email::On(on),
-                    Err(err) => this.notifications.error = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        this.notifications.error = Some((Area::System, format!("{err:#}").into()))
+                    }
                 }
                 cx.notify();
             })
@@ -195,13 +224,80 @@ impl SettingsView {
                         .notifications
                         .keyword
                         .update(cx, |input, cx| input.set_value("", window, cx)),
-                    Err(err) => this.notifications.error = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        this.notifications.error = Some((Area::Keywords, format!("{err:#}").into()))
+                    }
                 }
                 cx.notify();
             })
         })
         .detach();
         cx.notify();
+    }
+
+    /// The error of the last change, under the group it belongs to.
+    fn area_error(&self, area: Area, cx: &gpui::App) -> Option<AnyElement> {
+        self.notifications
+            .error
+            .as_ref()
+            .filter(|(failed, _)| *failed == area)
+            .map(|(_, error)| error_line(cx, error.clone()))
+    }
+
+    fn email_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let title = diddy_i18n::t!("Email Notification");
+        match &self.notifications.email {
+            Email::On(on) => {
+                let view = cx.weak_entity();
+                switch_row(
+                    cx,
+                    "email-notifications",
+                    title,
+                    Some(diddy_i18n::t!("Send notification to your email.")),
+                    *on,
+                    move |value, _, cx| {
+                        view.update(cx, |this, cx| this.set_email_notifications(value, cx))
+                            .ok();
+                    },
+                )
+            }
+            Email::Loading => row(cx, title, Some(diddy_i18n::t!("Checking…").into()), None),
+            Email::None => {
+                let open = button(
+                    cx,
+                    "email-open-account",
+                    diddy_i18n::t!("Open Account"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, window, cx| this.show_page(Page::Account, window, cx)),
+                );
+                row(
+                    cx,
+                    title,
+                    Some(diddy_i18n::t!("Your account does not have any email attached.").into()),
+                    Some(open.into_any_element()),
+                )
+            }
+            Email::Unavailable(error) => {
+                let retry = button(
+                    cx,
+                    "email-retry",
+                    diddy_i18n::t!("Retry"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| {
+                        this.notifications.refresh(&this.state, cx);
+                        cx.notify();
+                    }),
+                );
+                let error = error.clone();
+                row_with(
+                    cx,
+                    title,
+                    None,
+                    Some(retry.into_any_element()),
+                    error_line(cx, error),
+                )
+            }
+        }
     }
 
     /// A Sound / Silent / Off switcher whose choices go to `apply`.
@@ -240,7 +336,11 @@ impl SettingsView {
             modes.get(target).map(mode_index),
             move |this, index, cx| {
                 let mode = NotifyMode::ALL[index];
-                this.notification_change(move |core| core.set_notify_mode(target, mode), cx);
+                this.notification_change(
+                    Area::of(target),
+                    move |core| core.set_notify_mode(target, mode),
+                    cx,
+                );
             },
         );
         row(cx, title, description, Some(switcher))
@@ -252,92 +352,38 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
-        let theme = cx.theme().clone();
         let defaults: Option<NotificationDefaults> =
             self.state.read(cx).notification_defaults.clone();
 
         // System.
-        let email_row = match &self.notifications.email {
-            Email::On(on) => {
-                let view = cx.weak_entity();
+        let email_row = self.email_row(cx);
+        let mut system = vec![card(
+            cx,
+            vec![
                 switch_row(
                     cx,
-                    "email-notifications",
-                    diddy_i18n::t!("Email Notification"),
-                    Some(diddy_i18n::t!("Send notification to your email.")),
-                    *on,
-                    move |value, _, cx| {
-                        view.update(cx, |this, cx| this.set_email_notifications(value, cx))
-                            .ok();
-                    },
-                )
-            }
-            other => {
-                let text: SharedString = match other {
-                    Email::Loading => diddy_i18n::t!("Checking…").into(),
-                    Email::None => {
-                        diddy_i18n::t!("Your account does not have any email attached.").into()
-                    }
-                    Email::Unavailable(error) => error.clone(),
-                    Email::On(_) => unreachable!(),
-                };
-                h_flex()
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(fs(13.))
-                                    .line_height(fs(18.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(diddy_i18n::t!("Email Notification")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(12.))
-                                    .line_height(fs(16.))
-                                    .text_color(if matches!(other, Email::Loading) {
-                                        theme.muted_foreground
-                                    } else {
-                                        theme.danger
-                                    })
-                                    .child(text),
-                            ),
-                    )
-                    .into_any_element()
-            }
-        };
-        let system = kit::section(
-            diddy_i18n::t!("System"),
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "desktop-notifications",
-                        diddy_i18n::t!("Desktop Notifications"),
-                        Some(diddy_i18n::t!(
-                            "Desktop notifications, their sounds and call ringing on this device."
-                        )),
-                        s.show_notifications,
-                        |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
-                    ),
-                    content_row(cx, s.notification_content),
-                    switch_row(
-                        cx,
-                        "notification-sound",
-                        diddy_i18n::t!("Notification Sound"),
-                        Some(diddy_i18n::t!("Play a sound when new messages arrive.")),
-                        s.notification_sounds,
-                        |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
-                    ),
-                    email_row,
-                ],
-            )],
-        );
+                    "desktop-notifications",
+                    diddy_i18n::t!("Desktop Notifications"),
+                    Some(diddy_i18n::t!(
+                        "Desktop notifications, their sounds and call ringing on this device."
+                    )),
+                    s.show_notifications,
+                    |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
+                ),
+                switch_row(
+                    cx,
+                    "notification-sound",
+                    diddy_i18n::t!("Notification Sound"),
+                    Some(diddy_i18n::t!("Play a sound when new messages arrive.")),
+                    s.notification_sounds,
+                    |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
+                ),
+                content_row(cx, s.notification_content),
+                email_row,
+            ],
+        )];
+        system.extend(self.area_error(Area::System, cx));
+        let system = kit::section(diddy_i18n::t!("System"), system);
 
         let Some(defaults) = defaults else {
             return vec![
@@ -393,10 +439,12 @@ impl SettingsView {
             ),
             overrides,
         ];
+        let mut all_messages = vec![card(cx, default_rows)];
+        all_messages.extend(self.area_error(Area::Defaults, cx));
         let all_messages = section_with(
             diddy_i18n::t!("All Messages"),
             badge_legend(cx, false),
-            vec![card(cx, default_rows)],
+            all_messages,
         );
 
         let user_id = match &self.state.read(cx).session {
@@ -456,17 +504,15 @@ impl SettingsView {
                 modes,
             ),
         ];
-        let mentions = section_with(
-            diddy_i18n::t!("Mentions"),
-            badge_legend(cx, true),
-            vec![card(cx, mention_rows)],
-        );
+        let mut mentions = vec![card(cx, mention_rows)];
+        mentions.extend(self.area_error(Area::Mentions, cx));
+        let mentions = section_with(diddy_i18n::t!("Mentions"), badge_legend(cx, true), mentions);
 
         // Keywords.
         let add = button(
             cx,
             "add-keyword",
-            diddy_i18n::t!("Save"),
+            diddy_i18n::t!("Add"),
             Tone::Secondary,
             cx.listener(|this, _, window, cx| this.add_keyword(window, cx)),
         );
@@ -492,14 +538,22 @@ impl SettingsView {
         )];
         for (index, keyword) in defaults.keywords.iter().enumerate() {
             let removed = keyword.clone();
-            let cross = kit::icon_square(cx, ("remove-keyword", index), Icon::Cross)
-                .size(px(24.))
-                .rounded_full()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let keyword = removed.clone();
-                    this.notification_change(|core| core.remove_notification_keyword(keyword), cx);
-                }))
-                .into_any_element();
+            let cross = IconButton::new(
+                ("remove-keyword", index),
+                Icon::Cross,
+                diddy_i18n::t!("Remove"),
+            )
+            .size(IconButtonSize::Small)
+            .danger()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let keyword = removed.clone();
+                this.notification_change(
+                    Area::Keywords,
+                    |core| core.remove_notification_keyword(keyword),
+                    cx,
+                );
+            }))
+            .into_any_element();
             let changed = keyword.clone();
             let switcher = div()
                 .id(("keyword-mode", index))
@@ -511,6 +565,7 @@ impl SettingsView {
                         let keyword = changed.clone();
                         let mode = NotifyMode::ALL[index];
                         this.notification_change(
+                            Area::Keywords,
                             move |core| core.set_keyword_notify_mode(keyword, mode),
                             cx,
                         );
@@ -525,36 +580,33 @@ impl SettingsView {
                 Some(switcher),
             ));
         }
-        let keywords = section_with(
-            diddy_i18n::t!("Keywords"),
-            badge_legend(cx, true),
-            vec![card(cx, keyword_rows)],
-        );
+        let mut keywords = vec![card(cx, keyword_rows)];
+        keywords.extend(self.area_error(Area::Keywords, cx));
+        let keywords = section_with(diddy_i18n::t!("Keywords"), badge_legend(cx, true), keywords);
 
+        let open = button(
+            cx,
+            "block-open-account",
+            diddy_i18n::t!("Open Account"),
+            Tone::Secondary,
+            cx.listener(|this, _, window, cx| this.show_page(Page::Account, window, cx)),
+        );
         let block = kit::section(
             diddy_i18n::t!("Block Messages"),
             vec![card(
                 cx,
-                vec![
-                    div()
-                        .w_full()
-                        .px(px(16.))
-                        .py(px(18.))
-                        .text_size(fs(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(diddy_i18n::t!(
-                            "This option has been moved to \"Account > Blocked Users\" section."
-                        ))
-                        .into_any_element(),
-                ],
+                vec![row(
+                    cx,
+                    diddy_i18n::t!("Blocked Users"),
+                    Some(
+                        diddy_i18n::t!("Block people under Account to stop their messages.").into(),
+                    ),
+                    Some(open.into_any_element()),
+                )],
             )],
         );
 
-        let mut sections = vec![system, all_messages, mentions, keywords, block];
-        if let Some(error) = self.notifications.error.clone() {
-            sections.push(error_line(cx, error));
-        }
-        sections
+        vec![system, all_messages, mentions, keywords, block]
     }
 }
 
@@ -563,8 +615,8 @@ impl SettingsView {
 fn count_badge(cx: &gpui::App, count: usize) -> AnyElement {
     let theme = cx.theme();
     div()
-        .min_w(px(20.))
-        .h(px(20.))
+        .min_w(fs(20.))
+        .h(fs(20.))
         .px(px(6.))
         .flex()
         .items_center()
@@ -587,8 +639,8 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
         .child(diddy_i18n::t!("Badge"))
         .child(
             div()
-                .min_w(px(16.))
-                .h(px(16.))
+                .min_w(fs(16.))
+                .h(fs(16.))
                 .px(px(4.))
                 .flex()
                 .items_center()

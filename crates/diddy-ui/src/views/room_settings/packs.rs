@@ -9,7 +9,8 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
 
 use super::RoomSettingsDialog;
-use crate::components::{TextInput, h_flex};
+use crate::components::{EmptyState, TextInput, h_flex};
+use crate::icons::Icon;
 use crate::theme::img;
 use crate::views::settings::kit::{self, Tone, button, card, hint, row, row_between, section};
 
@@ -21,6 +22,8 @@ pub(super) struct PacksState {
     selected: Option<String>,
     editing: Option<String>,
     usage: PackUsage,
+    /// The image whose "Remove" was clicked once: its pack and shortcode.
+    confirm_remove: Option<(String, String)>,
 }
 
 impl PacksState {
@@ -41,6 +44,7 @@ impl PacksState {
             selected: None,
             editing: None,
             usage: PackUsage::Both,
+            confirm_remove: None,
         }
     }
 }
@@ -51,6 +55,7 @@ impl RoomSettingsDialog {
             return;
         }
         self.packs.busy = true;
+        self.packs.confirm_remove = None;
         self.error = None;
         let request = self.state.read(cx).core().room_packs(self.room_id.clone());
         cx.spawn(async move |this, cx| {
@@ -233,7 +238,10 @@ impl RoomSettingsDialog {
             rows.push(row(
                 cx,
                 pack.name.clone(),
-                Some(format!("{} images", pack.images.len()).into()),
+                Some(
+                    diddy_i18n::tn!("{{count}} image", "{{count}} images", pack.images.len())
+                        .into(),
+                ),
                 Some(view.into_any_element()),
             ));
             if open {
@@ -246,7 +254,9 @@ impl RoomSettingsDialog {
             diddy_i18n::t!("Room Packs")
         };
         let body = if rows.is_empty() {
-            hint(cx, diddy_i18n::t!("No packs yet."))
+            EmptyState::new(Icon::Sticker, diddy_i18n::t!("No packs yet."))
+                .compact()
+                .into_any_element()
         } else {
             card(cx, rows)
         };
@@ -368,15 +378,28 @@ impl RoomSettingsDialog {
                 cx.notify();
             }),
         );
-        let key = pack.key.clone();
-        let code = image.shortcode.clone();
+        let asked = (pack.key.clone(), image.shortcode.clone());
+        let armed = self.packs.confirm_remove.as_ref() == Some(&asked);
+        let (label, tone) = if armed {
+            (diddy_i18n::t!("Really remove?"), Tone::Critical)
+        } else {
+            (diddy_i18n::t!("Remove"), Tone::CriticalSoft)
+        };
         let remove = button(
             cx,
             ("room-pack-remove", index),
-            diddy_i18n::t!("Remove"),
-            Tone::Critical,
+            label,
+            tone,
             cx.listener(move |this, _, _, cx| {
-                this.change_pack(key.clone(), PackChange::Remove(code.clone()), cx);
+                // The first click asks, the second removes.
+                if this.packs.confirm_remove.as_ref() != Some(&asked) {
+                    this.packs.confirm_remove = Some(asked.clone());
+                    cx.notify();
+                    return;
+                }
+                this.packs.confirm_remove = None;
+                let (key, code) = asked.clone();
+                this.change_pack(key, PackChange::Remove(code), cx);
             }),
         );
         h_flex()

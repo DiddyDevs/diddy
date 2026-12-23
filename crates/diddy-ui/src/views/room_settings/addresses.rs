@@ -3,10 +3,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
 
 use super::RoomSettingsDialog;
-use crate::components::{InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{InputEvent, Spinner, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::theme::ActiveTheme as _;
-use crate::views::settings::kit::{self, Tone, button, disabled_button, fs, pill};
+use crate::theme::{ActiveTheme as _, radius};
+use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 
 /// What the section keeps between renders.
 pub(super) struct AddressesState {
@@ -14,6 +14,8 @@ pub(super) struct AddressesState {
     local: Local,
     expanded: bool,
     selected: Vec<String>,
+    /// "Delete" was clicked once for the ticked addresses.
+    confirm_delete: bool,
     input: Entity<TextInput>,
     /// Whether an address is being added or deleted.
     working: bool,
@@ -53,6 +55,7 @@ impl AddressesState {
             local: Local::NotAsked,
             expanded: false,
             selected: Vec::new(),
+            confirm_delete: false,
             input,
             working: false,
             add_error: None,
@@ -219,7 +222,7 @@ impl RoomSettingsDialog {
                         if self.busy.is_some() {
                             disabled_button(cx, id, label, Tone::Quiet)
                         } else {
-                            pill(
+                            button(
                                 cx,
                                 id,
                                 label,
@@ -326,11 +329,13 @@ impl RoomSettingsDialog {
         let rows = local.iter().enumerate().map(|(index, alias)| {
             let checked = selected.contains(alias);
             let target = alias.clone();
-            h_flex()
+            let line = h_flex()
                 .id(("room-local-address", index))
                 .gap(px(8.))
                 .min_h(px(28.))
-                .cursor_pointer()
+                .rounded(radius::SMALL)
+                .cursor_pointer();
+            focus::control(line, &theme)
                 .child(
                     h_flex()
                         .flex_none()
@@ -361,6 +366,7 @@ impl RoomSettingsDialog {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     toggle_selected(&mut this.general.addresses.selected, &target);
+                    this.general.addresses.confirm_delete = false;
                     cx.notify();
                 }))
         });
@@ -383,7 +389,7 @@ impl RoomSettingsDialog {
         let publish = may_publish.then(|| {
             let (label, change) = bulk_change(selected, &settings.addresses);
             match change.filter(|_| idle) {
-                Some(change) => pill(
+                Some(change) => button(
                     cx,
                     "room-addresses-publish",
                     label,
@@ -393,21 +399,29 @@ impl RoomSettingsDialog {
                 None => disabled_button(cx, "room-addresses-publish", label, Tone::Secondary),
             }
         });
+        let (label, tone) = if self.general.addresses.confirm_delete {
+            (diddy_i18n::t!("Really delete?"), Tone::Critical)
+        } else {
+            (diddy_i18n::t!("Delete"), Tone::CriticalSoft)
+        };
         let delete = if idle {
-            pill(
+            button(
                 cx,
                 "room-addresses-delete",
-                diddy_i18n::t!("Delete"),
-                Tone::Critical,
-                cx.listener(|this, _, _, cx| this.delete_addresses(cx)),
+                label,
+                tone,
+                cx.listener(|this, _, _, cx| {
+                    // The first click asks, the second deletes.
+                    if std::mem::take(&mut this.general.addresses.confirm_delete) {
+                        this.delete_addresses(cx);
+                    } else {
+                        this.general.addresses.confirm_delete = true;
+                        cx.notify();
+                    }
+                }),
             )
         } else {
-            disabled_button(
-                cx,
-                "room-addresses-delete",
-                diddy_i18n::t!("Delete"),
-                Tone::Critical,
-            )
+            disabled_button(cx, "room-addresses-delete", label, tone)
         };
         h_flex()
             .gap(px(8.))

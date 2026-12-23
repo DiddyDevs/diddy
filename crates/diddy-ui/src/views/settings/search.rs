@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::Page;
 use super::search_index::{INDEX, title_shown};
 use crate::planned_ui::SHOW_PLANNED_FEATURES;
@@ -54,6 +56,41 @@ pub fn text_matches(text: &str, query: &str) -> bool {
         .all(|want| have.iter().any(|word| word.starts_with(want.as_str())))
 }
 
+/// The byte ranges of `text` that `query` matches: the start of each word one
+/// of its words begins, to mark them in a result.
+pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    let wanted = words(query);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    // The words of `text`, each letter folded and with where it ends.
+    let mut found: Vec<Vec<(usize, usize, char)>> = vec![Vec::new()];
+    for (start, c) in text.char_indices() {
+        let folded = fold_accent(c).to_lowercase().next().unwrap_or(c);
+        if folded.is_alphanumeric() || folded == '@' || folded == '#' {
+            if let Some(word) = found.last_mut() {
+                word.push((start, start + c.len_utf8(), folded));
+            }
+        } else {
+            found.push(Vec::new());
+        }
+    }
+    found
+        .iter()
+        .filter_map(|word| {
+            let longest = wanted
+                .iter()
+                .filter(|want| {
+                    let mut letters = word.iter().map(|letter| letter.2);
+                    want.chars().all(|c| letters.next() == Some(c))
+                })
+                .map(|want| want.chars().count())
+                .max()?;
+            Some(word.first()?.0..word.get(longest.checked_sub(1)?)?.1)
+        })
+        .collect()
+}
+
 /// Whether the page shows up for `query`: by its name, keywords or the title
 /// of any of its settings.
 pub fn page_matches(page: Page, query: &str) -> bool {
@@ -68,6 +105,16 @@ pub fn page_matches(page: Page, query: &str) -> bool {
             title_shown(title, SHOW_PLANNED_FEATURES)
                 && (text_matches(title, query) || text_matches(diddy_i18n::text(title), query))
         })
+}
+
+/// The page Enter opens among the results `pages`: the one `query` names,
+/// else the first.
+pub fn best_result(pages: &[Page], query: &str) -> Option<Page> {
+    pages
+        .iter()
+        .find(|page| text_matches(page.name(), query))
+        .or(pages.first())
+        .copied()
 }
 
 /// The settings of the page that match, shown under its name (at most three).
@@ -113,6 +160,26 @@ mod tests {
         assert!(text_matches("Übersicht", "ubersicht"));
         assert!(text_matches("Media & Previews", "media previews"));
         assert!(text_matches("Contains @room", "@ro"));
+    }
+
+    #[test]
+    fn enter_opens_the_page_the_query_names() {
+        let pages = [Page::Appearance, Page::Calls, Page::Devices];
+        assert_eq!(best_result(&pages, "devices"), Some(Page::Devices));
+        assert_eq!(best_result(&pages, "noise"), Some(Page::Appearance));
+        assert_eq!(best_result(&[], "devices"), None);
+    }
+
+    #[test]
+    fn matched_word_starts_are_marked() {
+        assert_eq!(match_ranges("Noise suppression", "sup noi"), [0..3, 6..9]);
+        // Accents count as one letter and keep their bytes.
+        assert_eq!(match_ranges("Über uns", "ub"), vec![0..3; 1]);
+        assert_eq!(
+            match_ranges("Time format", "ime"),
+            Vec::<Range<usize>>::new()
+        );
+        assert_eq!(match_ranges("Time format", " "), Vec::<Range<usize>>::new());
     }
 
     #[test]

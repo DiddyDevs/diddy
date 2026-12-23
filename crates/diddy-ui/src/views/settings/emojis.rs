@@ -13,9 +13,9 @@ use gpui::{
 
 use super::SettingsView;
 use super::kit::{
-    self, Tone, button, card, disabled_button, error_line, fs, hint, row, row_between, section,
+    self, Tone, button, card, disabled_button, error_line, hint, row, row_between, section,
 };
-use crate::components::{InputEvent, TextInput, h_flex, icon};
+use crate::components::{InputEvent, TextInput, icon};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::img;
@@ -39,6 +39,8 @@ pub struct EmojisState {
     images: Option<Result<Vec<PackImage>, SharedString>>,
     /// An upload or removal is running.
     busy: bool,
+    /// The image whose "Remove" was clicked once.
+    confirm_remove: Option<String>,
 }
 
 impl EmojisState {
@@ -56,6 +58,7 @@ impl EmojisState {
         .detach();
         self.packs = None;
         self.error = None;
+        self.confirm_remove = None;
         let request = state.read(cx).core().sticker_packs(None);
         cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -223,21 +226,29 @@ impl SettingsView {
                             picture.map(|image| img(ImageSource::from(image)).size(px(PICTURE))),
                         )
                         .into_any_element();
+                    let armed = self.emojis.confirm_remove.as_ref() == Some(&image.shortcode);
+                    let (label, tone) = if armed {
+                        (diddy_i18n::t!("Really remove?"), Tone::Critical)
+                    } else {
+                        (diddy_i18n::t!("Remove"), Tone::CriticalSoft)
+                    };
                     let remove = if busy {
-                        disabled_button(
-                            cx,
-                            ("pack-remove", index),
-                            diddy_i18n::t!("Remove"),
-                            Tone::Critical,
-                        )
+                        disabled_button(cx, ("pack-remove", index), label, tone)
                     } else {
                         let shortcode = image.shortcode.clone();
                         button(
                             cx,
                             ("pack-remove", index),
-                            diddy_i18n::t!("Remove"),
-                            Tone::Critical,
+                            label,
+                            tone,
                             cx.listener(move |this, _, _, cx| {
+                                // The first click asks, the second removes.
+                                if this.emojis.confirm_remove.as_ref() != Some(&shortcode) {
+                                    this.emojis.confirm_remove = Some(shortcode.clone());
+                                    cx.notify();
+                                    return;
+                                }
+                                this.emojis.confirm_remove = None;
                                 let request = this
                                     .state
                                     .read(cx)
@@ -329,13 +340,7 @@ impl SettingsView {
             Some(browse.into_any_element()),
         )];
         if let Some(input) = &self.emojis.search {
-            rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(8.))
-                    .child(input.clone())
-                    .into_any_element(),
-            );
+            rows.push(kit::padded(input.clone()));
             if self.emojis.busy {
                 rows.push(hint(cx, diddy_i18n::t!("Loading…")));
             } else if let Some((id, room)) = &self.emojis.browsed {
@@ -442,14 +447,14 @@ impl SettingsView {
                     cx,
                     ("pack-unfavorite", index),
                     diddy_i18n::t!("Remove"),
-                    Tone::Critical,
+                    Tone::Quiet,
                 )
             } else {
                 button(
                     cx,
                     ("pack-unfavorite", index),
                     diddy_i18n::t!("Remove"),
-                    Tone::Critical,
+                    Tone::Quiet,
                     cx.listener(move |this, _, _, cx| {
                         let request = this.state.read(cx).core().set_global_pack(
                             id.clone(),
@@ -501,25 +506,16 @@ impl SettingsView {
                 cx.notify();
             }),
         );
+        let sticker = icon(Icon::Sticker, px(24.)).filled(true);
         let mut default_cards = vec![card(
             cx,
-            vec![
-                h_flex()
-                    .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .gap(px(16.))
-                    .child(icon(Icon::Sticker, px(24.)).filled(true))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(fs(13.))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(pack_name),
-                    )
-                    .child(view)
-                    .into_any_element(),
-            ],
+            vec![row_between(
+                cx,
+                Some(sticker.into_any_element()),
+                pack_name,
+                Some(diddy_i18n::t!("Your own emojis and stickers, for every room.").into()),
+                Some(view.into_any_element()),
+            )],
         )];
         if self.emojis.editing {
             default_cards.push(self.pack_editor(cx));

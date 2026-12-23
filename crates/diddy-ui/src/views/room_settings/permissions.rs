@@ -12,9 +12,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
 
 use super::RoomSettingsDialog;
-use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::components::{InputEvent, TextInput, focus, h_flex, v_flex};
 use crate::profile_model::parse_color;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, radius};
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 
 /// A row of the page with a level to pick.
@@ -139,10 +139,6 @@ impl RoomSettingsDialog {
                 vec![kit::card(cx, rows)],
             ));
         }
-        // The pickers open downwards, so the last rows need room below to
-        // scroll their menus into the window.
-        let room = menu_height(settings.roles.assignable().len());
-        sections.push(div().h(px(room)).into_any_element());
         sections
     }
 
@@ -205,19 +201,18 @@ impl RoomSettingsDialog {
             )
         };
         let bar = h_flex()
-            .w(px(kit::COLUMN_WIDTH))
-            .max_w_full()
+            .flex_wrap()
             .px(px(16.))
             .py(px(10.))
             .gap(px(8.))
-            .rounded(px(12.))
+            .rounded(radius::ROW)
             .border_1()
-            .border_color(theme.success.opacity(0.5))
-            .bg(theme.success.opacity(0.12))
+            .border_color(theme.primary.opacity(0.5))
+            .bg(theme.primary.opacity(0.12))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(fs(200.))
                     .text_size(fs(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!(
@@ -227,14 +222,12 @@ impl RoomSettingsDialog {
             .child(reset)
             .child(apply);
         Some(
-            h_flex()
+            div()
                 .flex_none()
-                .justify_center()
-                .px(px(24.))
                 .py(px(12.))
                 .border_t_1()
                 .border_color(theme.border)
-                .child(bar)
+                .child(kit::centered(v_flex().child(bar)))
                 .into_any_element(),
         )
     }
@@ -281,10 +274,10 @@ impl RoomSettingsDialog {
         };
         // A frame marks what is not applied yet.
         let control = div()
-            .rounded(px(8.))
+            .rounded(radius::CONTROL)
             .border_2()
             .border_color(if value != current {
-                cx.theme().success
+                cx.theme().primary
             } else {
                 gpui::transparent_black()
             })
@@ -399,9 +392,9 @@ impl RoomSettingsDialog {
         };
         let swatches = ROLE_COLORS.into_iter().enumerate().map(|(index, color)| {
             let selected = state.color == Some(color);
-            div()
+            let swatch = div()
                 .id(("room-role-color", index))
-                .size(px(24.))
+                .size(px(28.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -412,8 +405,9 @@ impl RoomSettingsDialog {
                 } else {
                     gpui::transparent_black()
                 })
-                .cursor_pointer()
-                .child(dot(Some(color), px(16.), cx))
+                .cursor_pointer();
+            focus::control(swatch, &theme)
+                .child(dot(Some(color), px(18.), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // Clicking the chosen colour again leaves the role without.
                     this.permissions.color = (!selected).then_some(color);
@@ -532,21 +526,15 @@ fn dot(color: Option<&str>, size: gpui::Pixels, cx: &gpui::App) -> AnyElement {
 
 fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedString>) -> AnyElement {
     h_flex()
-        .h(px(28.))
+        .h(fs(28.))
         .px(px(10.))
         .gap(px(6.))
-        .rounded(px(6.))
+        .rounded(radius::SMALL)
         .bg(cx.theme().secondary)
         .text_size(fs(13.))
         .children(before)
         .child(label.into())
         .into_any_element()
-}
-
-/// How far a picker's menu reaches below its button: 35 px per option, up to
-/// the height `kit::select` caps it at.
-fn menu_height(options: usize) -> f32 {
-    (options as f32 * 35. + 8.).min(320.)
 }
 
 /// "Moderator (50)".
@@ -558,14 +546,6 @@ fn role_label(role: &Role) -> String {
 mod tests {
     use super::*;
     use diddy_core::PowerTag;
-
-    #[test]
-    fn there_is_room_for_the_whole_menu_below_the_last_row() {
-        assert_eq!(menu_height(3), 113.);
-        assert!(menu_height(5) > menu_height(4));
-        // A menu with many roles stops growing.
-        assert_eq!(menu_height(40), 320.);
-    }
 
     #[test]
     fn roles_are_listed_with_their_power() {

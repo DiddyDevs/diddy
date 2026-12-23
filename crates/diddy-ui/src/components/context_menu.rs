@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnchoredPositionMode, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement,
-    Keystroke, ParentElement, Pixels, Point, Rems, RenderOnce, SharedString, Styled, Subscription,
-    Window, anchored, deferred, div, point, prelude::*, px,
+    Keystroke, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle, SharedString, Styled,
+    Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::motion::{self, From};
@@ -85,6 +85,10 @@ pub struct ContextMenu {
     above: bool,
     /// `position` is the menu's right corner instead of its left one.
     align_end: bool,
+    /// A long list without separators scrolls beyond this height.
+    max_height: Option<Pixels>,
+    /// The row the keyboard starts on.
+    start: Option<usize>,
 }
 
 impl ContextMenu {
@@ -102,7 +106,23 @@ impl ContextMenu {
             on_dismiss: Rc::new(on_dismiss),
             above: false,
             align_end: false,
+            max_height: None,
+            start: None,
         }
+    }
+
+    /// Scrolls a list without separators beyond `height`; the arrow keys
+    /// bring the row they are on into view.
+    pub fn scrollable(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
+    /// Opens with the keyboard on row `index` (without the separators), such
+    /// as the current value of a drop-down.
+    pub fn start_at(mut self, index: usize) -> Self {
+        self.start = Some(index);
+        self
     }
 
     /// Allows longer labels, such as the introduction in the account menu.
@@ -330,11 +350,18 @@ struct MenuKeys {
     rows: Vec<Option<(Handler, bool)>>,
     /// The row the keyboard is on.
     current: Option<usize>,
+    /// Where a scrollable list is.
+    scroll: ScrollHandle,
     _keys: Subscription,
 }
 
 impl MenuKeys {
-    fn new(dismiss: Dismiss, window: &Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        dismiss: Dismiss,
+        start: Option<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         OPEN.set(OPEN.get() + 1);
         cx.on_release(|_, _| OPEN.set(OPEN.get().saturating_sub(1)))
             .detach();
@@ -352,10 +379,15 @@ impl MenuKeys {
             cx.stop_propagation();
             Self::press(&this, key, window, cx);
         });
+        let scroll = ScrollHandle::new();
+        if let Some(start) = start {
+            scroll.scroll_to_item(start);
+        }
         Self {
             dismiss,
             rows: Vec::new(),
-            current: None,
+            current: start,
+            scroll,
             _keys: keys,
         }
     }
@@ -380,7 +412,12 @@ impl MenuKeys {
             MenuKey::First => next_row(None, &pressable, true),
             MenuKey::Last => next_row(None, &pressable, false),
         };
-        this.update(cx, |menu, _| menu.current = next);
+        this.update(cx, |menu, _| {
+            menu.current = next;
+            if let Some(row) = next {
+                menu.scroll.scroll_to_item(row);
+            }
+        });
         window.refresh();
     }
 }
@@ -479,8 +516,9 @@ impl RenderOnce for ContextMenu {
         crate::plugin_page::cover();
         let theme = cx.theme().clone();
         let dismiss = self.on_dismiss.clone();
+        let start = self.start;
         let keys = window.use_keyed_state("context-menu-keys", cx, |window, cx| {
-            MenuKeys::new(dismiss.clone(), window, cx)
+            MenuKeys::new(dismiss.clone(), start, window, cx)
         });
         let rows: Vec<_> = self
             .entries
@@ -543,13 +581,16 @@ impl RenderOnce for ContextMenu {
                     &theme,
                 ))
             });
-            body.push(
-                v_flex()
-                    .p(GROUP_PADDING)
-                    .gap(px(1.))
-                    .children(rows)
+            let group = v_flex().p(GROUP_PADDING).gap(px(1.)).children(rows);
+            body.push(match self.max_height {
+                Some(height) => group
+                    .id("context-menu-list")
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(&keys.read(cx).scroll)
                     .into_any_element(),
-            );
+                None => group.into_any_element(),
+            });
         }
 
         let from = if self.above { From::Below } else { From::Above };

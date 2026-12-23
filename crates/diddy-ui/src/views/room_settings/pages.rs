@@ -150,8 +150,8 @@ impl GeneralPart {
 
 /// The parts of the "General" page, in order. A space has no messages of
 /// its own to be notified about or to expire. A direct chat shows the other
-/// person instead of a room profile, and keeps only notifications, message
-/// retention and encryption:
+/// person instead of a room profile, and keeps only notifications, encryption
+/// and message retention:
 /// who may join, what new members see, the directory, call rights and
 /// addresses are for rooms with more people.
 pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
@@ -161,19 +161,19 @@ pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
             Profile,
             Notifications,
             JoinRule,
-            History,
-            Retention,
             Encryption,
+            History,
             Directory,
             Calls,
+            Retention,
             Addresses,
             RoomId,
             Upgrade,
         ],
         RoomKind::Space => vec![
-            Profile, JoinRule, History, Encryption, Directory, Calls, Addresses, RoomId, Upgrade,
+            Profile, JoinRule, Encryption, History, Directory, Calls, Addresses, RoomId, Upgrade,
         ],
-        RoomKind::Direct => vec![Partner, Notifications, Retention, Encryption, RoomId],
+        RoomKind::Direct => vec![Partner, Notifications, Encryption, Retention, RoomId],
     }
 }
 
@@ -312,11 +312,11 @@ mod tests {
                 Profile,
                 Notifications,
                 JoinRule,
-                History,
-                Retention,
                 Encryption,
+                History,
                 Directory,
                 Calls,
+                Retention,
                 Addresses,
                 RoomId,
                 Upgrade
@@ -334,7 +334,7 @@ mod tests {
         let parts = general_parts(RoomKind::Direct);
         assert_eq!(
             parts,
-            [Partner, Notifications, Retention, Encryption, RoomId]
+            [Partner, Notifications, Encryption, Retention, RoomId]
         );
         for hidden in [Profile, JoinRule, History, Directory, Calls, Addresses] {
             assert!(!parts.contains(&hidden), "{hidden:?}");

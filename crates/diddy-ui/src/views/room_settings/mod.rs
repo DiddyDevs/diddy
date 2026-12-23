@@ -24,10 +24,11 @@ use gpui::{
 
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
 use super::settings::kit::{self, fs};
+use super::settings::{SHEET_INSET, SIDEBAR_WIDTH};
 use super::titlebar;
-use crate::components::{Alert, Avatar, Button, Spinner, h_flex, icon, v_flex};
+use crate::components::{Alert, Avatar, Button, Spinner, focus, h_flex, motion, v_flex};
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, radius};
 
 /// What to do once the server took a change.
 type ChangeDone = Box<dyn FnOnce(&mut RoomSettingsDialog) + 'static>;
@@ -266,8 +267,12 @@ impl RoomSettingsDialog {
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = page;
         self.focus.focus(window, cx);
+        self.switch_page(page, cx);
+    }
+
+    fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
         match page {
             Page::MediaFiles => self.open_media_page(cx),
             Page::Members => self.open_members_page(cx),
@@ -396,26 +401,37 @@ impl RoomSettingsDialog {
         let seed = partner.map_or_else(|| self.room_id.clone(), |partner| partner.user_id.clone());
         let top = h_flex()
             .flex_none()
-            .px(px(20.))
-            .pt(px(16.))
-            .pb(px(8.))
-            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(10.))
             .child(
                 Avatar::new(name.clone())
                     .seed(seed)
                     .image(avatar_url)
                     .tinted()
-                    .radius(px(8.))
+                    .radius(radius::SMALL)
                     .size(px(32.)),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(fs(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(14.))
+                            .line_height(fs(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fs(11.))
+                            .line_height(fs(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(sheet_label(kind)),
+                    ),
             );
         let shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
         let rows: Vec<AnyElement> = visible_pages(kind, crate::settings::get(cx).developer_tools)
@@ -424,7 +440,7 @@ impl RoomSettingsDialog {
             .collect();
 
         v_flex()
-            .w(px(270.))
+            .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
             .bg(theme.window)
@@ -437,44 +453,37 @@ impl RoomSettingsDialog {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .gap(px(2.))
-                            .px(px(12.))
-                            .pt(px(4.))
-                            .pb(px(16.))
-                            .children(rows),
-                    ),
+                    .child(v_flex().gap(px(2.)).px(px(8.)).pb(px(16.)).children(rows)),
             )
             .into_any_element()
     }
 
     fn nav_row(&self, page: Page, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        h_flex()
-            .id(("room-settings-nav-row", page as usize))
-            .h(px(34.))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(selected, |el| el.bg(theme.list_active))
-            .when(!selected, |el| {
-                el.hover(|el| el.bg(theme.list_hover))
-                    .active(|el| el.bg(theme.ghost_active))
-            })
-            .child(
-                icon(page.icon(), px(18.)).color(theme.foreground.opacity(if selected {
-                    1.
-                } else {
-                    0.75
-                })),
-            )
-            .child(div().text_size(fs(13.)).child(page.name()))
-            .on_click(cx.listener(move |this, _, window, cx| {
+        kit::nav_row(
+            ("room-settings-nav-row", page as usize),
+            page.icon(),
+            selected,
+            &theme,
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(fs(font_size::BODY))
+                .line_height(fs(18.))
+                .child(page.name()),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            // A row picked with the keyboard keeps it, so that Tab goes on
+            // from there.
+            if window.last_input_was_keyboard() {
+                this.switch_page(page, cx);
+            } else {
                 this.show_page(page, window, cx);
-            }))
-            .into_any_element()
+            }
+        }))
+        .into_any_element()
     }
 }
 
@@ -496,11 +505,9 @@ impl Render for RoomSettingsDialog {
         };
 
         let column = v_flex()
-            .w(px(kit::COLUMN_WIDTH))
-            .max_w_full()
-            .gap(px(30.))
-            .pt(px(36.))
-            .pb(px(96.))
+            .gap(px(24.))
+            .pt(px(24.))
+            .pb(px(64.))
             .children(sections);
         let page = div()
             .id(("room-settings-page", page_shown as usize))
@@ -511,17 +518,9 @@ impl Render for RoomSettingsDialog {
             .when(page_shown == Page::MediaFiles, |el| {
                 el.track_scroll(&self.media.scroll)
             })
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .justify_center()
-                    .pr(px(32.))
-                    .child(column.mx(px(24.))),
-            );
+            .child(kit::centered(column));
         let header = kit::sheet_header(
             cx,
-            sheet_label(kind),
             page_shown.name(),
             Vec::new(),
             cx.listener(|this, _, _, cx| this.close(cx)),
@@ -530,30 +529,25 @@ impl Render for RoomSettingsDialog {
         let error = self.error.clone().map(|error| {
             div()
                 .flex_none()
-                .px(px(20.))
                 .py(px(8.))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(kit::error_line(cx, error))
+                .child(kit::centered(v_flex().child(kit::error_line(cx, error))))
         });
 
         // On every page, so edits that are not applied yet are not forgotten.
         let apply_bar = self.apply_bar(cx);
 
         let panel = h_flex()
-            .absolute()
-            .top(px(titlebar::top_below_row(16.)))
-            .left(px(16.))
-            .right(px(16.))
-            .bottom(px(16.))
+            .size_full()
             .items_start()
             .overflow_hidden()
-            .rounded(px(16.))
+            .rounded(radius::SHEET)
             .border_1()
             .border_color(theme.card_line)
             .bg(theme.background)
             .text_color(theme.foreground)
-            .shadow_lg()
+            .shadow(theme.shadow_3())
             .occlude()
             .id("room-settings-panel")
             .track_focus(&self.focus)
@@ -570,6 +564,19 @@ impl Render for RoomSettingsDialog {
                     .child(page)
                     .children(apply_bar),
             );
+        let panel = focus::trap(panel, &self.focus);
+        let sheet = div()
+            .absolute()
+            .top(px(titlebar::top_below_row(SHEET_INSET)))
+            .left(px(SHEET_INSET))
+            .right(px(SHEET_INSET))
+            .bottom(px(SHEET_INSET))
+            .child(motion::appear(
+                panel,
+                "room-settings-appears",
+                motion::CALM,
+                motion::From::Below,
+            ));
 
         // Over the sheet, keeping clicks and keys from closing it.
         let viewer = self.media.viewer.clone().map(|viewer| {
@@ -594,7 +601,7 @@ impl Render for RoomSettingsDialog {
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
-            .child(panel)
+            .child(sheet)
             .children(self.encryption_dialog(cx))
             .children(self.retention_dialog(cx))
             .children(self.upgrade_dialog(cx))

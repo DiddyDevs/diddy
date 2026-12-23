@@ -7,9 +7,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
-use super::kit::{
-    self, Tone, button, card, error_line, fs, pill, row, row_with, section, switch_row,
-};
+use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section, switch_row};
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -226,7 +224,9 @@ impl SettingsView {
             cx,
             "developer-tools",
             diddy_i18n::t!("Enable Developer Tools"),
-            None,
+            Some(diddy_i18n::t!(
+                "Adds event and account data tools, also in the room settings."
+            )),
             s.developer_tools,
             |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
         )];
@@ -241,7 +241,7 @@ impl SettingsView {
                 s.show_startup_stats,
                 |v, _, cx| prefs::edit(cx, |s| s.show_startup_stats = v),
             ));
-            let copy = kit::pill(
+            let copy = button(
                 cx,
                 "copy-access-token",
                 diddy_i18n::t!("Copy"),
@@ -289,13 +289,7 @@ impl SettingsView {
                     .into_any_element(),
             )];
             if let Some(error) = &self.developer.read_error {
-                rows.push(
-                    div()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .child(error_line(cx, error.clone()))
-                        .into_any_element(),
-                );
+                rows.push(kit::padded(error_line(cx, error.clone())));
             }
             if let Some(open) = &self.developer.open {
                 let save = button(
@@ -311,7 +305,7 @@ impl SettingsView {
                     .min_h(px(160.))
                     .px(px(12.))
                     .py(px(10.))
-                    .rounded(px(8.))
+                    .rounded(crate::theme::radius::CONTROL)
                     .bg(cx.theme().secondary)
                     .font_family(crate::assets::MONO_FONT)
                     .text_size(fs(12.))
@@ -339,7 +333,7 @@ impl SettingsView {
                 vec![card(cx, rows)],
             ));
 
-            let list = pill(
+            let list = button(
                 cx,
                 "list-account-data",
                 if self.developer.types.is_some() {
@@ -372,7 +366,7 @@ impl SettingsView {
                             event_type.clone(),
                             None,
                             Some(
-                                pill(
+                                button(
                                     cx,
                                     ("open-account-data", index),
                                     diddy_i18n::t!("Open"),
@@ -386,13 +380,7 @@ impl SettingsView {
                         ));
                     }
                 }
-                Some(Err(error)) => type_rows.push(
-                    div()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .child(error_line(cx, error.clone()))
-                        .into_any_element(),
-                ),
+                Some(Err(error)) => type_rows.push(kit::padded(error_line(cx, error.clone()))),
                 None => {}
             }
             sections.push(section(

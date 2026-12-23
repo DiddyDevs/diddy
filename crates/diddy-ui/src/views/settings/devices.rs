@@ -11,10 +11,8 @@ use gpui::{
 };
 
 use super::SettingsView;
-use super::kit::{
-    Tone, button, card, disabled_button, error_line, field, fs, icon_square, pill, row, section,
-};
-use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use super::kit::{Tone, button, card, disabled_button, error_line, field, fs, row, section};
+use crate::components::{IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
@@ -505,17 +503,18 @@ impl SettingsView {
         };
         h_flex()
             .w_full()
+            .flex_wrap()
             .px(px(16.))
-            .py(px(8.))
+            .py(px(12.))
             .gap(px(16.))
-            .rounded(px(12.))
+            .rounded(crate::theme::radius::ROW)
             .border_1()
             .border_color(theme.danger)
             .bg(theme.danger.opacity(0.1))
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(fs(200.))
                     .gap(px(8.))
                     .child(
                         div()
@@ -529,13 +528,7 @@ impl SettingsView {
                     )
                     .children(page.password.as_ref().map(|input| field(cx, input.clone()))),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(8.))
-                    .child(cancel.text_color(theme.danger))
-                    .child(logout),
-            )
+            .child(h_flex().flex_none().gap(px(8.)).child(cancel).child(logout))
             .into_any_element()
     }
 
@@ -618,13 +611,17 @@ impl SettingsView {
             .unwrap_or_else(|| device.device_id.clone());
         let open = self.devices_page.expanded.as_deref() == Some(device.device_id.as_str());
         let id = device.device_id.clone();
-        let toggle = icon_square(
-            cx,
+        let toggle = IconButton::new(
             ("device-expand", index),
             if open {
                 Icon::ChevronBottom
             } else {
                 Icon::ChevronRight
+            },
+            if open {
+                diddy_i18n::t!("Collapse")
+            } else {
+                diddy_i18n::t!("Device details")
             },
         )
         .on_click(cx.listener({
@@ -647,7 +644,7 @@ impl SettingsView {
             .filter(|(renamed, _)| renamed == &id)
             .map(|(_, input)| input.clone());
         let edit = (!selected).then(|| {
-            pill(
+            button(
                 cx,
                 ("device-edit", index),
                 diddy_i18n::t!("Edit"),
@@ -659,11 +656,11 @@ impl SettingsView {
             )
         });
         let after: AnyElement = if device.is_current {
-            let logout = pill(
+            let logout = button(
                 cx,
                 ("device-logout", index),
                 diddy_i18n::t!("Log Out"),
-                Tone::Secondary,
+                Tone::CriticalSoft,
                 cx.listener(|this, _, _, cx| {
                     this.confirm_logout_from_devices(cx);
                 }),
@@ -679,7 +676,7 @@ impl SettingsView {
                 && device.verified == Some(false)
                 && self.state.read(cx).encryption.can_verify_another_device())
             .then(|| {
-                pill(
+                button(
                     cx,
                     ("device-verify", index),
                     diddy_i18n::t!("Verify"),
@@ -691,42 +688,35 @@ impl SettingsView {
                 )
             });
             let oauth = page.dashboard.is_some();
-            let delete = (if selected {
-                div()
-                    .id(("device-delete", index))
-                    .h(px(24.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_size(fs(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.danger)
-                    .hover(|el| el.bg(theme.danger.opacity(0.1)))
-                    .child(diddy_i18n::t!("Undo"))
-            } else {
-                div()
-                    .id(("device-delete", index))
-                    .h(px(24.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.ghost_hover))
-                    .child(icon(Icon::Delete, px(14.)))
-            })
-            .on_click(cx.listener({
+            let press = cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| {
+                move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx| {
                     if oauth {
                         this.device_sign_out_in_browser(id.clone(), cx);
                     } else {
                         this.toggle_device_sign_out(&id, cx);
                     }
                 }
-            }));
+            });
+            let delete = if selected {
+                button(
+                    cx,
+                    ("device-delete", index),
+                    diddy_i18n::t!("Undo"),
+                    Tone::CriticalSoft,
+                    press,
+                )
+                .into_any_element()
+            } else {
+                IconButton::new(
+                    ("device-delete", index),
+                    Icon::Delete,
+                    diddy_i18n::t!("Log out this device"),
+                )
+                .danger()
+                .on_click(press)
+                .into_any_element()
+            };
             h_flex()
                 .gap(px(8.))
                 .children(verify)
@@ -735,24 +725,20 @@ impl SettingsView {
                 .into_any_element()
         };
         let after = editing.is_none().then_some(after);
-        let toggle = if selected {
-            toggle.border_1().border_color(theme.danger)
-        } else {
-            toggle
-        };
         v_flex()
             .w_full()
             .child(
                 h_flex()
                     .w_full()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .gap(px(12.))
+                    .flex_wrap()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .gap(px(8.))
                     .child(toggle)
                     .child(
                         v_flex()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(fs(180.))
                             .child(
                                 div()
                                     .text_size(fs(13.))
@@ -780,7 +766,7 @@ impl SettingsView {
                     v_flex()
                         .px(px(16.))
                         .pb(px(14.))
-                        .pl(px(60.))
+                        .pl(px(52.))
                         .gap(px(2.))
                         .text_size(fs(12.))
                         .line_height(fs(16.))

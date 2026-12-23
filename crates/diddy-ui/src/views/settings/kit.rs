@@ -1,18 +1,51 @@
+//! The building blocks of the settings pages and the room settings: the
+//! sheet's header, sections, cards and rows, and the controls in them, which
+//! are the app's shared components.
+
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, Hsla, MouseButton, SharedString,
-    Window, deferred, div, px, rgb,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Pixels,
+    SharedString, Stateful, Window, canvas, div, point, px,
 };
 
+use super::search::text_matches;
 use crate::components::{
-    FieldFrame, SegmentedControl, TextInput, Toggle, focus, h_flex, icon, v_flex,
+    Button, ContextMenu, FieldFrame, IconButton, SegmentedControl, TextInput, Toggle, focus,
+    h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme, radius};
 
 pub use crate::theme::fs;
+
+thread_local! {
+    /// What the settings search looks for while a page is drawn.
+    static SEARCH: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The top of the first row of the page that matches it.
+    static MATCH_TOP: Cell<Option<f32>> = const { Cell::new(None) };
+}
+
+/// Marks the rows built from now on whose title matches `query`; the empty
+/// query marks none.
+pub fn set_search(query: &str) {
+    SEARCH.with_borrow_mut(|search| {
+        search.clear();
+        search.push_str(query.trim());
+    });
+    MATCH_TOP.set(None);
+}
+
+/// Where the first marked row of the last frame starts.
+pub fn match_top() -> Option<f32> {
+    MATCH_TOP.get()
+}
+
+fn is_searched(title: &str) -> bool {
+    SEARCH.with_borrow(|search| !search.is_empty() && text_matches(title, search))
+}
 
 /// How much of the text colour a settings card mixes into the surface.
 const CARD_TINT: f32 = 0.03;
@@ -45,19 +78,41 @@ pub fn blend(base: Hsla, over: Hsla, alpha: f32) -> Hsla {
 /// Width of the centred content column of a page.
 pub const COLUMN_WIDTH: f32 = 764.;
 
-/// One `InsetSection`: a title and, below it, the given elements (usually
-/// [`card`]s and [`hint`]s) 12 px apart.
+/// Room beside the column on the right, which keeps it clear of the close
+/// button of the header.
+pub const COLUMN_END: f32 = 32.;
+/// Margin of the column on both sides.
+pub const COLUMN_MARGIN: f32 = 24.;
+
+/// The narrowest the text of a row gets before its control moves below it.
+const TEXT_MIN_WIDTH: f32 = 220.;
+
+/// Lays `column` out as the content of a page: centred, at most
+/// [`COLUMN_WIDTH`] wide.
+pub fn centered(column: gpui::Div) -> gpui::Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .justify_center()
+        .pr(px(COLUMN_END))
+        .child(column.w(px(COLUMN_WIDTH)).min_w_0().mx(px(COLUMN_MARGIN)))
+}
+
+fn section_heading(title: SharedString) -> gpui::Div {
+    div()
+        .px(px(2.))
+        .text_size(fs(15.))
+        .line_height(fs(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+/// A title and, below it, the given elements (usually [`card`]s and
+/// [`hint`]s).
 pub fn section(title: impl Into<SharedString>, children: Vec<AnyElement>) -> AnyElement {
     v_flex()
-        .gap(px(12.))
-        .child(
-            div()
-                .px(px(2.))
-                .text_size(fs(16.))
-                .line_height(fs(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
+        .gap(px(8.))
+        .child(section_heading(title.into()))
         .children(children)
         .into_any_element()
 }
@@ -69,31 +124,26 @@ pub fn section_with(
     children: Vec<AnyElement>,
 ) -> AnyElement {
     v_flex()
-        .gap(px(12.))
+        .gap(px(8.))
         .child(
             h_flex()
+                .flex_wrap()
                 .justify_between()
                 .gap(px(8.))
-                .px(px(2.))
-                .child(
-                    div()
-                        .text_size(fs(16.))
-                        .line_height(fs(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title.into()),
-                )
+                .pr(px(2.))
+                .child(section_heading(title.into()))
                 .child(after),
         )
         .children(children)
         .into_any_element()
 }
 
-/// A rounded group of rows (`InsetGroup`). Rows are separated by hairlines.
+/// A rounded group of rows. Rows are separated by hairlines.
 pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     let theme = cx.theme();
     let mut group = v_flex()
         .w_full()
-        .rounded(px(12.))
+        .rounded(radius::ROW)
         .border_1()
         .border_color(theme.border)
         .bg(card_fill(theme))
@@ -115,10 +165,10 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     group.into_any_element()
 }
 
-/// Small grey text under a card (`InsetSection` footer).
+/// Small grey text under a card.
 pub fn hint(cx: &App, text: impl Into<SharedString>) -> AnyElement {
     div()
-        .px(px(8.))
+        .px(px(2.))
         .text_size(fs(12.))
         .line_height(fs(16.))
         .text_color(cx.theme().muted_foreground)
@@ -126,8 +176,81 @@ pub fn hint(cx: &App, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// The title of a row over its description.
+fn row_text(cx: &App, title: SharedString, description: Option<SharedString>) -> gpui::Div {
+    let theme = cx.theme();
+    let searched = is_searched(&title);
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(fs(13.))
+                .line_height(fs(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .when(searched, |el| el.text_color(theme.primary))
+                .child(title),
+        )
+        .when_some(description, |el, description| {
+            el.child(
+                div()
+                    .text_size(fs(12.))
+                    .line_height(fs(16.))
+                    .text_color(description_color(theme))
+                    .child(description),
+            )
+        })
+}
+
+/// The text of a row and its control, which moves below the text when there
+/// is no room beside it.
+fn row_head(
+    cx: &App,
+    before: Option<AnyElement>,
+    title: SharedString,
+    description: Option<SharedString>,
+    after: Option<AnyElement>,
+) -> gpui::Div {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_x(px(16.))
+        .gap_y(px(8.))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w(fs(TEXT_MIN_WIDTH))
+                .gap(px(12.))
+                .children(before.map(|before| div().flex_none().child(before)))
+                .child(row_text(cx, title, description)),
+        )
+        .children(after.map(|after| div().flex_none().max_w_full().child(after)))
+}
+
+/// Tints a row the search looks for and remembers where it starts.
+fn marked(cx: &App, title: &str, row: gpui::Div) -> gpui::Div {
+    if !is_searched(title) {
+        return row;
+    }
+    row.relative().bg(cx.theme().primary.opacity(0.08)).child(
+        canvas(
+            |bounds: Bounds<Pixels>, _, _| {
+                if MATCH_TOP.get().is_none() {
+                    MATCH_TOP.set(Some(bounds.top().into()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
+}
+
 /// A title with an optional description on the left and a control on the
-/// right (`InsetRow`).
+/// right.
 pub fn row(
     cx: &App,
     title: impl Into<SharedString>,
@@ -137,7 +260,7 @@ pub fn row(
     row_between(cx, None, title, description, after)
 }
 
-/// A row with something before its title too (`InsetRow`'s `before`).
+/// A row with something before its title too.
 pub fn row_between(
     cx: &App,
     before: Option<AnyElement>,
@@ -145,41 +268,18 @@ pub fn row_between(
     description: Option<SharedString>,
     after: Option<AnyElement>,
 ) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
+    let title = title.into();
+    let row = v_flex()
         .w_full()
+        .justify_center()
+        .min_h(fs(56.))
         .px(px(16.))
-        .py(px(14.))
-        .gap(px(20.))
-        .children(before.map(|before| div().flex_none().child(before)))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(fs(13.))
-                        .line_height(fs(18.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.into()),
-                )
-                .when_some(description, |el, description| {
-                    el.child(
-                        div()
-                            .text_size(fs(12.))
-                            .line_height(fs(16.))
-                            .text_color(description_color(theme))
-                            .child(description),
-                    )
-                }),
-        )
-        .children(after.map(|after| div().flex_none().child(after)))
-        .min_h(px(60.))
-        .into_any_element()
+        .py(px(12.))
+        .child(row_head(cx, before, title.clone(), description, after));
+    marked(cx, &title, row).into_any_element()
 }
 
-/// A row with extra content below the title (`InsetRow` with children).
+/// A row with extra content below the title.
 pub fn row_with(
     cx: &App,
     title: impl Into<SharedString>,
@@ -187,40 +287,25 @@ pub fn row_with(
     after: Option<AnyElement>,
     below: AnyElement,
 ) -> AnyElement {
-    let theme = cx.theme();
-    v_flex()
+    let title = title.into();
+    let row = v_flex()
         .w_full()
         .px(px(16.))
-        .py(px(14.))
+        .py(px(12.))
         .gap(px(12.))
-        .child(
-            h_flex()
-                .gap(px(20.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(fs(13.))
-                                .line_height(fs(18.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title.into()),
-                        )
-                        .when_some(description, |el, description| {
-                            el.child(
-                                div()
-                                    .text_size(fs(12.))
-                                    .line_height(fs(16.))
-                                    .text_color(description_color(theme))
-                                    .child(description),
-                            )
-                        }),
-                )
-                .children(after.map(|after| div().flex_none().child(after))),
-        )
-        .child(below)
+        .child(row_head(cx, None, title.clone(), description, after))
+        .child(below);
+    marked(cx, &title, row).into_any_element()
+}
+
+/// Something that is not a titled row, such as an error or a list, with a
+/// row's padding.
+pub fn padded(child: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(16.))
+        .py(px(12.))
+        .child(child)
         .into_any_element()
 }
 
@@ -256,133 +341,41 @@ pub enum Tone {
     /// Grey, the default.
     Secondary,
     Primary,
+    /// The last step of something destructive.
     Critical,
+    /// The first step of something destructive.
+    CriticalSoft,
     /// No fill, for quiet actions in a row.
     Quiet,
 }
 
+fn toned(button: Button, tone: Tone) -> Button {
+    match tone {
+        Tone::Secondary => button.secondary(),
+        Tone::Primary => button.primary(),
+        Tone::Critical => button.danger(),
+        Tone::CriticalSoft => button.danger_soft(),
+        Tone::Quiet => button.ghost(),
+    }
+}
+
 pub fn button(
-    cx: &App,
+    _: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     tone: Tone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    button_sized(cx, id, label, tone, false, true, on_click)
+) -> Button {
+    toned(Button::new(id, label), tone).on_click(on_click)
 }
 
-/// A 24 px pill, as the "Edit" and "Log Out" buttons of a device row.
-pub fn pill(
-    cx: &App,
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    tone: Tone,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    button_sized(cx, id, label, tone, true, true, on_click)
-}
-
-/// A 32 px pill with an icon before its label (the links under "About").
-pub fn pill_icon(
-    cx: &App,
-    id: impl Into<ElementId>,
-    glyph: Icon,
-    label: impl Into<SharedString>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    h_flex()
-        .id(id)
-        .h(px(32.))
-        .px(px(16.))
-        .gap(px(6.))
-        .rounded_full()
-        .bg(theme.secondary)
-        .text_size(fs(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .hover(|el| el.bg(theme.secondary_hover))
-        .child(icon(glyph, px(16.)).filled(true))
-        .child(label.into())
-        .on_click(move |event, window, cx| on_click(event, window, cx))
-}
-
-/// A disabled button, drawn at half strength.
 pub fn disabled_button(
-    cx: &App,
+    _: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     tone: Tone,
-) -> gpui::Stateful<gpui::Div> {
-    button_sized(cx, id, label, tone, false, false, |_, _, _| {})
-}
-
-fn button_sized(
-    cx: &App,
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    tone: Tone,
-    small: bool,
-    enabled: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (bg, hover, active, fg) = match tone {
-        Tone::Secondary => (
-            theme.secondary,
-            theme.secondary_hover,
-            theme.secondary_active,
-            if theme.dark {
-                theme.foreground
-            } else {
-                rgb(0x0d0d0d).into()
-            },
-        ),
-        Tone::Primary => (
-            theme.primary,
-            theme.primary_hover,
-            theme.primary_active,
-            theme.primary_foreground,
-        ),
-        Tone::Critical => (
-            theme.danger,
-            theme.danger.opacity(0.9),
-            theme.danger.opacity(0.8),
-            theme.danger_foreground,
-        ),
-        Tone::Quiet => (
-            gpui::transparent_black(),
-            theme.ghost_hover,
-            theme.ghost_active,
-            theme.foreground,
-        ),
-    };
-    h_flex()
-        .id(id)
-        .flex_none()
-        .h(fs(if small { 24. } else { 32. }))
-        .px(px(12.))
-        .gap(px(6.))
-        .justify_center()
-        .when(small, |el| el.rounded_full())
-        .when(!small, |el| el.rounded(crate::theme::radius::SMALL))
-        .text_size(fs(12.))
-        .line_height(fs(16.))
-        .font_weight(FontWeight::MEDIUM)
-        .bg(bg)
-        .text_color(fg)
-        .when(!enabled, |el| el.opacity(0.45))
-        .when(enabled, |el| {
-            focus::control(el, theme)
-                .cursor_pointer()
-                .hover(move |el| el.bg(hover))
-                .active(move |el| el.bg(active))
-                .on_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    on_click(event, window, cx)
-                })
-        })
-        .child(label.into())
+) -> Button {
+    toned(Button::new(id, label), tone).disabled(true)
 }
 
 pub fn segmented(
@@ -401,6 +394,18 @@ pub fn segmented(
         .into_any_element()
 }
 
+/// What a [`select`] keeps between frames.
+#[derive(Default)]
+struct Select {
+    open: bool,
+    /// Where its button is, for the menu under it.
+    button: Bounds<Pixels>,
+}
+
+/// The height a drop-down's menu scrolls beyond.
+const MENU_HEIGHT: f32 = 320.;
+
+/// A button that shows the current value and opens a menu of the others.
 pub fn select(
     cx: &mut App,
     window: &mut Window,
@@ -410,102 +415,84 @@ pub fn select(
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let id: ElementId = id.into();
-    let open = window.use_keyed_state(id.clone(), cx, |_, _| false);
-    let is_open = *open.read(cx);
-    let theme = cx.theme().clone();
-    let on_select = Rc::new(on_select);
+    let state = window.use_keyed_state(id.clone(), cx, |_, _| Select::default());
+    let Select {
+        open,
+        button: bounds,
+    } = *state.read(cx);
     let label = options
         .get(selected)
         .cloned()
         .unwrap_or_else(|| diddy_i18n::t!("Select").into());
-    let toggle = open.clone();
-    let close = open.clone();
-    div()
+    let close = {
+        let state = state.clone();
+        move |cx: &mut App| {
+            state.update(cx, |state, cx| {
+                state.open = false;
+                cx.notify();
+            })
+        }
+    };
+    let menu = open.then(|| {
+        let dismiss = close.clone();
+        let mut menu = ContextMenu::new(
+            point(bounds.right(), bounds.bottom() + px(4.)),
+            move |window, cx| {
+                // A press on the button closes the menu with its click,
+                // which would otherwise open it again.
+                if window.last_input_was_keyboard() || !bounds.contains(&window.mouse_position()) {
+                    dismiss(cx)
+                }
+            },
+        )
+        .align_end()
+        .scrollable(px(MENU_HEIGHT))
+        .start_at(selected.min(options.len().saturating_sub(1)));
+        let on_select = Rc::new(on_select);
+        for (index, option) in options.iter().enumerate() {
+            let (on_select, close) = (on_select.clone(), close.clone());
+            menu = menu
+                .item(option.clone(), None, false, move |_, window, cx| {
+                    close(cx);
+                    on_select(index, window, cx)
+                })
+                .checked(index == selected);
+        }
+        menu
+    });
+    let measure = state.clone();
+    let toggle = state;
+    let button = div()
+        .id(SharedString::from(format!("select-{id}")))
         .relative()
         .flex_none()
         .child(
-            h_flex()
-                .id(SharedString::from(format!("select-{id}")))
-                .h(px(32.))
-                .pl(px(12.))
-                .pr(px(8.))
-                .gap(px(4.))
-                .rounded(px(6.))
-                .border(px(1.5))
-                .border_color(theme.secondary_line)
-                .bg(theme.secondary)
-                .text_color(if theme.dark {
-                    theme.foreground
-                } else {
-                    rgb(0x0d0d0d).into()
-                })
-                .text_size(fs(13.))
-                .line_height(fs(18.))
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.secondary_hover))
-                .child(label)
-                .child(icon(Icon::ChevronBottom, px(16.)))
+            Button::new("select-button", label)
+                .secondary()
+                .after(icon(Icon::ChevronBottom, px(16.)))
                 .on_click(move |_, _, cx| {
-                    toggle.update(cx, |open, cx| {
-                        *open = true;
+                    toggle.update(cx, |state, cx| {
+                        state.open = !state.open;
                         cx.notify();
                     })
                 }),
         )
-        .when(is_open, |el| {
-            el.child(deferred(
-                v_flex()
-                    .absolute()
-                    .top(px(36.))
-                    .right_0()
-                    .min_w(px(160.))
-                    .max_h(px(320.))
-                    .p(px(4.))
-                    .gap(px(2.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .shadow_lg()
-                    .occlude()
-                    .on_mouse_down_out(move |_, _, cx| {
-                        close.update(cx, |open, cx| {
-                            *open = false;
-                            cx.notify();
-                        })
-                    })
-                    .children(options.iter().enumerate().map(|(index, option)| {
-                        let on_select = on_select.clone();
-                        let open = open.clone();
-                        let current = index == selected;
-                        h_flex()
-                            .id(("option", index))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .gap(px(8.))
-                            .text_size(fs(13.))
-                            .cursor_pointer()
-                            .when(current, |el| el.bg(theme.list_active))
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(div().flex_1().child(option.clone()))
-                            .when(current, |el| el.child(icon(Icon::Check, px(14.))))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                open.update(cx, |open, cx| {
-                                    *open = false;
-                                    cx.notify();
-                                });
-                                on_select(index, window, cx)
-                            })
-                    })),
-            ))
-        })
-        .into_any_element()
+        .child(
+            canvas(
+                move |bounds, _, cx| measure.update(cx, |state, _| state.button = bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .children(menu);
+    // As wide as its value, also where the parent would stretch it.
+    h_flex().flex_none().child(button).into_any_element()
 }
 
-/// A text field in a settings row: a filled box with the input inside.
+/// A text field in a settings row.
 pub fn field(cx: &App, input: Entity<TextInput>) -> AnyElement {
     field_with(cx, input.clone(), input)
 }
@@ -516,9 +503,9 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
     let theme = cx.theme();
     let row = h_flex()
         .w_full()
-        .h(px(40.))
-        .px(px(12.))
-        .rounded(px(8.))
+        .h(fs(32.))
+        .px(px(10.))
+        .rounded(radius::CONTROL)
         .overflow_hidden()
         .bg(theme.secondary)
         .text_size(fs(13.))
@@ -526,76 +513,98 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
     FieldFrame::new(input, row).into_any_element()
 }
 
-/// An outline icon button of 32 px with a tinted square, as the expand
-/// arrow of a device row.
-pub fn icon_square(cx: &App, id: impl Into<ElementId>, glyph: Icon) -> gpui::Stateful<gpui::Div> {
-    let theme = cx.theme();
-    h_flex()
+/// A row of a sheet's page list: the page's icon and, added by the caller,
+/// its name.
+pub fn nav_row(
+    id: impl Into<ElementId>,
+    glyph: Icon,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let row = h_flex()
         .id(id)
         .flex_none()
-        .size(px(32.))
-        .justify_center()
-        .rounded(px(6.))
-        .bg(theme.secondary)
+        .w_full()
+        .min_h(fs(32.))
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(10.))
+        .rounded(radius::ROW)
         .cursor_pointer()
-        .hover(|el| el.bg(theme.secondary_hover))
-        .child(icon(glyph, px(16.)))
+        .font_weight(FontWeight::MEDIUM)
+        .when(selected, |el| el.bg(theme.list_active));
+    focus::control(row, theme)
+        .when(!selected, |el| {
+            el.hover(|el| el.bg(theme.list_hover))
+                .active(|el| el.bg(theme.ghost_active))
+        })
+        .child(
+            icon(glyph, px(18.))
+                .filled(selected)
+                .color(theme.foreground.opacity(if selected { 1. } else { 0.75 })),
+        )
 }
 
-/// The 52 px header of a settings sheet: "sheet / page", the page's own
-/// actions and the round close button.
+/// Height of a sheet's header.
+pub const HEADER_HEIGHT: f32 = 60.;
+
+/// The header of a settings sheet: the page's title over its column, the
+/// page's own actions and the close button.
 pub fn sheet_header(
     cx: &App,
-    sheet: &'static str,
-    page: &'static str,
+    title: impl Into<SharedString>,
     actions: Vec<AnyElement>,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    h_flex()
-        .flex_none()
-        .h(px(52.))
-        .pl(px(20.))
-        .pr(px(12.))
+    let title = h_flex()
+        .py(px(8.))
         .gap(px(8.))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(8.))
-                .text_size(fs(13.))
-                .line_height(fs(18.))
-                .child(div().text_color(theme.muted_foreground).child(sheet))
-                .child(div().text_color(theme.muted_foreground).child("/"))
-                .child(div().font_weight(FontWeight::MEDIUM).child(page)),
-        )
-        .children(actions)
+        .flex_wrap()
         .child(
             div()
-                .id("sheet-close")
-                .flex_none()
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.surface_variant)
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.secondary))
-                .child(icon(Icon::Cross, px(20.)))
-                .on_click(on_close),
+                .flex_1()
+                .min_w(fs(160.))
+                .truncate()
+                .text_size(fs(20.))
+                .line_height(fs(28.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
         )
+        .children(actions);
+    div()
+        .relative()
+        .flex_none()
+        .w_full()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .min_h(fs(HEADER_HEIGHT))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(centered(title))
+        .child(div().absolute().top(px(12.)).right(px(12.)).child(
+            IconButton::new("sheet-close", Icon::Cross, diddy_i18n::t!("Close")).on_click(on_close),
+        ))
         .into_any_element()
 }
 
-/// An error line in the critical colour.
+/// An error next to what caused it.
 pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
-    div()
+    let color = cx.theme().danger;
+    h_flex()
+        .items_start()
+        .gap(px(6.))
         .text_size(fs(12.))
-        .text_color(cx.theme().danger)
-        .child(text.into())
+        .line_height(fs(16.))
+        .text_color(color)
+        .child(
+            h_flex()
+                .flex_none()
+                .h(fs(16.))
+                .child(icon(Icon::Warning, px(14.)).color(color)),
+        )
+        .child(div().flex_1().min_w_0().child(text.into()))
         .into_any_element()
 }
 

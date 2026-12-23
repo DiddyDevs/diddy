@@ -3,11 +3,11 @@
 use chrono::{Datelike, Local};
 use diddy_core::settings::{MessageLayout, MessageSpacing, format_date};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, deferred, div, px};
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, card, fs, row, row_with, section, segmented, switch_row};
-use crate::components::{InputEvent, TextInput, h_flex, v_flex};
+use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -50,6 +50,8 @@ pub struct ChatState {
     custom_date: gpui::Entity<TextInput>,
     /// The "Custom" preset is chosen, whatever the stored pattern looks like.
     custom: bool,
+    /// The tokens of a custom date format are listed under the field.
+    date_help: bool,
 }
 
 impl ChatState {
@@ -71,6 +73,7 @@ impl ChatState {
         Self {
             custom_date,
             custom,
+            date_help: false,
         }
     }
 }
@@ -143,23 +146,23 @@ impl SettingsView {
     }
 
     /// The field of a custom date format with its help (or, after a change,
-    /// reset) button inside and Save after it.
-    fn custom_date_field(
-        &mut self,
-        stored: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// reset) button inside, Save after it and the help under it.
+    fn custom_date_field(&mut self, stored: &str, cx: &mut Context<Self>) -> AnyElement {
         let typed = self.chat.custom_date.read(cx).value().to_owned();
         let changed = custom_date_change(&typed, stored).is_some();
-        let edited = typed.trim() != stored;
-        let inner_button = if edited {
-            kit::icon_square(cx, "date-format-reset", Icon::Cross)
-                .size(px(24.))
+        let help = self.chat.date_help;
+        let inner_button = if typed.trim() != stored {
+            IconButton::new("date-format-reset", Icon::Cross, diddy_i18n::t!("Undo"))
+                .size(IconButtonSize::Small)
                 .on_click(cx.listener(|this, _, window, cx| this.reset_custom_date(window, cx)))
-                .into_any_element()
         } else {
-            date_help(cx, window)
+            IconButton::new("date-format-help", Icon::Info, diddy_i18n::t!("Formatting"))
+                .size(IconButtonSize::Small)
+                .active(help)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.chat.date_help = !this.chat.date_help;
+                    cx.notify();
+                }))
         };
         let input = h_flex()
             .w_full()
@@ -182,15 +185,21 @@ impl SettingsView {
                 Tone::Secondary,
             )
         };
-        h_flex()
+        v_flex()
             .w_full()
             .gap(px(8.))
             .child(
-                div()
-                    .flex_1()
-                    .child(kit::field_with(cx, self.chat.custom_date.clone(), input)),
+                h_flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(kit::field_with(
+                        cx,
+                        self.chat.custom_date.clone(),
+                        input,
+                    )))
+                    .child(save),
             )
-            .child(save.h(px(40.)))
+            .when(help, |el| el.child(date_help(cx)))
             .into_any_element()
     }
 
@@ -230,79 +239,31 @@ impl SettingsView {
         let messages = card(
             cx,
             vec![
-                row(cx, diddy_i18n::t!("Message Layout"), None, Some(layout)),
-                row(cx, diddy_i18n::t!("Message Spacing"), None, Some(spacing)),
+                row(
+                    cx,
+                    diddy_i18n::t!("Message Layout"),
+                    Some(diddy_i18n::t!("How names, pictures and messages are arranged.").into()),
+                    Some(layout),
+                ),
+                row(
+                    cx,
+                    diddy_i18n::t!("Message Spacing"),
+                    Some(diddy_i18n::t!("The room between messages.").into()),
+                    Some(spacing),
+                ),
                 switch_row(
                     cx,
                     "legacy-color",
                     diddy_i18n::t!("Legacy Username Color"),
-                    None,
+                    Some(diddy_i18n::t!(
+                        "Colors names by their user ID, as other Matrix apps do."
+                    )),
                     s.legacy_username_color,
                     |v, _, cx| prefs::edit(cx, |s| s.legacy_username_color = v),
                 ),
             ],
         );
         let messages = section(diddy_i18n::t!("Messages"), vec![messages]);
-        let timeline = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "hide-membership",
-                    diddy_i18n::t!("Hide Membership Change"),
-                    None,
-                    s.hide_membership_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
-                ),
-                switch_row(
-                    cx,
-                    "hide-profile",
-                    diddy_i18n::t!("Hide Profile Change"),
-                    None,
-                    s.hide_profile_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
-                ),
-                switch_row(
-                    cx,
-                    "show-hidden",
-                    diddy_i18n::t!("Show Hidden Events"),
-                    None,
-                    s.show_hidden_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
-                ),
-            ],
-        );
-        let timeline = section(diddy_i18n::t!("Timeline"), vec![timeline]);
-        let media = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "no-autoload",
-                    diddy_i18n::t!("Disable Media Auto Load"),
-                    None,
-                    !s.media_auto_load,
-                    |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
-                ),
-                switch_row(
-                    cx,
-                    "url-preview",
-                    diddy_i18n::t!("Url Preview"),
-                    Some(diddy_i18n::text(URL_PREVIEW_TEXT)),
-                    s.url_preview,
-                    |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
-                ),
-                switch_row(
-                    cx,
-                    "url-preview-enc",
-                    diddy_i18n::t!("Url Preview in Encrypted Room"),
-                    Some(diddy_i18n::text(URL_PREVIEW_ENCRYPTED_TEXT)),
-                    s.url_preview_encrypted,
-                    |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
-                ),
-            ],
-        );
-        let media = section(diddy_i18n::t!("Media & Previews"), vec![media]);
 
         let newline_key = if cfg!(target_os = "macos") {
             "⌘"
@@ -327,7 +288,9 @@ impl SettingsView {
                     cx,
                     "markdown",
                     diddy_i18n::t!("Markdown Formatting"),
-                    None,
+                    Some(diddy_i18n::t!(
+                        "Turns **bold**, lists and code you type into formatted text."
+                    )),
                     s.markdown_formatting,
                     |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
                 ),
@@ -357,6 +320,74 @@ impl SettingsView {
             ],
         );
         let editor = section(diddy_i18n::t!("Editor"), vec![editor]);
+
+        let media = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "no-autoload",
+                    diddy_i18n::t!("Disable Media Auto Load"),
+                    Some(diddy_i18n::t!(
+                        "Pictures and videos load only when you click them."
+                    )),
+                    !s.media_auto_load,
+                    |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
+                ),
+                switch_row(
+                    cx,
+                    "url-preview",
+                    diddy_i18n::t!("Url Preview"),
+                    Some(diddy_i18n::text(URL_PREVIEW_TEXT)),
+                    s.url_preview,
+                    |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
+                ),
+                switch_row(
+                    cx,
+                    "url-preview-enc",
+                    diddy_i18n::t!("Url Preview in Encrypted Room"),
+                    Some(diddy_i18n::text(URL_PREVIEW_ENCRYPTED_TEXT)),
+                    s.url_preview_encrypted,
+                    |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
+                ),
+            ],
+        );
+        let media = section(diddy_i18n::t!("Media & Previews"), vec![media]);
+
+        let timeline = card(
+            cx,
+            vec![
+                switch_row(
+                    cx,
+                    "hide-membership",
+                    diddy_i18n::t!("Hide Membership Change"),
+                    Some(diddy_i18n::t!("No lines about people joining or leaving.")),
+                    s.hide_membership_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
+                ),
+                switch_row(
+                    cx,
+                    "hide-profile",
+                    diddy_i18n::t!("Hide Profile Change"),
+                    Some(diddy_i18n::t!(
+                        "No lines about people changing their name or picture."
+                    )),
+                    s.hide_profile_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
+                ),
+                switch_row(
+                    cx,
+                    "show-hidden",
+                    diddy_i18n::t!("Show Hidden Events"),
+                    Some(diddy_i18n::t!(
+                        "Also shows technical events, which helps when something looks wrong."
+                    )),
+                    s.show_hidden_events,
+                    |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
+                ),
+            ],
+        );
+        let timeline = section(diddy_i18n::t!("Timeline"), vec![timeline]);
 
         // Date and time.
         let custom = self.chat.custom;
@@ -399,7 +430,7 @@ impl SettingsView {
             },
         );
         let date_row = if custom {
-            let field = self.custom_date_field(&s.date_format, window, cx);
+            let field = self.custom_date_field(&s.date_format, cx);
             row_with(
                 cx,
                 diddy_i18n::t!("Date Format"),
@@ -417,7 +448,7 @@ impl SettingsView {
                     cx,
                     "hour24",
                     diddy_i18n::t!("24-Hour Time Format"),
-                    None,
+                    Some(diddy_i18n::t!("Shows 14:00 instead of 2:00 PM.")),
                     s.hour24_clock,
                     |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
                 ),
@@ -425,81 +456,41 @@ impl SettingsView {
             ],
         );
         let date_time = section(diddy_i18n::t!("Date & Time"), vec![date_time]);
-        vec![messages, timeline, media, editor, date_time]
+        vec![messages, editor, media, timeline, date_time]
     }
 }
 
-/// The info button inside the custom date field and the "Formatting" menu
-/// it opens above itself.
-fn date_help(cx: &mut gpui::App, window: &mut Window) -> AnyElement {
-    let open = window.use_keyed_state("date-format-help", cx, |_, _| false);
-    let is_open = *open.read(cx);
-    let theme = cx.theme().clone();
-    let toggle = open.clone();
-    let close = open.clone();
-    div()
-        .relative()
-        .flex_none()
-        .child(
-            kit::icon_square(cx, "date-format-help-button", Icon::Info)
-                .size(px(24.))
-                .opacity(if is_open { 1. } else { 0.6 })
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |open, cx| {
-                        *open = !*open;
-                        cx.notify();
-                    })
-                }),
-        )
-        .when(is_open, |el| {
-            el.child(deferred(
-                v_flex()
-                    .absolute()
-                    .bottom(px(32.))
-                    .right_0()
-                    .w(px(220.))
-                    .max_h(px(420.))
-                    .p(px(8.))
-                    .gap(px(8.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .shadow_lg()
-                    .occlude()
-                    .on_mouse_down_out(move |_, _, cx| {
-                        close.update(cx, |open, cx| {
-                            *open = false;
-                            cx.notify();
-                        })
-                    })
-                    .child(
+/// What the tokens of a custom date format print.
+fn date_help(cx: &gpui::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .items_start()
+        .gap_x(px(24.))
+        .gap_y(px(12.))
+        .p(px(12.))
+        .rounded(crate::theme::radius::CONTROL)
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .children(DATE_TOKENS.iter().map(|(group, tokens)| {
+            v_flex()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(fs(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(diddy_i18n::text(group)),
+                )
+                .children(tokens.iter().map(|(token, meaning)| {
+                    h_flex().text_size(fs(12.)).child(*token).child(
                         div()
-                            .px(px(4.))
-                            .text_size(fs(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Formatting")),
+                            .text_color(theme.muted_foreground)
+                            .child(format!(": {}", diddy_i18n::text(meaning))),
                     )
-                    .children(DATE_TOKENS.iter().map(|(group, tokens)| {
-                        v_flex()
-                            .px(px(4.))
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(fs(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(diddy_i18n::text(group)),
-                            )
-                            .children(tokens.iter().map(|(token, meaning)| {
-                                h_flex().text_size(fs(13.)).child(*token).child(
-                                    div()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(": {}", diddy_i18n::text(meaning))),
-                                )
-                            }))
-                    })),
-            ))
-        })
+                }))
+        }))
         .into_any_element()
 }
 

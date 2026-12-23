@@ -74,7 +74,7 @@ fn step_until_inside(limit: usize, mut step: impl FnMut() -> bool) -> bool {
 }
 
 /// Keeps Tab inside a dialog: `element` is its root, `focus` its own handle.
-pub(super) fn trap(element: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
+pub fn trap(element: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
     let (next, prev) = (focus.clone(), focus.clone());
     element
         .key_context(DIALOG_CONTEXT)

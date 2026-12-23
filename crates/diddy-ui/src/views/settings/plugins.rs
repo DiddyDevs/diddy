@@ -12,7 +12,7 @@ use gpui::{AnyElement, App, Context, PathPromptOptions, SharedString, Window, di
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, hint, row, row_with, section, switch};
-use crate::components::{h_flex, v_flex};
+use crate::components::{IconButton, h_flex, v_flex};
 use crate::plugin_calls;
 use crate::plugin_page_model::embedding_available;
 use crate::plugins::Plugins;
@@ -27,6 +27,9 @@ pub struct PluginsState {
     /// An install, removal or switch is in progress.
     busy: bool,
     pub(super) error: Option<SharedString>,
+    /// The plugin whose switch or removal the error is about; `None` for one
+    /// about adding a plugin.
+    failed: Option<String>,
 }
 
 impl PluginsState {
@@ -35,6 +38,7 @@ impl PluginsState {
         self.candidate = None;
         self.removing = None;
         self.error = None;
+        self.failed = None;
     }
 }
 
@@ -54,6 +58,7 @@ impl SettingsView {
     /// one that is busy), then shows the result.
     fn change_plugins(
         &mut self,
+        plugin: Option<String>,
         change: impl FnOnce(&PluginManager) -> anyhow::Result<()> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -62,6 +67,7 @@ impl SettingsView {
         };
         self.plugins.busy = true;
         self.plugins.error = None;
+        self.plugins.failed = plugin;
         cx.notify();
         let task = cx.background_spawn(async move { change(&manager) });
         cx.spawn(async move |this, cx| {
@@ -90,6 +96,7 @@ impl SettingsView {
             prompt: Some(diddy_i18n::t!("Select plugin").into()),
         });
         self.plugins.error = None;
+        self.plugins.failed = None;
         cx.spawn(async move |this, cx| {
             let path = match paths.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
@@ -139,7 +146,7 @@ impl SettingsView {
 
     fn install_plugin(&mut self, cx: &mut Context<Self>) {
         if let Some(candidate) = self.plugins.candidate.take() {
-            self.change_plugins(move |manager| manager.install(&candidate), cx);
+            self.change_plugins(None, move |manager| manager.install(&candidate), cx);
         }
     }
 
@@ -229,7 +236,9 @@ impl SettingsView {
                 ),
             ],
         ));
-        if let Some(error) = self.plugins.error.clone() {
+        if let Some(error) = self.plugins.error.clone()
+            && self.plugins.failed.is_none()
+        {
             sections.push(error_line(cx, error));
         }
         sections
@@ -256,7 +265,11 @@ impl SettingsView {
                 let id = id.clone();
                 this.update(cx, |this, cx| {
                     if !this.plugins.busy {
-                        this.change_plugins(move |manager| manager.set_enabled(&id, enabled), cx);
+                        this.change_plugins(
+                            Some(id.clone()),
+                            move |manager| manager.set_enabled(&id, enabled),
+                            cx,
+                        );
                     }
                 });
             }
@@ -295,7 +308,11 @@ impl SettingsView {
                     cx.listener(move |this, _, _, cx| {
                         this.plugins.removing = None;
                         let id = id.clone();
-                        this.change_plugins(move |manager| manager.uninstall(&id), cx);
+                        this.change_plugins(
+                            Some(id.clone()),
+                            move |manager| manager.uninstall(&id),
+                            cx,
+                        );
                     }),
                 )
             };
@@ -323,7 +340,7 @@ impl SettingsView {
                 cx,
                 ("plugin-uninstall", index),
                 diddy_i18n::t!("Uninstall"),
-                Tone::Quiet,
+                Tone::CriticalSoft,
                 cx.listener(move |this, _, _, cx| {
                     this.plugins.removing = Some(id.clone());
                     cx.notify();
@@ -376,6 +393,13 @@ impl SettingsView {
                     .child(text)
             }))
             .child(removal)
+            .children(
+                self.plugins
+                    .error
+                    .clone()
+                    .filter(|_| self.plugins.failed.as_deref() == Some(plugin.id.as_str()))
+                    .map(|error| error_line(cx, error)),
+            )
             .into_any_element();
         row_with(
             cx,
@@ -513,32 +537,32 @@ fn setting_row(
             let change = std::rc::Rc::new(change);
             let down = change.clone();
             h_flex()
-                .gap(px(8.))
-                .child(kit::pill(
-                    cx,
-                    (id.clone(), 0),
-                    "−",
-                    Tone::Secondary,
-                    move |_, _, cx| {
+                .gap(px(4.))
+                .child(
+                    IconButton::new(
+                        (id.clone(), 0),
+                        crate::icons::Icon::Minus,
+                        diddy_i18n::t!("Less"),
+                    )
+                    .disabled(number <= min)
+                    .on_click(move |_, _, cx| {
                         down(SettingValue::Number(stepped(number, -step, min, max)), cx)
-                    },
-                ))
+                    }),
+                )
                 .child(
                     div()
-                        .min_w(px(32.))
+                        .min_w(fs(32.))
                         .text_size(fs(13.))
                         .text_center()
                         .child(number.to_string()),
                 )
-                .child(kit::pill(
-                    cx,
-                    (id, 1),
-                    "+",
-                    Tone::Secondary,
-                    move |_, _, cx| {
-                        change(SettingValue::Number(stepped(number, step, min, max)), cx)
-                    },
-                ))
+                .child(
+                    IconButton::new((id, 1), crate::icons::Icon::Plus, diddy_i18n::t!("More"))
+                        .disabled(number >= max)
+                        .on_click(move |_, _, cx| {
+                            change(SettingValue::Number(stepped(number, step, min, max)), cx)
+                        }),
+                )
                 .into_any_element()
         }
         // A value of another kind than declared cannot come from the host.

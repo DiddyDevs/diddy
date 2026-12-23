@@ -231,36 +231,38 @@ impl RoomSettingsDialog {
         );
 
         let search = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h(px(32.))
-            .px(px(12.))
+            .w_full()
             .gap(px(8.))
-            .rounded(px(6.))
-            .bg(theme.secondary)
             .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(self.members.search.clone()));
+        let search = kit::field_with(cx, self.members.search.clone(), search);
         let controls = h_flex()
             .w_full()
+            .flex_wrap()
             .px(px(16.))
             .py(px(12.))
             .gap(px(8.))
-            .child(search)
+            .child(div().flex_1().min_w(fs(180.)).child(search))
             .child(filter_select)
             .child(sort_select)
             .into_any_element();
 
         let mut rows = vec![controls];
         rows.extend(self.member_rows_view(rights, cx));
-        let mut sections = vec![kit::section(
+        let count = self
+            .members
+            .members
+            .is_some()
+            .then(|| count_label(filter, self.members.list.matched));
+        let count = div()
+            .text_size(fs(12.))
+            .text_color(theme.muted_foreground)
+            .children(count);
+        vec![kit::section_with(
             diddy_i18n::t!("Members"),
+            count,
             vec![kit::card(cx, rows)],
-        )];
-        if self.members.members.is_some() {
-            let matched = self.members.list.matched;
-            sections.push(kit::hint(cx, count_label(filter, matched)));
-        }
-        sections
+        )]
     }
 
     /// The rows under the controls: the list, or why there is none.

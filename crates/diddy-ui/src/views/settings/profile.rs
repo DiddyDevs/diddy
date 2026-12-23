@@ -20,7 +20,8 @@ use gpui::{
 use super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
 use crate::components::{
-    Avatar, Button, InputEvent, STATUS_OPTIONS, Spinner, TextInput, h_flex, icon, v_flex,
+    Avatar, Button, IconButton, InputEvent, STATUS_OPTIONS, Spinner, TextInput, focus, h_flex,
+    icon, v_flex,
 };
 use crate::icons::Icon;
 use crate::images;
@@ -30,15 +31,14 @@ use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
     COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
     bio_count, changed_tabs, colour_fields, link_removable, module_hint, modules_apply,
-    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, tab_rows,
-    unsaved_line,
+    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, unsaved_line,
 };
 use crate::profile_model::{
     COLOR_PRESETS, HeaderForm, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME,
     PictureEdit, ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
     preview_profile, profile_update, toggle_badge,
 };
-use crate::theme::{ActiveTheme as _, Theme};
+use crate::theme::{ActiveTheme as _, Theme, radius};
 use crate::views::profile_card::{CardData, CardParts, card_body, card_surface, card_theme};
 use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop, nameplate_of};
 use crate::views::styled_name::styled_name;
@@ -294,7 +294,7 @@ fn panel(cx: &App, compact: bool) -> gpui::Div {
         .min_w_0()
         .p(px(if compact { 16. } else { 24. }))
         .gap(px(16.))
-        .rounded(px(18.))
+        .rounded(radius::CARD)
         .border_1()
         .border_color(theme.border)
         .bg(kit::card_fill(theme))
@@ -1293,17 +1293,16 @@ impl SettingsView {
             .enumerate()
             .map(|(index, module)| {
                 let shown = !settings.hidden.contains(&module);
-                let arrow = |id: &'static str, glyph: Icon, by: isize, enabled: bool| {
-                    let button = kit::icon_square(cx, ElementId::named_usize(id, index), glyph);
-                    if enabled {
-                        button
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.edit_layout(|settings| move_module(settings, index, by), cx)
-                            }))
-                            .into_any_element()
-                    } else {
-                        button.opacity(0.4).cursor_default().into_any_element()
-                    }
+                let arrow = |id: &'static str,
+                             glyph: Icon,
+                             label: &'static str,
+                             by: isize,
+                             enabled: bool| {
+                    IconButton::new(ElementId::named_usize(id, index), glyph, label)
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_layout(|settings| move_module(settings, index, by), cx)
+                        }))
                 };
                 let toggle = {
                     let view = view.clone();
@@ -1337,10 +1336,17 @@ impl SettingsView {
                             .when(!shown, |el| el.opacity(0.55))
                             .child(module_label(module)),
                     )
-                    .child(arrow("module-up", Icon::ArrowTop, -1, index > 0))
+                    .child(arrow(
+                        "module-up",
+                        Icon::ArrowTop,
+                        diddy_i18n::t!("Move up"),
+                        -1,
+                        index > 0,
+                    ))
                     .child(arrow(
                         "module-down",
                         Icon::ArrowBottom,
+                        diddy_i18n::t!("Move down"),
                         1,
                         index + 1 < count,
                     ))
@@ -2020,11 +2026,16 @@ impl SettingsView {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(kit::field(cx, row.clone())))
                     .child(if removable {
-                        kit::icon_square(cx, ElementId::named_usize("remove-link", ix), Icon::Cross)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_link_row(ix, window, cx);
-                            }))
-                            .into_any_element()
+                        IconButton::new(
+                            ElementId::named_usize("remove-link", ix),
+                            Icon::Cross,
+                            diddy_i18n::t!("Remove"),
+                        )
+                        .danger()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.remove_link_row(ix, window, cx);
+                        }))
+                        .into_any_element()
                     } else {
                         // Keeps the fields aligned.
                         div().flex_none().size(px(32.)).into_any_element()
@@ -2300,85 +2311,44 @@ impl SettingsView {
         });
     }
 
-    /// The tab strip, with a dot on the tabs that hold unsaved changes. On a
-    /// compact page it wraps into rows of three.
-    fn tab_strip(
-        &self,
-        changed: &[EditorTab],
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The tabs, with a dot on those that hold unsaved changes. They wrap
+    /// onto further lines where there is no room for all.
+    fn tab_strip(&self, changed: &[EditorTab], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let rows = tab_rows(
-            compact
-                || self
-                    .profile
-                    .page_layout
-                    .is_some_and(|mode| mode.two_columns),
-        );
-        let per_row = rows.first().map_or(0, Vec::len);
-        v_flex()
+        h_flex()
             .w_full()
-            .p(px(4.))
+            .flex_wrap()
             .gap(px(4.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.surface_variant_line)
-            .bg(theme.window)
-            .children(rows.into_iter().map(|row| {
-                let missing = per_row - row.len();
-                h_flex()
-                    .w_full()
-                    .gap(px(4.))
-                    .children(row.into_iter().map(|tab| {
-                        let selected = tab == self.profile.tab;
-                        let dirty = changed.contains(&tab);
-                        let index = EditorTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
-                        div()
-                            .id(("profile-tab", index))
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(32.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.))
-                            .rounded(px(9.))
-                            .text_size(fs(13.))
-                            .font_weight(if selected {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .cursor_pointer()
-                            .when(selected, |el| {
-                                el.bg(theme.foreground.opacity(0.14)).shadow_sm()
-                            })
-                            .when(!selected, |el| el.hover(|el| el.bg(theme.ghost_hover)))
-                            .child(div().min_w_0().truncate().child(tab.label()))
-                            .when(dirty, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(theme.primary),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.profile.tab = tab;
-                                if tab == EditorTab::About {
-                                    this.load_badges(cx);
-                                }
-                                if let Some(target) = preview_target_for_tab(tab) {
-                                    this.profile.preview = target;
-                                }
-                                cx.notify();
-                            }))
+            .children(EditorTab::ALL.into_iter().enumerate().map(|(index, tab)| {
+                let selected = tab == self.profile.tab;
+                let tile = div()
+                    .id(("profile-tab", index))
+                    .h(fs(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(radius::CONTROL)
+                    .text_size(fs(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer();
+                focus::control(tile, &theme)
+                    .when(selected, |el| el.bg(theme.list_active))
+                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .child(tab.label())
+                    .when(changed.contains(&tab), |el| {
+                        el.child(div().size(px(6.)).rounded_full().bg(theme.primary))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.profile.tab = tab;
+                        if tab == EditorTab::About {
+                            this.load_badges(cx);
+                        }
+                        if let Some(target) = preview_target_for_tab(tab) {
+                            this.profile.preview = target;
+                        }
+                        cx.notify();
                     }))
-                    // Keeps the tabs of a shorter last row as wide as the others.
-                    .children((0..missing).map(|_| div().flex_1()))
             }))
             .into_any_element()
     }
@@ -2520,7 +2490,7 @@ impl SettingsView {
         if let Some(None) = self.profile.data_room {
             editor.push(self.share_setup(compact, cx));
         }
-        editor.push(self.tab_strip(&changed, compact, cx));
+        editor.push(self.tab_strip(&changed, cx));
         if let Some(notice) = self.profile.notice.clone() {
             editor.push(kit::hint(cx, notice));
         }

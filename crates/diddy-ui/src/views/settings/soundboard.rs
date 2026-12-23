@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use super::SettingsView;
 use super::calls::{HotkeyTarget, format_hotkey};
 use super::kit::{
-    self, Tone, card, error_line, field, pill, row, row_with, section_with, switch_row,
+    self, Tone, button, card, error_line, field, row, row_with, section_with, switch_row,
 };
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
-use crate::components::{InputEvent, TextInput, h_flex, icon, v_flex};
+use crate::components::{IconButton, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -129,7 +129,7 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
             .into_any_element()
     } else {
         let path = sound.path.clone();
-        pill(
+        button(
             cx,
             SharedString::from(format!("clip-download-{}", sound.path)),
             diddy_i18n::t!("Download"),
@@ -253,15 +253,15 @@ impl SettingsView {
     }
 
     pub(super) fn soundboard_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let add = pill(
+        let add = button(
             cx,
             "clip-add",
             diddy_i18n::t!("Add sound"),
             Tone::Primary,
             cx.listener(|this, _, _, cx| this.add_clips(cx)),
         )
-        .when(self.soundboard.busy, |el| el.opacity(0.6));
-        let import = pill(
+        .disabled(self.soundboard.busy);
+        let import = button(
             cx,
             "clip-myinstants",
             diddy_i18n::t!("Import from MyInstants"),
@@ -273,7 +273,7 @@ impl SettingsView {
         let missing = soundboard_sync::missing(cx);
         let download_all = (missing.len() > 1).then(|| {
             let paths: Vec<String> = missing.iter().map(|sound| sound.path.clone()).collect();
-            pill(
+            button(
                 cx,
                 "clip-download-all",
                 diddy_i18n::t!("Download all ({{count}})", count = missing.len()),
@@ -379,7 +379,7 @@ impl SettingsView {
             move |on, window, cx| toggle(&on, window, cx),
         )];
         if self.soundboard.confirm_auto_download {
-            let confirm = pill(
+            let confirm = button(
                 cx,
                 "soundboard-auto-download-confirm",
                 diddy_i18n::t!("Turn on"),
@@ -391,7 +391,7 @@ impl SettingsView {
                     cx.notify();
                 }),
             );
-            let cancel = pill(
+            let cancel = button(
                 cx,
                 "soundboard-auto-download-cancel",
                 diddy_i18n::t!("Cancel"),
@@ -427,15 +427,22 @@ impl SettingsView {
             None => name.clone(),
         };
 
-        let play = kit::icon_square(cx, ("clip-play", id.as_u128() as u64), Icon::Play).on_click(
-            move |_, _, cx| {
-                let audio = cx.global::<Audio>();
-                audio.player.play_clip(&audio.soundboard, id);
-            },
-        );
-        let step = |cx: &mut Context<Self>, key: &'static str, glyph: Icon, next: u8| {
-            kit::icon_square(cx, (key, id.as_u128() as u64), glyph)
-                .when(next == volume, |el| el.opacity(0.4))
+        let play = IconButton::new(
+            ("clip-play", id.as_u128() as u64),
+            Icon::Play,
+            diddy_i18n::t!("Play"),
+        )
+        .on_click(move |_, _, cx| {
+            let audio = cx.global::<Audio>();
+            audio.player.play_clip(&audio.soundboard, id);
+        });
+        let step = |cx: &mut Context<Self>,
+                    key: &'static str,
+                    glyph: Icon,
+                    label: &'static str,
+                    next: u8| {
+            IconButton::new((key, id.as_u128() as u64), glyph, label)
+                .disabled(next == volume)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.change_clips(move |library| library.set_volume(id, next), cx);
                 }))
@@ -444,16 +451,18 @@ impl SettingsView {
             cx,
             "clip-quieter",
             Icon::Minus,
+            diddy_i18n::t!("Quieter"),
             volume.saturating_sub(VOLUME_STEP),
         );
         let louder = step(
             cx,
             "clip-louder",
             Icon::Plus,
+            diddy_i18n::t!("Louder"),
             volume.saturating_add(VOLUME_STEP).min(100),
         );
         let recording = self.recording == Some(HotkeyTarget::Clip(id));
-        let key = pill(
+        let key = button(
             cx,
             ("clip-key", id.as_u128() as u64),
             match clip.hotkey.as_deref() {
@@ -473,21 +482,21 @@ impl SettingsView {
                 cx.notify();
             }),
         );
-        let rename = pill(
+        let rename = button(
             cx,
             ("clip-rename", id.as_u128() as u64),
             diddy_i18n::t!("Rename"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.start_rename(id, name.clone(), window, cx)),
         );
-        let emoji = pill(
+        let emoji = button(
             cx,
             ("clip-emoji", id.as_u128() as u64),
             diddy_i18n::t!("Emoji"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.pick_emoji(id, window, cx)),
         );
-        let delete = pill(
+        let delete = button(
             cx,
             ("clip-delete", id.as_u128() as u64),
             diddy_i18n::t!("Delete"),
@@ -499,12 +508,13 @@ impl SettingsView {
         );
 
         let controls = h_flex()
-            .gap(px(6.))
+            .flex_wrap()
+            .gap(px(4.))
             .child(play)
             .child(quieter)
             .child(
                 div()
-                    .w(px(40.))
+                    .min_w(kit::fs(40.))
                     .text_center()
                     .text_size(kit::fs(12.))
                     .child(format!("{volume}%")),
@@ -539,7 +549,7 @@ impl SettingsView {
     /// The row's lower part while its key is being recorded.
     fn key_recording(&mut self, clip: &Clip, cx: &mut Context<Self>) -> AnyElement {
         let id = clip.id;
-        let cancel = pill(
+        let cancel = button(
             cx,
             "clip-key-cancel",
             diddy_i18n::t!("Cancel"),
@@ -550,7 +560,7 @@ impl SettingsView {
             }),
         );
         let remove = clip.hotkey.is_some().then(|| {
-            pill(
+            button(
                 cx,
                 "clip-key-remove",
                 diddy_i18n::t!("Remove key"),
@@ -578,7 +588,7 @@ impl SettingsView {
     /// The row's lower part while this clip is being changed.
     fn clip_edit(&self, clip: &Clip, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = clip.id;
-        let cancel = pill(
+        let cancel = button(
             cx,
             "clip-edit-cancel",
             diddy_i18n::t!("Cancel"),
@@ -592,7 +602,7 @@ impl SettingsView {
         Some(match self.soundboard.edit.as_ref()? {
             Edit::Rename(target, input) if *target == id => {
                 let value = input.clone();
-                let save = pill(
+                let save = button(
                     cx,
                     "clip-rename-save",
                     diddy_i18n::t!("Save"),
@@ -610,7 +620,7 @@ impl SettingsView {
             }
             Edit::Emoji(target, picker) if *target == id => {
                 let remove = clip.emoji.is_some().then(|| {
-                    pill(
+                    button(
                         cx,
                         "clip-emoji-remove",
                         diddy_i18n::t!("Remove emoji"),
@@ -628,7 +638,7 @@ impl SettingsView {
             }
             Edit::Delete(target) if *target == id => {
                 let source = clip.myinstants.clone();
-                let confirm = pill(
+                let confirm = button(
                     cx,
                     "clip-delete-confirm",
                     diddy_i18n::t!("Delete"),
