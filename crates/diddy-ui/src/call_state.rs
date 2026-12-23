@@ -87,6 +87,8 @@ pub struct CallUiState {
 struct CallError {
     room_id: String,
     message: String,
+    /// What failed, if the call says so and not the system or the SDK.
+    failure: Option<CallFailure>,
 }
 
 /// A call we are no longer in. The server tells the room only later, and
@@ -143,7 +145,22 @@ impl CallUiState {
         self.error = Some(CallError {
             room_id: room_id.to_owned(),
             message,
+            failure: None,
         });
+    }
+
+    /// Notes what the error shown in `room_id` was about.
+    pub fn explain_error(&mut self, room_id: &str, failure: Option<CallFailure>) {
+        if let Some(error) = self.error.as_mut().filter(|e| e.room_id == room_id) {
+            error.failure = failure;
+        }
+    }
+
+    pub fn failure_in(&self, room_id: &str) -> Option<&CallFailure> {
+        self.error
+            .as_ref()
+            .filter(|error| error.room_id == room_id)
+            .and_then(|error| error.failure.as_ref())
     }
 
     pub fn error_in(&self, room_id: &str) -> Option<&str> {
@@ -1167,12 +1184,12 @@ pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
 mod spec;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use diddy_core::CallParticipant;
 
     use super::*;
 
-    pub(super) fn session(room: &str, status: CallStatus) -> CallSessionView {
+    pub(crate) fn session(room: &str, status: CallStatus) -> CallSessionView {
         CallSessionView {
             room_id: room.to_owned(),
             status,
@@ -1588,7 +1605,7 @@ mod tests {
         assert_eq!(state.error_in("!a:x"), None);
     }
 
-    pub(super) fn person(user_id: &str, is_local: bool) -> CallParticipant {
+    pub(crate) fn person(user_id: &str, is_local: bool) -> CallParticipant {
         CallParticipant {
             member_id: format!("{user_id}:{is_local}"),
             user_id: user_id.to_owned(),

@@ -1,15 +1,19 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
-    CAMERA_CAPTURE_AVAILABLE, CallAudio, CallStatus, FrameSlot, MicProblem, VideoSource,
-    VideoStream,
+    CAMERA_CAPTURE_AVAILABLE, CallAudio, CallFailure, CallNotice, CallStatus, FrameSlot,
+    MicProblem, VideoSource, VideoStream,
 };
 use gpui::prelude::*;
-use gpui::{App, Entity, EventEmitter, Pixels, Point, RenderImage, Window, div};
+use gpui::{
+    App, Bounds, Entity, EventEmitter, KeyBinding, Pixels, Point, RenderImage, Window, actions, div,
+};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
@@ -20,10 +24,13 @@ use crate::components::v_flex;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 
+mod clock;
 mod companion_dialog;
 mod controls;
 mod devices;
 mod header;
+mod layout;
+mod mic_check;
 mod panel;
 mod plugin_dialog;
 mod plugin_panel;
@@ -31,33 +38,65 @@ mod prescreen;
 mod soundboard;
 mod stage;
 mod stream_view;
+mod tile;
+mod volume;
 mod widgets;
+mod words;
 
 pub use header::CallHeaderButton;
 pub use panel::call_panel;
 
-/// The drop shadow of the incoming call banner.
-pub(super) fn banner_shadow() -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: gpui::black().opacity(0.28),
-        offset: gpui::point(gpui::px(0.), gpui::px(8.)),
-        blur_radius: gpui::px(20.),
-        spread_radius: gpui::px(0.),
-        inset: false,
-    }]
+actions!(call, [ToggleMicrophone, ToggleSound]);
+
+/// The keys of the microphone and sound buttons, for their tooltips.
+const MIC_KEY: &str = if cfg!(target_os = "macos") {
+    "\u{21e7}\u{2318}M"
+} else {
+    "Ctrl+Shift+M"
+};
+const SOUND_KEY: &str = if cfg!(target_os = "macos") {
+    "\u{21e7}\u{2318}D"
+} else {
+    "Ctrl+Shift+D"
+};
+
+fn key_bindings() -> Vec<KeyBinding> {
+    let (mic, sound) = if cfg!(target_os = "macos") {
+        ("cmd-shift-m", "cmd-shift-d")
+    } else {
+        ("ctrl-shift-m", "ctrl-shift-d")
+    };
+    vec![
+        KeyBinding::new(mic, ToggleMicrophone, None),
+        KeyBinding::new(sound, ToggleSound, None),
+    ]
+}
+
+/// Call once at startup. The keys work wherever one is in the app; outside a
+/// call they do nothing.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+    cx.on_action(|_: &ToggleMicrophone, cx| press_microphone(&AppState::global(cx), cx));
+    cx.on_action(|_: &ToggleSound, cx| press_sound(&AppState::global(cx), cx));
 }
 
 /// Repaint rate while video is on screen, matching the capped frame rate of
 /// the media side.
 const REPAINT_INTERVAL: Duration = Duration::from_millis(66);
 
+/// What a call command that failed says, and what it was about.
+type Failed = (String, Option<CallFailure>);
+
 async fn report(
     result: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
-) -> Option<String> {
+) -> Option<Failed> {
     result.await.err().map(|err| {
         // The log stays in English, whatever the interface speaks.
         tracing::warn!("call command failed: {err:#}");
-        call_state::error_text(&err)
+        (
+            call_state::error_text(&err),
+            err.downcast_ref::<CallFailure>().cloned(),
+        )
     })
 }
 
@@ -84,7 +123,7 @@ pub(super) fn run_command(
     });
     let state = state.clone();
     cx.spawn(async move |cx| {
-        if let Some(message) = report(future).await {
+        if let Some((message, _)) = report(future).await {
             state.update(cx, |state, cx| {
                 state.calls.fail(&room_id, message);
                 cx.notify();
@@ -125,6 +164,15 @@ pub(super) fn set_camera(state: &Entity<AppState>, on: bool, cx: &mut App) {
         app.core().switch_companion(None, Some(on));
     } else {
         run_command(state, cx, |core| core.set_call_camera(on));
+    }
+}
+
+/// Starts or stops sharing the screen.
+fn toggle_share(state: &Entity<AppState>, sharing: bool, cx: &mut App) {
+    if sharing {
+        run_command(state, cx, |core| core.stop_call_screen_share());
+    } else {
+        run_command(state, cx, |core| core.start_call_screen_share(None));
     }
 }
 
@@ -184,12 +232,14 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
         if error.is_none()
             && prefs.video
             && CAMERA_CAPTURE_AVAILABLE
-            && let Some(message) = report(core.set_call_camera(true)).await
+            && let Some((message, _)) = report(core.set_call_camera(true)).await
         {
             tracing::warn!("turning the camera on failed: {message}");
         }
         state.update(cx, |state, cx| {
-            state.calls.join_finished(&room_id, error);
+            let (message, failure) = error.unzip();
+            state.calls.join_finished(&room_id, message);
+            state.calls.explain_error(&room_id, failure.flatten());
             cx.notify();
         });
     })
@@ -204,6 +254,15 @@ pub fn start_call(state: &Entity<AppState>, room_id: String, video: bool, cx: &m
         ..CallPrefs::default()
     };
     join_call(state, room_id, prefs, cx);
+}
+
+/// The room's picture, in a direct chat the other person's.
+fn room_picture(state: &AppState, room: &diddy_core::RoomSummary) -> Option<String> {
+    let partner = room.dm_user_id.as_deref().filter(|_| room.is_direct);
+    room.avatar_url.clone().or_else(|| {
+        room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
+            .map(str::to_owned)
+    })
 }
 
 /// A person on the call as the room knows them.
@@ -222,17 +281,23 @@ struct People {
     asked: HashSet<String>,
 }
 
-/// Where a bar menu opens and which one it is.
-#[derive(Clone, PartialEq)]
+/// The menus of the call view.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum BarMenu {
     Devices(CallDeviceKind),
     Soundboard,
     Share,
     Reactions,
+    /// The soundboard and what plugins offer.
+    Activities,
     More,
+    /// Who is in the call.
+    People,
     /// The options of the plugin panel's choice control with this index.
     PluginChoice(String, usize),
 }
+
+type MenuPlaces = Rc<RefCell<Vec<(BarMenu, Bounds<Pixels>)>>>;
 
 /// The view of a room's call, in the place of its timeline.
 pub struct CallView {
@@ -242,7 +307,23 @@ pub struct CallView {
     images: HashMap<(String, VideoSource), PaintedFrame>,
     repainting: bool,
     people: People,
-    pub(super) menu: Option<(BarMenu, Point<Pixels>)>,
+    pub(super) menu: Option<BarMenu>,
+    /// Where the buttons that open a menu are, as last drawn.
+    menu_places: MenuPlaces,
+    /// The menu that closed last and when.
+    dismissed: Option<(BarMenu, Instant)>,
+    /// The press under way closed the menu of the button it is on.
+    press_closed_menu: bool,
+    /// The stage was drawn last, not the prescreen.
+    on_stage: bool,
+    /// The room drawn last.
+    room: String,
+    /// What the control bar shows, as last drawn.
+    bar: layout::BarLayout,
+    /// The size of the stage, as last drawn.
+    stage_size: Rc<Cell<Option<(f32, f32)>>>,
+    /// The microphone is being checked before joining this room's call.
+    mic_check: Option<(String, Entity<mic_check::MicCheck>)>,
     pub(super) device_menu: Option<Entity<devices::DeviceMenu>>,
     pub(super) soundboard_menu: Option<Entity<soundboard::SoundboardMenu>>,
     /// The tile shown large, as `stage::key` of the item.
@@ -258,6 +339,7 @@ pub struct CallView {
     pub(super) companion_dialog: Option<Entity<companion_dialog::CompanionDialog>>,
     /// The microphone problem the user has said "OK" to.
     pub(super) dismissed_mic_problem: Option<MicProblem>,
+    pub(super) dismissed_notice: Option<CallNotice>,
     /// The user said "OK" to the hint that this device is not verified.
     pub(super) dismissed_unverified_hint: bool,
     /// The right-click menu of a person on the stage: where it was opened,
@@ -287,6 +369,8 @@ impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, state, cx| {
+            let session = state.read(cx).calls.session.clone();
+            clock::follow(session.as_ref(), cx);
             let state = state.read(cx);
             let session = state.calls.session.as_ref();
             if !session.is_some_and(|s| s.screen_sharing) {
@@ -294,6 +378,12 @@ impl CallView {
             }
             if session.is_none() {
                 this.volumes.clear();
+            }
+            // The microphone does not stay open for a room left behind.
+            if this.mic_check.as_ref().is_some_and(|(room, _)| {
+                state.selected_room.as_ref() != Some(room) || state.calls.joining(room)
+            }) {
+                this.mic_check = None;
             }
             // The workspace keeps this entity even while another room is
             // open. In that case render() never gets to retire old images.
@@ -318,6 +408,14 @@ impl CallView {
             repainting: false,
             people: People::default(),
             menu: None,
+            menu_places: Rc::default(),
+            dismissed: None,
+            press_closed_menu: false,
+            on_stage: false,
+            room: String::new(),
+            bar: layout::bar_layout(f32::MAX, 0.),
+            stage_size: Rc::default(),
+            mic_check: None,
             device_menu: None,
             soundboard_menu: None,
             focus: None,
@@ -326,6 +424,7 @@ impl CallView {
             plugin_dialog: None,
             companion_dialog: None,
             dismissed_mic_problem: None,
+            dismissed_notice: None,
             dismissed_unverified_hint: false,
             preview_hidden: false,
             user_menu: None,
@@ -337,8 +436,11 @@ impl CallView {
     /// when a call is over the room shows its messages, and this view is not
     /// drawn any more to notice.
     pub(super) fn leave_stage(&mut self, window: &mut Window) {
-        self.menu = None;
-        self.device_menu = None;
+        // The prescreen has device menus of its own.
+        if std::mem::take(&mut self.on_stage) {
+            self.menu = None;
+            self.device_menu = None;
+        }
         self.soundboard_menu = None;
         self.user_menu = None;
         self.plugin_dialog = None;
@@ -503,6 +605,10 @@ impl Render for CallView {
                 .filter(|session| session.room_id == room_id);
             (room_id, session)
         };
+        if self.room != room_id {
+            self.room.clone_from(&room_id);
+            self.close_menu(cx);
+        }
         let mut users: HashSet<String> = self
             .state
             .read(cx)
@@ -542,10 +648,16 @@ impl Render for CallView {
         }) {
             self.plugin_dialog = None;
         }
-        if let Some((BarMenu::PluginChoice(plugin, _), _)) = &self.menu
+        if let Some(BarMenu::PluginChoice(plugin, _)) = &self.menu
             && crate::plugin_page::front(cx).is_none_or(|(id, _)| id != plugin)
         {
             self.close_menu(cx);
+        }
+        if on_stage && !self.on_stage {
+            self.close_menu(cx);
+            self.menu_places.borrow_mut().clear();
+            self.mic_check = None;
+            self.on_stage = true;
         }
         if !on_stage {
             // The player is part of the stage.
@@ -569,5 +681,20 @@ impl Render for CallView {
             .children(self.plugin_dialog.clone())
             .children(self.companion_dialog.clone())
             .children(self.participant_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_parse_and_match_their_tooltips() {
+        let keys: Vec<_> = key_bindings()
+            .iter()
+            .map(|binding| binding.keystrokes()[0].key().to_owned())
+            .collect();
+        assert_eq!(keys, ["m", "d"]);
+        assert!(MIC_KEY.ends_with('M') && SOUND_KEY.ends_with('D'));
     }
 }

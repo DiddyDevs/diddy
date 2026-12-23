@@ -5,14 +5,16 @@ use diddy_core::CallStatus;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
 
+use super::widgets::popover_title;
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, clip_audio, import_clips};
-use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::components::{
+    Button, EmptyState, IconButton, Tooltip, focus, h_flex, icon, skeleton, v_flex,
+};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::myinstants::OpenMyInstantsImport;
-use crate::views::settings::kit;
 
 pub(in crate::views) struct SoundboardMenu {
     state: Entity<AppState>,
@@ -119,12 +121,13 @@ impl SoundboardMenu {
         let theme = cx.theme().clone();
         let id = clip.id;
         let name: SharedString = clip.name.clone().into();
-        v_flex()
+        let tile = v_flex()
             .id(id)
-            .w(px(100.))
-            .h(px(64.))
+            .w(px(108.))
+            .min_h(fs(64.))
             .px(px(6.))
-            .gap(px(2.))
+            .py(px(8.))
+            .gap(px(4.))
             .items_center()
             .justify_center()
             .rounded(radius::CONTROL)
@@ -132,9 +135,10 @@ impl SoundboardMenu {
             .child(match &clip.emoji {
                 Some(emoji) => div()
                     .text_size(fs(20.))
+                    .line_height(fs(24.))
                     .child(emoji.clone())
                     .into_any_element(),
-                None => icon(Icon::Play, px(16.)).into_any_element(),
+                None => icon(Icon::Play, px(18.)).into_any_element(),
             })
             .child(
                 div()
@@ -144,17 +148,23 @@ impl SoundboardMenu {
                     .text_size(fs(font_size::CAPTION))
                     .child(name.clone()),
             )
-            .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
-            .map(|tile| {
-                if enabled {
-                    tile.cursor_pointer()
-                        .hover(move |el| el.bg(theme.list_hover))
-                        .on_click(cx.listener(move |this, _, _, cx| this.play(id, cx)))
-                } else {
-                    tile.opacity(0.5)
-                }
-            })
+            .tooltip(move |_, cx| Tooltip::text(name.clone(), cx));
+        if !enabled {
+            return tile.opacity(0.5).into_any_element();
+        }
+        let hover = theme.surface_variant.blend(theme.list_hover);
+        focus::control(tile, &theme)
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.play(id, cx)))
             .into_any_element()
+    }
+
+    fn import_from_web(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
+        // A menu is drawn above everything, the dialog included.
+        self.done = true;
+        cx.notify();
     }
 }
 
@@ -173,7 +183,7 @@ impl Render for SoundboardMenu {
         let enabled = connected && !deafened;
         let note = |text: SharedString| {
             div()
-                .px(px(4.))
+                .px(px(8.))
                 .text_size(fs(font_size::CAPTION))
                 .text_color(theme.muted_foreground)
                 .child(text)
@@ -186,40 +196,50 @@ impl Render for SoundboardMenu {
             .map(|clip| self.tile(clip, enabled, cx))
             .collect();
 
+        let import = |id: &'static str| {
+            Button::new(id, diddy_i18n::t!("Import from MyInstants"))
+                .on_click(cx.listener(|this, _, window, cx| this.import_from_web(window, cx)))
+        };
         v_flex()
             .gap(px(8.))
             .child(
                 h_flex()
-                    .justify_between()
-                    .pl(px(4.))
-                    .child(
-                        div()
-                            .text_size(fs(font_size::CALLOUT))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Soundboard")),
-                    )
-                    .child(
-                        kit::button(
-                            cx,
-                            "soundboard-add",
-                            diddy_i18n::t!("Add sound"),
-                            kit::Tone::Secondary,
-                            cx.listener(|this, _, _, cx| this.add(cx)),
+                    .child(popover_title(diddy_i18n::t!("Soundboard")))
+                    .when(!empty, |el| {
+                        el.child(
+                            IconButton::new(
+                                "soundboard-add",
+                                Icon::Plus,
+                                diddy_i18n::t!("Add sound"),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                         )
-                        .disabled(self.busy),
-                    ),
+                    }),
             )
             .when(self.clips.is_none(), |el| {
-                el.child(note(diddy_i18n::t!("Loading sounds…").into()))
+                el.child(
+                    h_flex()
+                        .gap(px(8.))
+                        .children((0..3).map(|_| skeleton(px(108.), px(64.), &theme))),
+                )
             })
             .when(empty, |el| {
-                el.child(note(
-                    diddy_i18n::t!(
-                        "No sounds yet. Add short clips ({{formats}}) and click them to play for everyone in the call.",
-                        formats = CLIP_FORMATS
-                    )
-                    .into(),
-                ))
+                el.child(
+                    EmptyState::new(Icon::VolumeHigh, diddy_i18n::t!("No sounds yet"))
+                        .compact()
+                        .text(diddy_i18n::t!(
+                            "Add short clips ({{formats}}) and click them to play for everyone in the call.",
+                            formats = CLIP_FORMATS
+                        ))
+                        .action(
+                            Button::new("soundboard-add-first", diddy_i18n::t!("Add sound"))
+                                .primary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                        )
+                        .action(import("soundboard-myinstants-first")),
+                )
             })
             .when(deafened && !empty, |el| {
                 el.child(note(
@@ -229,30 +249,21 @@ impl Render for SoundboardMenu {
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
-                        .px(px(4.))
+                        .px(px(8.))
                         .text_size(fs(font_size::CAPTION))
                         .text_color(theme.danger)
                         .child(error),
                 )
             })
-            .child(
-                div()
-                    .id("soundboard-clips")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .child(h_flex().flex_wrap().gap(px(8.)).children(tiles)),
-            )
-            .child(kit::button(
-                cx,
-                "soundboard-myinstants",
-                diddy_i18n::t!("Import from MyInstants"),
-                kit::Tone::Secondary,
-                cx.listener(|this, _, window, cx| {
-                    window.dispatch_action(Box::new(OpenMyInstantsImport), cx);
-                    // A menu is drawn above everything, the dialog included.
-                    this.done = true;
-                    cx.notify();
-                }),
-            ))
+            .when(!tiles.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("soundboard-clips")
+                        .max_h(px(300.))
+                        .overflow_y_scroll()
+                        .child(h_flex().flex_wrap().gap(px(8.)).children(tiles)),
+                )
+                .child(h_flex().child(import("soundboard-myinstants")))
+            })
     }
 }

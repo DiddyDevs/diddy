@@ -99,7 +99,10 @@ pub fn members_fit(width: f32) -> bool {
     width > TABLET_MAX_WIDTH
 }
 
-pub(super) const CALL_CHAT_WIDTH: f32 = 456.;
+pub(super) const CALL_CHAT_WIDTH: f32 = 360.;
+/// From this much spare width on, the chat stands beside the call: its bar
+/// still has room for the most important buttons then.
+const CALL_CHAT_SPARE: f32 = 280.;
 
 /// A drawer that would squeeze the room below its minimum width floats
 /// above it instead. Reserve space for the outermost drawer first.
@@ -161,7 +164,7 @@ pub(super) fn room_layout(
         spare -= thread_width;
         column -= thread_width;
     }
-    let overlay_chat = chat && spare < CALL_CHAT_WIDTH;
+    let overlay_chat = chat && spare < CALL_CHAT_SPARE;
     if chat && !overlay_chat {
         column -= CALL_CHAT_WIDTH;
     }
@@ -575,7 +578,8 @@ mod tests {
         assert!(!inline.overlay_thread);
         assert!(inline.compact_search);
         assert!(layout(1200., false, true, true).overlay_chat);
-        assert!(!layout(1256., false, false, true).overlay_chat);
+        assert!(layout(1079., false, false, true).overlay_chat);
+        assert!(!layout(1080., false, false, true).overlay_chat);
         assert!(!layout(1656., false, true, true).overlay_chat);
     }
 

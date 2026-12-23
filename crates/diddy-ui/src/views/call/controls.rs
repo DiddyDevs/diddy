@@ -1,140 +1,163 @@
+use std::time::{Duration, Instant};
+
 use diddy_core::companion::{CompanionPhase, CompanionView};
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{CallSessionView, MicProblem};
+use diddy_plugins::call_view::ButtonPress;
 use gpui::Action as _;
 use gpui::prelude::*;
-use gpui::{Anchor, AnyElement, ClickEvent, Div, FontWeight, Stateful, div, px};
+use gpui::{
+    Anchor, AnyElement, Bounds, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
+    Stateful, Window, canvas, div, point, px,
+};
 
 use super::companion_dialog::{CompanionDialog, CompanionDialogClosed};
 use super::devices::DeviceMenu;
+use super::layout::{self, BarItem, BarLayout};
 use super::soundboard::SoundboardMenu;
-use super::widgets::{
-    Tone, chevron, control_button, control_card, divider, menu_row, popover, shadow, split,
-};
+use super::widgets::{Tone, chevron, control_button, control_card, divider, popover, split};
+use super::words::{key_name, with_key};
 use super::{BarMenu, CallView, press_microphone, press_sound, run_command, set_camera};
 use crate::call_state;
 use crate::companion_model::{LineButton, bar_line, button_label};
-use crate::components::{h_flex, icon, v_flex};
+use crate::components::{ContextMenu, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::plugin_page;
+use crate::plugin_page_model::plugin_icon;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
-/// Windows narrower than this drop the hairlines and the word "Leave".
-const COMPACT_WIDTH: f32 = 760.;
+/// Between a button and the menu it opens.
+const MENU_GAP: Pixels = px(8.);
+/// A press outside a menu closes it before the button under the pointer hears
+/// of the press; both happen within this time.
+const SAME_PRESS: Duration = Duration::from_millis(50);
 
 impl CallView {
+    /// Makes `button` open `menu` next to itself, or close it.
+    pub(super) fn opens(
+        &self,
+        button: Stateful<Div>,
+        menu: BarMenu,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (places, placed) = (self.menu_places.clone(), menu.clone());
+        let pressed = menu.clone();
+        button
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        let mut places = places.borrow_mut();
+                        places.retain(|(menu, _)| *menu != placed);
+                        places.push((placed, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    this.press_closed_menu = this
+                        .dismissed
+                        .take()
+                        .is_some_and(|(menu, at)| menu == pressed && at.elapsed() < SAME_PRESS);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if std::mem::take(&mut this.press_closed_menu) || this.menu_is_open(&menu) {
+                    this.close_menu(cx);
+                } else {
+                    this.show_menu(menu.clone(), cx);
+                }
+            }))
+    }
+
+    pub(super) fn menu_is_open(&self, menu: &BarMenu) -> bool {
+        self.menu.as_ref() == Some(menu)
+    }
+
+    pub(super) fn show_menu(&mut self, menu: BarMenu, cx: &mut Context<Self>) {
+        self.close_menu(cx);
+        match menu {
+            BarMenu::Devices(kind) => {
+                self.device_menu = Some(cx.new(|cx| DeviceMenu::new(kind, cx)));
+            }
+            BarMenu::Soundboard => self.soundboard_menu = Some(cx.new(SoundboardMenu::new)),
+            _ => {}
+        }
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    /// `menu` was left without choosing anything, or something was chosen in
+    /// it, which may have opened another one.
+    fn dismiss_menu(&mut self, menu: &BarMenu, cx: &mut Context<Self>) {
+        if self.menu_is_open(menu) {
+            self.close_menu(cx);
+            self.dismissed = Some((menu.clone(), Instant::now()));
+        }
+    }
+
+    /// Where the button of `menu` is: its own one, or the one its row moved to.
+    fn menu_place(&self, menu: &BarMenu) -> Bounds<Pixels> {
+        let places = self.menu_places.borrow();
+        let find = |menu: &BarMenu| {
+            places
+                .iter()
+                .find(|(placed, _)| placed == menu)
+                .map(|(_, bounds)| *bounds)
+        };
+        let parent = match menu {
+            BarMenu::Soundboard => find(&BarMenu::Activities),
+            _ => None,
+        };
+        find(menu)
+            .or(parent)
+            .or_else(|| find(&BarMenu::More))
+            .unwrap_or_default()
+    }
+
     /// The chat toggle of the prescreen and the bar.
-    pub(super) fn chat_button(&self, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn chat_button(&self, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         control_button(
             "call-chat",
             Icon::Message,
             open,
             if open { Tone::Primary } else { Tone::Neutral },
-            if open {
-                diddy_i18n::t!("Close Chat")
-            } else {
-                diddy_i18n::t!("Open Chat")
-            },
+            chat_label(open),
             cx,
         )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |state, cx| {
-                state.calls.chat_open = !state.calls.chat_open;
-                cx.notify();
-            });
-        }))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_chat(cx)))
     }
 
-    /// A chevron that opens `menu` above itself.
-    fn chevron_for(
+    fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.calls.chat_open = !state.calls.chat_open;
+            cx.notify();
+        });
+    }
+
+    /// The chevron of a split button that opens the device list of `kind`.
+    pub(super) fn device_chevron(
         &self,
-        id: &'static str,
-        tip: &'static str,
-        menu: BarMenu,
+        kind: CallDeviceKind,
+        tone: Tone,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let open = self.menu.as_ref().is_some_and(|(open, _)| *open == menu);
-        chevron(id, tip, open, cx).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if this.menu.as_ref().is_some_and(|(open, _)| *open == menu) {
-                this.close_menu(cx);
-                return;
+        let (id, tip) = match kind {
+            CallDeviceKind::Microphone => {
+                ("bar-mic-devices", diddy_i18n::t!("Choose a microphone"))
             }
-            let mut position = event.position();
-            position.y -= px(18.);
-            if matches!(menu, BarMenu::Devices(_)) {
-                // Centred above the chevron: the menu is 280 px wide.
-                position.x -= px(140.);
-            }
-            this.close_menu(cx);
-            this.menu = Some((menu.clone(), position));
-            this.device_menu = match menu {
-                BarMenu::Devices(kind) => Some(cx.new(|cx| DeviceMenu::new(kind, cx))),
-                _ => None,
-            };
-            cx.notify();
-        }))
-    }
-
-    /// Opens the soundboard above itself.
-    fn soundboard_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self
-            .menu
-            .as_ref()
-            .is_some_and(|(menu, _)| *menu == BarMenu::Soundboard);
-        control_button(
-            "bar-soundboard",
-            Icon::Play,
-            open,
-            if open { Tone::Primary } else { Tone::Neutral },
-            diddy_i18n::t!("Soundboard"),
-            cx,
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if open {
-                this.close_menu(cx);
-                return;
-            }
-            let mut position = event.position();
-            position.y -= px(26.);
-            this.close_menu(cx);
-            this.menu = Some((BarMenu::Soundboard, position));
-            this.soundboard_menu = Some(cx.new(SoundboardMenu::new));
-        }))
-    }
-
-    /// Opens the reactions menu above itself. Lit while our hand is up, so
-    /// we see that the others see it.
-    fn reactions_button(&self, hand_raised: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self
-            .menu
-            .as_ref()
-            .is_some_and(|(menu, _)| *menu == BarMenu::Reactions);
-        control_button(
-            "bar-reactions",
-            Icon::Smile,
-            open || hand_raised,
-            if open || hand_raised {
-                Tone::Primary
-            } else {
-                Tone::Neutral
-            },
-            if hand_raised {
-                diddy_i18n::t!("Reactions (your hand is raised)")
-            } else {
-                diddy_i18n::t!("Reactions")
-            },
-            cx,
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if open {
-                this.close_menu(cx);
-                return;
-            }
-            let mut position = event.position();
-            position.y -= px(26.);
-            this.close_menu(cx);
-            this.menu = Some((BarMenu::Reactions, position));
-            cx.notify();
-        }))
+            CallDeviceKind::Speakers => ("bar-sound-devices", diddy_i18n::t!("Choose speakers")),
+            CallDeviceKind::Camera => ("bar-camera-devices", diddy_i18n::t!("Choose a camera")),
+        };
+        let menu = BarMenu::Devices(kind);
+        let open = self.menu_is_open(&menu);
+        self.opens(chevron(id, tip, tone, open, cx), menu, cx)
     }
 
     /// Element Call's reactions, five to a row. Faded while ours still shows,
@@ -147,7 +170,8 @@ impl CallView {
             .session
             .as_ref()
             .is_some_and(call_state::own_reaction_showing);
-        let hover = cx.theme().list_hover;
+        let theme = cx.theme().clone();
+        let hover = theme.list_hover;
         div()
             .flex()
             .flex_wrap()
@@ -157,113 +181,104 @@ impl CallView {
                     .enumerate()
                     .map(|(index, reaction)| {
                         let emoji = reaction.emoji;
-                        div()
+                        let cell = div()
                             .id(("reaction-emoji", index))
-                            .size(px(40.))
+                            .size(fs(40.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(radius::CONTROL)
+                            .rounded(radius::SMALL)
                             .text_size(fs(22.))
-                            .child(emoji)
-                            .when(showing, |el| el.opacity(0.4))
-                            .when(!showing, |el| {
-                                el.cursor_pointer().hover(move |el| el.bg(hover)).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.close_menu(cx);
-                                        run_command(&this.state, cx, |core| {
-                                            core.send_call_reaction(emoji.to_owned())
-                                        });
-                                    }),
-                                )
-                            })
+                            .child(emoji);
+                        if showing {
+                            return cell.opacity(0.4);
+                        }
+                        focus::control(cell, &theme)
+                            .cursor_pointer()
+                            .hover(move |el| el.bg(hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_menu(cx);
+                                run_command(&this.state, cx, |core| {
+                                    core.send_call_reaction(emoji.to_owned())
+                                });
+                            }))
                     }),
             )
     }
 
-    /// Opens "Phone as camera & mic" (#90); lit while a phone is connected
-    /// or asked.
-    fn phone_button(
-        &self,
-        companion: Option<&CompanionView>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let busy = companion.is_some_and(|view| {
-            matches!(
-                view.phase,
-                CompanionPhase::Waiting | CompanionPhase::Connected
-            )
-        });
-        control_button(
-            "bar-phone",
-            Icon::Phone,
-            busy,
-            if busy { Tone::Primary } else { Tone::Neutral },
-            button_label(companion),
-            cx,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.close_menu(cx);
-            let state = this.state.clone();
-            let dialog = cx.new(|cx| CompanionDialog::new(state, cx));
-            cx.subscribe(&dialog, |this, _, _: &CompanionDialogClosed, cx| {
-                this.companion_dialog = None;
-                cx.notify();
-            })
-            .detach();
-            this.companion_dialog = Some(dialog);
+    fn open_companion_dialog(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let dialog = cx.new(|cx| CompanionDialog::new(state, cx));
+        cx.subscribe(&dialog, |this, _, _: &CompanionDialogClosed, cx| {
+            this.companion_dialog = None;
             cx.notify();
-        }))
+        })
+        .detach();
+        self.companion_dialog = Some(dialog);
+        cx.notify();
     }
 
-    pub(super) fn controls(
-        &mut self,
-        session: &CallSessionView,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let state = self.state.clone();
-        let compact = width < COMPACT_WIDTH;
-        let chat_open = state.read(cx).calls.chat_open;
-        // While our phone sends them, the buttons show and work the phone's
-        // microphone and camera (#90).
-        let calls = &state.read(cx).calls;
-        let companion = calls.companion.clone();
-        let phone_camera = calls.phone_camera();
-        let muted = calls.phone_microphone().map_or(session.muted, |on| !on);
-        let camera = phone_camera.unwrap_or(session.camera_on);
-        let (deafened, sharing) = (session.deafened, session.screen_sharing);
-        let leave_label = call_state::leave_label(&session.status);
+    /// Whether the camera button shows it as on: the phone's while it is the
+    /// one in use (#90).
+    fn camera_shown(&self, session: &CallSessionView, cx: &gpui::App) -> bool {
+        let calls = &self.state.read(cx).calls;
+        calls.phone_camera().unwrap_or(session.camera_on)
+    }
 
-        let mic = split(
+    fn press_camera(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.state.read(cx).calls.session.clone() else {
+            return;
+        };
+        let on = !self.camera_shown(&session, cx);
+        let phone = self.state.read(cx).calls.phone_camera().is_some();
+        if diddy_core::CAMERA_CAPTURE_AVAILABLE || phone {
+            set_camera(&self.state, on, cx);
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            state.calls.fail(
+                &session.room_id,
+                diddy_i18n::t!("Camera capture is not available in this build.").into(),
+            );
+            cx.notify();
+        });
+    }
+
+    fn mic_part(&self, muted: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tone = if muted { Tone::Critical } else { Tone::Neutral };
+        let label = if muted {
+            diddy_i18n::t!("Turn on microphone")
+        } else {
+            diddy_i18n::t!("Turn off microphone")
+        };
+        // The button only says so much while the key does the work.
+        let tip = push_to_talk_key(cx).map_or_else(
+            || with_key(label, super::MIC_KEY),
+            |key| diddy_i18n::t!("Hold {{key}} to talk", key = key),
+        );
+        split(
             "bar-mic-split",
             control_button(
                 "bar-mic",
                 if muted { Icon::MicMute } else { Icon::Mic },
                 muted,
-                if muted { Tone::Critical } else { Tone::Neutral },
-                if muted {
-                    diddy_i18n::t!("Turn on microphone")
-                } else {
-                    diddy_i18n::t!("Turn off microphone")
-                },
+                tone,
+                tip,
                 cx,
             )
-            .on_click({
-                let state = state.clone();
-                move |_, _, cx| press_microphone(&state, cx)
-            }),
-            self.chevron_for(
-                "bar-mic-devices",
-                diddy_i18n::t!("Microphone"),
-                BarMenu::Devices(CallDeviceKind::Microphone),
-                cx,
-            ),
-            false,
-            cx,
-        );
-        let sound = split(
+            .on_click(cx.listener(|this, _, _, cx| press_microphone(&this.state, cx))),
+            self.device_chevron(CallDeviceKind::Microphone, tone, cx),
+        )
+        .into_any_element()
+    }
+
+    fn sound_part(&self, deafened: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tone = if deafened {
+            Tone::Critical
+        } else {
+            Tone::Neutral
+        };
+        split(
             "bar-sound-split",
             control_button(
                 "bar-sound",
@@ -273,507 +288,683 @@ impl CallView {
                     Icon::Headphone
                 },
                 deafened,
-                if deafened {
-                    Tone::Critical
-                } else {
-                    Tone::Neutral
-                },
-                if deafened {
-                    diddy_i18n::t!("Turn On Sound")
-                } else {
-                    diddy_i18n::t!("Turn Off Sound")
-                },
+                tone,
+                with_key(sound_label(deafened), super::SOUND_KEY),
                 cx,
             )
-            .on_click({
-                let state = state.clone();
-                move |_, _, cx| press_sound(&state, cx)
-            }),
-            self.chevron_for(
-                "bar-sound-devices",
-                diddy_i18n::t!("Speakers"),
-                BarMenu::Devices(CallDeviceKind::Speakers),
-                cx,
-            ),
-            false,
-            cx,
-        );
-        let video = split(
+            .on_click(cx.listener(|this, _, _, cx| press_sound(&this.state, cx))),
+            self.device_chevron(CallDeviceKind::Speakers, tone, cx),
+        )
+        .into_any_element()
+    }
+
+    fn camera_part(&self, on: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tone = if on { Tone::Primary } else { Tone::Neutral };
+        split(
             "bar-camera-split",
             control_button(
                 "bar-camera",
-                if camera {
+                if on {
                     Icon::VideoCamera
                 } else {
                     Icon::VideoCameraMute
                 },
-                camera,
-                if camera { Tone::Primary } else { Tone::Neutral },
-                if camera {
-                    diddy_i18n::t!("Stop Camera")
+                on,
+                tone,
+                if on {
+                    diddy_i18n::t!("Turn off camera")
                 } else {
-                    diddy_i18n::t!("Start Camera")
+                    diddy_i18n::t!("Turn on camera")
                 },
                 cx,
             )
-            .on_click({
-                let state = state.clone();
-                let room_id = session.room_id.clone();
-                move |_, _, cx| {
-                    if diddy_core::CAMERA_CAPTURE_AVAILABLE || phone_camera.is_some() {
-                        set_camera(&state, !camera, cx);
-                    } else {
-                        state.update(cx, |state, cx| {
-                            state.calls.fail(
-                                &room_id,
-                                diddy_i18n::t!("Camera capture is not available in this build.")
-                                    .into(),
-                            );
-                            cx.notify();
-                        });
-                    }
-                }
-            }),
-            self.chevron_for(
-                "bar-camera-devices",
-                diddy_i18n::t!("Camera"),
-                BarMenu::Devices(CallDeviceKind::Camera),
-                cx,
-            ),
-            camera,
-            cx,
-        );
-        let share_button = control_button(
-            "bar-share",
-            Icon::ScreenShare,
-            sharing,
-            if sharing {
-                Tone::Primary
-            } else {
-                Tone::Neutral
-            },
-            if sharing {
-                diddy_i18n::t!("Stop Screenshare")
-            } else {
-                diddy_i18n::t!("Start Screenshare")
-            },
-            cx,
+            .on_click(cx.listener(|this, _, _, cx| this.press_camera(cx))),
+            self.device_chevron(CallDeviceKind::Camera, tone, cx),
         )
-        .on_click({
-            let state = state.clone();
-            move |_, _, cx| {
-                if sharing {
-                    run_command(&state, cx, |core| core.stop_call_screen_share());
-                } else {
-                    run_command(&state, cx, |core| core.start_call_screen_share(None));
-                }
-            }
-        });
-        let share = if sharing {
-            split(
-                "bar-share-split",
-                share_button,
-                self.chevron_for(
-                    "bar-share-options",
-                    diddy_i18n::t!("Sharing options"),
-                    BarMenu::Share,
-                    cx,
-                ),
-                true,
+        .into_any_element()
+    }
+
+    /// Its chevron is there before sharing too, so that the bar keeps its
+    /// width when a share starts.
+    fn share_part(&self, sharing: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tone = if sharing {
+            Tone::Primary
+        } else {
+            Tone::Neutral
+        };
+        let open = self.menu_is_open(&BarMenu::Share);
+        split(
+            "bar-share-split",
+            control_button(
+                "bar-share",
+                Icon::ScreenShare,
+                sharing,
+                tone,
+                share_label(sharing),
                 cx,
             )
-            .into_any_element()
-        } else {
-            share_button.into_any_element()
-        };
-
-        let more = control_button(
-            "bar-more",
-            Icon::HorizontalDots,
-            false,
-            Tone::Neutral,
-            diddy_i18n::t!("More"),
-            cx,
+            .on_click(
+                cx.listener(move |this, _, _, cx| super::toggle_share(&this.state, sharing, cx)),
+            ),
+            self.opens(
+                chevron(
+                    "bar-share-options",
+                    diddy_i18n::t!("Sharing options"),
+                    tone,
+                    open,
+                    cx,
+                ),
+                BarMenu::Share,
+                cx,
+            ),
         )
-        .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-            if this
-                .menu
-                .as_ref()
-                .is_some_and(|(open, _)| *open == BarMenu::More)
-            {
-                this.close_menu(cx);
-                return;
-            }
-            let mut position = event.position();
-            position.y -= px(26.);
-            this.close_menu(cx);
-            this.menu = Some((BarMenu::More, position));
-        }));
+        .into_any_element()
+    }
 
+    /// A button that only opens `menu`; `lit` while something in it is on.
+    fn menu_button(
+        &self,
+        id: &'static str,
+        glyph: Icon,
+        lit: bool,
+        tip: &'static str,
+        menu: BarMenu,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let on = lit || self.menu_is_open(&menu);
+        let tone = if on { Tone::Primary } else { Tone::Neutral };
+        self.opens(control_button(id, glyph, on, tone, tip, cx), menu, cx)
+    }
+
+    fn leave_button(
+        &self,
+        session: &CallSessionView,
+        label_width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let label = call_state::leave_label(&session.status);
         let leave = h_flex()
             .id("bar-leave")
-            .h(px(44.))
-            .min_w(px(44.))
-            .px(if compact { px(14.) } else { px(16.) })
+            .h(px(layout::BUTTON))
+            .w(px(layout::BUTTON + label_width.unwrap_or(0.)))
             .gap(px(8.))
             .flex_none()
             .justify_center()
             .rounded(radius::ROW)
-            .cursor_pointer()
             .bg(theme.danger)
             .text_color(theme.danger_foreground)
-            .hover(|el| el.opacity(0.9))
             .text_size(fs(font_size::BODY))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD);
+        focus::control(leave, &theme)
+            .cursor_pointer()
+            .hover(|el| el.opacity(0.9))
+            .active(|el| el.opacity(0.8))
             .child(icon(Icon::PhoneDown, px(20.)).filled(true))
-            .when(!compact, |el| el.child(leave_label))
-            .on_click({
-                let state = state.clone();
-                move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
-            });
+            .map(|el| {
+                if label_width.is_some() {
+                    el.child(label)
+                } else {
+                    el.tooltip(move |_, cx| Tooltip::text(label, cx))
+                }
+            })
+            .on_click(
+                cx.listener(|this, _, _, cx| {
+                    run_command(&this.state, cx, |core| core.leave_call())
+                }),
+            )
+    }
 
-        let toast = |text: gpui::SharedString, warning: bool| {
+    /// The bar for `width` pixels, with what there is to tell above it.
+    pub(super) fn controls(
+        &mut self,
+        session: &CallSessionView,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let chat_open = state.calls.chat_open;
+        // While our phone sends them, the buttons show and work the phone's
+        // microphone and camera (#90).
+        let companion = state.calls.companion.clone();
+        let muted = state
+            .calls
+            .phone_microphone()
+            .map_or(session.muted, |on| !on);
+        let camera = self.camera_shown(session, cx);
+        let scale = f32::from(window.rem_size()) / 16.;
+        let label = leave_label_width(scale);
+        let bar = layout::bar_layout(width, label);
+        if self.bar != bar {
+            // Buttons came or went, and with them the places of their menus.
+            self.menu_places.borrow_mut().clear();
+            self.bar = bar.clone();
+        }
+        let plugin_lit =
+            plugin_page::views(cx).any(|(_, view)| view.button.as_ref().is_some_and(|b| b.lit));
+        let hand = call_state::own_hand_raised(session);
+        let hidden_lit = companion.as_ref().is_some_and(phone_busy)
+            || (!bar.shows(BarItem::Activities) && plugin_lit)
+            || (!bar.shows(BarItem::Reactions) && hand);
+        let toasts = self.toasts(session, companion.as_ref(), cx);
+
+        let mut card = control_card(&theme).child(self.mic_part(muted, cx));
+        if bar.shows(BarItem::Sound) {
+            card = card.child(self.sound_part(session.deafened, cx));
+        }
+        card = card.child(self.camera_part(camera, cx));
+        if bar.shows(BarItem::Share) {
+            card = card.child(self.share_part(session.screen_sharing, cx));
+        }
+        if bar.shows(BarItem::Reactions) {
+            card = card.child(self.menu_button(
+                "bar-reactions",
+                Icon::Smile,
+                hand,
+                if hand {
+                    diddy_i18n::t!("Reactions (your hand is raised)")
+                } else {
+                    diddy_i18n::t!("Reactions")
+                },
+                BarMenu::Reactions,
+                cx,
+            ));
+        }
+        if bar.shows(BarItem::Activities) {
+            card = card.child(self.menu_button(
+                "bar-activities",
+                Icon::Category,
+                plugin_lit || self.menu_is_open(&BarMenu::Soundboard),
+                diddy_i18n::t!("Soundboard and plugins"),
+                BarMenu::Activities,
+                cx,
+            ));
+        }
+        if bar.shows(BarItem::Chat) {
+            card = card.child(self.chat_button(chat_open, cx));
+        }
+        let card = card
+            .child(self.menu_button(
+                "bar-more",
+                Icon::HorizontalDots,
+                hidden_lit,
+                diddy_i18n::t!("More"),
+                BarMenu::More,
+                cx,
+            ))
+            .child(divider(&theme))
+            .child(self.leave_button(session, bar.leave_label.then_some(label), cx));
+        v_flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(4.))
+            .px(px(16.))
+            .pb(px(16.))
+            .children(toasts)
+            .child(card)
+            .into_any_element()
+    }
+
+    /// What the running call has to tell, one line each.
+    fn toasts(
+        &mut self,
+        session: &CallSessionView,
+        companion: Option<&CompanionView>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let toast = |text: SharedString, warning: bool| {
             h_flex()
                 .max_w(px(640.))
                 .min_w_0()
                 .gap(px(8.))
-                .py(px(6.))
-                .px(px(12.))
-                .rounded_full()
+                .min_h(fs(32.))
+                .py(px(4.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .rounded(radius::CONTROL)
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.material)
-                .shadow(shadow(&theme, 1))
+                .border_color(theme.rim)
+                .bg(theme.menu)
+                .shadow(theme.shadow_1())
                 .text_size(fs(font_size::CAPTION))
-                .text_color(if warning {
-                    theme.warning
-                } else {
-                    theme.foreground
-                })
-                .child(icon(
-                    if warning { Icon::Warning } else { Icon::Info },
-                    px(16.),
-                ))
-                .child(div().min_w_0().child(text))
+                .child(
+                    icon(if warning { Icon::Warning } else { Icon::Info }, px(16.)).color(
+                        if warning {
+                            theme.warning
+                        } else {
+                            theme.muted_foreground
+                        },
+                    ),
+                )
+                .child(div().min_w_0().pr(px(4.)).child(text))
+        };
+        let action = |id: &'static str, label: SharedString| {
+            let hover = theme.list_hover;
+            focus::control(
+                div()
+                    .id(id)
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(radius::SMALL)
+                    .text_color(theme.primary)
+                    .font_weight(FontWeight::SEMIBOLD),
+                &theme,
+            )
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .child(label)
         };
         // A problem that went away is told again if it comes back.
         if session.mic_problem.is_none() {
             self.dismissed_mic_problem = None;
         }
-        let mic_hint = session
+        if session.notice.is_none() {
+            self.dismissed_notice = None;
+        }
+        let mut toasts = Vec::new();
+        if let Some(problem) = session
             .mic_problem
             .filter(|problem| self.dismissed_mic_problem != Some(*problem))
-            .map(|problem| {
-                let action = |id: &'static str, label: &'static str| {
-                    div()
-                        .id(id)
-                        .flex_none()
-                        .px(px(8.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .text_color(theme.primary)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .hover(|el| el.bg(theme.list_hover))
-                        .child(label)
-                };
-                let settings = call_state::mic_settings_url(problem, std::env::consts::OS);
+        {
+            let settings = call_state::mic_settings_url(problem, std::env::consts::OS);
+            toasts.push(
                 toast(
                     call_state::mic_problem_text(problem).into(),
                     problem != MicProblem::Processing,
                 )
                 .children(settings.map(|url| {
-                    action("mic-settings", diddy_i18n::t!("Open settings"))
+                    action("mic-settings", diddy_i18n::t!("Open settings").into())
                         .on_click(move |_, _, cx| cx.open_url(url))
                 }))
                 .child(
-                    action("mic-ok", "OK").on_click(cx.listener(move |this, _, _, cx| {
-                        this.dismissed_mic_problem = Some(problem);
-                        cx.notify();
-                    })),
+                    action("mic-ok", diddy_i18n::t!("OK").into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.dismissed_mic_problem = Some(problem);
+                            cx.notify();
+                        },
+                    )),
                 )
-                .into_any_element()
-            });
-        let unverified_hint =
-            call_state::unverified_device_hint(session, self.dismissed_unverified_hint).map(
-                |text| {
-                    toast(text.into(), false)
-                        .child(
-                            div()
-                                .id("unverified-ok")
-                                .flex_none()
-                                .px(px(8.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .text_color(theme.primary)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .hover(|el| el.bg(theme.list_hover))
-                                .child(diddy_i18n::t!("OK"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.dismissed_unverified_hint = true;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element()
-                },
+                .into_any_element(),
             );
-        let phone_line = companion.as_ref().map(|view| {
+        }
+        if let Some(view) = companion {
             let (text, warning, button) = bar_line(view);
-            toast(text.into(), warning)
-                .child(
-                    div()
-                        .id("phone-line-button")
-                        .flex_none()
-                        .px(px(8.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .text_color(theme.primary)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .hover(|el| el.bg(theme.list_hover))
-                        .child(LineButton::label(button))
-                        // Cancelling, disconnecting and "OK" all let go of it.
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| state.read(cx).core().end_companion()
-                        }),
-                )
-                .into_any_element()
-        });
-        let toasts = [
-            mic_hint,
-            phone_line,
-            unverified_hint,
-            call_state::system_sound_line(&session.system_sound)
-                .map(|(line, warning)| toast(line.into(), warning).into_any_element()),
-            state
-                .read(cx)
-                .calls
-                .error_in(&session.room_id)
-                .map(str::to_owned)
-                .map(|error| {
-                    toast(error.into(), true)
-                        .id("call-error")
-                        .cursor_pointer()
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| {
-                                state.update(cx, |state, cx| {
+            toasts.push(
+                toast(text.into(), warning)
+                    .child(
+                        action("phone-line-button", LineButton::label(button).into())
+                            // Cancelling, disconnecting and "OK" all let go of it.
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.read(cx).core().end_companion()
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(text) =
+            call_state::unverified_device_hint(session, self.dismissed_unverified_hint)
+        {
+            toasts.push(
+                toast(text.into(), false)
+                    .child(
+                        action("unverified-ok", diddy_i18n::t!("OK").into()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dismissed_unverified_hint = true;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some((line, warning)) = call_state::system_sound_line(&session.system_sound) {
+            toasts.push(toast(line.into(), warning).into_any_element());
+        }
+        let error = self.state.read(cx).calls.error_in(&session.room_id);
+        if let Some(error) = error.map(str::to_owned) {
+            toasts.push(
+                toast(error.into(), true)
+                    .child(
+                        action("call-error-ok", diddy_i18n::t!("OK").into()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.state.update(cx, |state, cx| {
                                     state.calls.clear_error();
                                     cx.notify();
-                                })
-                            }
-                        })
-                        .into_any_element()
-                }),
-            session.notice.map(|notice| {
-                toast(call_state::notice_text(notice).into(), true).into_any_element()
-            }),
-        ];
-
-        v_flex()
-            .items_center()
-            .gap(px(8.))
-            .pt(px(8.))
-            .px(px(16.))
-            .pb(px(20.))
-            .children(toasts.into_iter().flatten())
-            .child(
-                control_card(&theme)
-                    .child(mic)
-                    .child(sound)
-                    .child(video)
-                    .child(share)
-                    .child(self.phone_button(companion.as_ref(), cx))
-                    .when(!compact, |el| el.child(divider(&theme)))
-                    .child(self.reactions_button(call_state::own_hand_raised(session), cx))
-                    .child(self.soundboard_button(cx))
-                    .children(self.plugin_buttons(cx))
-                    .child(self.chat_button(chat_open, cx))
-                    .child(more)
-                    .when(!compact, |el| el.child(divider(&theme)))
-                    .child(leave),
-            )
-            .into_any_element()
+                                });
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(notice) = session
+            .notice
+            .filter(|notice| self.dismissed_notice != Some(*notice))
+        {
+            toasts.push(
+                toast(call_state::notice_text(notice).into(), true)
+                    .child(
+                        action("notice-ok", diddy_i18n::t!("OK").into()).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.dismissed_notice = Some(notice);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        toasts
     }
 
-    /// The menu that is open, anchored above the control it came from.
-    pub(super) fn open_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (menu, position) = self.menu.clone()?;
-        let this = cx.weak_entity();
-        let dismiss = move |_: &mut gpui::Window, cx: &mut gpui::App| {
-            this.update(cx, |this, cx| this.close_menu(cx)).ok();
-        };
-        let state = self.state.clone();
-        Some(match menu {
-            BarMenu::Devices(_) => {
-                let device_menu = self.device_menu.clone()?;
-                popover(
-                    "call-device-menu",
-                    position,
-                    Anchor::BottomLeft,
-                    px(280.),
-                    cx,
-                    dismiss,
-                    device_menu,
+    /// The rows of the soundboard and of each plugin that supplies a button.
+    fn activity_rows(&self, mut menu: ContextMenu, cx: &mut Context<Self>) -> ContextMenu {
+        menu = menu.item_with_icon(
+            diddy_i18n::t!("Soundboard"),
+            Icon::VolumeHigh,
+            cx.listener(|this, _, _, cx| this.show_menu(BarMenu::Soundboard, cx)),
+        );
+        let buttons: Vec<_> = plugin_page::views(cx)
+            .filter_map(|(id, view)| Some((id.to_owned(), view.button.clone()?)))
+            .collect();
+        for (plugin, button) in buttons {
+            let press = button.press;
+            menu = menu
+                .item_with_icon(
+                    button.label,
+                    plugin_icon(&button.icon),
+                    cx.listener(move |this, _, window, cx| match &press {
+                        ButtonPress::Action(id) => {
+                            plugin_page::press(plugin.clone(), id.clone(), None, cx).detach();
+                        }
+                        ButtonPress::Dialog(spec) => {
+                            this.open_plugin_dialog(plugin.clone(), spec.clone(), window, cx);
+                        }
+                    }),
                 )
+                .filled(button.lit)
+                .checked(button.lit);
+        }
+        menu
+    }
+
+    /// The options of a screen share: also the rows of "More" where the bar
+    /// has no room for the button.
+    fn share_rows(
+        &self,
+        mut menu: ContextMenu,
+        sharing: bool,
+        cx: &mut Context<Self>,
+    ) -> ContextMenu {
+        // Hidden where the system sound cannot be captured.
+        if diddy_core::system_audio_supported() {
+            let on = crate::settings::get(cx).share_system_sound;
+            menu = menu
+                .item_with_icon(
+                    diddy_i18n::t!("Share system sound"),
+                    if on {
+                        Icon::VolumeHigh
+                    } else {
+                        Icon::VolumeMute
+                    },
+                    move |_, _, cx| {
+                        crate::settings::edit(cx, |s| s.share_system_sound = !on);
+                    },
+                )
+                .checked(on);
+        }
+        if sharing {
+            menu = menu.item_with_icon(
+                if self.preview_hidden {
+                    diddy_i18n::t!("Show preview")
+                } else {
+                    diddy_i18n::t!("Hide preview")
+                },
+                Icon::Eye,
+                cx.listener(|this, _, _, cx| {
+                    this.preview_hidden = !this.preview_hidden;
+                    cx.notify();
+                }),
+            );
+        }
+        menu.separator()
+            .item_with_icon(
+                share_label(sharing),
+                Icon::ScreenShare,
+                cx.listener(move |this, _, _, cx| super::toggle_share(&this.state, sharing, cx)),
+            )
+            .map(|menu| if sharing { menu.danger() } else { menu })
+    }
+
+    fn more_menu(
+        &self,
+        menu: ContextMenu,
+        session: &CallSessionView,
+        cx: &mut Context<Self>,
+    ) -> ContextMenu {
+        let bar: &BarLayout = &self.bar;
+        let state = self.state.read(cx);
+        let companion = state.calls.companion.clone();
+        let chat_open = state.calls.chat_open;
+        let mut menu = menu;
+        if !bar.shows(BarItem::Sound) {
+            menu = menu
+                .item_with_icon(
+                    sound_label(session.deafened),
+                    if session.deafened {
+                        Icon::HeadphoneMute
+                    } else {
+                        Icon::Headphone
+                    },
+                    cx.listener(|this, _, _, cx| press_sound(&this.state, cx)),
+                )
+                .item_with_icon(
+                    diddy_i18n::t!("Choose speakers"),
+                    Icon::VolumeHigh,
+                    cx.listener(|this, _, _, cx| {
+                        this.show_menu(BarMenu::Devices(CallDeviceKind::Speakers), cx);
+                    }),
+                )
+                .separator();
+        }
+        if !bar.shows(BarItem::Share) {
+            menu = self
+                .share_rows(menu, session.screen_sharing, cx)
+                .separator();
+        }
+        if !bar.shows(BarItem::Reactions) {
+            menu = menu.item_with_icon(
+                diddy_i18n::t!("Reactions"),
+                Icon::Smile,
+                cx.listener(|this, _, _, cx| this.show_menu(BarMenu::Reactions, cx)),
+            );
+        }
+        if !bar.shows(BarItem::Chat) {
+            menu = menu.item_with_icon(
+                chat_label(chat_open),
+                Icon::Message,
+                cx.listener(|this, _, _, cx| this.toggle_chat(cx)),
+            );
+        }
+        if !bar.shows(BarItem::Activities) {
+            menu = self.activity_rows(menu.separator(), cx);
+        }
+        menu.separator()
+            .item_with_icon(
+                button_label(companion.as_ref()),
+                Icon::Phone,
+                cx.listener(|this, _, _, cx| this.open_companion_dialog(cx)),
+            )
+            .checked(companion.as_ref().is_some_and(phone_busy))
+            .item_with_icon(
+                diddy_i18n::t!("Spotlight view"),
+                Icon::Pin,
+                cx.listener(|this, _, _, cx| this.toggle_spotlight(cx)),
+            )
+            .checked(self.focus.is_some())
+            .separator()
+            .item_with_icon(
+                diddy_i18n::t!("Call settings"),
+                Icon::Setting,
+                |_, window, cx| {
+                    window.dispatch_action(super::super::settings::OpenSettings.boxed_clone(), cx);
+                },
+            )
+    }
+
+    /// The menu that is open, next to the control it came from.
+    pub(super) fn open_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.clone()?;
+        let place = self.menu_place(&menu);
+        let above: Point<Pixels> = point(place.center().x, place.top() - MENU_GAP);
+        let dismiss = {
+            let (this, menu) = (cx.weak_entity(), menu.clone());
+            move |_: &mut Window, cx: &mut gpui::App| {
+                this.update(cx, |this, cx| this.dismiss_menu(&menu, cx))
+                    .ok();
             }
+        };
+        let session = self.state.read(cx).calls.session.clone();
+        // A list of commands starts at the left edge of its button.
+        let list = |dismiss| {
+            ContextMenu::new(point(place.left(), place.top() - MENU_GAP), dismiss)
+                .above()
+                .max_width(px(360.))
+        };
+        Some(match menu {
+            BarMenu::Devices(_) => popover(
+                "call-device-menu",
+                above,
+                Anchor::BottomCenter,
+                px(300.),
+                dismiss,
+                self.device_menu.clone()?,
+            ),
             BarMenu::Soundboard => popover(
                 "call-soundboard-menu",
-                position,
+                above,
                 Anchor::BottomCenter,
-                px(340.),
-                cx,
+                px(356.),
                 dismiss,
                 self.soundboard_menu.clone()?,
             ),
-            BarMenu::Share => {
-                // Hidden where the system sound cannot be captured.
-                let sound = diddy_core::system_audio_supported().then(|| {
-                    let on = crate::settings::get(cx).share_system_sound;
-                    menu_row(
-                        "share-sound",
-                        Some(if on {
-                            Icon::VolumeHigh
-                        } else {
-                            Icon::VolumeMute
-                        }),
-                        diddy_i18n::t!("Share system sound"),
-                        on,
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_menu(cx);
-                        crate::settings::edit(cx, |s| s.share_system_sound = !on);
-                    }))
-                });
+            BarMenu::Share => self
+                .share_rows(list(dismiss), session?.screen_sharing, cx)
+                .into_any_element(),
+            BarMenu::Activities => self.activity_rows(list(dismiss), cx).into_any_element(),
+            BarMenu::More => self
+                .more_menu(list(dismiss), &session?, cx)
+                .into_any_element(),
+            BarMenu::People => {
+                let session = session?;
                 popover(
-                    "call-share-menu",
-                    position,
-                    Anchor::BottomLeft,
-                    px(240.),
-                    cx,
+                    "call-people-menu",
+                    point(place.right(), place.bottom() + MENU_GAP),
+                    Anchor::TopRight,
+                    px(300.),
                     dismiss,
-                    v_flex()
-                        .child(
-                            menu_row(
-                                "share-preview",
-                                Some(Icon::ScreenShare),
-                                if self.preview_hidden {
-                                    diddy_i18n::t!("Show preview")
-                                } else {
-                                    diddy_i18n::t!("Hide preview")
-                                },
-                                false,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preview_hidden = !this.preview_hidden;
-                                this.close_menu(cx);
-                            })),
-                        )
-                        .children(sound)
-                        .child(
-                            menu_row(
-                                "share-stop",
-                                Some(Icon::Cross),
-                                diddy_i18n::t!("Stop sharing"),
-                                false,
-                                true,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.close_menu(cx);
-                                    run_command(&state, cx, |core| core.stop_call_screen_share());
-                                },
-                            )),
-                        ),
+                    self.people_list(&session, cx),
                 )
             }
             BarMenu::Reactions => {
-                let raised = state
-                    .read(cx)
-                    .calls
-                    .session
-                    .as_ref()
-                    .is_some_and(call_state::own_hand_raised);
-                let picker = self.reaction_picker(cx);
-                let separator = cx.theme().border;
+                let raised = call_state::own_hand_raised(&session?);
+                let theme = cx.theme().clone();
+                let hover = theme.list_hover;
+                let hand = focus::control(
+                    h_flex()
+                        .id("reaction-hand")
+                        .min_h(fs(36.))
+                        .px(px(8.))
+                        .gap(px(10.))
+                        .rounded(radius::SMALL)
+                        .text_size(fs(font_size::BODY))
+                        .font_weight(FontWeight::MEDIUM),
+                    &theme,
+                )
+                .cursor_pointer()
+                .hover(move |el| el.bg(hover))
+                .when(raised, |el| el.bg(theme.primary_container))
+                .child(div().text_size(fs(20.)).child("\u{270b}"))
+                .child(call_state::hand_label(raised))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_menu(cx);
+                    run_command(&this.state, cx, |core| core.set_call_hand_raised(!raised));
+                }));
+                let scale = theme_scale(cx);
                 popover(
                     "call-reactions-menu",
-                    position,
+                    above,
                     Anchor::BottomCenter,
-                    px(220.),
-                    cx,
+                    // Five to a row.
+                    px(5. * 40. * scale + 18.),
                     dismiss,
                     v_flex()
-                        .child(
-                            menu_row(
-                                "reaction-hand",
-                                None,
-                                format!("\u{270b} {}", call_state::hand_label(raised)),
-                                raised,
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener({
-                                let state = state.clone();
-                                move |this, _, _, cx| {
-                                    this.close_menu(cx);
-                                    run_command(&state, cx, |core| {
-                                        core.set_call_hand_raised(!raised)
-                                    });
-                                }
-                            })),
-                        )
-                        .child(div().h(px(1.)).my(px(6.)).bg(separator))
-                        .child(picker),
+                        .child(hand)
+                        .child(div().h(px(1.)).my(px(8.)).bg(theme.border))
+                        .child(self.reaction_picker(cx)),
                 )
             }
             BarMenu::PluginChoice(plugin, index) => {
-                self.plugin_choice_menu(&plugin, index, position, dismiss, cx)
+                let below = point(place.left(), place.bottom() + MENU_GAP);
+                self.plugin_choice_menu(&plugin, index, below, dismiss, cx)
             }
-            BarMenu::More => popover(
-                "call-more-menu",
-                position,
-                Anchor::BottomRight,
-                px(220.),
-                cx,
-                dismiss,
-                v_flex()
-                    .child(
-                        menu_row(
-                            "more-spotlight",
-                            Some(Icon::Category),
-                            diddy_i18n::t!("Spotlight view"),
-                            self.focus.is_some(),
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_spotlight(cx);
-                            this.close_menu(cx);
-                        })),
-                    )
-                    .child(
-                        menu_row(
-                            "more-settings",
-                            Some(Icon::Setting),
-                            diddy_i18n::t!("Call settings"),
-                            false,
-                            false,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_menu(cx);
-                            window.dispatch_action(
-                                super::super::settings::OpenSettings.boxed_clone(),
-                                cx,
-                            );
-                        })),
-                    ),
-            ),
         })
+    }
+}
+
+/// The key to hold for talking, while push to talk is on.
+fn push_to_talk_key(cx: &gpui::App) -> Option<String> {
+    let settings = crate::settings::get(cx);
+    crate::push_to_talk::starts_closed(cx).then(|| key_name(&settings.push_to_talk_key))
+}
+
+/// How much larger than usual text is.
+fn theme_scale(cx: &gpui::App) -> f32 {
+    f32::from(crate::settings::get(cx).font_scale) / 100.
+}
+
+/// The room for the word on the red button, with its gap and padding; the same
+/// for both words, so that the bar stays where it is when a ring is answered.
+fn leave_label_width(scale: f32) -> f32 {
+    let letters = [
+        diddy_i18n::t!("Leave").chars().count(),
+        diddy_i18n::t!("Cancel").chars().count(),
+    ];
+    letters.into_iter().max().unwrap_or(0) as f32 * 7.4 * scale + 24.
+}
+
+fn phone_busy(view: &CompanionView) -> bool {
+    matches!(
+        view.phase,
+        CompanionPhase::Waiting | CompanionPhase::Connected
+    )
+}
+
+fn chat_label(open: bool) -> &'static str {
+    if open {
+        diddy_i18n::t!("Close Chat")
+    } else {
+        diddy_i18n::t!("Open Chat")
+    }
+}
+
+pub(super) fn sound_label(deafened: bool) -> &'static str {
+    if deafened {
+        diddy_i18n::t!("Turn On Sound")
+    } else {
+        diddy_i18n::t!("Turn Off Sound")
+    }
+}
+
+pub(super) fn share_label(sharing: bool) -> &'static str {
+    if sharing {
+        diddy_i18n::t!("Stop sharing")
+    } else {
+        diddy_i18n::t!("Share screen")
     }
 }

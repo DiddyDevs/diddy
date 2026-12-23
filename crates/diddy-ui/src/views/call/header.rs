@@ -1,177 +1,134 @@
-//! The call button of the room header and its "Start Call" menu.
+//! The call button of the room header and its menu.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Anchor, Context, Entity, FontWeight, MouseButton, Pixels, Point, Window, div, px};
+use gpui::{Bounds, Context, Entity, MouseButton, Pixels, Window, canvas, div, point, px};
 
-use super::widgets::popover;
 use crate::call_state;
-use crate::components::{IconButton, h_flex, icon, v_flex};
+use crate::components::{ContextMenu, IconButton};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 pub struct CallHeaderButton {
     state: Entity<AppState>,
-    menu: Option<Point<Pixels>>,
+    open: bool,
+    /// The menu hangs under the button, whatever opened it.
+    place: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl CallHeaderButton {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        Self { state, menu: None }
-    }
-
-    /// Opens the menu below `pointer`, where the call button was pressed.
-    fn open_menu(&mut self, mut pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        pointer.x += px(75.);
-        pointer.y += px(16.);
-        self.menu = Some(pointer);
-        cx.notify();
+        Self {
+            state,
+            open: false,
+            place: Rc::default(),
+        }
     }
 
     fn start(&mut self, video: bool, cx: &mut Context<Self>) {
-        self.menu = None;
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
         super::start_call(&self.state, room_id, video, cx);
-        cx.notify();
     }
 
-    fn start_menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = cx.theme().clone();
+    fn menu(&self, cx: &mut Context<Self>) -> ContextMenu {
         let elsewhere = {
             let state = self.state.read(cx);
             let room_id = state.selected_room.as_deref().unwrap_or_default();
             !call_state::answer_joins(state.calls.active_room(), room_id)
         };
-        let button = |id: &'static str, glyph: Icon, label: &'static str, solid: bool| {
-            let (bg, fg) = if solid {
-                (theme.success, theme.primary_foreground)
-            } else {
-                (theme.success_container, theme.success_on_container)
-            };
-            let on_success = if theme.dark {
-                gpui::rgb(0x0f3d2a).into()
-            } else {
-                gpui::white()
-            };
-            h_flex()
-                .id(id)
-                .h(px(32.))
-                .w_full()
-                .gap(px(6.))
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .bg(bg)
-                .text_color(if solid { on_success } else { fg })
-                .when(!solid, |el| {
-                    el.border_1()
-                        .border_color(theme.success.opacity(if theme.dark { 0.5 } else { 0.35 }))
+        let place = self.place.get();
+        let this = cx.weak_entity();
+        let menu = ContextMenu::new(
+            point(place.right(), place.bottom() + px(6.)),
+            move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.open = false;
+                    cx.notify();
                 })
-                .text_size(fs(font_size::BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .hover(move |el| el.opacity(0.9))
-                .child(icon(glyph, px(16.)).filled(true))
-                .child(label)
-        };
-        popover(
-            "start-call-menu",
-            position,
-            Anchor::TopRight,
-            px(150.),
-            cx,
-            {
-                let this = cx.weak_entity();
-                move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        this.menu = None;
-                        cx.notify();
-                    })
-                    .ok();
-                }
+                .ok();
             },
-            v_flex()
-                .gap(px(8.))
-                .p(px(0.))
-                .child(
-                    div()
-                        .text_size(fs(font_size::CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(diddy_i18n::t!("Start Call")),
-                )
-                .when(elsewhere, |el| {
-                    el.child(
-                        div()
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.warning)
-                            .child(diddy_i18n::text(call_state::START_ENDS_CALL)),
-                    )
-                })
-                .child(
-                    button("start-voice", Icon::Phone, diddy_i18n::t!("Voice"), false)
-                        .on_click(cx.listener(|this, _, _, cx| this.start(false, cx))),
-                )
-                .child(
-                    button(
-                        "start-video",
-                        Icon::VideoCamera,
-                        diddy_i18n::t!("Video"),
-                        true,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.start(true, cx))),
-                ),
+        )
+        .align_end()
+        .item_with_icon(
+            diddy_i18n::t!("Start voice call"),
+            Icon::Phone,
+            cx.listener(|this, _, _, cx| this.start(false, cx)),
+        )
+        .item_with_icon(
+            diddy_i18n::t!("Start video call"),
+            Icon::VideoCamera,
+            cx.listener(|this, _, _, cx| this.start(true, cx)),
+        );
+        if !elsewhere {
+            return menu;
+        }
+        menu.header(
+            div()
+                .max_w(px(240.))
+                .px(px(8.))
+                .py(px(4.))
+                .text_size(fs(font_size::CAPTION))
+                .text_color(cx.theme().warning)
+                .child(diddy_i18n::text(call_state::START_ENDS_CALL)),
         )
     }
 }
 
 impl Render for CallHeaderButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let calls = &self.state.read(cx).calls;
-        let room_id = self
-            .state
-            .read(cx)
-            .selected_room
-            .clone()
-            .unwrap_or_default();
+        let state = self.state.read(cx);
+        let calls = &state.calls;
+        let room_id = state.selected_room.clone().unwrap_or_default();
         let here = calls.in_call(&room_id);
         let elsewhere = calls.active_room().is_some() && !here;
         // Where our power level does not let us start or join the call, the
         // button says why instead of failing with a 403 after the click.
         let blocked = calls.call_blocked_in(&room_id);
-        let tip = match &blocked {
-            Some(reason) => reason.clone(),
+        let enabled = !here && blocked.is_none();
+        let tip = match blocked {
+            Some(reason) => reason,
+            None if here => diddy_i18n::t!("You're in this call").to_owned(),
             None if elsewhere => diddy_i18n::t!("You're in another call").to_owned(),
             None => diddy_i18n::t!("Call").to_owned(),
         };
-        let enabled = !here && blocked.is_none();
-        let button = IconButton::new("room-call", Icon::VideoCamera, tip)
-            .active(self.menu.is_some())
-            .disabled(!enabled)
-            .on_click({
-                let this = cx.weak_entity();
-                move |event, _, cx| {
-                    let position = event.position();
-                    this.update(cx, |this, cx| this.open_menu(position, cx))
-                        .ok();
-                }
-            });
+        let place = self.place.clone();
         div()
-            .id("room-call-area")
+            .relative()
             .flex_none()
-            .child(button)
+            .child(
+                canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .child(
+                IconButton::new("room-call", Icon::VideoCamera, tip)
+                    .active(self.open)
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open = true;
+                        cx.notify();
+                    })),
+            )
+            // A right-click opens the same menu: ringing everybody takes a
+            // deliberate choice.
             .when(enabled, |el| {
-                // A right-click opens the same menu: ringing everybody takes a
-                // deliberate choice.
                 el.on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                        this.open_menu(event.position, cx)
+                    cx.listener(|this, _, _, cx| {
+                        this.open = true;
+                        cx.notify();
                     }),
                 )
             })
-            .children(self.menu.map(|position| self.start_menu(position, cx)))
+            .children(self.open.then(|| self.menu(cx)))
     }
 }

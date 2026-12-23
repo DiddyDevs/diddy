@@ -98,6 +98,8 @@ impl PluginDialog {
 impl Render for PluginDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let name = plugin_page::name(&self.plugin, cx);
+        let several = plugin_page::views(cx).count() > 1;
         let typed = can_submit(self.input.read(cx).value());
         Modal::new("plugin-dialog", self.spec.title.clone())
             .width(px(460.))
@@ -105,12 +107,9 @@ impl Render for PluginDialog {
             .child(
                 v_flex()
                     .gap_3()
-                    .when(plugin_page::views(cx).count() > 1, |el| {
-                        el.child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .child(plugin_page::name(&self.plugin, cx)),
-                        )
+                    // The title often names the plugin already.
+                    .when(several && name != self.spec.title, |el| {
+                        el.child(div().text_color(theme.muted_foreground).child(name))
                     })
                     .child(
                         div()
