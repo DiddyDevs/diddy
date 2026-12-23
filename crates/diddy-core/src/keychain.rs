@@ -80,6 +80,39 @@ fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).context("the OS keychain is not available")
 }
 
+/// Where the app keeps the secrets of its session.
+#[cfg(not(test))]
+pub fn app_keychain() -> impl Keychain {
+    OsKeychain
+}
+
+/// Tests get no credential store, so their secrets stay in the session file of
+/// their own directory. The real one belongs to the whole machine, and every
+/// mock server signs in the same user and device: tests running side by side
+/// would overwrite each other's store passphrase.
+#[cfg(test)]
+pub fn app_keychain() -> impl Keychain {
+    NoKeychain
+}
+
+#[cfg(test)]
+struct NoKeychain;
+
+#[cfg(test)]
+impl Keychain for NoKeychain {
+    fn store(&self, _: &str, _: &KeychainSecrets) -> Result<()> {
+        anyhow::bail!("tests have no keychain")
+    }
+
+    fn load(&self, _: &str) -> Result<Option<KeychainSecrets>> {
+        Ok(None)
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
