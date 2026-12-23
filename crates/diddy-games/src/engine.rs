@@ -20,6 +20,9 @@ const RESTATE_MS: u64 = 15_000;
 /// than three times takes it for gone: its plugin was switched off or crashed, which nobody says.
 const SILENT_MS: u64 = 50_000;
 const REQUEST_MS: u64 = 4_000;
+/// How far two clocks may be apart. Beyond it a table is not seen at all, and as long as this
+/// a forged table can stand in the way of new ones after its sender left.
+const CLOCK_MS: u64 = 600_000;
 const PUBLIC_MS: u64 = 900;
 /// How long a hand the host refused to send waits, unless the reachable devices change.
 const RETRY_MS: u64 = 1_000;
@@ -353,10 +356,11 @@ impl Engine {
     }
 
     fn observe(&mut self, table: State, previous: u64, ts: u64, now: u64) {
-        let offset_ms = (ts as i64 - now.min(MAX_NUMBER) as i64).clamp(-60_000, 60_000);
+        let offset_ms =
+            (ts as i64 - now.min(MAX_NUMBER) as i64).clamp(-(CLOCK_MS as i64), CLOCK_MS as i64);
         // A forged far-future generation could otherwise permanently prevent
         // new tables, even after its sender leaves.
-        if table.id.generation > now.saturating_add(60_000) {
+        if table.id.generation > now.saturating_add(CLOCK_MS) {
             return;
         }
         if let Some(old) = self.state()

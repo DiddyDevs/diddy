@@ -405,6 +405,33 @@ fn a_silent_hosts_table_closes_and_runs_again_when_they_are_back() {
     assert_eq!(state(&guest).phase, Phase::Closed);
 }
 
+/// A clock minutes behind must not hide the table without a word.
+#[test]
+fn clocks_may_be_minutes_apart_but_not_hours() {
+    let seen = |behind: u64| {
+        let now = 1_700_000_000_000;
+        let (mut host, mut guest) = (engine(0, 2), engine(1, 2));
+        command(
+            &mut host,
+            Command::Open {
+                kind: GameKind::Roulette,
+                options: json!({}),
+            },
+            now,
+        );
+        let content = announce(&mut host, now).expect("state");
+        let mut ctx = Ctx {
+            now: now - behind,
+            pick: &mut |_| 0,
+        };
+        guest.receive(&device(0).user_id, &content, &mut ctx);
+        guest.state().map(|_| guest.offset_ms())
+    };
+    assert_eq!(seen(0), Some(0));
+    assert_eq!(seen(300_000), Some(300_000));
+    assert_eq!(seen(3_600_000), None);
+}
+
 #[test]
 fn whoever_left_is_still_known_until_they_are_back() {
     let mut host = engine(0, 2);
