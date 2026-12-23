@@ -1,5 +1,6 @@
 //! What the UI hears of the sync service, in every order in which its states
-//! and the end of the wait can come.
+//! and the end of the wait can come; and when a failing sync is tried again, in
+//! every order of failures, pauses and clicks.
 
 use diddy_spec::{Model, Rule, check};
 
@@ -153,4 +154,151 @@ impl Model for Watcher {
 #[test]
 fn the_ui_hears_a_steady_and_true_state() {
     check(&Watcher);
+}
+
+/// How often the sync is started or stopped by somebody, and how often it
+/// fails.
+const COMMANDS: u8 = 3;
+const FAILURES: u8 = 5;
+
+struct Retry;
+
+#[derive(Clone, Debug)]
+struct Sync {
+    pacer: Pacer,
+    /// The service is started, running or offline.
+    on: bool,
+    /// Somebody started it and nobody has stopped it since.
+    asked_for: bool,
+    /// The pause that is on, and the pauses of the failures in a row.
+    pause: Option<Duration>,
+    pauses: Vec<Option<Duration>>,
+    commands: u8,
+    failures: u8,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Start,
+    Stop,
+    /// The service goes offline, after a long run or a short one.
+    Fails(bool),
+    PauseEnds,
+}
+
+impl Model for Retry {
+    type State = Sync;
+    type Action = Step;
+
+    fn start(&self) -> Sync {
+        Sync {
+            pacer: Pacer::default(),
+            on: false,
+            asked_for: false,
+            pause: None,
+            pauses: Vec::new(),
+            commands: 0,
+            failures: 0,
+        }
+    }
+
+    fn actions(&self, state: &Sync) -> Vec<Step> {
+        let mut actions = Vec::new();
+        if state.commands < COMMANDS {
+            actions.extend([Step::Start, Step::Stop]);
+        }
+        if state.on && state.failures < FAILURES {
+            actions.extend([Step::Fails(false), Step::Fails(true)]);
+        }
+        // The timer may still go off after somebody else took over.
+        if state.pause.is_some() {
+            actions.push(Step::PauseEnds);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Step) -> bool {
+        matches!(action, Step::PauseEnds)
+    }
+
+    fn apply(&self, state: &mut Sync, action: &Step) {
+        match action {
+            Step::Start => {
+                state.commands += 1;
+                state.pacer.start();
+                (state.on, state.asked_for) = (true, true);
+                state.pauses.clear();
+            }
+            Step::Stop => {
+                state.commands += 1;
+                state.pacer.stop();
+                (state.on, state.asked_for) = (false, false);
+                state.pauses.clear();
+            }
+            Step::Fails(after_a_long_run) => {
+                state.failures += 1;
+                if *after_a_long_run {
+                    state.pauses.clear();
+                }
+                let ran = if *after_a_long_run {
+                    STABLE_RUN
+                } else {
+                    Duration::ZERO
+                };
+                let pause = state.pacer.offline(ran);
+                state.pauses.push(pause);
+                if pause.is_some() {
+                    (state.on, state.pause) = (false, pause);
+                }
+            }
+            Step::PauseEnds => {
+                state.pause = None;
+                state.on |= state.pacer.pause_ended();
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "a stopped sync stays stopped",
+                "□ (on ⇒ asked_for)",
+                |_, s: &Sync| !s.on || s.asked_for,
+            ),
+            Rule::settled(
+                "a sync that was asked for is running again in the end",
+                "◇□ (asked_for ⇒ on)",
+                |_, s: &Sync| !s.asked_for || s.on,
+            ),
+            Rule::always(
+                "only the first failure in a row is retried at once",
+                "□ ∀ i > 0: pauses[i] ≠ ∅",
+                |_, s: &Sync| s.pauses.iter().skip(1).all(Option::is_some),
+            ),
+            Rule::always(
+                "the first failure is retried at once",
+                "□ (pauses ≠ [] ⇒ pauses[0] = ∅)",
+                |_, s: &Sync| s.pauses.first().is_none_or(Option::is_none),
+            ),
+            Rule::always(
+                "the pauses grow",
+                "□ ∀ i: pauses[i] < pauses[i+1]",
+                |_, s: &Sync| {
+                    s.pauses
+                        .windows(2)
+                        .all(|two| two[0].is_none() || two[0] < two[1])
+                },
+            ),
+            Rule::possible(
+                "a sync that keeps failing gets to a long pause",
+                "∃◇ pause ≥ 4s",
+                |_, s: &Sync| s.pause >= Some(Duration::from_secs(4)),
+            ),
+        ]
+    }
+}
+
+#[test]
+fn a_failing_sync_is_paced_and_never_restarted_once_stopped() {
+    check(&Retry);
 }

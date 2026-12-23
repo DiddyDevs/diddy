@@ -227,7 +227,7 @@ pub(in crate::service) fn quit(core: Core) {
     let handle = core.clone();
     wait(core.run(async move {
         if let Some(active) = handle.inner.active.lock().await.take() {
-            active.sync.stop().await;
+            active.sync_control.stop().await;
             for task in active.tasks {
                 task.abort();
             }
@@ -290,6 +290,8 @@ struct ServerState {
     /// The server has ended the session: no token of it works any more.
     revoked: bool,
     refreshed_with: Vec<String>,
+    /// Sync requests so far. All of them fail: the mock has no sync.
+    syncs: usize,
     hold_whoami: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
@@ -340,6 +342,11 @@ impl MockServer {
     /// How often a refresh was asked for, refused or not.
     pub(in crate::service) fn refresh_attempts(&self) -> usize {
         self.state().refreshed_with.len()
+    }
+
+    /// How often a sync was asked for.
+    pub(in crate::service) fn sync_requests(&self) -> usize {
+        self.state().syncs
     }
 
     fn expire_access_token(&self) {
@@ -427,6 +434,7 @@ fn answer(
 ) -> (&'static str, Value) {
     let mut state = state.lock().unwrap();
     state.last_request = Some(std::time::Instant::now());
+    state.syncs += usize::from(path.ends_with("/sync"));
     let form = || query_of(&format!("http://form/?{}", String::from_utf8_lossy(body)));
     let tokens = |generation| {
         json!({

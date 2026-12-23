@@ -41,6 +41,7 @@ use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
 use crate::session_end::server_ended_session;
 use crate::space_hierarchy::SpaceListings;
+use crate::sync_state::SyncControl;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
 mod register;
@@ -56,6 +57,8 @@ mod closed_dms;
 mod create_space;
 #[cfg(test)]
 mod expired_session_tests;
+#[cfg(test)]
+mod failing_sync_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
@@ -272,6 +275,8 @@ struct Active {
     client: Client,
     stored: StoredSession,
     sync: Arc<SyncService>,
+    /// The only way to start and stop `sync`.
+    sync_control: SyncControl,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -572,7 +577,7 @@ impl Core {
                 .lock()
                 .await
                 .as_ref()
-                .map(|active| active.sync.clone());
+                .map(|active| active.sync_control.clone());
             if let Some(sync) = sync {
                 sync.stop().await;
                 sync.start().await;
@@ -1076,6 +1081,7 @@ impl Core {
         let presence_settings = settings;
         let presence_core = self.downgrade();
         let (announce, announced) = tokio::sync::oneshot::channel();
+        let (sync_control, sync_requests) = SyncControl::new();
         let tasks = vec![
             self.spawn(async move {
                 let Some(core) = presence_core.upgrade() else {
@@ -1104,11 +1110,12 @@ impl Core {
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().prepare_first_rooms()),
-            self.spawn(self.clone().watch_sync(sync.clone())),
-            self.spawn(
-                self.clone()
-                    .watch_session(session_changes, sync.clone(), announced),
-            ),
+            self.spawn(self.clone().run_sync(sync.clone(), sync_requests)),
+            self.spawn(self.clone().watch_session(
+                session_changes,
+                sync_control.clone(),
+                announced,
+            )),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
@@ -1119,7 +1126,7 @@ impl Core {
         // is missed.
         self.register_verification_handlers(&client);
         self.register_incoming_call_handler(&client);
-        sync.start().await;
+        sync_control.start().await;
 
         let logged_in = SessionState::LoggedIn {
             user_id: stored.session.meta().user_id.to_string(),
@@ -1129,6 +1136,7 @@ impl Core {
             client,
             stored,
             sync,
+            sync_control,
             tasks,
         });
         // Only now: the UI issues commands as soon as it sees this, and they
@@ -1255,12 +1263,18 @@ impl Core {
         self.emit(CoreEvent::Rooms(Vec::new()));
     }
 
-    async fn watch_sync(self, sync: Arc<SyncService>) {
+    /// Starts and stops the sync as `requests` say and reports its state.
+    async fn run_sync(
+        self,
+        sync: Arc<SyncService>,
+        requests: tokio::sync::mpsc::UnboundedReceiver<crate::sync_state::Request>,
+    ) {
         // Subscribe first, then read: a change in between is still delivered.
         let states = sync.state();
-        let current = states.get();
-        crate::sync_state::forward(current, states, |state| self.emit(CoreEvent::Sync(state)))
-            .await;
+        crate::sync_state::drive(sync, states, requests, |state| {
+            self.emit(CoreEvent::Sync(state))
+        })
+        .await;
     }
 
     /// Stops the sync of an expired session and reports it. Refreshed tokens
@@ -1276,7 +1290,7 @@ impl Core {
     async fn watch_session(
         self,
         mut changes: tokio::sync::broadcast::Receiver<SessionChange>,
-        sync: Arc<SyncService>,
+        sync: SyncControl,
         announced: tokio::sync::oneshot::Receiver<()>,
     ) {
         let mut announced = Some(announced);
@@ -1323,7 +1337,8 @@ impl Core {
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
         self.inner.scheduled.clear();
-        active.sync.stop().await;
+        // Before the tasks are aborted: the one that runs the sync stops it.
+        active.sync_control.stop().await;
         for task in &active.tasks {
             task.abort();
         }
@@ -1342,7 +1357,7 @@ impl Core {
         let session = self.inner.active.lock().await.as_ref().map(|active| {
             (
                 active.client.clone(),
-                active.sync.clone(),
+                active.sync_control.clone(),
                 active.stored.session.is_oauth(),
             )
         });

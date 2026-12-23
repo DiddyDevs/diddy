@@ -27,3 +27,38 @@ file = "sync_state.rs"
 find = "self.reported.as_ref() == Some(&state)"
 plant = "false"
 rule = "no state is reported twice in a row"
+
+[[bug]]
+name = "sync-pace-none"
+file = "sync_state.rs"
+find = "self.failures.checked_sub(1)"
+plant = "None::<u32>"
+rule = "only the first failure in a row is retried at once"
+
+[[bug]]
+name = "sync-pace-does-not-grow"
+file = "sync_state.rs"
+find = "self.failures = self.failures.saturating_add(1)"
+plant = "self.failures = 1"
+rule = "the pauses grow"
+
+[[bug]]
+name = "sync-pace-success-is-not-remembered"
+file = "sync_state.rs"
+find = "self.failures = 0"
+plant = "()"
+rule = "the first failure is retried at once"
+
+[[bug]]
+name = "sync-pace-stop-keeps-the-pause"
+file = "sync_state.rs"
+find = "*self = Self::default()"
+plant = "self.wanted = false"
+rule = "a stopped sync stays stopped"
+
+[[bug]]
+name = "sync-pace-never-starts-again"
+file = "sync_state.rs"
+find = "std::mem::take(&mut self.pausing)"
+plant = "false"
+rule = "a sync that was asked for is running again in the end"
