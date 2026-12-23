@@ -4,10 +4,12 @@ use std::rc::Rc;
 use crate::theme::img;
 use diddy_core::{Presence, RoomSummary};
 use gpui::prelude::*;
-use gpui::{Bounds, Pixels, SharedString, canvas, div, px};
+use gpui::{Bounds, FontWeight, Pixels, canvas, div, px};
 
 use super::Workspace;
-use crate::components::{Avatar, Button, Modal, Tooltip, icon, status_icon, v_flex};
+use crate::components::{
+    Avatar, Button, IconButton, Modal, focus, h_flex, icon, kbd, status_icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::profile_model::presence_label;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -131,25 +133,43 @@ pub(super) fn right_edge(members: bool, thread: bool, overlay_thread: bool) -> R
     }
 }
 
-pub(super) fn room_layout(width: f32, members: bool, thread: bool, chat: bool) -> RoomLayout {
-    let mut spare = width - crate::window_bounds::MIN_SIZE.0 as f32;
-    if members && members_fit(width) {
-        spare -= f32::from(crate::views::member_panel::PANEL_WIDTH);
-    }
+/// The space rail, the room list and the card's margin beside the room.
+const SIDE_COLUMNS: f32 =
+    crate::views::sidebar::RAIL_WIDTH + diddy_core::settings::ROOM_LIST_WIDTH_DEFAULT as f32;
+/// The narrowest room column whose header has room for the search field
+/// without cutting the name short, at 100 % text.
+const SEARCH_FIELD_FROM: f32 = 720.;
+
+/// `scale` is the text size, 1.0 at 100 %.
+pub(super) fn room_layout(
+    width: f32,
+    scale: f32,
+    members: bool,
+    thread: bool,
+    chat: bool,
+) -> RoomLayout {
+    let members = if members && members_fit(width) {
+        f32::from(crate::views::member_panel::PANEL_WIDTH)
+    } else {
+        0.
+    };
+    let mut spare = width - crate::window_bounds::MIN_SIZE.0 as f32 - members;
+    let mut column = width - SIDE_COLUMNS - members;
     let thread_width = f32::from(crate::views::thread_list::PANEL_WIDTH);
     let overlay_thread = thread && spare < thread_width;
     if thread && !overlay_thread {
         spare -= thread_width;
+        column -= thread_width;
     }
     let overlay_chat = chat && spare < CALL_CHAT_WIDTH;
     if chat && !overlay_chat {
-        spare -= CALL_CHAT_WIDTH;
+        column -= CALL_CHAT_WIDTH;
     }
     RoomLayout {
         overlay_thread,
         overlay_chat,
-        // The narrowest search field needs 100 px more than the button.
-        compact_search: spare < 100.,
+        // The name gets the space before the search field does.
+        compact_search: column < SEARCH_FIELD_FROM * scale.max(1.),
     }
 }
 
@@ -239,33 +259,6 @@ fn room_picture_tile(
         })
 }
 
-/// A quiet 28 px toolbar button of the header: no fill until hovered, the
-/// selection fill and a filled icon while what it opens is open.
-pub(super) fn header_button(
-    id: impl Into<SharedString>,
-    glyph: Icon,
-    tip: &'static str,
-    active: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let (hover, pressed) = (theme.list_hover, theme.list_active);
-    div()
-        .id(id.into())
-        .relative()
-        .size(px(28.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(radius::CONTROL)
-        .cursor_pointer()
-        .when(active, |el| el.bg(pressed))
-        .when(!active, |el| el.hover(move |el| el.bg(hover)))
-        .active(move |el| el.bg(pressed))
-        .tooltip(move |_, cx| Tooltip::text(tip, cx))
-        .child(icon(glyph, px(20.)).filled(active))
-}
-
 /// An invisible layer that records where its parent was drawn.
 pub(super) fn record_bounds(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
     canvas(move |area, _, _| cell.set(Some(area)), |_, _, _, _| {})
@@ -274,38 +267,222 @@ pub(super) fn record_bounds(cell: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl Into
 }
 
 impl Workspace {
+    /// The room header: icon tile, name with member count and topic, then the
+    /// buttons and the search. The name wins the space: the member count goes
+    /// first, then the topic is cut, and the search field is only a button
+    /// unless the column is wide.
+    pub(super) fn render_header(
+        &self,
+        room: &RoomSummary,
+        wide: bool,
+        compact_search: bool,
+        at_edge: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let partner = room
+            .is_direct
+            .then_some(room.dm_user_id.as_deref())
+            .flatten();
+        let presence = partner
+            .and_then(|user_id| state.presences.get(user_id))
+            .map(|presence| presence.state);
+        let picture = room.avatar_url.clone().or_else(|| {
+            room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
+                .map(str::to_owned)
+        });
+        let participants = state.calls.shows_call_view(&room.id).then(|| {
+            let calls = &state.calls;
+            let mut ids: Vec<&str> = calls
+                .participants_in(&room.id)
+                .iter()
+                .map(String::as_str)
+                .collect();
+            if let Some(session) = calls.session.as_ref().filter(|s| s.room_id == room.id) {
+                ids.extend(session.participants.iter().map(|p| p.user_id.as_str()));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len()
+        });
+        let count = count_label(room.is_direct, room.member_count, participants, presence);
+        let members_open = state.show_members;
+        let tile =
+            room_tile(room, picture.as_deref(), presence, cx.entity_id(), cx).into_any_element();
+        let topic_room = room.id.clone();
+        let muted = theme.muted_foreground;
+        let foreground = theme.foreground;
+        let name = h_flex()
+            .h(fs(20.))
+            .flex_wrap()
+            .overflow_hidden()
+            .gap_x(px(8.))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .truncate()
+                    .text_size(fs(font_size::CALLOUT))
+                    .line_height(fs(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(room.title().to_owned()),
+            )
+            // Without room beside the name it wraps out of sight.
+            .children(count.map(|count| {
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(20.))
+                    .text_color(muted)
+                    .child(count)
+            }));
+        // A click shows the whole topic.
+        let topic = room.topic.clone().map(|topic| {
+            let line = div()
+                .id("room-topic")
+                .truncate()
+                .rounded(px(4.))
+                .text_size(fs(font_size::CAPTION))
+                .line_height(fs(16.))
+                .text_color(muted)
+                .hover(move |el| el.text_color(foreground))
+                .child(topic.lines().next().unwrap_or_default().to_owned());
+            focus::control(line, &theme).cursor_pointer().on_click(
+                cx.listener(move |this, _, _, cx| this.open_topic(topic_room.clone(), cx)),
+            )
+        });
+        let members = wide.then(|| {
+            IconButton::new("room-members", Icon::User, members_tooltip(members_open))
+                .active(members_open)
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, _, cx| {
+                        this.update(cx, |this, cx| this.toggle_members(cx)).ok();
+                    }
+                })
+        });
+        let search = if compact_search {
+            IconButton::new("room-search", Icon::Search, diddy_i18n::t!("Search"))
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.toggle_quick_search(window, cx))
+                            .ok();
+                    }
+                })
+                .into_any_element()
+        } else {
+            self.search_field(&theme, cx).into_any_element()
+        };
+        h_flex()
+            .min_h(px(54.))
+            .flex_none()
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(12.))
+            // The card's top right corner, when the room is its right edge.
+            .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
+            .bg(theme.material)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tile)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(1.))
+                    .child(name)
+                    .children(topic),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(self.call_button.clone())
+                    .children(self.render_pin_button(&room.id, cx))
+                    .child(self.render_threads_button(cx))
+                    .children(members)
+                    .child(self.render_room_menu_button(self.room_menu_open(), cx)),
+            )
+            .child(search)
+    }
+
+    /// The field that opens the quick search, with its shortcut.
+    fn search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hover = theme.foreground.opacity(0.11);
+        let field = h_flex()
+            .id("room-search")
+            .flex_none()
+            .w(px(220.))
+            .h(fs(32.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .gap(px(8.))
+            .rounded(radius::CONTROL)
+            .bg(theme.foreground.opacity(0.07))
+            .hover(move |el| el.bg(hover))
+            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(fs(font_size::BODY))
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::t!("Search")),
+            )
+            .child(kbd(
+                crate::search_model::shortcut_label(cfg!(target_os = "macos")),
+                theme,
+            ));
+        focus::control(field, theme)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)))
+    }
+
     /// The "⋮" button: "More Options", pressed while its menu is open, which
     /// hangs below it, aligned to its end. A second press closes the menu.
     pub(super) fn render_room_menu_button(
         &self,
         open: bool,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let bounds = self.header.menu_button.clone();
-        header_button(
+        let button = IconButton::new(
             "room-menu",
             Icon::VerticalDots,
             diddy_i18n::t!("More Options"),
-            open,
-            theme,
         )
-        .child(record_bounds(bounds.clone()))
-        // A press outside closes the open menu before the button hears
-        // of it.
-        .on_mouse_down(
-            gpui::MouseButton::Left,
-            cx.listener(move |this, _, _, _| this.header.menu_was_open = open),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if std::mem::take(&mut this.header.menu_was_open) {
-                this.membership_close_menu(cx);
-                return;
+        .active(open)
+        .on_click({
+            let this = cx.weak_entity();
+            let bounds = bounds.clone();
+            move |_, _, cx| {
+                this.update(cx, |this, cx| {
+                    if std::mem::take(&mut this.header.menu_was_open) {
+                        this.membership_close_menu(cx);
+                        return;
+                    }
+                    if let Some(button) = bounds.get() {
+                        this.open_room_menu(room_menu::corner_below(button), cx);
+                    }
+                })
+                .ok();
             }
-            if let Some(button) = bounds.get() {
-                this.open_room_menu(room_menu::corner_below(button), cx);
-            }
-        }))
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(record_bounds(bounds))
+            .child(button)
+            // A press outside closes the open menu before the button hears
+            // of it.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.header.menu_was_open = open),
+            )
     }
 
     pub(super) fn open_topic(&mut self, room_id: String, cx: &mut Context<Self>) {
@@ -383,19 +560,23 @@ mod tests {
 
     #[test]
     fn search_and_drawers_adapt_to_space_left_for_the_room() {
-        assert!(room_layout(700., false, false, false).compact_search);
-        assert!(room_layout(800., true, false, false).compact_search);
-        assert!(!room_layout(900., true, false, false).compact_search);
-        assert!(room_layout(1125., true, false, false).compact_search);
-        assert!(!room_layout(1200., true, false, false).compact_search);
+        let layout = |width, members, thread, chat| room_layout(width, 1., members, thread, chat);
+        // The field needs a wide column: with the members open it gives way.
+        assert!(layout(900., false, false, false).compact_search);
+        assert!(!layout(1200., false, false, false).compact_search);
+        assert!(layout(1200., true, false, false).compact_search);
+        assert!(!layout(1400., true, false, false).compact_search);
+        // Larger text needs the space sooner.
+        assert!(room_layout(1200., 1.4, false, false, false).compact_search);
+        assert!(!room_layout(1400., 1.4, false, false, false).compact_search);
 
-        assert!(room_layout(1199., false, true, false).overlay_thread);
-        let thread = room_layout(1200., false, true, false);
-        assert!(!thread.overlay_thread);
-        assert!(thread.compact_search);
-        assert!(room_layout(1200., false, true, true).overlay_chat);
-        assert!(!room_layout(1256., false, false, true).overlay_chat);
-        assert!(!room_layout(1656., false, true, true).overlay_chat);
+        assert!(layout(1199., false, true, false).overlay_thread);
+        let inline = layout(1200., false, true, false);
+        assert!(!inline.overlay_thread);
+        assert!(inline.compact_search);
+        assert!(layout(1200., false, true, true).overlay_chat);
+        assert!(!layout(1256., false, false, true).overlay_chat);
+        assert!(!layout(1656., false, true, true).overlay_chat);
     }
 
     #[test]

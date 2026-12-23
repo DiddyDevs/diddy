@@ -5,7 +5,7 @@ use gpui::{Anchor, Context, Entity, FontWeight, MouseButton, Pixels, Point, Wind
 
 use super::widgets::popover;
 use crate::call_state;
-use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::components::{IconButton, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -20,6 +20,14 @@ impl CallHeaderButton {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self { state, menu: None }
+    }
+
+    /// Opens the menu below `pointer`, where the call button was pressed.
+    fn open_menu(&mut self, mut pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        pointer.x += px(75.);
+        pointer.y += px(16.);
+        self.menu = Some(pointer);
+        cx.notify();
     }
 
     fn start(&mut self, video: bool, cx: &mut Context<Self>) {
@@ -121,8 +129,6 @@ impl CallHeaderButton {
 
 impl Render for CallHeaderButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let hover = theme.list_hover;
         let calls = &self.state.read(cx).calls;
         let room_id = self
             .state
@@ -141,41 +147,31 @@ impl Render for CallHeaderButton {
             None => diddy_i18n::t!("Call").to_owned(),
         };
         let enabled = !here && blocked.is_none();
-        let open = self.menu.is_some();
+        let button = IconButton::new("room-call", Icon::VideoCamera, tip)
+            .active(self.menu.is_some())
+            .disabled(!enabled)
+            .on_click({
+                let this = cx.weak_entity();
+                move |event, _, cx| {
+                    let position = event.position();
+                    this.update(cx, |this, cx| this.open_menu(position, cx))
+                        .ok();
+                }
+            });
         div()
-            .id("room-call")
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(radius::CONTROL)
-            .when(open, |el| el.bg(hover))
-            .when(!enabled, |el| el.opacity(0.4))
+            .id("room-call-area")
+            .flex_none()
+            .child(button)
             .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |el| el.bg(hover))
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        let mut position = event.position();
-                        position.x += px(75.);
-                        position.y += px(16.);
-                        this.menu = Some(position);
-                        cx.notify();
-                    }))
-                    // A right-click opens the same menu: ringing everybody
-                    // takes a deliberate choice.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            let mut position = event.position;
-                            position.x += px(75.);
-                            position.y += px(16.);
-                            this.menu = Some(position);
-                            cx.notify();
-                        }),
-                    )
+                // A right-click opens the same menu: ringing everybody takes a
+                // deliberate choice.
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                        this.open_menu(event.position, cx)
+                    }),
+                )
             })
-            .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-            .child(icon(Icon::VideoCamera, px(20.)).filled(open))
             .children(self.menu.map(|position| self.start_menu(position, cx)))
     }
 }

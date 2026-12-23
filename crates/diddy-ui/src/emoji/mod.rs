@@ -13,10 +13,12 @@ use gpui::AppContext as _;
 use serde::{Deserialize, Serialize};
 
 mod board;
+mod grid;
 mod picker;
 mod sticker_picker;
+mod ui;
 pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
-pub use picker::{EmojiPicker, EmojiPickerEvent};
+pub use picker::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
 
 /// A search hit. The emoji reference is static data bundled in the `emojis` crate.

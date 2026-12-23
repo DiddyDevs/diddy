@@ -18,45 +18,68 @@ pub(super) fn title(room_name: &str) -> String {
     )
 }
 
-const HINT: &str = diddy_i18n::t_mark!("Drag and drop files here or click for selection dialog");
+const HINT: &str = diddy_i18n::t_mark!("They wait above the message field until you send them.");
 
 /// Hidden until files are dragged over the row it sits in (the `room-drop`
 /// group), and out of the way of the drop itself.
 pub(super) fn drop_overlay(room_name: &str, theme: &Theme) -> AnyElement {
+    let card = v_flex()
+        .items_center()
+        .max_w(px(420.))
+        .gap(px(6.))
+        .px(px(32.))
+        .py(px(28.))
+        .rounded(radius::CARD)
+        .border_1()
+        .border_color(theme.rim)
+        .bg(theme.menu)
+        .text_color(theme.foreground)
+        .shadow(theme.shadow_3())
+        .child(
+            div()
+                .size(px(56.))
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius::CARD)
+                .bg(theme.primary.opacity(0.14))
+                .child(icon(Icon::File, px(28.)).color(theme.primary)),
+        )
+        .child(
+            div()
+                .text_center()
+                .text_size(fs(font_size::HEADLINE))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title(room_name)),
+        )
+        .child(
+            div()
+                .text_center()
+                .text_size(fs(font_size::BODY))
+                .text_color(theme.muted_foreground)
+                .child(diddy_i18n::text(HINT)),
+        );
     div()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
+        .p(px(8.))
         .invisible()
         .group_drag_over::<ExternalPaths>("room-drop", |style| style.visible())
         .bg(gpui::black().opacity(if theme.dark { 0.55 } else { 0.35 }))
         .child(
-            v_flex()
+            div()
+                .size_full()
+                .flex()
                 .items_center()
-                .gap(px(24.))
-                .p(px(60.))
+                .justify_center()
                 .rounded(radius::PANEL)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_color(theme.foreground)
-                .shadow_lg()
-                .child(icon(Icon::File, px(48.)))
-                .child(
-                    div()
-                        .text_size(fs(font_size::HEADLINE + 3.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title(room_name)),
-                )
-                .child(
-                    div()
-                        .text_size(fs(font_size::BODY))
-                        .child(diddy_i18n::text(HINT)),
-                ),
+                .border_2()
+                .border_dashed()
+                .border_color(theme.primary)
+                .child(card),
         )
         .into_any_element()
 }

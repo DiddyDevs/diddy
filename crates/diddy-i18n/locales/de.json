@@ -2079,7 +2079,6 @@
     "Only: {{types}}": "Nur: {{types}}",
     "Drop Files in “{{room}}”": "Dateien in „{{room}}“ ablegen",
     "Room": "Raum",
-    "Drag and drop files here or click for selection dialog": "Zieh Dateien hierher oder klick, um sie auszuwählen",
     "Underline": "Unterstrichen",
     "Strike Through": "Durchgestrichen",
     "Inline Code": "Code im Text",
@@ -2910,7 +2909,29 @@
     "What stays on this device": "Was auf diesem Gerät bleibt",
     "Move up": "Nach oben",
     "Move down": "Nach unten",
-    "Nothing matches “{{query}}”.": "Nichts passt zu „{{query}}“."
+    "Nothing matches “{{query}}”.": "Nichts passt zu „{{query}}“.",
+    "Skin tone": "Hautfarbe",
+    "Pick an emoji": "Wähle ein Emoji",
+    "Clear search": "Suche leeren",
+    "No emoji found": "Kein Emoji gefunden",
+    "Try another word, such as “smile”.": "Versuch ein anderes Wort, zum Beispiel „smile“.",
+    "Search stickers": "Sticker suchen",
+    "Pick a sticker to send it": "Wähle einen Sticker zum Senden",
+    "Open Settings": "Einstellungen öffnen",
+    "No stickers found": "Keine Sticker gefunden",
+    "{{count}} files": {
+      "one": "{{count}} Datei",
+      "other": "{{count}} Dateien"
+    },
+    "Send files": "Dateien senden",
+    "Replying in thread to": "Antwort im Thread an",
+    "Replying to": "Antwort an",
+    "Press Escape to cancel.": "Drück Escape zum Abbrechen.",
+    "Choose": "Auswählen",
+    "Insert": "Einfügen",
+    "Message {{name}}": "Nachricht an {{name}}",
+    "They wait above the message field until you send them.": "Sie warten über dem Nachrichtenfeld, bis du sie sendest.",
+    "Poll": "Umfrage"
   },
   "contexts": {
     "button": {

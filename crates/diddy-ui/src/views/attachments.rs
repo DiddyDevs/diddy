@@ -11,20 +11,21 @@ use diddy_core::{AttachmentRequest, AttachmentSource, Mention, check_upload_size
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    ImageFormat, ImageSource, ObjectFit, PathPromptOptions, RenderImage, SharedString, Stateful,
-    Window, div, px, relative,
+    ImageFormat, ImageSource, ObjectFit, PathPromptOptions, RenderImage, SharedString, Window, div,
+    px,
 };
 
-use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
+use crate::components::{
+    Button, IconButton, IconButtonSize, Spinner, Tooltip, focus, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::media_cache;
 use crate::media_model::is_previewable_image;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// Most files that can wait at once; pasting a whole folder should not stall the UI.
 const MAX_STAGED: usize = 10;
-const THUMB: f32 = 48.;
 
 enum Preview {
     Loading,
@@ -498,50 +499,20 @@ fn file_stem_badge(path: &Path) -> String {
         .unwrap_or_else(|| "FILE".to_owned())
 }
 
-/// A pill button of the board header ("Send", "Remove").
-fn chip(
-    id: &'static str,
-    label: &'static str,
-    primary: bool,
-    theme: &crate::theme::Theme,
-) -> Stateful<Div> {
-    let hover = theme.list_hover;
-    div()
-        .id(id)
-        .h(px(28.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .rounded_full()
-        .cursor_pointer()
-        .text_size(fs(font_size::BODY))
-        .font_weight(FontWeight::MEDIUM)
-        .when(primary, |el| {
-            el.border_1()
-                .border_color(theme.primary)
-                .text_color(theme.primary)
-                .hover(move |el| el.bg(hover))
-        })
-        .when(!primary, |el| {
-            el.bg(theme.foreground.opacity(0.06))
-                .hover(move |el| el.bg(hover))
-        })
-        .child(label)
+const CARD_WIDTH: f32 = 164.;
+const PREVIEW_HEIGHT: f32 = 100.;
+/// Width of that preview: the card minus its padding and border.
+const PREVIEW_WIDTH: f32 = CARD_WIDTH - 2. * 6. - 2.;
+
+/// "1 file", "3 files".
+fn count_label(files: usize) -> String {
+    diddy_i18n::tn!("{{count}} file", "{{count}} files", files)
 }
 
-const PREVIEW_HEIGHT: f32 = 152.;
-/// Width of that preview: the board minus its padding and the card's.
-const PREVIEW_WIDTH: f32 = 400. - 2. * 8. - 2. * 12. - 2.;
-
-/// A picture on its card with the "Spoiler" chip in the corner. A spoiler is
-/// shown blurred (its blurhash; GPUI cannot blur a picture itself).
-fn media_preview(
-    staged: &Staged,
-    source: Option<ImageSource>,
-    theme: &crate::theme::Theme,
-    cx: &mut Context<Attachments>,
-) -> Div {
+/// The top of a card: the picture, or what kind of file it is, with the
+/// buttons that act on it. A spoiler is shown blurred (its blurhash; GPUI
+/// cannot blur a picture itself).
+fn preview(staged: &Staged, theme: &Theme, cx: &mut Context<Attachments>) -> Div {
     let id = staged.id;
     let marked = staged.spoiler;
     let cover = staged
@@ -550,57 +521,106 @@ fn media_preview(
         .flatten()
         .filter(|_| marked)
         .and_then(|hash| media_cache::blurhash_image(&hash, (PREVIEW_WIDTH, PREVIEW_HEIGHT), cx));
-    let (chip_bg, chip_fg) = if marked {
-        (theme.warning_container, theme.warning_on_container)
-    } else {
-        (theme.secondary, theme.foreground)
+    let source = match &staged.preview {
+        Some(Preview::Ready(image)) => Some(ImageSource::from(image.clone())),
+        _ => None,
     };
-    let hover = if marked {
-        theme.warning_container.opacity(0.85)
-    } else {
-        theme.secondary_hover
+    let loading = matches!(staged.preview, Some(Preview::Loading));
+    let badge = match &staged.source {
+        AttachmentSource::Path(path) => file_stem_badge(path),
+        AttachmentSource::Bytes { .. } => "IMG".to_owned(),
     };
+    let picture = staged.preview.is_some();
+    // Over a picture the buttons need a plate to be seen on.
+    let plate = || {
+        div()
+            .flex_none()
+            .rounded(radius::SMALL)
+            .bg(theme.menu.opacity(0.9))
+    };
+    let spoiler = staged.preview.is_some().then(|| {
+        plate()
+            .when(marked, |el| el.bg(theme.warning_container))
+            .child(
+                IconButton::new(
+                    ElementId::named_usize("spoiler", id as usize),
+                    Icon::EyeBlind,
+                    diddy_i18n::t!("Spoiler"),
+                )
+                .size(IconButtonSize::Small)
+                .active(marked)
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, _, cx| {
+                        this.update(cx, |this, cx| this.toggle_spoiler(id, cx)).ok();
+                    }
+                }),
+            )
+    });
+    let remove = plate().child(
+        IconButton::new(
+            ElementId::named_usize("unstage", id as usize),
+            Icon::Cross,
+            diddy_i18n::t!("Remove"),
+        )
+        .size(IconButtonSize::Small)
+        .danger()
+        .on_click({
+            let this = cx.weak_entity();
+            move |_, _, cx| {
+                this.update(cx, |this, cx| this.remove(id, cx)).ok();
+            }
+        }),
+    );
     div()
         .relative()
         .w_full()
         .h(px(PREVIEW_HEIGHT))
-        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::SMALL)
         .overflow_hidden()
-        .bg(gpui::black())
-        .when_some(source.filter(|_| !marked), |el, source| {
-            el.child(img(source).size_full().object_fit(ObjectFit::Contain))
+        .bg(if picture && !loading {
+            gpui::black()
+        } else {
+            theme.foreground.opacity(0.06)
         })
-        .when_some(cover, |el, cover| {
-            el.child(
-                img(ImageSource::from(cover))
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
+        .map(|el| {
+            if let Some(cover) = cover {
+                el.child(
+                    img(ImageSource::from(cover))
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+            } else if let Some(source) = source.filter(|_| !marked) {
+                el.child(img(source).size_full().object_fit(ObjectFit::Contain))
+            } else if loading {
+                el.child(Spinner::new())
+            } else {
+                el.child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_color(theme.muted_foreground)
+                        .child(icon(Icon::File, px(32.)))
+                        .child(
+                            div()
+                                .text_size(fs(font_size::CAPTION2))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(badge),
+                        ),
+                )
+            }
         })
         .child(
             h_flex()
                 .absolute()
-                .bottom(px(4.))
-                .left(px(4.))
+                .top(px(4.))
                 .right(px(4.))
-                .justify_end()
-                .child(
-                    h_flex()
-                        .id(ElementId::named_usize("spoiler", id as usize))
-                        .h(px(24.))
-                        .px(px(8.))
-                        .gap(px(4.))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(chip_bg)
-                        .text_color(chip_fg)
-                        .hover(move |el| el.bg(hover))
-                        .text_size(fs(font_size::CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_spoiler(id, cx)))
-                        .child(icon(Icon::EyeBlind, px(16.)))
-                        .child(diddy_i18n::t!("Spoiler")),
-                ),
+                .gap(px(4.))
+                .children(spoiler)
+                .child(remove),
         )
 }
 
@@ -614,196 +634,141 @@ impl Render for Attachments {
             .staged
             .iter()
             .map(|staged| {
-                let id = staged.id;
-                let thumb = match &staged.preview {
-                    Some(Preview::Ready(image)) => Some(ImageSource::from(image.clone())),
-                    Some(Preview::Loading | Preview::Failed) | None => None,
-                };
-                let badge = match &staged.source {
-                    AttachmentSource::Path(path) => file_stem_badge(path),
-                    AttachmentSource::Bytes { .. } => "IMG".to_owned(),
-                };
-                let remove = div()
-                    .id(ElementId::named_usize("unstage", id as usize))
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover({
-                        let hover = theme.list_hover;
-                        move |el| el.bg(hover)
-                    })
-                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Remove"), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)))
-                    .child(icon(Icon::Cross, px(16.)));
                 v_flex()
-                    .gap(px(8.))
-                    .p(px(12.))
+                    .id(ElementId::named_usize("staged", staged.id as usize))
+                    .flex_none()
+                    .w(px(CARD_WIDTH))
+                    .p(px(6.))
+                    .gap(px(4.))
                     .rounded(radius::ROW)
                     .bg(theme.foreground.opacity(0.05))
                     .border_1()
                     .border_color(theme.foreground.opacity(0.08))
-                    .when(staged.preview.is_some(), |el| {
-                        el.child(media_preview(staged, thumb, &theme, cx))
+                    .tooltip({
+                        let name = SharedString::from(staged.name.clone());
+                        move |_, cx| Tooltip::text(name.clone(), cx)
                     })
+                    .child(preview(staged, &theme, cx))
                     .child(
-                        h_flex()
-                            .gap(px(8.))
+                        v_flex()
+                            .px(px(2.))
+                            .min_w_0()
                             .child(
                                 div()
-                                    .size(px(THUMB / 1.5))
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(theme.primary)
-                                    .text_color(theme.primary_foreground)
-                                    .text_size(fs(font_size::CAPTION2))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(badge),
+                                    .truncate()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .line_height(fs(17.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(staged.name.clone()),
                             )
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(fs(font_size::BODY))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(staged.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(fs(font_size::CAPTION))
-                                            .text_color(theme.foreground.opacity(0.65))
-                                            .child(format_size(staged.size)),
-                                    ),
-                            )
-                            .child(remove),
+                                div()
+                                    .text_size(fs(font_size::CAPTION2))
+                                    .line_height(fs(15.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(format_size(staged.size)),
+                            ),
                     )
             })
             .collect();
-        let many = self.staged.len() > 1;
+        let files = self.staged.len();
         let open = self.open;
-        let header = h_flex()
-            .h(px(44.))
-            .flex_none()
-            .px(px(8.))
-            .gap(px(8.))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .id("board-toggle")
-                    .flex_1()
-                    .h_full()
-                    .gap(px(4.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open = !this.open;
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        if open {
-                            Icon::ChevronTop
+        let header = (files > 0).then(|| {
+            let toggle = h_flex()
+                .id("staged-toggle")
+                .flex_none()
+                .h(fs(24.))
+                .px(px(4.))
+                .gap(px(4.))
+                .rounded(radius::SMALL)
+                .text_size(fs(font_size::CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .hover(|el| el.text_color(theme.foreground))
+                .child(icon(
+                    if open {
+                        Icon::ChevronBottom
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    px(14.),
+                ))
+                .child(count_label(files));
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    focus::control(toggle, &theme)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open = !this.open;
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new(
+                        "staged-remove",
+                        if files > 1 {
+                            diddy_i18n::t!("Remove all")
                         } else {
-                            Icon::ChevronRight
+                            diddy_i18n::t!("Remove")
                         },
-                        px(16.),
-                    ))
-                    .child(
-                        div()
-                            .text_size(fs(font_size::BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Files")),
-                    ),
-            )
-            .when(!self.staged.is_empty(), |el| {
-                el.child(
-                    chip("board-send", diddy_i18n::t!("Send"), true, &theme)
-                        .child(icon(Icon::Send, px(14.)))
+                    )
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                )
+                // Only the files: what is typed stays for its own message.
+                .child(
+                    Button::new("staged-send", diddy_i18n::t!("Send files"))
+                        .soft()
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(AttachmentsEvent::SendRequested);
                         })),
                 )
-                .when(open, |el| {
+        });
+        let notice = self.notice.clone().map(|notice| {
+            h_flex()
+                .gap(px(6.))
+                .px(px(4.))
+                .text_color(theme.danger)
+                .child(icon(Icon::Warning, px(14.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(fs(font_size::CAPTION))
+                        .child(notice),
+                )
+                // A notice on its own has nothing else to close it with.
+                .when(files == 0, |el| {
                     el.child(
-                        chip(
-                            "board-remove",
-                            if many {
-                                diddy_i18n::t!("Remove all")
-                            } else {
-                                diddy_i18n::t!("Remove")
-                            },
-                            false,
-                            &theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
+                        IconButton::new("staged-dismiss", Icon::Cross, diddy_i18n::t!("Dismiss"))
+                            .size(IconButtonSize::Small)
+                            .on_click({
+                                let this = cx.weak_entity();
+                                move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.clear(cx)).ok();
+                                }
+                            }),
                     )
                 })
-            });
+        });
         v_flex()
-            // Clicks and scrolling stay off the timeline underneath.
-            .occlude()
-            .absolute()
-            .bottom(relative(1.))
-            .right(px(32.))
-            .mb(px(8.))
-            .w(px(400.))
-            .max_h(px(450.))
-            .rounded(radius::PANEL)
-            .overflow_hidden()
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
-            .shadow(vec![gpui::BoxShadow {
-                color: theme.shadow,
-                offset: gpui::point(px(0.), px(4.)),
-                blur_radius: px(16.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .when(open || self.notice.is_some(), |el| {
+            .px(px(7.))
+            .pt(px(7.))
+            .gap(px(6.))
+            .children(header)
+            .children(notice)
+            .when(open && files > 0, |el| {
                 el.child(
-                    v_flex()
-                        .id("board-content")
+                    h_flex()
+                        .id("staged-files")
+                        .items_start()
                         .gap(px(8.))
-                        .p(px(8.))
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .when_some(self.notice.clone(), |el, notice| {
-                            el.child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_size(fs(font_size::BODY))
-                                    .text_color(theme.danger)
-                                    .child(
-                                        div().flex_1().min_w_0().child(SharedString::from(notice)),
-                                    )
-                                    .child(
-                                        Button::new(
-                                            "dismiss-attachment-notice",
-                                            diddy_i18n::t!("Dismiss"),
-                                        )
-                                        .ghost()
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.notice = None;
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            )
-                        })
-                        .when(open, |el| el.children(cards)),
+                        .overflow_x_scroll()
+                        .children(cards),
                 )
             })
-            .child(header)
             .into_any_element()
     }
 }

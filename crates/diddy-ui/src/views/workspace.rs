@@ -1,11 +1,12 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Entity, ExternalPaths, Focusable, FontWeight, SharedString, StyleRefinement, Task, Window, div,
-    px,
+    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
+    Task, Window, div, px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -23,20 +24,19 @@ use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input}
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
 };
-use crate::components::{
-    ContextMenu, InputEvent, TextInput, Tooltip, h_flex, icon, icon_20, v_flex,
-};
+use crate::components::{ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::plugins;
 use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
-use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, TYPING_IDLE, TypingNotifier};
+use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
 
 mod actions;
 mod autocomplete;
 mod commands;
+mod composer;
 mod custom_emoji;
 mod drafts;
 mod drop_overlay;
@@ -78,8 +78,9 @@ pub struct Workspace {
     /// Cached sticker packs for the room they were loaded for, so reopening
     /// the sticker board does not rescan SQLite across every space.
     sticker_packs_cache: Option<(String, Vec<diddy_core::StickerPack>)>,
-    /// Whether the currently open board already requested/received its packs.
-    board_stickers_requested: bool,
+    /// Where the composer card was drawn last: clicks on it leave the board
+    /// open.
+    composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     call_view: Entity<CallView>,
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
@@ -231,6 +232,7 @@ impl Workspace {
             }
             this.sync_send_later(cx);
             this.sync_room_bars(cx);
+            this.sync_placeholder(cx);
             cx.notify()
         })
         .detach();
@@ -270,8 +272,11 @@ impl Workspace {
                             .update(cx, |input, cx| input.insert("\n", window, cx));
                     }
                 }
+                // With nothing to complete, Tab goes on to the buttons.
                 InputEvent::PressTab => {
-                    this.accept_autocomplete(window, cx);
+                    if !this.accept_autocomplete(window, cx) {
+                        window.focus_next(cx);
+                    }
                 }
                 InputEvent::PressDown => this.move_autocomplete(1, cx),
                 InputEvent::PressUp if this.autocomplete.is_some() => {
@@ -426,7 +431,7 @@ impl Workspace {
             typing_generation: 0,
             board: None,
             sticker_packs_cache: None,
-            board_stickers_requested: false,
+            composer_bounds: Rc::default(),
             call_view,
             call_button,
             message_ui: Default::default(),
@@ -475,6 +480,7 @@ impl Workspace {
         this.init_send_later(window, cx);
         this.sync_room_bars(cx);
         this.init_room_bars(cx);
+        this.sync_placeholder(cx);
         this
     }
 
@@ -510,7 +516,6 @@ impl Workspace {
         if let Some(board) = self.board.clone() {
             if board.read(cx).tab() == tab {
                 self.board = None;
-                self.board_stickers_requested = false;
             } else {
                 board.update(cx, |board, cx| board.show(tab, window, cx));
             }
@@ -530,67 +535,52 @@ impl Workspace {
         cx.subscribe_in(
             &board,
             window,
-            |this, _, event: &EmojiBoardEvent, window, cx| match event {
-                EmojiBoardEvent::TabChanged(BoardTab::Sticker) => {
-                    this.ensure_board_stickers(cx);
-                }
-                EmojiBoardEvent::TabChanged(BoardTab::Emoji) => {}
-                EmojiBoardEvent::Emoji(emoji) => {
-                    this.composer
-                        .update(cx, |input, cx| input.insert(emoji, window, cx));
-                    this.board = None;
-                    this.board_stickers_requested = false;
-                    this.composer.focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                }
-                EmojiBoardEvent::Sticker(sticker) => {
-                    if let Some(room_id) = this.state.read(cx).selected_room.clone() {
-                        let reply_to = this.take_reply_target();
-                        let request = this.state.read(cx).core().send_sticker(
-                            room_id,
-                            sticker.clone(),
-                            reply_to,
-                        );
-                        this.show_notice_on_error(request, cx);
-                        this.timeline
-                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+            |this, _, event: &EmojiBoardEvent, window, cx| {
+                match event {
+                    EmojiBoardEvent::TabChanged(_) => return,
+                    EmojiBoardEvent::Emoji(emoji) => {
+                        this.composer
+                            .update(cx, |input, cx| input.insert(emoji, window, cx));
                     }
-                    this.board = None;
-                    this.board_stickers_requested = false;
-                    this.composer.focus_handle(cx).focus(window, cx);
-                    cx.notify();
+                    EmojiBoardEvent::CustomEmoji(picked) => {
+                        this.insert_custom_emoji(picked, window, cx)
+                    }
+                    EmojiBoardEvent::Sticker(sticker) => {
+                        if let Some(room_id) = this.state.read(cx).selected_room.clone() {
+                            let reply_to = this.take_reply_target();
+                            let request = this.state.read(cx).core().send_sticker(
+                                room_id,
+                                sticker.clone(),
+                                reply_to,
+                            );
+                            this.show_notice_on_error(request, cx);
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                        }
+                    }
+                    EmojiBoardEvent::Dismissed => {}
                 }
-                EmojiBoardEvent::Dismissed => {
-                    this.board = None;
-                    this.board_stickers_requested = false;
-                    this.composer.focus_handle(cx).focus(window, cx);
-                    cx.notify();
-                }
+                this.board = None;
+                this.composer.focus_handle(cx).focus(window, cx);
+                cx.notify();
             },
         )
         .detach();
         self.board = Some(board);
-        self.board_stickers_requested = false;
-        if tab == BoardTab::Sticker {
-            self.ensure_board_stickers(cx);
-        }
+        self.load_board_packs(cx);
         cx.notify();
     }
 
-    /// Populates the open board's sticker tab, lazily so opening the Emoji tab
-    /// never fetches sticker packs. The packs of the last time show at once;
-    /// they are read again all the same, as others may have changed them.
-    fn ensure_board_stickers(&mut self, cx: &mut Context<Self>) {
-        if self.board_stickers_requested {
-            return;
-        }
+    /// Gives the open board its packs, for custom emoji and stickers. The
+    /// packs of the last time show at once; they are read again all the same,
+    /// as others may have changed them.
+    fn load_board_packs(&mut self, cx: &mut Context<Self>) {
         let Some(board) = self.board.clone() else {
             return;
         };
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
-        self.board_stickers_requested = true;
         let shown = self
             .sticker_packs_cache
             .as_ref()
@@ -724,194 +714,6 @@ impl Workspace {
         .detach();
     }
 
-    /// The room header: icon tile, name with member count and topic, then the
-    /// members (in a `wide` window) and menu buttons and the search field.
-    fn render_header(
-        &self,
-        room: &diddy_core::RoomSummary,
-        wide: bool,
-        compact_search: bool,
-        at_edge: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let hover = theme.list_hover;
-        let search_hover = theme.foreground.opacity(0.11);
-        let state = self.state.read(cx);
-        let partner = room
-            .is_direct
-            .then_some(room.dm_user_id.as_deref())
-            .flatten();
-        let presence = partner
-            .and_then(|user_id| state.presences.get(user_id))
-            .map(|presence| presence.state);
-        let picture = room.avatar_url.clone().or_else(|| {
-            room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
-                .map(str::to_owned)
-        });
-        let in_call_view = state.calls.shows_call_view(&room.id);
-        let participants = in_call_view.then(|| {
-            let calls = &state.calls;
-            let mut ids: Vec<&str> = calls
-                .participants_in(&room.id)
-                .iter()
-                .map(String::as_str)
-                .collect();
-            if let Some(session) = calls.session.as_ref().filter(|s| s.room_id == room.id) {
-                ids.extend(session.participants.iter().map(|p| p.user_id.as_str()));
-            }
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len()
-        });
-        let count = header::count_label(room.is_direct, room.member_count, participants, presence);
-        let members_open = state.show_members;
-        let menu_open = self.room_menu_open();
-        let tile = header::room_tile(room, picture.as_deref(), presence, cx.entity_id(), cx)
-            .into_any_element();
-        let topic_room = room.id.clone();
-        h_flex()
-            .h(px(54.))
-            .flex_none()
-            .pl(px(16.))
-            .pr(px(8.))
-            .gap(px(12.))
-            // The card's top right corner, when the room is its right edge.
-            .when(at_edge, |el| el.rounded_tr(radius::CARD_INNER))
-            .bg(theme.material)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(tile)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap(px(1.))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .child(
-                                // A long name must give way to the toolbar.
-                                div()
-                                    .truncate()
-                                    .min_w_0()
-                                    .max_w(px(280.))
-                                    .text_size(fs(font_size::CALLOUT))
-                                    .line_height(fs(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(room.title().to_owned()),
-                            )
-                            .children(count.map(|count| {
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .text_color(theme.foreground.opacity(0.75))
-                                    .child(format!("· {count}"))
-                            })),
-                    )
-                    // A click shows the whole topic.
-                    .children(room.topic.clone().map(|topic| {
-                        div()
-                            .id("room-topic")
-                            .truncate()
-                            .cursor_pointer()
-                            .text_size(fs(font_size::CAPTION))
-                            .line_height(fs(16.))
-                            .text_color(theme.foreground.opacity(0.75))
-                            .hover(|el| el.opacity(0.5))
-                            .child(topic.lines().next().unwrap_or_default().to_owned())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_topic(topic_room.clone(), cx)
-                            }))
-                    })),
-            )
-            .child(self.call_button.clone())
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(4.))
-                    .children(self.render_pin_button(&room.id, &theme, cx))
-                    .child(self.render_threads_button(cx))
-                    .when(wide, |el| {
-                        el.child(
-                            header::header_button(
-                                "room-members",
-                                Icon::User,
-                                header::members_tooltip(members_open),
-                                members_open,
-                                &theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx))),
-                        )
-                    })
-                    .child(self.render_room_menu_button(menu_open, &theme, cx)),
-            )
-            .when(compact_search, |el| {
-                el.child(
-                    header::header_button(
-                        "room-search",
-                        Icon::Search,
-                        diddy_i18n::t!("Search"),
-                        false,
-                        &theme,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
-                    ),
-                )
-            })
-            .when(!compact_search, |el| {
-                el.child(
-                    h_flex()
-                        .id("room-search")
-                        .w(px(220.))
-                        .min_w(px(128.))
-                        .h(px(32.))
-                        .flex_shrink_1()
-                        .overflow_hidden()
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .gap(px(8.))
-                        .rounded(radius::CONTROL)
-                        .cursor_pointer()
-                        .bg(hover)
-                        .border_1()
-                        .border_color(theme.foreground.opacity(0.06))
-                        .hover(move |el| el.bg(search_hover))
-                        .child(icon(Icon::Search, px(16.)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(fs(font_size::BODY))
-                                .text_color(theme.foreground.opacity(0.5))
-                                .child(diddy_i18n::t!("Search")),
-                        )
-                        .child(
-                            div()
-                                .px(px(5.))
-                                .h(px(18.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(5.))
-                                // 8 % under the keycap's 75 % opacity.
-                                .bg(theme.foreground.opacity(0.06))
-                                .text_size(fs(font_size::CAPTION2))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.foreground.opacity(0.75))
-                                .child(crate::search_model::shortcut_label(cfg!(
-                                    target_os = "macos"
-                                ))),
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)),
-                        ),
-                )
-            })
-    }
-
     /// Shows the error of a planned feature (`diddy_core::planned`) under the composer.
     fn show_notice_on_error<T: Send + 'static>(
         &mut self,
@@ -928,221 +730,6 @@ impl Workspace {
             }
         })
         .detach();
-    }
-
-    fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let hover = theme.list_hover;
-        let has_text = !self.composer.read(cx).value().trim().is_empty()
-            || self.attachments.read(cx).has_staged();
-        let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
-        let board_tab = self.board.as_ref().map(|board| board.read(cx).tab());
-        let button = |id: &'static str, glyph: Icon, tip: &'static str, active: bool| {
-            div()
-                .id(id)
-                .size(px(32.))
-                .flex_none()
-                .mb(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .text_color(theme.foreground.opacity(if active { 1. } else { 0.6 }))
-                .when(active, |el| el.bg(hover))
-                .hover(move |el| el.bg(hover).text_color(theme.foreground))
-                .tooltip(move |_, cx| Tooltip::text(tip, cx))
-                .child(icon(glyph, px(24.)).filled(active))
-        };
-        let toolbar = if self.toolbar_open {
-            Some(self.render_format_toolbar(cx))
-        } else {
-            None
-        };
-        let card = v_flex()
-            .relative()
-            .rounded(radius::CARD)
-            .border_1()
-            .border_color(theme.foreground.opacity(if focused { 0.22 } else { 0.10 }))
-            .bg(theme.background.opacity(0.94))
-            .shadow(vec![gpui::BoxShadow {
-                color: theme.shadow,
-                offset: gpui::point(px(0.), px(4.)),
-                blur_radius: px(12.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
-            .key_context(formatting::CONTEXT)
-            .children(self.render_mode_bar(cx))
-            .child(
-                h_flex()
-                    .items_end()
-                    .min_h(px(48.))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .gap(px(4.))
-                    .child(
-                        button(
-                            "attach",
-                            Icon::PlusCircle,
-                            diddy_i18n::t!("Add attachment or poll"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.add_menu = match this.add_menu {
-                                Some(_) => None,
-                                None => {
-                                    Some(window.mouse_position() - gpui::point(px(0.), px(16.)))
-                                }
-                            };
-                            cx.notify();
-                        })),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(div().mb(px(8.)).child(self.voice.clone()))
-                    .child(
-                        button(
-                            "format",
-                            if self.toolbar_open {
-                                Icon::AlphabetUnderline
-                            } else {
-                                Icon::Alphabet
-                            },
-                            diddy_i18n::t!("Formatting"),
-                            self.toolbar_open,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toolbar_open = !this.toolbar_open;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        button(
-                            "sticker",
-                            Icon::Sticker,
-                            diddy_i18n::t!("Stickers"),
-                            board_tab == Some(BoardTab::Sticker),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_board(BoardTab::Sticker, window, cx)
-                        })),
-                    )
-                    .child(
-                        button(
-                            "emoji",
-                            Icon::Smile,
-                            diddy_i18n::t!("Emoji"),
-                            board_tab == Some(BoardTab::Emoji),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_board(BoardTab::Emoji, window, cx)
-                        })),
-                    )
-                    .child(
-                        div()
-                            .size(px(32.))
-                            .flex_none()
-                            .mb(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .id("send")
-                                    .size(px(32.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .bg(if has_text {
-                                        theme.primary
-                                    } else {
-                                        theme.foreground.opacity(0.10)
-                                    })
-                                    .text_color(if has_text {
-                                        theme.primary_foreground
-                                    } else {
-                                        theme.foreground.opacity(0.55)
-                                    })
-                                    .when(has_text, |el| {
-                                        el.hover(|el| el.bg(theme.primary_hover))
-                                            .active(|el| el.bg(theme.primary_active).size(px(30.)))
-                                            .shadow(vec![
-                                                gpui::BoxShadow {
-                                                    color: gpui::black().opacity(0.12),
-                                                    offset: gpui::point(px(0.), px(1.)),
-                                                    blur_radius: px(2.),
-                                                    spread_radius: px(0.),
-                                                    inset: false,
-                                                },
-                                                gpui::BoxShadow {
-                                                    color: theme.primary.opacity(0.30),
-                                                    offset: gpui::point(px(0.), px(2.)),
-                                                    blur_radius: px(8.),
-                                                    spread_radius: px(0.),
-                                                    inset: false,
-                                                },
-                                            ])
-                                    })
-                                    .tooltip(|_, cx| {
-                                        Tooltip::text(
-                                            diddy_i18n::text(send_later::SEND_TOOLTIP),
-                                            cx,
-                                        )
-                                    })
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Right,
-                                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                            this.open_send_menu(event.position, cx)
-                                        }),
-                                    )
-                                    .child(icon(Icon::Send, px(24.)))
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
-                                    ),
-                            ),
-                    ),
-            )
-            .children(toolbar)
-            .children(
-                self.board
-                    .clone()
-                    .map(|board| div().absolute().bottom(px(56.)).right(px(12.)).child(board)),
-            );
-        let card = self.format_actions(card, cx);
-        v_flex()
-            .flex_none()
-            .child(
-                v_flex()
-                    .relative()
-                    .w_full()
-                    .max_w(px(COMPOSER_COLUMN_WIDTH))
-                    .mx_auto()
-                    .px(px(16.))
-                    .child(self.attachments.clone())
-                    .children(self.render_autocomplete(cx))
-                    .child(self.send_later.bar.clone())
-                    .child(card)
-                    .children(self.notice.clone().map(|notice| {
-                        div()
-                            .id("composer-notice")
-                            .mt(px(4.))
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(if self.slash.is_success(&notice) {
-                                theme.muted_foreground
-                            } else {
-                                theme.danger
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.notice = None;
-                                cx.notify();
-                            }))
-                            .child(notice)
-                    })),
-            )
-            .child(self.render_seen_by(cx))
     }
 
     fn render_room(
@@ -1229,7 +816,7 @@ impl Workspace {
                 .border_color(theme.border)
                 .child(
                     h_flex()
-                        .h(px(54.))
+                        .min_h(px(54.))
                         .flex_none()
                         .pl(px(16.))
                         .pr(px(8.))
@@ -1245,23 +832,20 @@ impl Workspace {
                                 .child(diddy_i18n::t!("Chat")),
                         )
                         .child(
-                            div()
-                                .id("call-chat-close")
-                                .size(px(28.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(radius::CONTROL)
-                                .cursor_pointer()
-                                .hover(move |el| el.bg(theme.list_hover))
-                                .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Close"), cx))
-                                .child(icon_20(Icon::Cross))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |state, cx| {
+                            IconButton::new(
+                                "call-chat-close",
+                                Icon::Cross,
+                                diddy_i18n::t!("Close"),
+                            )
+                            .on_click({
+                                let state = self.state.clone();
+                                move |_, _, cx| {
+                                    state.update(cx, |state, cx| {
                                         state.calls.chat_open = false;
                                         cx.notify();
                                     });
-                                })),
+                                }
+                            }),
                         ),
                 )
                 .children(messages.take())
@@ -1338,7 +922,14 @@ impl Render for Workspace {
                 .as_deref()
                 .is_some_and(|id| state.calls.shows_call_view(id));
         let beside_list = width - super::sidebar::extra_width(&self.sidebar, window, cx);
-        let layout = header::room_layout(beside_list, state.show_members, thread.is_some(), chat);
+        let scale = f32::from(window.rem_size()) / 16.;
+        let layout = header::room_layout(
+            beside_list,
+            scale,
+            state.show_members,
+            thread.is_some(),
+            chat,
+        );
         // A lobby has the members drawer beside it, like a room.
         let on_lobby = matches!(self.state.read(cx).page, Some(Page::Lobby(_)));
         let members = if page.is_some() {
@@ -1498,19 +1089,17 @@ impl Workspace {
         let polls = self.poll_dialog.clone();
         let file_view = view.clone();
         Some(
-            menu.item(
+            menu.item_with_icon(
                 diddy_i18n::t!("Attach file"),
-                None,
-                false,
+                Icon::File,
                 move |_, _, cx| {
                     close(file_view.clone(), cx);
                     attachments.update(cx, |attachments, cx| attachments.pick_files(cx));
                 },
             )
-            .item(
-                diddy_i18n::t!("📊 Poll"),
-                None,
-                false,
+            .item_with_icon(
+                diddy_i18n::t!("Poll"),
+                Icon::UnorderList,
                 move |_, window, cx| {
                     close(view.clone(), cx);
                     polls.update(cx, |dialog, cx| dialog.open(room_id.clone(), window, cx));

@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
-use crate::components::{Button, Modal, h_flex, v_flex};
+use crate::components::{Button, Modal, focus, h_flex, v_flex};
 use crate::jump_to_time_model::{clamp_choice, date_label, earliest, presets, time_label};
 use crate::send_later_model::{PickerRange, picked_ms};
 use crate::settings;
@@ -212,24 +212,25 @@ impl Render for JumpToTimeDialog {
             .map(|(preset, at)| {
                 let this = this.clone();
                 let selected = value == at;
-                div()
+                let chip = div()
                     .id(("jump-to-time-preset", preset as usize))
-                    .h(px(28.))
+                    .h(fs(28.))
                     .px(px(12.))
                     .flex()
                     .items_center()
                     .rounded_full()
                     .text_size(fs(font_size::BODY))
-                    .cursor_pointer()
                     .when(selected, |el| {
-                        el.bg(theme.success_container)
-                            .text_color(theme.success_on_container)
+                        el.bg(theme.primary_container)
+                            .text_color(theme.primary_on_container)
                     })
                     .when(!selected, |el| {
                         el.bg(theme.surface_variant)
                             .hover(|el| el.bg(theme.list_hover))
                     })
-                    .child(preset.label())
+                    .child(preset.label());
+                focus::control(chip, &theme)
+                    .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.set_value(at, cx));
                     })

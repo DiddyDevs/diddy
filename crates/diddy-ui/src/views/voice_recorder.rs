@@ -5,12 +5,12 @@ use diddy_core::{VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, WAVEFORM_BINS, waveform_
 use gpui::prelude::*;
 use gpui::{Context, EventEmitter, SharedString, Window, div, px};
 
-use crate::components::{Tooltip, h_flex, icon};
+use crate::components::{IconButton, Tooltip, focus, h_flex, icon};
 use crate::icons::Icon;
 use crate::media_model::format_duration;
 use crate::settings as prefs;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, fs};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// How often the timer redraws while recording.
 const TICK: Duration = Duration::from_millis(90);
@@ -203,6 +203,11 @@ impl VoiceRecorderButton {
         matches!(self.phase, Phase::Starting | Phase::Recording(_))
     }
 
+    /// Whether the recording pill shows.
+    pub fn is_active(&self) -> bool {
+        matches!(self.phase, Phase::Recording(_) | Phase::Stopping)
+    }
+
     /// Discards the recording, if any.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if matches!(self.phase, Phase::Idle) {
@@ -264,27 +269,14 @@ impl VoiceRecorderButton {
 impl Render for VoiceRecorderButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let hover = theme.list_hover;
-        let round = |id: &'static str, glyph: Icon, tip: &'static str| {
-            div()
-                .id(id)
-                .size(px(32.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .tooltip(move |_, cx| Tooltip::text(tip, cx))
-                .child(icon(glyph, px(24.)))
-        };
         let (recorder, stopping) = match &self.phase {
             Phase::Idle | Phase::Starting => {
-                let starting = matches!(self.phase, Phase::Starting);
-                return round("voice", Icon::Mic, diddy_i18n::t!("Record voice message"))
-                    .text_color(theme.foreground.opacity(if starting { 0.3 } else { 0.6 }))
-                    .hover(move |el| el.bg(hover).text_color(theme.foreground))
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                let this = cx.weak_entity();
+                return IconButton::new("voice", Icon::Mic, diddy_i18n::t!("Record voice message"))
+                    .disabled(matches!(self.phase, Phase::Starting))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.start(cx)).ok();
+                    })
                     .into_any_element();
             }
             Phase::Recording(recorder) => (Some(recorder), false),
@@ -300,18 +292,44 @@ impl Render for VoiceRecorderButton {
             levels.insert(0, 0.);
         }
         let bar = theme.foreground.opacity(0.55);
+        let send = div()
+            .id("voice-send")
+            .size(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::SMALL)
+            .bg(theme.primary)
+            .text_color(theme.primary_foreground)
+            .when(stopping, |el| el.opacity(0.5))
+            .hover(|el| el.bg(theme.primary_hover))
+            .tooltip(move |_, cx| {
+                Tooltip::text(
+                    if stopping {
+                        diddy_i18n::t!("Sending…")
+                    } else {
+                        diddy_i18n::t!("Send")
+                    },
+                    cx,
+                )
+            })
+            .child(icon(Icon::Send, px(20.)));
         h_flex()
             .id("voice-recorder")
             .flex_none()
-            .gap(px(6.))
-            .pr(px(2.))
-            .rounded_full()
+            .gap(px(8.))
+            .rounded(radius::CONTROL)
             .bg(theme.foreground.opacity(0.06))
             .child(
-                round("voice-discard", Icon::Delete, diddy_i18n::t!("Discard"))
-                    .text_color(theme.foreground.opacity(0.6))
-                    .hover(move |el| el.bg(hover).text_color(theme.danger))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                IconButton::new("voice-discard", Icon::Delete, diddy_i18n::t!("Discard"))
+                    .danger()
+                    .on_click({
+                        let this = cx.weak_entity();
+                        move |_, _, cx| {
+                            this.update(cx, |this, cx| this.cancel(cx)).ok();
+                        }
+                    }),
             )
             // The red dot says that the microphone is open.
             .when(stopped.is_none(), |el| {
@@ -325,7 +343,7 @@ impl Render for VoiceRecorderButton {
             })
             .child(
                 div()
-                    .min_w(px(36.))
+                    .min_w(fs(36.))
                     .flex_none()
                     .text_size(fs(font_size::BODY))
                     .text_color(theme.foreground)
@@ -356,22 +374,9 @@ impl Render for VoiceRecorderButton {
                     }),
             )
             .child(
-                round(
-                    "voice-send",
-                    Icon::Send,
-                    if stopping {
-                        diddy_i18n::t!("Sending…")
-                    } else {
-                        diddy_i18n::t!("Send")
-                    },
-                )
-                .bg(theme.primary)
-                .text_color(
-                    theme
-                        .primary_foreground
-                        .opacity(if stopping { 0.5 } else { 1. }),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                focus::control(send, &theme)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
             )
             .into_any_element()
     }

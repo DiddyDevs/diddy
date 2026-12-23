@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::Workspace;
-use crate::components::{Tooltip, h_flex, icon};
+use crate::components::{Tooltip, focus, h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, font_size, fs};
 
@@ -835,22 +835,27 @@ impl Workspace {
                 .flex_none()
                 .bg(theme.foreground.opacity(0.10))
         };
-        // An icon button of the old toolbar: 32 px, 20 px glyph.
+        // A toolbar button: 28 px, 18 px glyph, reachable with Tab.
+        let ring_theme = theme.clone();
         let base = move |id: (&'static str, usize), tip: String, pressed: bool| {
-            div()
+            let button = div()
                 .id(id)
-                .h(px(32.))
-                .min_w(px(32.))
+                .h(px(28.))
+                .min_w(px(28.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(crate::theme::radius::CONTROL)
-                .cursor_pointer()
-                .text_color(theme.foreground.opacity(if pressed { 1. } else { 0.75 }))
-                .when(pressed, |el| el.bg(hover))
+                .rounded(crate::theme::radius::SMALL)
+                .text_color(
+                    ring_theme
+                        .foreground
+                        .opacity(if pressed { 1. } else { 0.7 }),
+                )
+                .when(pressed, |el| el.bg(ring_theme.list_active))
                 .hover(move |el| el.bg(hover))
-                .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+                .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx));
+            focus::control(button, &ring_theme).cursor_pointer()
         };
         let tip = |format: Format| format!("{}  {}", title(format), shortcut(format, mac));
         // Inside a code block the inline formats are off, as in the old editor.
@@ -859,7 +864,7 @@ impl Workspace {
             let disabled = in_code_block && markers(format).is_some();
             let pressed = !disabled && state.is_format_active(format);
             base(("format", index), tip(format), pressed)
-                .child(icon(glyph(format), px(20.)))
+                .child(icon(glyph(format), px(18.)))
                 .when(disabled, |el| el.opacity(0.5).cursor_default())
                 .when(!disabled, |el| {
                     el.on_click(cx.listener(move |this, _, window, cx| {
@@ -881,7 +886,7 @@ impl Workspace {
         .gap(px(2.))
         .child(icon(
             glyph(Format::Heading(heading.unwrap_or(1).clamp(1, 3))),
-            px(20.),
+            px(18.),
         ))
         .child(icon(
             if heading.is_some() {
@@ -889,7 +894,7 @@ impl Workspace {
             } else {
                 Icon::ChevronBottom
             },
-            px(20.),
+            px(14.),
         ))
         .on_click(cx.listener(move |this, _, window, cx| match heading {
             Some(level) => this.format_selection(Format::Heading(level), window, cx),
@@ -953,9 +958,7 @@ impl Workspace {
             .to_owned(),
             false,
         )
-        .h(px(28.))
-        .min_w(px(28.))
-        .child(icon(Icon::Markdown, px(20.)).filled(markdown))
+        .child(icon(Icon::Markdown, px(18.)).filled(markdown))
         .on_click(cx.listener(|_, _, _, cx| {
             crate::settings::edit(cx, |settings| {
                 settings.markdown_formatting = !settings.markdown_formatting;
@@ -964,9 +967,12 @@ impl Workspace {
         }));
 
         h_flex()
-            .px(px(8.))
-            .pb(px(4.))
+            .flex_wrap()
+            .px(px(7.))
+            .py(px(4.))
             .gap(px(2.))
+            .border_t_1()
+            .border_color(theme.border)
             .text_size(fs(font_size::BODY))
             .font_weight(FontWeight::MEDIUM)
             .children(

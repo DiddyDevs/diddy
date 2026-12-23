@@ -5,8 +5,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
 
 use super::Workspace;
-use crate::components::{Avatar, Button, Modal, h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, font_size, fs};
+use crate::components::{Avatar, Button, Modal, focus, h_flex, v_flex};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
 
 /// Most faces in the row.
 const MAX_FACES: usize = 4;
@@ -92,7 +93,8 @@ pub fn names_list(users: &[UserRef]) -> String {
 }
 
 impl Workspace {
-    /// The row under the composer: right-aligned faces and text, 28 px high.
+    /// The row under the composer: right-aligned faces and text, in the
+    /// composer's column.
     pub(super) fn render_seen_by(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let own = self.state.read(cx).own_user_id().map(str::to_owned);
@@ -101,21 +103,26 @@ impl Workspace {
             .read(cx)
             .readers(own.as_deref())
             .filter(|readers| !readers.users.is_empty());
-        let row = h_flex()
-            .id("seen-by")
-            .h(px(28.))
-            .flex_none()
-            .w_full()
-            .px(px(16.))
-            .gap(px(8.))
-            .justify_end();
+        // Room is kept for it, so that nothing moves when it appears.
+        let line = |row: AnyElement| {
+            h_flex()
+                .flex_none()
+                .min_h(px(24.))
+                .w_full()
+                .max_w(px(COMPOSER_COLUMN_WIDTH))
+                .mx_auto()
+                .px(px(20.))
+                .justify_end()
+                .child(row)
+                .into_any_element()
+        };
         let Some(readers) = readers else {
-            return row.into_any_element();
+            return line(div().into_any_element());
         };
         let text = seen_by_text(&readers.users).unwrap_or_default();
         let tip_readers = readers.clone();
-        let color = theme.foreground.opacity(0.75);
-        let hover = theme.primary;
+        let color = theme.muted_foreground;
+        let hover = theme.foreground;
         let ring = theme.background;
         let faces = h_flex()
             .flex_none()
@@ -139,24 +146,35 @@ impl Workspace {
                             )
                     }),
             );
-        row.cursor_pointer()
-            .text_color(color)
-            .hover(move |el| el.text_color(hover))
-            .tooltip(move |_, cx| {
-                crate::components::Tooltip::text(names_list(&tip_readers.users), cx)
-            })
-            .child(faces)
-            .child(
-                div()
-                    .truncate()
-                    .text_size(fs(font_size::CAPTION))
-                    .child(text),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.readers = Some(ReadersDialog::Latest);
-                cx.notify();
-            }))
-            .into_any_element()
+        let row = h_flex()
+            .id("seen-by")
+            .flex_none()
+            .min_w_0()
+            .px(px(4.))
+            .gap(px(6.))
+            .rounded(radius::SMALL);
+        line(
+            focus::control(row, &theme)
+                .cursor_pointer()
+                .text_color(color)
+                .hover(move |el| el.text_color(hover))
+                .tooltip(move |_, cx| {
+                    crate::components::Tooltip::text(names_list(&tip_readers.users), cx)
+                })
+                .child(faces)
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION))
+                        .line_height(fs(20.))
+                        .child(text),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.readers = Some(ReadersDialog::Latest);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The dialog listing everyone who read up to our last message, or up to

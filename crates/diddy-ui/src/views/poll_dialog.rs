@@ -2,9 +2,12 @@ use diddy_core::polls::{self, MAX_ANSWERS, MIN_ANSWERS};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div, px};
 
-use crate::components::{Button, InputEvent, Modal, SegmentedControl, TextInput, h_flex, v_flex};
+use crate::components::{
+    Button, IconButton, InputEvent, Modal, SegmentedControl, TextInput, h_flex, v_flex,
+};
+use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
 pub struct PollDialog {
     state: Entity<AppState>,
@@ -171,7 +174,7 @@ impl PollDialog {
         let theme = cx.theme().clone();
         let label = |text: &'static str| {
             div()
-                .text_sm()
+                .text_size(fs(font_size::BODY))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(text)
         };
@@ -181,9 +184,10 @@ impl PollDialog {
                 .gap_2()
                 .child(
                     div()
-                        .w(px(70.))
+                        .w(fs(70.))
                         .flex_none()
-                        .text_sm()
+                        .text_size(fs(font_size::BODY))
+                        .text_color(theme.muted_foreground)
                         .child(SharedString::from(diddy_i18n::t!(
                             "Answer {{count}}",
                             count = index + 1
@@ -192,11 +196,19 @@ impl PollDialog {
                 .child(div().flex_1().min_w_0().child(input.clone()))
                 .when(removable, |row| {
                     row.child(
-                        Button::new(("poll-remove-answer", index), "×")
-                            .ghost()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.remove_answer(index, cx)),
-                            ),
+                        IconButton::new(
+                            ("poll-remove-answer", index),
+                            Icon::Cross,
+                            diddy_i18n::t!("Remove"),
+                        )
+                        .danger()
+                        .on_click({
+                            let this = cx.weak_entity();
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| this.remove_answer(index, cx))
+                                    .ok();
+                            }
+                        }),
                     )
                 })
         });
@@ -243,13 +255,16 @@ impl PollDialog {
                     .gap_1()
                     .child(diddy_i18n::t!("Results"))
                     .child(h_flex().child(results))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        if form.disclosed {
-                            diddy_i18n::t!("Show results immediately.")
-                        } else {
-                            diddy_i18n::t!("Show results after the end.")
-                        },
-                    )),
+                    .child(
+                        div()
+                            .text_size(fs(font_size::CAPTION))
+                            .text_color(theme.muted_foreground)
+                            .child(if form.disclosed {
+                                diddy_i18n::t!("Show results immediately.")
+                            } else {
+                                diddy_i18n::t!("Show results after the end.")
+                            }),
+                    ),
             )
             .child(
                 v_flex()
@@ -257,11 +272,12 @@ impl PollDialog {
                     .child(label(diddy_i18n::t!("Maximum selections")))
                     .child(form.max_selections.clone()),
             )
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_sm().text_color(theme.danger).child(error)),
-            );
+            .children(self.error.clone().map(|error| {
+                div()
+                    .text_size(fs(font_size::BODY))
+                    .text_color(theme.danger)
+                    .child(error)
+            }));
         Modal::new("poll-dialog", diddy_i18n::t!("Create Poll"))
             .width(px(420.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))

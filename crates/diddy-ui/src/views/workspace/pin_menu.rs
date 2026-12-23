@@ -7,8 +7,10 @@ use gpui::prelude::*;
 use gpui::{Anchor, Bounds, FontWeight, Pixels, SharedString, anchored, deferred, div, point, px};
 
 use super::Workspace;
-use super::header::{header_button, record_bounds};
-use crate::components::{Avatar, h_flex, icon, v_flex};
+use super::header::record_bounds;
+use crate::components::{
+    Avatar, Button, EmptyState, IconButton, IconButtonSize, h_flex, motion, skeleton, v_flex,
+};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
@@ -208,12 +210,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Pin button with the number of pins at its top left, filled and
-    /// pressed while the pop-out is open; absent in a room without pins.
+    /// The Pin button with the number of pins at its top right, pressed while
+    /// the pop-out is open; absent in a room without pins.
     pub(super) fn render_pin_button(
         &self,
         room_id: &str,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let current = self.pins.room_id.as_deref() == Some(room_id);
@@ -222,44 +223,46 @@ impl Workspace {
         if !shows_pin_button(count, open) {
             return None;
         }
-        let bounds = self.pins.button.clone();
-        Some(
-            header_button(
-                "room-pins",
-                Icon::Pin,
-                diddy_i18n::t!("Pinned Messages"),
-                open,
-                theme,
-            )
-            .child(record_bounds(bounds))
-            .children((count > 0).then(|| {
-                // folds `Badge` 400, Secondary, solid.
-                h_flex()
-                    .absolute()
-                    .left(px(-3.))
-                    .top(px(-3.))
-                    .h(px(16.))
-                    .min_w(px(16.))
-                    .px(px(4.))
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme.foreground.opacity(0.85))
-                    .text_color(theme.background)
-                    .text_size(fs(font_size::CAPTION2))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(count.to_string())
-            }))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, _| this.pins.was_open = open),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                if std::mem::take(&mut this.pins.was_open) {
-                    this.close_pins(cx);
-                } else {
-                    this.open_pins(cx);
+        let theme = cx.theme();
+        let badge = (count > 0).then(|| {
+            h_flex()
+                .h(fs(14.))
+                .min_w(fs(14.))
+                .px(px(3.))
+                .justify_center()
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.85))
+                .text_color(theme.background)
+                .text_size(fs(font_size::CAPTION2 - 1.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(count.to_string())
+        });
+        let button = IconButton::new("room-pins", Icon::Pin, diddy_i18n::t!("Pinned Messages"))
+            .active(open)
+            .badge(badge)
+            .on_click({
+                let this = cx.weak_entity();
+                move |_, _, cx| {
+                    this.update(cx, |this, cx| {
+                        if std::mem::take(&mut this.pins.was_open) {
+                            this.close_pins(cx);
+                        } else {
+                            this.open_pins(cx);
+                        }
+                    })
+                    .ok();
                 }
-            })),
+            });
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(record_bounds(self.pins.button.clone()))
+                .child(button)
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.pins.was_open = open),
+                ),
         )
     }
 
@@ -276,38 +279,17 @@ impl Workspace {
             .map(|event_id| self.render_pin_card(&room_id, event_id, &theme, cx))
             .collect();
         let empty = cards.is_empty().then(|| {
-            v_flex()
-                .items_center()
-                .gap(px(16.))
-                .pt(px(32.))
-                .px(px(16.))
-                .pb(px(60.))
-                .mb(px(8.))
-                .rounded(px(8.))
-                .bg(theme.surface_variant)
-                .child(icon(Icon::Pin, px(32.)))
-                .child(
-                    v_flex()
-                        .max_w(px(300.))
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(fs(font_size::HEADLINE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(diddy_i18n::t!("No Pinned Messages")),
-                        )
-                        .child(div().text_center().text_size(fs(font_size::BODY)).child(diddy_i18n::t!(
-                            "Users with sufficient power level can pin a message from its context menu."
-                        ))),
-                )
+            EmptyState::new(Icon::Pin, diddy_i18n::t!("No Pinned Messages"))
+                .text(diddy_i18n::t!(
+                    "Users with sufficient power level can pin a message from its context menu."
+                ))
+                .compact()
         });
-        let hover = theme.list_hover;
         let popover = v_flex()
             .id("pin-menu")
             .occlude()
-            .w(px(548.))
-            .max_h(px(620.))
+            .w(px(440.))
+            .max_h(px(560.))
             .rounded(radius::ROW)
             .border_1()
             .border_color(theme.rim)
@@ -316,29 +298,26 @@ impl Workspace {
             .shadow(theme.shadow_2())
             .child(
                 h_flex()
-                    .h(px(56.))
                     .flex_none()
+                    .min_h(px(44.))
                     .pl(px(16.))
-                    .pr(px(8.))
+                    .pr(px(6.))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(fs(font_size::CALLOUT))
+                            .text_size(fs(font_size::BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(diddy_i18n::t!("Pinned Messages")),
                     )
                     .child(
-                        div()
-                            .id("pin-menu-close")
-                            .size(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius::CONTROL)
-                            .cursor_pointer()
-                            .hover(move |el| el.bg(hover))
-                            .child(icon(Icon::Cross, px(20.)))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_pins(cx))),
+                        IconButton::new("pin-menu-close", Icon::Cross, diddy_i18n::t!("Close"))
+                            .on_click({
+                                let this = cx.weak_entity();
+                                move |_, _, cx| {
+                                    this.update(cx, |this, cx| this.close_pins(cx)).ok();
+                                }
+                            }),
                     ),
             )
             .child(
@@ -346,23 +325,27 @@ impl Workspace {
                     .id("pin-menu-list")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pl(px(8.))
-                    .pr(px(8.))
-                    .gap(px(8.))
+                    .px(px(8.))
+                    .gap(px(4.))
                     .pb(px(8.))
                     .children(cards)
                     .children(empty),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pins(cx)));
         // Below the button, aligned to its end like the "⋮" menu.
-        let corner = point(button.right(), button.bottom() + px(10.));
+        let corner = point(button.right(), button.bottom() + px(8.));
         Some(
             deferred(
                 anchored()
                     .position(corner)
                     .anchor(Anchor::TopRight)
                     .snap_to_window_with_margin(px(8.))
-                    .child(popover),
+                    .child(motion::appear(
+                        popover,
+                        "pin-menu-appears",
+                        motion::QUICK,
+                        motion::From::Above,
+                    )),
             )
             .with_priority(1),
         )
@@ -389,46 +372,37 @@ impl Workspace {
         };
         let (open_room, open_event) = (room_id.to_owned(), event_id.to_owned());
         let unpin_event = event_id.to_owned();
-        let (hover, chip) = (theme.list_hover, theme.secondary);
+        let open = Button::new(
+            SharedString::from(format!("pin-open-{event_id}")),
+            diddy_i18n::t!("Open"),
+        )
+        .ghost()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let (room_id, event_id) = (open_room.clone(), open_event.clone());
+            this.close_pins(cx);
+            this.state
+                .update(cx, |state, cx| state.open_event(room_id, event_id, cx));
+        }));
         let options = h_flex()
             .flex_none()
-            .gap(px(8.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("pin-open-{event_id}")))
-                    .h(px(24.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(chip)
-                    .hover(move |el| el.bg(hover))
-                    .text_size(fs(font_size::CAPTION))
-                    .child(diddy_i18n::t!("Open"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let (room_id, event_id) = (open_room.clone(), open_event.clone());
-                        this.close_pins(cx);
-                        this.state
-                            .update(cx, |state, cx| state.open_event(room_id, event_id, cx));
-                    })),
-            )
+            .gap(px(4.))
+            .child(open)
             .when(self.pins.can_pin, |el| {
                 el.child(
-                    div()
-                        .id(SharedString::from(format!("pin-unpin-{event_id}")))
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(chip)
-                        .hover(move |el| el.bg(hover))
-                        .child(icon(Icon::Cross, px(18.)))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.unpin(unpin_event.clone(), cx)),
-                        ),
+                    IconButton::new(
+                        SharedString::from(format!("pin-unpin-{event_id}")),
+                        Icon::Cross,
+                        diddy_i18n::t!("Unpin"),
+                    )
+                    .size(IconButtonSize::Small)
+                    .danger()
+                    .on_click({
+                        let this = cx.weak_entity();
+                        move |_, _, cx| {
+                            this.update(cx, |this, cx| this.unpin(unpin_event.clone(), cx))
+                                .ok();
+                        }
+                    }),
                 )
             });
         let avatar_url = sender
@@ -469,8 +443,11 @@ impl Workspace {
         };
         let body = body.map(|body| match body {
             PinBody::Text(text) => div()
+                .w_full()
+                .min_w_0()
                 .text_size(fs(font_size::BODY))
                 .line_clamp(3)
+                .text_ellipsis()
                 .child(text),
             PinBody::Note(note) => div()
                 .text_size(fs(font_size::BODY))
@@ -481,19 +458,14 @@ impl Workspace {
                 .text_color(theme.danger)
                 .child(diddy_i18n::t!("Failed to load message!")),
         });
-        let loading = body.is_none().then(|| {
-            div()
-                .h(px(16.))
-                .w(px(160.))
-                .rounded(px(4.))
-                .bg(theme.foreground.opacity(0.08))
-        });
+        let loading = body.is_none().then(|| skeleton(px(160.), px(12.), theme));
         v_flex()
             .flex_none()
-            .p(px(16.))
-            .gap(px(8.))
-            .rounded(px(8.))
-            .bg(theme.surface_variant)
+            .px(px(10.))
+            .py(px(8.))
+            .gap(px(6.))
+            .rounded(radius::SMALL)
+            .bg(theme.foreground.opacity(0.05))
             .child(
                 h_flex()
                     .gap(px(12.))
