@@ -71,6 +71,7 @@ impl CreateChatView {
         self.busy = true;
         cx.notify();
 
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let create = self
             .state
             .read(cx)
@@ -85,8 +86,7 @@ impl CreateChatView {
                         this.people
                             .update(cx, |people, cx| people.finish(&[user_id], window, cx));
                         this.state.update(cx, |state, cx| {
-                            state.select_rail(RailSelection::Home, cx);
-                            state.select_room_when_available(room_id, cx);
+                            state.show_asked_room(ticket, RailSelection::Home, room_id, cx);
                         });
                     }
                     Err(err) => this.error = Some(format!("{err:#}").into()),

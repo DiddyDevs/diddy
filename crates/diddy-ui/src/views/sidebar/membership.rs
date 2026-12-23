@@ -472,13 +472,14 @@ impl Sidebar {
     }
 
     fn rejoin(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self.state.read(cx).core().join_room(room_id);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| match result {
                 Ok(room_id) => this
                     .state
-                    .update(cx, |state, cx| state.reveal_room(room_id, cx)),
+                    .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx)),
                 Err(err) => this.membership.dialogs.update(cx, |dialogs, cx| {
                     dialogs.show_error(diddy_i18n::t!("Could not rejoin"), format!("{err:#}"), cx)
                 }),

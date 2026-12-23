@@ -138,6 +138,7 @@ impl InvitesView {
             return;
         }
         self.errors.remove(&room_id);
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self.state.read(cx).core().accept_invite(room_id.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -146,7 +147,7 @@ impl InvitesView {
                 match result {
                     Ok(()) => this
                         .state
-                        .update(cx, |state, cx| state.reveal_room(room_id, cx)),
+                        .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx)),
                     Err(err) => {
                         this.errors.insert(room_id, format!("{err:#}"));
                     }

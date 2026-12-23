@@ -133,6 +133,7 @@ impl JumpToTimeDialog {
         self.busy = true;
         self.error = None;
         let room_id = self.room_id.clone();
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self
             .state
             .read(cx)
@@ -143,6 +144,10 @@ impl JumpToTimeDialog {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
+                    // Gone elsewhere meanwhile, by a notification: stay there.
+                    Ok(_) if !this.state.read(cx).is_still_asked(ticket) => {
+                        cx.emit(JumpToTimeEvent::Cancel)
+                    }
                     Ok(event_id) => cx.emit(JumpToTimeEvent::Open { room_id, event_id }),
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }

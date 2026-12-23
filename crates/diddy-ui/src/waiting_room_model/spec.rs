@@ -1,0 +1,217 @@
+//! Waiting for a room or space, in every order in which the user asks, goes elsewhere and signs
+//! out while the server answers and the lists catch up.
+
+use std::collections::BTreeSet;
+
+use diddy_spec::{Model, Rule, check};
+
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Target {
+    id: &'static str,
+    space: bool,
+    /// Whether the rail moves to it: not for a direct chat that was just started.
+    reveal: bool,
+}
+
+const TARGETS: [Target; 3] = [
+    Target {
+        id: "!joined",
+        space: false,
+        reveal: true,
+    },
+    Target {
+        id: "!space",
+        space: true,
+        reveal: true,
+    },
+    Target {
+        id: "!dm",
+        space: false,
+        reveal: false,
+    },
+];
+
+const ASKS: u8 = 2;
+const MOVES: u8 = 2;
+
+struct Waiting;
+
+#[derive(Clone, Debug)]
+struct State {
+    waiting: WaitingRoom,
+    /// The requests the server has not answered, with the number of each.
+    in_flight: Vec<(u8, Target, Ticket)>,
+    /// Joined, but the lists do not have it yet.
+    coming: BTreeSet<Target>,
+    listed: BTreeSet<Target>,
+    /// The request the user still expects to be taken to.
+    expected: Option<(u8, Target)>,
+    asked: u8,
+    moves: u8,
+    signed_out: bool,
+    opened: bool,
+    /// Something was opened that was not expected, or before it was listed.
+    astray: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Action {
+    Ask(Target),
+    /// The user picks a listed room or space, or a page (`None`).
+    Choose(Option<Target>),
+    Answer {
+        number: u8,
+        ok: bool,
+    },
+    Arrive(Target),
+    SignOut,
+}
+
+/// What the client does when it shows the room or space: a move like the user's own.
+fn open(s: &mut State, id: &str) {
+    s.astray |= !s
+        .expected
+        .is_some_and(|(_, target)| target.id == id && s.listed.contains(&target));
+    s.expected = None;
+    s.opened = true;
+    s.waiting.left();
+}
+
+/// The room list and the space list changed: whatever is waited for may be there.
+fn look(s: &mut State) {
+    let listed = |spaces: bool| {
+        let listed = &s.listed;
+        move |id: &str| listed.iter().any(|t| t.id == id && t.space == spaces)
+    };
+    if let Some(space) = s.waiting.take_space(listed(true)) {
+        open(s, &space);
+    } else if let Some(wanted) = s.waiting.take_room(listed(false)) {
+        open(s, &wanted.id);
+    }
+}
+
+impl Model for Waiting {
+    type State = State;
+    type Action = Action;
+
+    fn start(&self) -> State {
+        State {
+            waiting: WaitingRoom::default(),
+            in_flight: Vec::new(),
+            coming: BTreeSet::new(),
+            listed: BTreeSet::new(),
+            expected: None,
+            asked: 0,
+            moves: 0,
+            signed_out: false,
+            opened: false,
+            astray: false,
+        }
+    }
+
+    fn actions(&self, s: &State) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if !s.signed_out {
+            actions.push(Action::SignOut);
+            if s.asked < ASKS {
+                actions.extend(TARGETS.map(Action::Ask));
+            }
+            if s.moves < MOVES {
+                actions.push(Action::Choose(None));
+                actions.extend(s.listed.iter().map(|&t| Action::Choose(Some(t))));
+            }
+        }
+        for &(number, ..) in &s.in_flight {
+            actions.extend([true, false].map(|ok| Action::Answer { number, ok }));
+        }
+        // The list may have it before the request is answered.
+        let under_way = s.in_flight.iter().map(|&(_, target, _)| target);
+        let arriving: BTreeSet<Target> = under_way
+            .chain(s.coming.iter().copied())
+            .filter(|target| !s.listed.contains(target))
+            .collect();
+        actions.extend(arriving.into_iter().map(Action::Arrive));
+        actions
+    }
+
+    fn must_happen(&self, action: &Action) -> bool {
+        matches!(action, Action::Answer { .. } | Action::Arrive(_))
+    }
+
+    fn apply(&self, s: &mut State, action: &Action) {
+        match *action {
+            Action::Ask(target) => {
+                s.asked += 1;
+                let ticket = s.waiting.ask();
+                s.in_flight.push((s.asked, target, ticket));
+                s.expected = Some((s.asked, target));
+            }
+            Action::Choose(choice) => {
+                s.moves += 1;
+                s.expected = None;
+                // A listed one goes through `want`, as from the quick switcher, the one waited
+                // for included. Showing anything is a move.
+                if let Some(target) = choice {
+                    s.waiting.want(target.id, target.reveal, true);
+                }
+                s.waiting.left();
+            }
+            Action::Answer { number, ok } => {
+                let at = s.in_flight.iter().position(|&(n, ..)| n == number);
+                let (_, target, ticket) = s.in_flight.remove(at.expect("in flight"));
+                if !ok {
+                    if s.expected.is_some_and(|(n, _)| n == number) {
+                        s.expected = None;
+                    }
+                    return;
+                }
+                if !s.listed.contains(&target) {
+                    s.coming.insert(target);
+                }
+                let listed = s.listed.contains(&target);
+                if s.waiting.is_current(ticket) && s.waiting.want(target.id, target.reveal, listed)
+                {
+                    open(s, target.id);
+                }
+            }
+            Action::Arrive(target) => {
+                s.coming.remove(&target);
+                s.listed.insert(target);
+                look(s);
+            }
+            Action::SignOut => {
+                s.signed_out = true;
+                s.expected = None;
+                s.listed.clear();
+                s.waiting.left();
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "a room or space is only opened while the user still waits for it",
+                "□ ¬astray",
+                |_, s: &State| !s.astray,
+            ),
+            Rule::settled(
+                "what was asked for last is opened once it is there",
+                "◇□ (expected = ∅)",
+                |_, s: &State| s.expected.is_none(),
+            ),
+            Rule::possible(
+                "a room or space is opened",
+                "∃◇ opened",
+                |_, s: &State| s.opened,
+            ),
+        ]
+    }
+}
+
+#[test]
+fn a_wait_takes_you_there_only_while_you_wait() {
+    check(&Waiting);
+}

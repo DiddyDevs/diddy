@@ -344,6 +344,7 @@ impl RoomDialogs {
         self.busy = true;
         self.error = None;
         cx.notify();
+        let ticket = (!stay).then(|| self.state.update(cx, |state, _| state.ask_for_room()));
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = request.await;
@@ -357,7 +358,7 @@ impl RoomDialogs {
                 };
                 this.close(cx);
                 let listed = space_id.filter(|_| created.space_error.is_none());
-                if !stay {
+                if let Some(ticket) = ticket {
                     this.state.update(cx, |state, cx| {
                         // The space lists the room only after the next sync,
                         // so stay on it rather than looking for the room.
@@ -369,10 +370,9 @@ impl RoomDialogs {
                                     RailSelection::Space(_) => state.rail.clone(),
                                     _ => RailSelection::Space(space),
                                 };
-                                state.select_rail(rail, cx);
-                                state.select_room_when_available(created.room_id, cx);
+                                state.show_asked_room(ticket, rail, created.room_id, cx);
                             }
-                            None => state.reveal_room(created.room_id, cx),
+                            None => state.reveal_asked_room(ticket, created.room_id, cx),
                         }
                     });
                 }

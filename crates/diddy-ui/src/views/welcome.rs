@@ -117,6 +117,7 @@ impl HomePage {
             return;
         }
         self.errors.remove(&room_id);
+        let ticket = accept.then(|| self.state.update(cx, |state, _| state.ask_for_room()));
         let core = self.state.read(cx).core();
         let request = if accept {
             core.accept_invite(room_id.clone())
@@ -128,10 +129,13 @@ impl HomePage {
             this.update(cx, |this, cx| {
                 this.busy.remove(&room_id);
                 match result {
-                    Ok(()) if accept => this
-                        .state
-                        .update(cx, |state, cx| state.reveal_room(room_id, cx)),
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if let Some(ticket) = ticket {
+                            this.state.update(cx, |state, cx| {
+                                state.reveal_asked_room(ticket, room_id, cx)
+                            });
+                        }
+                    }
                     Err(err) => {
                         this.errors.insert(room_id, format!("{err:#}"));
                     }
