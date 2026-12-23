@@ -976,7 +976,7 @@ const Games = (() => {
           namesTable = key;
           dialog.close();
         }
-        for (const p of table.players) names.set(p.id, p.user_id);
+        for (const p of [...table.left, ...table.players]) names.set(p.id, p.user_id);
       }
     } else {
       dialog.close();

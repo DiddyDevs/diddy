@@ -80,6 +80,14 @@ impl Seat {
     }
 }
 
+/// Somebody who gave up their seat. The game may show it until the hand is over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gone {
+    pub id: PlayerId,
+    pub user_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -89,6 +97,8 @@ pub struct State {
     pub options: Value,
     pub phase: Phase,
     pub players: Vec<Seat>,
+    /// The last ones who left, at most as many as there are seats.
+    pub left: Vec<Gone>,
     pub public: Value,
 }
 
@@ -109,6 +119,11 @@ impl State {
             && (1..=MAX_NUMBER).contains(&self.seq)
             && valid_input(&self.options)
             && self.players.len() <= *self.kind.players().end()
+            && self.left.len() <= *self.kind.players().end()
+            && self
+                .left
+                .iter()
+                .all(|p| p.id.0 != 0 && p.user_id.starts_with('@') && identifier(&p.user_id))
             && (self.phase != Phase::Lobby || self.public.is_null())
             && self.players.iter().enumerate().all(|(i, p)| {
                 p.id.0 != 0

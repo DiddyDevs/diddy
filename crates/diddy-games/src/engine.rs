@@ -16,6 +16,9 @@ use crate::{Ctx, GameKind, PlayerId, Refusal};
 pub use crate::table::Factory;
 
 const RESTATE_MS: u64 = 15_000;
+/// A host restates its table that often even if nothing happens. Whoever hears nothing for more
+/// than three times takes it for gone: its plugin was switched off or crashed, which nobody says.
+const SILENT_MS: u64 = 50_000;
 const REQUEST_MS: u64 = 4_000;
 const PUBLIC_MS: u64 = 900;
 /// How long a hand the host refused to send waits, unless the reachable devices change.
@@ -108,6 +111,10 @@ struct Delivery {
     offset_ms: i64,
     last_ts: u64,
     refusal: Option<Rejection>,
+    /// When the watched table's host last stated it.
+    heard_at: u64,
+    /// The watched table is closed only because its host fell silent.
+    silent: bool,
 }
 
 pub struct Engine {
@@ -360,7 +367,8 @@ impl Engine {
         if let Some(old) = self.state()
             && table.id == old.id
         {
-            if old.phase == Phase::Closed
+            let silent = self.delivery.silent;
+            if (old.phase == Phase::Closed && !silent)
                 || table.seq < old.seq
                 || table.kind != old.kind
                 || table.options != old.options
@@ -368,7 +376,8 @@ impl Engine {
             {
                 return;
             }
-            if table.seq == old.seq {
+            if table.seq == old.seq && !silent {
+                self.delivery.heard_at = now;
                 if ts > self.delivery.last_ts {
                     self.delivery.offset_ms = offset_ms;
                     self.delivery.last_ts = ts;
@@ -396,6 +405,8 @@ impl Engine {
         }
         d.offset_ms = offset_ms;
         d.last_ts = ts;
+        d.heard_at = now;
+        d.silent = false;
         self.current = Some(Current::Watching(Box::new(table)));
     }
 
@@ -527,6 +538,16 @@ impl Engine {
     /// Run after each event, including ticks when nothing else changed.
     pub(crate) fn flush(&mut self, now: u64, budget: &mut Budget) -> Vec<Send> {
         let mut out = vec![];
+        if let Some(Current::Watching(s)) = &mut self.current
+            && s.phase != Phase::Closed
+            && now.saturating_sub(self.delivery.heard_at) >= SILENT_MS
+        {
+            s.close();
+            self.delivery = Delivery {
+                silent: true,
+                ..Delivery::default()
+            };
+        }
         let Some(Current::Hosting(t)) = &self.current else {
             let missing = self
                 .state()

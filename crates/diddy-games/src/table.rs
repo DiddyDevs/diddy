@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::protocol::{CallDevice, Phase, Play, Seat, State, TableId, hidden};
+use crate::protocol::{CallDevice, Gone, Phase, Play, Seat, State, TableId, hidden};
 use crate::{Ctx, Game, GameKind, PlayerId, Refusal};
 
 pub type Factory =
@@ -51,6 +51,7 @@ impl Table {
                 options,
                 seq: 1,
                 players: vec![],
+                left: vec![],
                 phase: Phase::Lobby,
                 public: Value::Null,
             },
@@ -120,6 +121,7 @@ impl Table {
                 if let Some(game) = &mut self.game {
                     game.join(id, ctx)?;
                 }
+                self.state.left.retain(|p| p.id != id);
                 self.state.players.push(Seat {
                     id,
                     user_id: from.user_id.clone(),
@@ -164,7 +166,15 @@ impl Table {
         if let Some(game) = &mut self.game {
             game.leave(id, ctx);
         }
-        self.state.players.retain(|p| p.id != id);
+        let most = *self.state.kind.players().end();
+        let State { players, left, .. } = &mut self.state;
+        if let Some(i) = players.iter().position(|p| p.id == id) {
+            let user_id = players.remove(i).user_id;
+            left.push(Gone { id, user_id });
+            if left.len() > most {
+                left.remove(0);
+            }
+        }
         self.hands.remove(&id);
     }
 

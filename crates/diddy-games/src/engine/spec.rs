@@ -18,6 +18,8 @@ enum Scenario {
     Close,
     GuestLeaves,
     HostLeaves,
+    /// The host's plugin is gone, but not their device, so nobody is told.
+    HostCrashes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,7 +229,7 @@ impl Model for Scenario {
         }
         if s.departed.is_none() {
             match self {
-                Self::HostLeaves => steps.push(Step::Leave(0)),
+                Self::HostLeaves | Self::HostCrashes => steps.push(Step::Leave(0)),
                 Self::GuestLeaves => steps.push(Step::Leave(1)),
                 _ => {}
             }
@@ -270,6 +272,9 @@ impl Model for Scenario {
             }
             Step::Leave(i) => {
                 c.departed = Some(i);
+                if *self == Self::HostCrashes {
+                    return;
+                }
                 let other = 1 - i;
                 c.clients[other].participants(
                     vec![device(other)],
@@ -281,12 +286,18 @@ impl Model for Scenario {
                 c.flush(other, 2200);
             }
             Step::Recover => {
+                // Long enough to miss the statements of a host who is still there.
+                let now = if c.departed == Some(0) {
+                    60_000
+                } else {
+                    20_000
+                };
                 for i in 0..c.clients.len() {
                     if c.departed != Some(i) {
-                        c.flush(i, 20_000);
+                        c.flush(i, now);
                     }
                 }
-                c.drain(20_000);
+                c.drain(now);
                 c.recovered = true;
             }
         }
@@ -387,7 +398,7 @@ impl Model for Scenario {
                         .is_some_and(|t| t.players.len() == 1 && t.seat(&device(0)).is_some())
                 },
             )),
-            Self::HostLeaves | Self::Close => rules.push(Rule::settled(
+            Self::HostLeaves | Self::HostCrashes | Self::Close => rules.push(Rule::settled(
                 "no game without a host",
                 "◇□ ∀ i ∈ call: closed_i",
                 |_, s: &Call| {
@@ -410,7 +421,12 @@ fn a_double_action_and_two_hands() {
 }
 #[test]
 fn closing_and_leaving() {
-    for scenario in [Scenario::Close, Scenario::GuestLeaves, Scenario::HostLeaves] {
+    for scenario in [
+        Scenario::Close,
+        Scenario::GuestLeaves,
+        Scenario::HostLeaves,
+        Scenario::HostCrashes,
+    ] {
         check(&scenario);
     }
 }

@@ -14,6 +14,7 @@
 //!     "seq":4, "kind":"poker", "options":{}, "phase":"running",
 //!     "players":[{"id":1,"user_id":"@a:x","device_id":"A","private_seq":4},
 //!                {"id":2,"user_id":"@b:x","device_id":"B","private_seq":4}],
+//!     "left":[{"id":3,"user_id":"@c:x"}],
 //!     "public":{}
 //!   },
 //!   "private":{}
@@ -25,6 +26,8 @@
 //! * Table is null before the first invitation. Its id is opaque except for
 //!   host. Phase is lobby, running or closed. A closed table retains its last
 //!   public view. Only a null or closed table allows opening another one.
+//!   A table whose host fell silent is closed too, and runs again if the host does.
+//! * Left names those who gave up their seat, which the game may still show.
 //! * Role is host (this device opened it), player or spectator. Independently,
 //!   player is this device's numeric seat ID or null. A host can leave their
 //!   seat and still start or close. Closed tables show the final roster.
@@ -283,6 +286,9 @@ fn page_state(engine: &Engine, inputs: &Inputs) -> String {
     if let Some(s) = table {
         include(&s.id.host.user_id);
         for p in &s.players {
+            include(&p.user_id);
+        }
+        for p in &s.left {
             include(&p.user_id);
         }
     }

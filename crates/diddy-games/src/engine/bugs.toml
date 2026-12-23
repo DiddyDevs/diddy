@@ -42,7 +42,7 @@ rule = "the hand belongs to this round"
 [[bug]]
 name = "games-reopen-on-late-running"
 file = "engine.rs"
-find = """old.phase == Phase::Closed
+find = """(old.phase == Phase::Closed && !silent)
                 || table.seq < old.seq"""
 plant = "false"
 rule = "a closed table stays closed"
@@ -74,3 +74,10 @@ file = "engine.rs"
 find = "delivery.sent_hands.remove(&player)"
 plant = "None::<u64>"
 rule = "a refused hand is still owed"
+
+[[bug]]
+name = "games-wait-for-a-silent-host"
+file = "engine.rs"
+find = "now.saturating_sub(self.delivery.heard_at) >= SILENT_MS"
+plant = "false"
+rule = "no game without a host"

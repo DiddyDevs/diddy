@@ -1,5 +1,6 @@
 use super::*;
 use crate::Game;
+use crate::protocol::Gone;
 use serde_json::json;
 
 struct Counter(u32);
@@ -348,6 +349,78 @@ fn discovery_waits_for_a_peer_and_a_gap_requests_the_current_state() {
     assert_eq!(host.flush(3_000, &mut host_budget).len(), 1);
     host.participants(vec![device(0)], &mut ctx);
     assert_eq!(state(&host).phase, Phase::Closed);
+}
+
+fn announce(e: &mut Engine, now: u64) -> Option<String> {
+    let sends = e.flush(now, &mut Budget::default());
+    sends.into_iter().find_map(|send| match send {
+        Send::Ordinary { content, .. } => Some(content),
+        Send::Encrypted { .. } => None,
+    })
+}
+
+/// A host whose plugin was switched off or crashed says nothing and stays in the call.
+#[test]
+fn a_silent_hosts_table_closes_and_runs_again_when_they_are_back() {
+    let (mut host, mut guest) = (engine(0, 2), engine(1, 2));
+    open(&mut host, GameKind::Blackjack);
+    command(&mut host, Command::Start {}, 10);
+    let hear = |guest: &mut Engine, content: &str, now| {
+        let mut ctx = Ctx {
+            now,
+            pick: &mut |_| 0,
+        };
+        guest.receive(&device(0).user_id, content, &mut ctx);
+    };
+    let first = announce(&mut host, 1_000).expect("state");
+    hear(&mut guest, &first, 1_000);
+    // Nothing changes at the table, but the host says that it is there.
+    let again = announce(&mut host, 1_000 + RESTATE_MS).expect("state");
+    hear(&mut guest, &again, 1_000 + RESTATE_MS);
+    guest.flush(1_000 + SILENT_MS, &mut Budget::default());
+    assert_eq!(state(&guest).phase, Phase::Running);
+    let late = 1_000 + RESTATE_MS + SILENT_MS;
+    guest.flush(late - 1, &mut Budget::default());
+    assert_eq!(state(&guest).phase, Phase::Running);
+    guest.flush(late, &mut Budget::default());
+    assert_eq!(state(&guest).phase, Phase::Closed);
+    // Only the network was away: the same revision brings the table back.
+    let back = announce(&mut host, late).expect("state");
+    hear(&mut guest, &back, late);
+    assert_eq!(state(&guest).phase, Phase::Running);
+    guest.flush(late + SILENT_MS, &mut Budget::default());
+    assert_eq!(state(&guest).phase, Phase::Closed);
+    // And whoever does not want to wait opens another table.
+    open(&mut guest, GameKind::Roulette);
+    assert!(guest.hosting());
+    // A table its host closed stays closed.
+    let (mut host, mut guest) = (engine(0, 2), engine(1, 2));
+    open(&mut host, GameKind::Blackjack);
+    let open = announce(&mut host, 1_000).expect("state");
+    command(&mut host, Command::Close {}, 2_000);
+    let closed = announce(&mut host, 2_000).expect("state");
+    hear(&mut guest, &closed, 2_000);
+    guest.flush(2_000 + SILENT_MS, &mut Budget::default());
+    hear(&mut guest, &open, 2_000 + SILENT_MS);
+    assert_eq!(state(&guest).phase, Phase::Closed);
+}
+
+#[test]
+fn whoever_left_is_still_known_until_they_are_back() {
+    let mut host = engine(0, 2);
+    open(&mut host, GameKind::Blackjack);
+    play(&mut host, device(1), 10, Play::Join);
+    let id = state(&host).seat(&device(1)).expect("seat").id;
+    assert!(state(&host).left.is_empty());
+    play(&mut host, device(1), 11, Play::Leave { player: id });
+    let gone = Gone {
+        id,
+        user_id: device(1).user_id,
+    };
+    assert_eq!(state(&host).left, [gone]);
+    play(&mut host, device(1), 12, Play::Join);
+    assert!(state(&host).left.is_empty());
+    assert_eq!(state(&host).seat(&device(1)).expect("seat").id, id);
 }
 
 /// `encrypted-devices` never lists the own device, so the engine must not ask it to.

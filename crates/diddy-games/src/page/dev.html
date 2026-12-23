@@ -57,7 +57,7 @@ function snapshot({ kind = "poker", phase = "lobby", seated = 3, me = 0, host = 
     language, names, own, role: host ? "host" : me === null ? "spectator" : "player",
     player: me === null ? null : me + 1, can_join: reason === null, join_refusal: reason,
     can_start: host && phase === "lobby" && seated >= 2, refusal, offset_ms: 0,
-    table: { id: { generation: 1, host: HOST, nonce: "0123456789abcdef" }, seq, kind,
+    table: { id: { generation: 1, host: HOST, nonce: "0123456789abcdef" }, seq, kind, left: [],
       options: { stack: 1000, small_blind: 5, big_blind: 10, move_seconds: 30 }, phase, players,
       public: phase === "lobby" ? null : shown },
     private: hand,
