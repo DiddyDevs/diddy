@@ -1,10 +1,15 @@
-//! Forwarding of the sync service state to the UI.
+//! Running the sync service: when it is started and stopped, and what the UI
+//! hears of its state.
 
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
-use matrix_sdk_ui::sync_service::State;
+use matrix_sdk_ui::sync_service::{State, SyncService};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
+use tracing::warn;
 
 use crate::events::SyncState;
 
@@ -14,6 +19,13 @@ mod spec;
 /// How long the sync has to keep running after it was offline before the UI
 /// hears that it runs again.
 const RUNNING_HOLD: Duration = Duration::from_secs(2);
+
+/// A sync that ran this long before it failed worked: its failure is retried at
+/// once.
+const STABLE_RUN: Duration = Duration::from_secs(10);
+
+/// The longest pause between two attempts of a sync that keeps failing.
+const MAX_PAUSE: Duration = Duration::from_secs(30);
 
 /// The UI's view of a sync service state.
 pub(crate) fn sync_state(state: State) -> SyncState {
@@ -75,44 +87,203 @@ impl Steady {
     }
 }
 
-/// Reports `current` and then the states in `updates` to `emit`: each at once,
-/// except that a `Running` after `Offline` is reported only when it has lasted
-/// [`RUNNING_HOLD`], and no state twice in a row.
+/// How fast a sync that keeps failing is tried again.
 ///
-/// The sync service's `state()` subscriber only yields *changes* made after it
-/// was created. The service moves to `Running` as soon as it is started, which
-/// can happen before the task that watches it first runs; without reporting
-/// the current value first, that change is lost and the UI stays on
-/// "connecting…" for as long as the state does not change again (for an
-/// account without rooms, that is forever).
-pub(crate) async fn forward(
-    current: State,
+/// The service retries by itself as soon as the server answers `/versions`.
+/// When the server does that but the sync fails for good, that is several
+/// attempts a second. So after failures in quick succession the service is
+/// stopped, and started again after a pause.
+#[derive(Clone, Debug, Default)]
+struct Pacer {
+    /// The sync was started and nobody has stopped it since.
+    wanted: bool,
+    /// Failures in a row, each soon after the one before.
+    failures: u32,
+    /// The service is stopped until the pause ends.
+    pausing: bool,
+}
+
+impl Pacer {
+    /// Somebody starts the sync: the next failure is the first one again.
+    fn start(&mut self) {
+        *self = Self {
+            wanted: true,
+            ..Self::default()
+        };
+    }
+
+    /// Somebody stops the sync: it stays stopped.
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The service went offline after running for `ran`. With a pause, it is
+    /// stopped now and started again when the pause ends; without, it is left
+    /// to retry by itself.
+    fn offline(&mut self, ran: Duration) -> Option<Duration> {
+        if !self.wanted || self.pausing {
+            return None;
+        }
+        if ran >= STABLE_RUN {
+            self.failures = 0;
+        }
+        let pause = self.failures.checked_sub(1).map(|doubled| {
+            Duration::from_secs(1u64.checked_shl(doubled).unwrap_or(u64::MAX)).min(MAX_PAUSE)
+        });
+        self.failures = self.failures.saturating_add(1);
+        self.pausing = pause.is_some();
+        pause
+    }
+
+    /// The pause is over. Whether to start the service.
+    fn pause_ended(&mut self) -> bool {
+        std::mem::take(&mut self.pausing)
+    }
+}
+
+/// The parts of the sync service that [`drive`] uses.
+pub(crate) trait Syncs {
+    fn start(&self) -> impl Future<Output = ()> + Send;
+    fn stop(&self) -> impl Future<Output = ()> + Send;
+    /// The state it is in now.
+    fn current(&self) -> State;
+}
+
+impl Syncs for Arc<SyncService> {
+    async fn start(&self) {
+        SyncService::start(self).await;
+    }
+
+    async fn stop(&self) {
+        SyncService::stop(self).await;
+    }
+
+    fn current(&self) -> State {
+        self.state().get()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Command {
+    Start,
+    Stop,
+}
+
+/// A command and where to say that it is done.
+pub(crate) type Request = (Command, oneshot::Sender<()>);
+
+/// Starts and stops the sync, through [`drive`]: it alone may do so, or the end
+/// of a pause could start a sync that was just stopped.
+#[derive(Clone, Debug)]
+pub(crate) struct SyncControl {
+    requests: mpsc::UnboundedSender<Request>,
+}
+
+impl SyncControl {
+    pub(crate) fn new() -> (Self, mpsc::UnboundedReceiver<Request>) {
+        let (requests, received) = mpsc::unbounded_channel();
+        (Self { requests }, received)
+    }
+
+    pub(crate) async fn start(&self) {
+        self.send(Command::Start).await;
+    }
+
+    pub(crate) async fn stop(&self) {
+        self.send(Command::Stop).await;
+    }
+
+    async fn send(&self, command: Command) {
+        let (done, is_done) = oneshot::channel();
+        // Fails only when the session is over and `drive` with it.
+        if self.requests.send((command, done)).is_ok() {
+            let _ = is_done.await;
+        }
+    }
+}
+
+/// Runs `service` as `requests` say, paced by [`Pacer`], and reports its state
+/// to `emit`: each at once, except that a `Running` after `Offline` is reported
+/// only when it has lasted [`RUNNING_HOLD`], and no state twice in a row. While
+/// the service is stopped for a pause, the UI goes on seeing it as offline.
+///
+/// `updates` must have been subscribed before this is called. Such a
+/// subscriber only yields *changes* made after it was created. The service
+/// moves to `Running` as soon as it is started, which can happen before the
+/// task that watches it first runs; without reporting the current value first,
+/// that change is lost and the UI stays on "connecting…" for as long as the
+/// state does not change again (for an account without rooms, that is forever).
+pub(crate) async fn drive(
+    service: impl Syncs,
     mut updates: impl Stream<Item = State> + Unpin,
+    mut requests: mpsc::UnboundedReceiver<Request>,
     emit: impl Fn(SyncState),
 ) {
+    let mut pacer = Pacer::default();
     let mut steady = Steady::default();
-    let mut due = Instant::now();
-    let mut next = Some(current);
+    let mut held_until = Instant::now();
+    let mut paused_until = Instant::now();
+    let mut running_since = None;
+    let mut next = Some(service.current());
     loop {
         if let Some(state) = next.take() {
-            let entered = steady.entered(sync_state(state));
+            let state = sync_state(state);
+            let offline = state == SyncState::Offline;
+            if state == SyncState::Running {
+                running_since.get_or_insert_with(Instant::now);
+            }
+            let entered = steady.entered(state);
             if entered.start_hold {
-                due = Instant::now() + RUNNING_HOLD;
+                held_until = Instant::now() + RUNNING_HOLD;
             }
             if let Some(state) = entered.report {
                 emit(state);
             }
+            if offline {
+                let ran = running_since
+                    .take()
+                    .map_or(Duration::ZERO, |since: Instant| since.elapsed());
+                if let Some(pause) = pacer.offline(ran) {
+                    warn!("the sync keeps failing, trying again in {pause:?}");
+                    service.stop().await;
+                    paused_until = Instant::now() + pause;
+                }
+            }
         }
         tokio::select! {
-            // A state that has arrived counts before the end of the wait.
+            // A state that has arrived counts before the end of a wait.
             biased;
+            Some((command, done)) = requests.recv() => {
+                match command {
+                    Command::Start => {
+                        pacer.start();
+                        service.start().await;
+                    }
+                    Command::Stop => {
+                        pacer.stop();
+                        service.stop().await;
+                    }
+                }
+                running_since = None;
+                // Also after a stop during a pause, which changes nothing
+                // about the service but what the UI should see of it.
+                next = Some(service.current());
+                let _ = done.send(());
+            }
             update = updates.next() => match update {
-                Some(state) => next = Some(state),
+                // While paused, the service is only stopped by ourselves.
+                Some(state) => next = (!pacer.pausing).then_some(state),
                 None => break,
             },
-            () = async move { sleep_until(due).await }, if steady.holding => {
+            () = async move { sleep_until(held_until).await }, if steady.holding => {
                 if let Some(state) = steady.held() {
                     emit(state);
+                }
+            }
+            () = async move { sleep_until(paused_until).await }, if pacer.pausing => {
+                if pacer.pause_ended() {
+                    service.start().await;
+                    next = Some(service.current());
                 }
             }
         }
@@ -126,10 +297,59 @@ pub(crate) async fn forward(
 mod tests {
     use std::cell::RefCell;
     use std::pin::Pin;
+    use std::sync::Mutex;
 
     use futures_util::{FutureExt, stream};
 
     use super::*;
+
+    /// A service whose state the test sets; `stop` and `start` note when they
+    /// were called.
+    struct Fake {
+        current: State,
+        calls: Calls,
+        began: Instant,
+    }
+
+    type Calls = Arc<Mutex<Vec<(u128, &'static str)>>>;
+
+    impl Fake {
+        fn new(current: State) -> Self {
+            Self {
+                current,
+                calls: Calls::default(),
+                began: Instant::now(),
+            }
+        }
+
+        fn note(&self, call: &'static str) {
+            let at = self.began.elapsed().as_millis();
+            self.calls.lock().unwrap().push((at, call));
+        }
+    }
+
+    impl Syncs for Fake {
+        async fn start(&self) {
+            self.note("start");
+        }
+
+        async fn stop(&self) {
+            self.note("stop");
+        }
+
+        fn current(&self) -> State {
+            self.current.clone()
+        }
+    }
+
+    async fn forward(
+        current: State,
+        updates: impl Stream<Item = State> + Unpin,
+        emit: impl Fn(SyncState),
+    ) {
+        let (_control, requests) = SyncControl::new();
+        drive(Fake::new(current), updates, requests, emit).await;
+    }
 
     fn collect(current: State, updates: Vec<State>) -> Vec<SyncState> {
         let seen = RefCell::new(Vec::new());
@@ -251,6 +471,95 @@ mod tests {
                 (100, SyncState::Offline),
                 (200, SyncState::Running)
             ]
+        );
+    }
+
+    #[test]
+    fn a_sync_that_keeps_failing_is_tried_less_and_less_often() {
+        let mut pacer = Pacer::default();
+        pacer.start();
+        let soon = Duration::from_millis(20);
+        assert_eq!(pacer.offline(soon), None);
+        let mut pauses = Vec::new();
+        for _ in 0..8 {
+            let pause = pacer.offline(soon).expect("a pause");
+            pauses.push(pause.as_secs());
+            assert!(pacer.pause_ended());
+        }
+        assert_eq!(pauses, [1, 2, 4, 8, 16, 30, 30, 30]);
+        // Once it has worked, the next failure is retried at once again.
+        assert_eq!(pacer.offline(STABLE_RUN), None);
+    }
+
+    #[test]
+    fn however_often_it_failed_the_pause_stays_at_the_longest() {
+        let mut pacer = Pacer {
+            wanted: true,
+            failures: u32::MAX,
+            pausing: false,
+        };
+        assert_eq!(pacer.offline(Duration::ZERO), Some(MAX_PAUSE));
+    }
+
+    #[test]
+    fn a_stopped_sync_is_not_paced() {
+        let mut pacer = Pacer::default();
+        assert_eq!(pacer.offline(Duration::ZERO), None);
+        pacer.start();
+        pacer.offline(Duration::ZERO);
+        assert!(pacer.offline(Duration::ZERO).is_some());
+        pacer.stop();
+        assert!(!pacer.pause_ended());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_sync_is_stopped_for_a_pause_and_stays_offline_for_the_ui() {
+        let service = Fake::new(State::Running);
+        let calls = service.calls.clone();
+        let (control, requests) = SyncControl::new();
+        let updates = timed(vec![
+            (100, State::Offline),
+            (10, State::Running),
+            (10, State::Offline),
+            // Its own stop.
+            (10, State::Idle),
+            (5000, State::Idle),
+        ]);
+        let seen = RefCell::new(Vec::new());
+        let driver = drive(service, updates, requests, |state| {
+            seen.borrow_mut().push(state)
+        });
+        tokio::join!(driver, control.start());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(0, "start"), (120, "stop"), (1120, "start")]
+        );
+        assert_eq!(
+            seen.into_inner()[..2],
+            [SyncState::Running, SyncState::Offline]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_a_pause_ends_it() {
+        let service = Fake::new(State::Running);
+        let calls = service.calls.clone();
+        let (control, requests) = SyncControl::new();
+        let updates = timed(vec![
+            (100, State::Offline),
+            (10, State::Running),
+            (10, State::Offline),
+            (10_000, State::Idle),
+        ]);
+        let stop = async {
+            control.start().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            control.stop().await;
+        };
+        tokio::join!(drive(service, updates, requests, |_| {}), stop);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(0, "start"), (120, "stop"), (500, "stop")]
         );
     }
 
