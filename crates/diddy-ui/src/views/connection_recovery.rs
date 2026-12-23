@@ -2,13 +2,13 @@ use std::time::{Duration, Instant};
 
 use diddy_core::SyncState;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Div, FontWeight, Stateful, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, Window, div, px};
 
 use super::auth;
 use super::connections::OpenConnections;
 use crate::assets::MONO_FONT;
-use crate::components::{Spinner, h_flex, v_flex};
-use crate::theme::{ActiveTheme as _, fs};
+use crate::components::{Button, Spinner, h_flex, v_flex};
+use crate::theme::{ActiveTheme as _, fs, radius};
 
 /// How long the first sync may take before the card says so.
 pub const SLOW_AFTER: Duration = Duration::from_secs(8);
@@ -115,52 +115,6 @@ pub fn server_of(user_id: &str) -> &str {
         .map_or(user_id, |(_, server)| server)
 }
 
-/// How a button of the card looks.
-#[derive(Clone, Copy)]
-enum Look {
-    Primary,
-    Soft,
-    Quiet,
-}
-
-fn pill(
-    cx: &App,
-    id: &'static str,
-    label: &'static str,
-    look: Look,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (fill, hover, text) = match look {
-        Look::Primary => (
-            Some(theme.primary),
-            theme.primary_hover,
-            theme.primary_foreground,
-        ),
-        Look::Soft => (
-            Some(theme.secondary),
-            theme.secondary_hover,
-            theme.foreground,
-        ),
-        Look::Quiet => (None, theme.ghost_hover, theme.foreground),
-    };
-    div()
-        .id(id)
-        .h(px(36.))
-        .px(px(18.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .text_size(fs(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(text)
-        .cursor_pointer()
-        .when_some(fill, |el, fill| el.bg(fill))
-        .hover(move |el| el.bg(hover))
-        .child(label)
-        .on_click(on_click)
-}
-
 /// The card on the dotted page, for `server`.
 pub fn render(
     phase: Phase,
@@ -170,79 +124,64 @@ pub fn render(
     on_continue: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    let card = v_flex()
-        .w(px(640.))
-        .max_w_full()
-        .p(px(28.))
-        .gap(px(20.))
-        .rounded(px(20.))
-        .border_1()
-        .border_color(theme.card_line)
-        .bg(theme.background)
-        .text_color(theme.foreground)
+    let content = v_flex()
+        .gap(px(12.))
         .child(
-            h_flex()
-                .gap(px(12.))
-                .when(phase.waiting(), |el| el.child(Spinner::new().size(px(24.))))
-                .child(
-                    div()
-                        .text_size(fs(20.))
-                        .line_height(fs(28.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(phase.heading()),
-                ),
-        )
-        .child(
-            div()
-                .px(px(16.))
-                .py(px(12.))
-                .rounded(px(8.))
-                .bg(theme.window)
-                .font_family(MONO_FONT)
-                .text_size(fs(14.))
-                .child(server.to_owned()),
+            div().flex().justify_center().child(
+                h_flex()
+                    .max_w_full()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .py(px(4.))
+                    .rounded(radius::SMALL)
+                    .bg(theme.window)
+                    .font_family(MONO_FONT)
+                    .text_size(fs(13.))
+                    .when(phase.waiting(), |el| el.child(Spinner::new().size(px(14.))))
+                    .child(div().truncate().child(server.to_owned())),
+            ),
         )
         .child(
             div()
                 .text_size(fs(14.))
                 .line_height(fs(20.))
+                .text_center()
                 .child(phase.explanation()),
         )
         .child(
-            h_flex()
-                .flex_wrap()
-                .gap(px(10.))
-                .child(pill(
-                    cx,
-                    "recovery-retry",
-                    diddy_i18n::t!("Retry"),
-                    Look::Primary,
-                    on_retry,
-                ))
-                .child(pill(
-                    cx,
-                    "recovery-connections",
-                    diddy_i18n::t!("Connect another server"),
-                    Look::Soft,
-                    |_, window, cx| window.dispatch_action(Box::new(OpenConnections), cx),
-                ))
-                .child(pill(
-                    cx,
-                    "recovery-continue",
-                    diddy_i18n::t!("Continue with the data you have"),
-                    Look::Quiet,
-                    on_continue,
-                )),
+            Button::new("recovery-retry", diddy_i18n::t!("Retry"))
+                .primary()
+                .large()
+                .on_click(on_retry),
+        )
+        .child(
+            Button::new(
+                "recovery-connections",
+                diddy_i18n::t!("Connect another server"),
+            )
+            .secondary()
+            .large()
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenConnections), cx)),
+        )
+        .child(
+            Button::new(
+                "recovery-continue",
+                diddy_i18n::t!("Continue with the data you have"),
+            )
+            .ghost()
+            .large()
+            .on_click(on_continue),
         )
         .child(
             div()
                 .text_size(fs(12.))
+                .text_center()
                 .text_color(theme.muted_foreground)
                 .child(diddy_i18n::t!(
                     "Your account and your local keys are not deleted by this."
                 )),
         );
-    auth::centred_on_dots(cx, card).into_any_element()
+    auth::centred_on_dots(cx, phase.heading(), content).into_any_element()
 }
 
 #[cfg(test)]

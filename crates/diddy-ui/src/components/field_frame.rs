@@ -19,20 +19,33 @@ pub fn frame_border(theme: &Theme, focused: bool) -> Hsla {
 pub struct FieldFrame {
     input: Entity<TextInput>,
     row: Div,
+    invalid: bool,
 }
 
 impl FieldFrame {
     pub fn new(input: Entity<TextInput>, row: Div) -> Self {
-        Self { input, row }
+        Self {
+            input,
+            row,
+            invalid: false,
+        }
+    }
+
+    /// What is in the field is wrong: the border turns red.
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
     }
 }
 
 impl RenderOnce for FieldFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.input.focus_handle(cx).contains_focused(window, cx);
-        self.row
-            .border_1()
-            .border_color(frame_border(cx.theme(), focused))
+        self.row.border_1().border_color(if self.invalid {
+            cx.theme().danger
+        } else {
+            frame_border(cx.theme(), focused)
+        })
     }
 }
 

@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use diddy_core::{LoginOptions, OAuthLoginRequest, SsoLoginRequest};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, ElementId, Hsla, SharedString, Task, div, px};
+use gpui::{App, Context, Div, ElementId, FontWeight, Hsla, SharedString, Task, div, px};
 
-use crate::components::{Button, v_flex};
+use crate::components::{Button, Spinner, v_flex};
 use crate::state::AppState;
 
 /// Typing in a homeserver field asks the server what it offers only after
@@ -22,21 +22,24 @@ const WAITING_HINT: &str = diddy_i18n::t_mark!(
     "Finish signing in in your browser. Diddy continues here when you are done."
 );
 
-/// Asks the homeserver, after `delay`, what it offers; `None` if it cannot be
+/// Asks the homeserver, after `delay`, what it offers, or why it cannot be
 /// reached. Dropping the task drops the lookup, so a view that keeps only the
 /// latest one never gets the answer for a server that was edited since.
 pub(super) fn discover<V: 'static>(
     homeserver: String,
     delay: Duration,
     cx: &mut Context<V>,
-    found: impl FnOnce(&mut V, Option<LoginOptions>, &mut Context<V>) + 'static,
+    found: impl FnOnce(&mut V, Result<LoginOptions, String>, &mut Context<V>) + 'static,
 ) -> Task<()> {
     let core = AppState::global(cx).read(cx).core().clone();
     cx.spawn(async move |this, cx| {
         if !delay.is_zero() {
             cx.background_executor().timer(delay).await;
         }
-        let options = core.login_options(homeserver).await.ok();
+        let options = core
+            .login_options(homeserver)
+            .await
+            .map_err(|err| format!("{err:#}"));
         this.update(cx, |this, cx| found(this, options, cx)).ok();
     })
 }
@@ -162,20 +165,30 @@ pub(super) fn cancel(cx: &mut App) {
     .detach();
 }
 
-/// What a view shows while the browser is open: a hint and a way out.
+/// What a view shows while the browser is open: what happens and a way out.
 pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div {
     v_flex()
-        .gap(px(8.))
+        .items_center()
+        .gap(px(12.))
+        .py(px(4.))
+        .child(Spinner::new().size(px(28.)))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(diddy_i18n::t!("Waiting for your browser")),
+        )
         .child(
             div()
                 .text_size(crate::theme::fs(13.))
+                .line_height(crate::theme::fs(18.))
+                .text_center()
                 .text_color(hint_color)
                 .child(diddy_i18n::text(WAITING_HINT)),
         )
         .child(
             Button::new(cancel_id, diddy_i18n::t!("Cancel"))
                 .secondary()
-                .large()
+                .tall()
                 .on_click(|_, _, cx| cancel(cx)),
         )
 }

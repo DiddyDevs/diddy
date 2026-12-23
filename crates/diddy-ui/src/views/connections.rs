@@ -10,14 +10,15 @@ use gpui::{
     div, px,
 };
 
+use super::auth;
 use super::intro::OpenIntro;
 use super::settings::OpenSettings;
 use crate::components::{
-    Button, ContextMenu, InputEvent, Modal, TextInput, h_flex, icon, unread_badge, v_flex,
+    Button, ContextMenu, InputEvent, Modal, TextInput, focus, h_flex, icon, unread_badge, v_flex,
 };
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::ActiveTheme as _;
+use crate::theme::{ActiveTheme as _, radius};
 
 actions!(diddy, [OpenConnections, OpenConnectionsMenu]);
 
@@ -207,9 +208,10 @@ impl ConnectionsView {
                     .flex_none()
                     .gap_2()
                     .p_2()
-                    .rounded_md()
+                    .rounded(radius::SMALL)
                     .when(!profile.current && !self.busy, |el| {
-                        el.cursor_pointer()
+                        focus::control(el, &theme)
+                            .cursor_pointer()
                             .hover(|el| el.bg(theme.list_hover))
                             .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
                     })
@@ -317,16 +319,26 @@ impl ConnectionsView {
                     diddy_i18n::t!("Delete")
                 },
             )
-            .when(armed, |button| button.primary())
+            .map(|button| {
+                if armed {
+                    button.danger()
+                } else {
+                    button.ghost()
+                }
+            })
             .disabled(self.busy)
             .on_click(cx.listener(move |this, _, _, cx| this.delete(delete_id.clone(), cx)))
         });
         h_flex()
             .gap_3()
             .p_3()
-            .rounded_md()
+            .rounded(radius::ROW)
             .border_1()
-            .border_color(theme.border)
+            .border_color(if profile.current {
+                theme.primary
+            } else {
+                theme.border
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -451,7 +463,7 @@ impl Render for ConnectionsView {
             }))
             .child(div().text_color(theme.muted_foreground).child(
                 diddy_i18n::t!(
-                    "Every account keeps its own login, messages and encryption keys; switching signs nothing out. Another homeserver needs an account of its own; your account is not moved. Deleting an entry removes its stored login together with its keys from this device."
+                    "Each account keeps its own login, messages and keys, and switching signs nothing out. Deleting one removes its login and keys from this device."
                 ),
             ))
             .child(
@@ -466,7 +478,7 @@ impl Render for ConnectionsView {
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_color(theme.danger).child(error)),
+                    .map(|error| auth::problem_line(cx, error)),
             )
             .footer(
                 Button::new("connections-close", diddy_i18n::t!("Close"))

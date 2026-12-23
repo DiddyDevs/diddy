@@ -14,7 +14,8 @@ use super::intro::IntroOpen;
 use super::security::SecurityCenter;
 use super::settings::OpenProfileSettings;
 use super::styled_name::styled_name;
-use crate::components::{Button, STATUS_OPTIONS, Spinner, h_flex, v_flex};
+use crate::components::{Button, STATUS_OPTIONS, Spinner, focus, h_flex, icon, v_flex};
+use crate::icons::Icon;
 use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::{
     NAME_COLORS, NAME_FONTS, StyleEdit, edited, picked_color, picked_font, save_message,
@@ -27,9 +28,8 @@ use diddy_i18n::{t, t_mark};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Step {
+    pub icon: Icon,
     pub title: &'static str,
-    /// The first step's title is larger (folds `H3` instead of `H4`).
-    pub large_title: bool,
     pub intro: Option<&'static str>,
     /// Numbered rows: a short title and a line under it.
     pub bullets: &'static [(&'static str, &'static str)],
@@ -41,11 +41,9 @@ pub(crate) struct Step {
 
 pub(crate) const STEPS: [Step; 4] = [
     Step {
+        icon: Icon::Star,
         title: t_mark!("Welcome to Diddy"),
-        large_title: true,
-        intro: Some(t_mark!(
-            "Diddy is a Matrix client with a few extras on top. Here is what you get:"
-        )),
+        intro: Some(t_mark!("A Matrix client with a few extras on top.")),
         bullets: &[
             (
                 t_mark!("Profiles with style"),
@@ -66,30 +64,30 @@ pub(crate) const STEPS: [Step; 4] = [
         profile_button: None,
     },
     Step {
+        icon: Icon::Server,
         title: t_mark!("Join a Diddy server"),
-        large_title: false,
         intro: Some(t_mark!(
-            "On Diddy-ready servers an admin creates a hidden room called Diddy Options. \
-             Ask your admin, or create it yourself in Settings > Profile."
+            "Diddy servers have a hidden room called Diddy Options. Ask your admin, \
+             or create it in Settings > Profile."
         )),
         bullets: &[],
         notice: None,
         profile_button: Some(t_mark!("Open Profile settings")),
     },
     Step {
+        icon: Icon::Smile,
         title: t_mark!("Make it yours"),
-        large_title: false,
         intro: None,
         bullets: &[],
         notice: Some(t_mark!(
-            "Your name style and status are shared through a Diddy room. Join a Diddy server \
-             first (previous step), then come back here or open Settings > Profile any time."
+            "Name style and status are shared through a Diddy room. Join a Diddy server \
+             first, then come back or open Settings > Profile."
         )),
         profile_button: None,
     },
     Step {
+        icon: Icon::Headphone,
         title: t_mark!("Calls & sound"),
-        large_title: false,
         intro: None,
         bullets: &[
             (
@@ -120,7 +118,7 @@ const SHEET_MAX_WIDTH: f32 = 560.;
 
 /// The body is at least as high as the tallest plain step, so the buttons
 /// stay where they are from one step to the next.
-const BODY_MIN_HEIGHT: f32 = 340.;
+const BODY_MIN_HEIGHT: f32 = 360.;
 
 pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
 
@@ -135,6 +133,27 @@ pub(crate) fn back(step: usize) -> usize {
 /// The step after Next; `None` on the last one, where the button finishes.
 pub(crate) fn next(step: usize) -> Option<usize> {
     (step < LAST_STEP).then_some(step + 1)
+}
+
+/// What a key does in the guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuideKey {
+    Close,
+    Go(usize),
+    Finish,
+}
+
+/// Escape closes, the arrows and Enter step through. Enter on a control the
+/// user walked to with Tab presses that control instead.
+pub(crate) fn guide_key(key: &str, step: usize, on_control: bool) -> Option<GuideKey> {
+    match key {
+        "escape" => Some(GuideKey::Close),
+        "enter" if on_control => None,
+        "enter" => Some(next(step).map_or(GuideKey::Finish, GuideKey::Go)),
+        "right" => next(step).map(GuideKey::Go),
+        "left" => (step > 0).then(|| GuideKey::Go(back(step))),
+        _ => None,
+    }
 }
 
 /// The main button's label.
@@ -156,9 +175,6 @@ pub(crate) fn shows_guide(state: Option<&Onboarding>) -> bool {
 pub(crate) fn guide_visible(state: Option<&Onboarding>, closed_for_session: bool) -> bool {
     shows_guide(state) && !closed_for_session
 }
-
-/// The title of the room list on the guide's second step.
-pub(crate) const JOIN_TITLE: &str = t_mark!("Join a Diddy server");
 
 pub(crate) const JOIN_TEXT: &str = t_mark!(
     "This server uses Diddy features. Diddy joins its Diddy room \
@@ -532,9 +548,9 @@ impl OnboardingGuide {
                 let button = Button::new(("onboarding-font", index), diddy_i18n::text(label))
                     .disabled(!ready);
                 let button = if id == font {
-                    button.primary()
-                } else {
                     button.soft()
+                } else {
+                    button.secondary()
                 };
                 button.on_click(
                     cx.listener(move |this, _, _, cx| this.save_style(StyleEdit::Font(id), cx)),
@@ -552,14 +568,15 @@ impl OnboardingGuide {
                 let picked = color.as_deref() == Some(hex);
                 div()
                     .id(("onboarding-color", index))
-                    .size(px(24.))
+                    .size(px(28.))
                     .flex_none()
                     .rounded_full()
                     .border_2()
                     .border_color(if picked { ring } else { fill })
                     .bg(fill)
                     .when(ready, |el| {
-                        el.cursor_pointer()
+                        focus::control(el, theme)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.save_style(StyleEdit::Color(hex), cx)
                             }))
@@ -583,28 +600,22 @@ impl OnboardingGuide {
                 let button =
                     Button::new(("onboarding-status", index), option.label).disabled(self.saving);
                 let button = if choice == presence {
-                    button.primary()
-                } else {
                     button.soft()
+                } else {
+                    button.secondary()
                 };
                 button.on_click(cx.listener(move |this, _, _, cx| this.set_status(choice, cx)))
             }))
             .into_any_element();
         v_flex()
             .gap(px(12.))
-            .child(
-                div()
-                    .text_size(fs(16.))
-                    .line_height(fs(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(diddy_i18n::text(STEPS[MAKE_IT_YOURS].title)),
-            )
-            .child(small_text(
+            .child(header(
+                &STEPS[MAKE_IT_YOURS],
                 t!(
-                    "Pick a font and color for your name. Everything here can be changed later in \
+                    "Pick a font and color for your name. You can change both later in \
                  Settings > Profile."
                 ),
-                soft,
+                theme,
             ))
             .child(field(t!("Name font"), fonts))
             .child(field(t!("Name color"), colors))
@@ -628,9 +639,9 @@ impl Render for OnboardingGuide {
         if !self.may_show(cx) {
             return div().into_any_element();
         }
-        // Escape needs the focus, which the guide lost while something else
+        // Keys need the focus, which the guide lost while something else
         // had the screen (verification, the settings).
-        if !self.focus.is_focused(window) {
+        if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
         let theme = cx.theme().clone();
@@ -727,14 +738,18 @@ impl OnboardingGuide {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .id("onboarding")
+        focus::trap(div().id("onboarding"), &self.focus)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.escape(cx);
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let on_control = !this.focus.is_focused(window);
+                let key = event.keystroke.key.as_str();
+                match guide_key(key, this.step, on_control) {
+                    Some(GuideKey::Close) => this.escape(cx),
+                    Some(GuideKey::Go(step)) => this.go(step, cx),
+                    Some(GuideKey::Finish) => this.finish(cx),
+                    None => return,
                 }
+                cx.stop_propagation();
             }))
             .absolute()
             .top_0()
@@ -824,14 +839,7 @@ impl OnboardingGuide {
             }));
         v_flex()
             .gap(px(12.))
-            .child(
-                div()
-                    .text_size(fs(16.))
-                    .line_height(fs(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(diddy_i18n::text(JOIN_TITLE)),
-            )
-            .child(small_text(diddy_i18n::text(JOIN_TEXT), soft))
+            .child(header(&STEPS[1], diddy_i18n::text(JOIN_TEXT), theme))
             .child(list)
             .when(all_joined, |el| {
                 el.child(
@@ -872,24 +880,13 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
             .border_color(theme.border)
             .bg(theme.surface_variant.opacity(0.7))
     };
-    let (title_size, title_line) = if step.large_title {
-        (20., 26.)
-    } else {
-        (16., 22.)
-    };
     v_flex()
         .gap(px(12.))
-        .child(
-            div()
-                .text_size(fs(title_size))
-                .line_height(fs(title_line))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(diddy_i18n::text(step.title)),
-        )
-        .children(
-            step.intro
-                .map(|intro| small_text(diddy_i18n::text(intro), soft)),
-        )
+        .child(header(
+            step,
+            step.intro.map(diddy_i18n::text).unwrap_or_default(),
+            theme,
+        ))
         .when(!step.bullets.is_empty(), |el| {
             el.child(
                 panel(v_flex()).children(step.bullets.iter().enumerate().map(
@@ -937,7 +934,7 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
             panel(div().py(px(12.)).px(px(16.))).child(small_text(diddy_i18n::text(notice), soft))
         }))
         .children(step.profile_button.map(|label| {
-            h_flex().child(
+            h_flex().justify_center().child(
                 Button::new("onboarding-profile", diddy_i18n::text(label))
                     .soft()
                     .on_click(|_, window, cx| {
@@ -946,6 +943,39 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
             )
         }))
         .into_any_element()
+}
+
+/// A step's icon, title and one line about it.
+fn header(step: &Step, intro: &'static str, theme: &Theme) -> gpui::Div {
+    v_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(56.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.primary_container)
+                .child(icon(step.icon, px(28.)).color(theme.primary_on_container)),
+        )
+        .child(
+            div()
+                .text_size(fs(20.))
+                .line_height(fs(26.))
+                .text_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(diddy_i18n::text(step.title)),
+        )
+        .when(!intro.is_empty(), |el| {
+            el.child(
+                small_text(intro, theme.foreground.opacity(0.75))
+                    .w_full()
+                    .text_center(),
+            )
+        })
 }
 
 fn small_text(text: &'static str, color: gpui::Hsla) -> gpui::Div {
@@ -970,6 +1000,18 @@ mod tests {
         assert_eq!(back(3), 2);
         assert_eq!(primary_label(0), "Next");
         assert_eq!(primary_label(LAST_STEP), "Finish");
+    }
+
+    #[test]
+    fn keys_step_through_the_guide() {
+        assert_eq!(guide_key("enter", 0, false), Some(GuideKey::Go(1)));
+        assert_eq!(guide_key("enter", LAST_STEP, false), Some(GuideKey::Finish));
+        assert_eq!(guide_key("enter", 0, true), None);
+        assert_eq!(guide_key("right", LAST_STEP, false), None);
+        assert_eq!(guide_key("left", 0, false), None);
+        assert_eq!(guide_key("left", 2, true), Some(GuideKey::Go(1)));
+        assert_eq!(guide_key("escape", 2, true), Some(GuideKey::Close));
+        assert_eq!(guide_key("a", 2, false), None);
     }
 
     #[test]
@@ -1008,7 +1050,6 @@ mod tests {
 
     #[test]
     fn the_room_list_words_it_like_the_previous_client() {
-        assert_eq!(JOIN_TITLE, "Join a Diddy server");
         assert!(JOIN_TEXT.starts_with("This server uses Diddy features."));
         // The text tells that Diddy joins by itself, and that leaving sticks.
         assert!(JOIN_TEXT.contains("joins its Diddy room by itself"));

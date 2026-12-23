@@ -4,6 +4,20 @@
 
 use diddy_core::{EmailField, RegistrationForm, email_problem};
 
+/// Which part of a sign-in form something is wrong with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Server,
+    Username,
+    Password,
+    Confirmation,
+    Email,
+    Token,
+    Terms,
+    /// Not one field's fault.
+    Form,
+}
+
 /// What the person typed and ticked.
 pub struct FormInput<'a> {
     pub homeserver: &'a str,
@@ -14,34 +28,78 @@ pub struct FormInput<'a> {
     pub accepted_terms: bool,
 }
 
-/// Why the form cannot be sent yet, in the order the fields are laid out. The
-/// username has its own, earlier message (see `normalize_registration_username`).
-pub fn form_problem(form: &RegistrationForm, input: &FormInput) -> Option<&'static str> {
-    if input.homeserver.trim().is_empty()
-        || input.password.is_empty()
-        || input.confirmation.is_empty()
-    {
-        return Some(diddy_i18n::t!("Please fill in all fields."));
+/// Why the form cannot be sent yet and which field says so, in the order the
+/// fields are laid out. The username has its own, earlier message (see
+/// `normalize_registration_username`).
+pub fn form_problem(form: &RegistrationForm, input: &FormInput) -> Option<(Field, &'static str)> {
+    if input.homeserver.trim().is_empty() {
+        return Some((Field::Server, diddy_i18n::t!("Enter a homeserver.")));
+    }
+    if input.password.is_empty() {
+        return Some((Field::Password, diddy_i18n::t!("Choose a password.")));
+    }
+    if input.confirmation.is_empty() {
+        return Some((
+            Field::Confirmation,
+            diddy_i18n::t!("Enter the password again."),
+        ));
     }
     if input.password != input.confirmation {
-        return Some(diddy_i18n::t!("The passwords do not match."));
+        return Some((
+            Field::Confirmation,
+            diddy_i18n::t!("The passwords do not match."),
+        ));
     }
     if form.token && input.token.trim().is_empty() {
-        return Some(diddy_i18n::t!("Enter the registration token."));
+        return Some((
+            Field::Token,
+            diddy_i18n::t!("Enter the registration token."),
+        ));
     }
     if let Some(address) = email_to_send(form, input.email) {
         if let Some(problem) = email_problem(&address) {
-            return Some(problem);
+            return Some((Field::Email, problem));
         }
     } else if form.email == EmailField::Required {
-        return Some(diddy_i18n::t!("Enter your email address."));
+        return Some((Field::Email, diddy_i18n::t!("Enter your email address.")));
     }
     if !form.terms.is_empty() && !input.accepted_terms {
-        return Some(diddy_i18n::t!(
-            "Accept the server Terms and Conditions to continue."
+        return Some((
+            Field::Terms,
+            diddy_i18n::t!("Accept the server Terms and Conditions to continue."),
         ));
     }
     None
+}
+
+/// The stages a sign-up goes through, for the "Step 1 of 2" line: the form,
+/// then whatever has to be done outside it.
+pub fn registration_stages(form: &RegistrationForm, email_typed: bool) -> Vec<Stage> {
+    let mut stages = vec![Stage::Account];
+    if form.captcha {
+        stages.push(Stage::Captcha);
+    }
+    if form.email == EmailField::Required || (form.email == EmailField::Optional && email_typed) {
+        stages.push(Stage::Email);
+    }
+    stages
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Account,
+    Captcha,
+    Email,
+}
+
+impl Stage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Account => diddy_i18n::t!("Your account"),
+            Self::Captcha => diddy_i18n::t!("CAPTCHA"),
+            Self::Email => diddy_i18n::t!("Verify your email"),
+        }
+    }
 }
 
 /// The address to verify: what was typed into the email field, if the form
@@ -101,13 +159,13 @@ mod tests {
         empty.confirmation = "";
         assert_eq!(
             form_problem(&form, &empty),
-            Some("Please fill in all fields.")
+            Some((Field::Confirmation, "Enter the password again."))
         );
         let mut other = input();
         other.confirmation = "hunter3";
         assert_eq!(
             form_problem(&form, &other),
-            Some("The passwords do not match.")
+            Some((Field::Confirmation, "The passwords do not match."))
         );
     }
 
@@ -120,18 +178,21 @@ mod tests {
         };
         assert_eq!(
             form_problem(&form, &input()),
-            Some("Enter the registration token.")
+            Some((Field::Token, "Enter the registration token."))
         );
         let mut typed = input();
         typed.token = "  ";
         assert_eq!(
             form_problem(&form, &typed),
-            Some("Enter the registration token.")
+            Some((Field::Token, "Enter the registration token."))
         );
         typed.token = "abc";
         assert_eq!(
             form_problem(&form, &typed),
-            Some("Accept the server Terms and Conditions to continue.")
+            Some((
+                Field::Terms,
+                "Accept the server Terms and Conditions to continue."
+            ))
         );
         typed.accepted_terms = true;
         assert_eq!(form_problem(&form, &typed), None);
@@ -171,7 +232,7 @@ mod tests {
         typed.email = "alice";
         assert_eq!(
             form_problem(&form, &typed),
-            Some("Enter a valid email address.")
+            Some((Field::Email, "Enter a valid email address."))
         );
         typed.email = "alice@example.org";
         assert_eq!(form_problem(&form, &typed), None);
@@ -195,12 +256,15 @@ mod tests {
         // In the order of the fields: token, email, terms.
         assert_eq!(
             form_problem(&form, &typed),
-            Some("Enter your email address.")
+            Some((Field::Email, "Enter your email address."))
         );
         typed.email = "alice@example.org";
         assert_eq!(
             form_problem(&form, &typed),
-            Some("Accept the server Terms and Conditions to continue.")
+            Some((
+                Field::Terms,
+                "Accept the server Terms and Conditions to continue."
+            ))
         );
     }
 
@@ -209,6 +273,24 @@ mod tests {
         assert_eq!(
             email_sent_message("alice@example.org"),
             "Please check your email \"alice@example.org\" and validate before continuing further."
+        );
+    }
+
+    #[test]
+    fn the_stages_follow_what_the_server_asks() {
+        let mut form = RegistrationForm::default();
+        assert_eq!(registration_stages(&form, false), [Stage::Account]);
+        form.email = EmailField::Optional;
+        assert_eq!(registration_stages(&form, false), [Stage::Account]);
+        assert_eq!(
+            registration_stages(&form, true),
+            [Stage::Account, Stage::Email]
+        );
+        form.email = EmailField::Required;
+        form.captcha = true;
+        assert_eq!(
+            registration_stages(&form, false),
+            [Stage::Account, Stage::Captcha, Stage::Email]
         );
     }
 }

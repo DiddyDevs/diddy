@@ -9,15 +9,17 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, Image,
+    App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, FontWeight, Image,
     MouseButton, Pixels, Point, SharedString, Task, Window, canvas, div, point, px,
 };
 
+use super::auth::{self, Field, Problem, problem_at};
+use super::intro::IntroOpen;
+use super::oauth;
 use super::oauth::{BrowserButton, BrowserLogin};
-use super::{auth, oauth};
 use crate::images::decodable_format;
 
-use crate::components::{Button, ContextMenu, InputEvent, TextInput, icon, v_flex};
+use crate::components::{Button, ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
@@ -65,48 +67,92 @@ pub(super) struct ServerMenu {
     was_open: bool,
     /// Where the field was drawn last; the list hangs below it.
     field: Rc<Cell<Bounds<Pixels>>>,
+    /// "Change" was pressed: the field shows instead of the one-line summary.
+    expanded: bool,
+    /// Why the homeserver cannot be used, shown under its field.
+    pub(super) problem: Option<SharedString>,
 }
 
 pub(super) trait ServerPicker: Sized + 'static {
     fn server_menu(&mut self) -> &mut ServerMenu;
     fn server_input(&self) -> &Entity<TextInput>;
 
-    fn homeserver_field(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    /// The homeserver as one line, "Sign in on matrix.org · Change", which
+    /// opens into its field and picker. It is open as well while there is
+    /// something wrong with the server.
+    fn server_section(&mut self, lead: &'static str, cx: &mut Context<Self>) -> Div {
+        let label = oauth::server_label(self.server_input().read(cx).value());
+        let menu = self.server_menu();
+        let (expanded, problem) = (menu.expanded, menu.problem.clone());
+        if !shows_server_field(expanded, problem.is_some(), &label) {
+            let link = auth::text_link(
+                cx,
+                "server-change",
+                diddy_i18n::t!("Change"),
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.server_menu().expanded = true;
+                    let input = this.server_input().clone();
+                    window.focus(&input.focus_handle(cx), cx);
+                    cx.notify();
+                }),
+            );
+            return h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(4.))
+                .text_size(fs(13.))
+                .child(div().text_color(cx.theme().muted_foreground).child(lead))
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(link);
+        }
         let ServerMenu { open, field, .. } = self.server_menu();
         let (open, field) = (*open, field.clone());
         let recorded = field.clone();
-        let chevron = auth::row_button(
-            "homeserver-picker",
-            px(32.),
-            theme.ghost_hover,
-            icon(Icon::ChevronBottom, px(20.)),
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                let menu = this.server_menu();
-                let was_open = std::mem::take(&mut menu.was_open);
-                menu.open = !was_open;
-                cx.notify();
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, _| this.server_menu().was_open = open),
-        );
-        auth::field(
-            diddy_i18n::t!("Homeserver"),
-            div()
-                .relative()
-                .child(auth::input_row(
-                    cx,
-                    self.server_input().clone(),
-                    Some(chevron.into_any_element()),
-                ))
-                .child(
-                    canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
-                ),
-        )
+        let chevron = div()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.server_menu().was_open = open),
+            )
+            .child(
+                IconButton::new(
+                    "homeserver-picker",
+                    Icon::ChevronBottom,
+                    diddy_i18n::t!("Choose a server"),
+                )
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_: &ClickEvent, _, cx| {
+                        this.update(cx, |this, cx| {
+                            let menu = this.server_menu();
+                            let was_open = std::mem::take(&mut menu.was_open);
+                            menu.open = !was_open;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }),
+            );
+        let control = div()
+            .relative()
+            .child(auth::input_row(
+                cx,
+                self.server_input().clone(),
+                Some(chevron.into_any_element()),
+                problem.is_some(),
+            ))
+            .child(
+                canvas(move |bounds, _, _| recorded.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        auth::field(cx, diddy_i18n::t!("Homeserver"), control, problem)
     }
 
     /// The picker menu of [`SERVERS`], narrowed to what is typed.
@@ -161,12 +207,17 @@ impl ServerPicker for LoginView {
     }
 }
 
+/// Whether the homeserver shows as a field rather than as one line.
+fn shows_server_field(expanded: bool, problem: bool, server: &str) -> bool {
+    expanded || problem || server.is_empty()
+}
+
 pub struct LoginView {
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
     password: Entity<TextInput>,
     busy: bool,
-    error: Option<SharedString>,
+    problem: Option<Problem>,
     /// What the homeserver offers; `None` until known, which shows the
     /// password form so that nothing is ever locked away.
     options: Option<LoginOptions>,
@@ -180,8 +231,6 @@ pub struct LoginView {
     provider_icons: HashMap<String, Option<Arc<Image>>>,
     /// The homeserver picker's list.
     server_menu: ServerMenu,
-    /// The username hint is open.
-    hint_menu: Option<Point<Pixels>>,
 }
 
 pub(super) struct CreateAccount {
@@ -212,7 +261,7 @@ impl LoginView {
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder(diddy_i18n::t!("Username"))
+                .placeholder(diddy_i18n::t!("alex or @alex:example.org"))
                 .bare(true)
                 .text_size(15.)
         });
@@ -230,7 +279,7 @@ impl LoginView {
         for input in [&homeserver, &username, &password] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
-                    this.submit(window, cx);
+                    this.press_enter(window, cx);
                 }
             })
             .detach();
@@ -239,23 +288,33 @@ impl LoginView {
             if let InputEvent::Change = event {
                 // A browser login for the previous server is moot.
                 this.cancel_browser_login(cx);
+                this.problem = None;
                 this.discover(oauth::DISCOVERY_DELAY, cx);
             }
         })
         .detach();
+        for (input, field) in [(&username, Field::Username), (&password, Field::Password)] {
+            cx.subscribe(input, move |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && problem_at(&this.problem, field).is_some()
+                {
+                    this.problem = None;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
 
         Self {
             homeserver,
             username,
             password,
             busy: false,
-            error: None,
+            problem: None,
             options: None,
             discovery: None,
             waiting_for_browser: false,
             provider_icons: HashMap::new(),
             server_menu: ServerMenu::default(),
-            hint_menu: None,
         }
     }
 
@@ -263,15 +322,21 @@ impl LoginView {
     /// and whether passwords still work.
     fn discover(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.options = None;
+        self.server_menu.problem = None;
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         self.discovery = Some(oauth::discover(
             homeserver,
             delay,
             cx,
-            // A failed lookup leaves the password form, which also shows the
-            // real error when the user submits it.
+            // A failed lookup leaves the password form, so nothing is ever
+            // locked away.
             |this, options, cx| {
-                this.options = options;
+                let server = oauth::server_label(this.homeserver.read(cx).value());
+                this.server_menu.problem = match &options {
+                    Ok(options) => no_known_sign_in(options),
+                    Err(error) => Some(auth::request_problem(error, &server).message),
+                };
+                this.options = options.ok();
                 this.load_provider_icons(cx);
                 cx.notify();
             },
@@ -329,18 +394,19 @@ impl LoginView {
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
         if homeserver.is_empty() {
-            self.error = Some(diddy_i18n::t!("Enter a homeserver.").into());
+            self.server_menu.problem = Some(diddy_i18n::t!("Enter a homeserver.").into());
             cx.notify();
             return;
         }
         self.waiting_for_browser = true;
-        self.error = None;
+        self.problem = None;
         cx.notify();
         let done = |this: &mut Self, result: anyhow::Result<bool>, cx: &mut Context<Self>| {
             this.waiting_for_browser = false;
             // Success switches the app to the signed-in view.
             if let Err(err) = result {
-                this.error = Some(format!("{err:#}").into());
+                let server = oauth::server_label(this.homeserver.read(cx).value());
+                this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
             }
             cx.notify();
         };
@@ -385,6 +451,38 @@ impl LoginView {
         window.focus(&self.username.focus_handle(cx), cx);
     }
 
+    /// Enter in a field: on to the next empty one, else sign in.
+    fn press_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_server = self
+            .homeserver
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        if in_server && self.username.read(cx).value().trim().is_empty() {
+            window.focus(&self.username.focus_handle(cx), cx);
+            return;
+        }
+        self.submit(window, cx);
+    }
+
+    fn show_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match problem.field {
+            Field::Server => Some(&self.homeserver),
+            Field::Username => Some(&self.username),
+            Field::Password => Some(&self.password),
+            _ => None,
+        };
+        if let Some(input) = input {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        if problem.field == Field::Server {
+            self.server_menu.problem = Some(problem.message);
+            self.problem = None;
+        } else {
+            self.problem = Some(problem);
+        }
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.waiting_for_browser {
             return;
@@ -403,19 +501,15 @@ impl LoginView {
             username: self.username.read(cx).value().to_string(),
             password: self.password.read(cx).value().to_string(),
         };
-        if request.homeserver.trim().is_empty()
-            || request.username.trim().is_empty()
-            || request.password.is_empty()
-        {
-            self.error = Some(diddy_i18n::t!("Please fill in all fields.").into());
-            cx.notify();
-            return;
+        if let Some(problem) = missing_field(&request) {
+            return self.show_problem(problem, window, cx);
         }
 
         self.busy = true;
-        self.error = None;
+        self.problem = None;
         cx.notify();
 
+        let server = oauth::server_label(&request.homeserver);
         let login = AppState::global(cx).read(cx).core().login(request);
         cx.spawn_in(window, async move |this, cx| {
             let result = login.await;
@@ -429,7 +523,10 @@ impl LoginView {
                         this.password
                             .update(cx, |password, cx| password.set_value("", window, cx));
                     }
-                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        let problem = auth::login_problem(&format!("{err:#}"), &server);
+                        this.show_problem(problem, window, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -437,47 +534,37 @@ impl LoginView {
         .detach();
     }
 
-    fn username_field(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let hint = auth::row_button(
-            "username-hint",
-            px(26.),
-            theme.ghost_hover,
-            icon(Icon::Info, px(16.)),
-            cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.hint_menu = Some(event.position());
-                cx.notify();
-            }),
-        );
-        auth::field(
-            diddy_i18n::t!("Username"),
-            auth::input_row(cx, self.username.clone(), Some(hint.into_any_element())),
-        )
+    fn username_field(&self, cx: &mut Context<Self>) -> Div {
+        let problem = problem_at(&self.problem, Field::Username);
+        let input = auth::input_row(cx, self.username.clone(), None, problem.is_some());
+        auth::field(cx, diddy_i18n::t!("Username or email"), input, problem)
     }
 
-    fn password_field(&mut self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
+    fn password_field(&self, cx: &mut Context<Self>) -> Div {
         let masked = self.password.read(cx).is_masked();
-        let eye = auth::row_button(
+        let eye = IconButton::new(
             "password-eye",
-            px(26.),
-            theme.ghost_hover,
-            icon(if masked { Icon::EyeBlind } else { Icon::Eye }, px(16.)),
-            cx.listener(|this, _, _, cx| {
-                this.password
-                    .update(cx, |input, cx| input.toggle_masked(cx));
-                cx.notify();
-            }),
-        );
+            if masked { Icon::EyeBlind } else { Icon::Eye },
+            if masked {
+                diddy_i18n::t!("Show password")
+            } else {
+                diddy_i18n::t!("Hide password")
+            },
+        )
+        .on_click({
+            let password = self.password.clone();
+            move |_, _, cx| password.update(cx, |input, cx| input.toggle_masked(cx))
+        });
         let link = auth::text_link(
+            cx,
             "forget-password",
-            diddy_i18n::t!("Forgot Password?"),
-            theme.link,
+            diddy_i18n::t!("Forgot password?"),
+            self.busy,
             cx.listener(|this, _, _, cx| {
                 if this.busy || this.waiting_for_browser {
                     return;
                 }
-                this.error = None;
+                this.problem = None;
                 cx.emit(ResetPassword {
                     homeserver: this.homeserver.read(cx).value().trim().to_owned(),
                     email: normalize_reset_email(this.username.read(cx).value())
@@ -485,179 +572,159 @@ impl LoginView {
                 });
             }),
         );
-        auth::field(
-            diddy_i18n::t!("Password"),
-            v_flex()
-                .gap(px(4.))
-                .child(auth::input_row(
-                    cx,
-                    self.password.clone(),
-                    Some(eye.into_any_element()),
-                ))
-                .child(div().flex().justify_end().child(link)),
-        )
+        let problem = problem_at(&self.problem, Field::Password);
+        let control = auth::input_row(
+            cx,
+            self.password.clone(),
+            Some(eye.into_any_element()),
+            problem.is_some(),
+        );
+        v_flex()
+            .gap(px(4.))
+            .child(auth::field(
+                cx,
+                diddy_i18n::t!("Password"),
+                control,
+                problem,
+            ))
+            .child(h_flex().justify_end().child(link))
     }
 
-    fn render_hint_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let position = self.hint_menu?;
-        let server = oauth::server_label(self.homeserver.read(cx).value());
-        let this = cx.weak_entity();
-        let menu = ContextMenu::new(position, move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.hint_menu = None;
-                cx.notify();
-            })
-            .ok();
-        });
-        Some(
-            menu.item(
-                diddy_i18n::t!("Username: user123"),
-                None,
-                true,
-                |_, _, _| {},
-            )
-            .item(
-                diddy_i18n::t!("Matrix ID: @user123:{{server}}", server = server),
-                None,
-                true,
-                |_, _, _| {},
-            )
-            .item(
-                diddy_i18n::t!("E-mail: user123@example.org"),
-                None,
-                true,
-                |_, _, _| {},
-            ),
+    fn browser_column(&self, password_form: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let buttons = self.browser_buttons();
+        if buttons.is_empty() {
+            return None;
+        }
+        let mut column = v_flex().gap(px(8.));
+        for (index, button) in buttons.into_iter().enumerate() {
+            let icon = button
+                .icon_url
+                .as_ref()
+                .and_then(|url| self.provider_icons.get(url).cloned().flatten());
+            let login = button.login;
+            let mut element = Button::new(("login-browser", index), button.label)
+                .disabled(self.busy)
+                .large()
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.start_browser_login(login.clone(), cx)),
+                );
+            if let Some(icon) = icon {
+                element = element.before_image(icon);
+            }
+            // With the password form above, the browser is the alternative.
+            element = if password_form || index > 0 {
+                element.secondary()
+            } else {
+                element.primary()
+            };
+            column = column.child(element);
+        }
+        Some(column)
+    }
+}
+
+/// What a server offers no known way to sign in with gets said, with the
+/// password form left to try.
+fn no_known_sign_in(options: &LoginOptions) -> Option<SharedString> {
+    (!options.password && !options.oauth && !options.sso).then(|| {
+        diddy_i18n::t!(
+            "This server lists no sign-in method Diddy knows. You can still try your password."
         )
+        .into()
+    })
+}
+
+/// The first field left empty.
+fn missing_field(request: &LoginRequest) -> Option<Problem> {
+    if request.homeserver.trim().is_empty() {
+        Some(Problem::new(
+            Field::Server,
+            diddy_i18n::t!("Enter a homeserver."),
+        ))
+    } else if request.username.trim().is_empty() {
+        Some(Problem::new(
+            Field::Username,
+            diddy_i18n::t!("Enter your username."),
+        ))
+    } else if request.password.is_empty() {
+        Some(Problem::new(
+            Field::Password,
+            diddy_i18n::t!("Enter your password."),
+        ))
+    } else {
+        None
     }
 }
 
 impl Render for LoginView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Not in `new`: the view also exists while a saved session is being
         // restored, and that must not contact the default homeserver.
         if self.discovery.is_none() {
             self.discover(Duration::ZERO, cx);
+            // The focus set in `new` is gone again by the time the page
+            // shows: without this, typing does nothing until a click.
+            if !cx.try_global::<IntroOpen>().is_some_and(|open| open.0) {
+                self.focus(window, cx);
+            }
         }
-        // Copied out: the fields below borrow `cx` mutably.
-        let danger = cx.theme().danger;
         let muted = cx.theme().muted_foreground;
         let waiting = self.waiting_for_browser;
         let password_form = self.password_login_offered();
-        let label = oauth::server_label(self.homeserver.read(cx).value());
 
-        let connections = auth::connections_button(cx);
-
-        let buttons = self.browser_buttons();
-        let browser: Option<AnyElement> = if waiting {
-            Some(oauth::waiting("login-browser-cancel", muted).into_any_element())
-        } else if buttons.is_empty() {
-            None
+        let mut content = v_flex()
+            .gap(px(16.))
+            .child(self.server_section(diddy_i18n::t!("Sign in on"), cx));
+        if waiting {
+            content = content.child(oauth::waiting("login-browser-cancel", muted));
         } else {
-            let mut column = v_flex().gap(px(8.));
-            for (index, button) in buttons.into_iter().enumerate() {
-                let icon = button
-                    .icon_url
-                    .as_ref()
-                    .and_then(|url| self.provider_icons.get(url).cloned().flatten());
-                let login = button.login;
-                let mut element = Button::new(("login-browser", index), button.label)
-                    .disabled(self.busy)
-                    .large()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_browser_login(login.clone(), cx)
-                    }));
-                if let Some(icon) = icon {
-                    element = element.before_image(icon);
-                }
-                // With the password form below, the browser is the alternative.
-                element = if password_form {
-                    element.secondary()
-                } else {
-                    element.primary()
-                };
-                column = column.child(element);
-            }
-            Some(column.into_any_element())
-        };
-
-        let mut fields = v_flex().gap(px(16.));
-        fields = fields.child(self.username_field(cx));
-        fields = fields.child(self.password_field(cx));
-        fields = fields.child(
-            Button::new("login", diddy_i18n::t!("Log In"))
-                .primary()
-                .large()
-                .loading(self.busy)
-                .disabled(waiting)
-                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-        );
-        fields = fields.children(
-            self.error
-                .clone()
-                .map(|error| div().text_sm().text_color(danger).child(error)),
-        );
-
-        let mut form = v_flex()
-            .gap(px(20.))
-            .child(auth::heading(diddy_i18n::t!("Log In")))
-            .child(fields);
-        if let Some(browser) = browser {
-            // The divider only between the password form and the browser.
             if password_form {
-                form = form.child(auth::or_divider(cx));
+                content = content
+                    .child(self.username_field(cx))
+                    .child(self.password_field(cx))
+                    .children(
+                        problem_at(&self.problem, Field::Form)
+                            .map(|problem| auth::problem_line(cx, problem)),
+                    )
+                    .child(
+                        Button::new("login", diddy_i18n::t!("Log In"))
+                            .primary()
+                            .large()
+                            .loading(self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    );
             }
-            form = form.child(browser);
+            if let Some(browser) = self.browser_column(password_form, cx) {
+                // The divider only between the password form and the browser.
+                if password_form {
+                    content = content.child(auth::or_divider(cx));
+                }
+                content = content.child(browser);
+            }
+            if !password_form {
+                content = content.children(
+                    problem_at(&self.problem, Field::Form)
+                        .map(|problem| auth::problem_line(cx, problem)),
+                );
+            }
         }
-        form = form.child(
-            v_flex()
-                .gap(px(8.))
-                .mt(px(20.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .text_size(fs(13.))
-                        .child(diddy_i18n::t!("New here?")),
-                )
-                .child(
-                    Button::new("create-account", create_account_label(&label))
-                        .secondary()
-                        .large()
-                        .disabled(self.busy || waiting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.busy && !this.waiting_for_browser {
-                                cx.emit(CreateAccount {
-                                    homeserver: this.homeserver.read(cx).value().to_owned(),
-                                });
-                            }
-                        })),
-                ),
+        let create = auth::text_link(
+            cx,
+            "create-account",
+            diddy_i18n::t!("Create an account"),
+            self.busy || waiting,
+            cx.listener(|this, _, _, cx| {
+                if !this.busy && !this.waiting_for_browser {
+                    cx.emit(CreateAccount {
+                        homeserver: this.homeserver.read(cx).value().to_owned(),
+                    });
+                }
+            }),
         );
+        content = content.child(auth::question(cx, diddy_i18n::t!("New here?"), create));
 
-        let mut content = v_flex().gap(px(44.));
-        content = content.child(self.homeserver_field(cx));
-        content = content.child(form);
-
-        let mut page = auth::page(cx, connections.into_any_element(), content);
-        if let Some(menu) = self.render_server_menu(cx) {
-            page = page.child(menu);
-        }
-        if let Some(menu) = self.render_hint_menu(cx) {
-            page = page.child(menu);
-        }
-        page
-    }
-}
-
-/// Keep the action on one line. The editable field above always shows the
-/// full server, so avoid showing a truncated (possibly misleading) domain.
-fn create_account_label(server: &str) -> String {
-    if server.is_empty() || server.len() > 14 {
-        diddy_i18n::t!("Create an account").to_owned()
-    } else {
-        diddy_i18n::t!("Create an account on {{server}}", server = server)
+        auth::page(cx, diddy_i18n::t!("Welcome to Diddy"), content)
+            .children(self.render_server_menu(cx))
     }
 }
 
@@ -696,19 +763,24 @@ mod tests {
     }
 
     #[test]
-    fn short_servers_fit_and_long_servers_are_never_cut_off() {
-        for server in SERVERS {
-            assert_eq!(
-                create_account_label(server),
-                format!("Create an account on {server}")
-            );
-        }
-        for server in [
-            "",
-            "matrix.somewhere.example.org",
-            "非常に長いサーバー名.example",
-        ] {
-            assert_eq!(create_account_label(server), "Create an account");
-        }
+    fn the_server_is_one_line_until_it_is_changed_or_wrong() {
+        assert!(!shows_server_field(false, false, "matrix.org"));
+        assert!(shows_server_field(true, false, "matrix.org"));
+        assert!(shows_server_field(false, true, "matrix.org"));
+        assert!(shows_server_field(false, false, ""));
+    }
+
+    #[test]
+    fn the_first_empty_field_is_named() {
+        let request = |homeserver: &str, username: &str, password: &str| LoginRequest {
+            homeserver: homeserver.into(),
+            username: username.into(),
+            password: password.into(),
+        };
+        let field = |r: LoginRequest| missing_field(&r).map(|problem| problem.field);
+        assert_eq!(field(request(" ", "", "")), Some(Field::Server));
+        assert_eq!(field(request("a", " ", "")), Some(Field::Username));
+        assert_eq!(field(request("a", "b", "")), Some(Field::Password));
+        assert_eq!(field(request("a", "b", "c")), None);
     }
 }
