@@ -38,7 +38,49 @@ System packages:
 Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
 
-Nix (Linux): `nix run github:DiddyDevs/diddy/release` runs the latest stable release (the `release` branch follows it), `github:DiddyDevs/diddy` runs main. The flake offers the binary cache `diddy.cachix.org` for stable and nightly releases (`--accept-flake-config` accepts it without asking). Unreleased commits on main may compile locally.
+## Nix and NixOS
+
+```sh
+nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config
+```
+
+| Flake reference | What you get |
+|---|---|
+| `github:DiddyDevs/diddy/channel/nightly` | the newest nightly or stable release |
+| `github:DiddyDevs/diddy/channel/stable` | the newest stable release (appears with the first one) |
+| `github:DiddyDevs/diddy` | main; may compile locally |
+
+The channels move once a release is in the binary cache `diddy.cachix.org` (x86_64 and aarch64), so nothing compiles on your machine. In a system flake:
+
+```nix
+# flake.nix: no `inputs.nixpkgs.follows`, only Diddy's own pin is in the cache
+inputs.diddy.url = "github:DiddyDevs/diddy/channel/nightly";
+
+# configuration.nix
+environment.systemPackages = [ inputs.diddy.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+nix.settings.extra-substituters = [ "https://diddy.cachix.org" ];
+nix.settings.extra-trusted-public-keys = [ "diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=" ];
+```
+
+`nix.settings` takes effect after a switch, so pass `--option extra-substituters https://diddy.cachix.org --option extra-trusted-public-keys diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=` to the first `sudo nixos-rebuild switch`.
+
+Diddy does not check for updates when it comes from Nix (`DIDDY_NO_UPDATE_CHECK=0` turns that back on). Update with the flake input:
+
+```sh
+nix flake update diddy
+sudo nixos-rebuild switch --flake .
+```
+
+Or let NixOS do it, for a system flake in a local git repository:
+
+```nix
+system.autoUpgrade = {
+  enable = true;
+  flake = "/etc/nixos#my-host";
+  flags = [ "--update-input" "diddy" "--commit-lock-file" ];
+  dates = "hourly";
+};
+```
 
 ## License
 

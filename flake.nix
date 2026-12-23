@@ -24,19 +24,27 @@
 # comes from oxalica/rust-overlay: the latest stable it knows (flake.lock), not
 # necessarily the exact version rust-toolchain.toml pins for CI.
 #
+# nixpkgs: the graphics driver of the user's system (/run/opengl-driver) is
+# loaded into this process, so the glibc here must be at least as new as the
+# system's, or Diddy stops at "No GPU adapters found". Follow nixos-unstable
+# and refresh flake.lock when it moves to a new glibc.
+#
+# Channels: release.yml moves `channel/nightly` and `channel/stable` once a
+# release is in the binary cache (.github/scripts/nix_channel.py).
+#
 # Only Linux is covered; macOS would need the Apple SDK, a different libwebrtc
 # archive and the app bundle step, none of which is done here.
 {
   description = "Diddy, a Matrix client in pure Rust with a GPUI front end";
 
-  # Release pushes nightly and stable builds to Cachix. Follow the `release`
+  # Release pushes nightly and stable builds to Cachix. Follow a `channel/*`
   # branch for cache hits. Nix asks once, or accepts with --accept-flake-config.
   nixConfig = {
     extra-substituters = [ "https://diddy.cachix.org" ];
     extra-trusted-public-keys = [ "diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=" ];
   };
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.rust-overlay = {
     url = "github:oxalica/rust-overlay";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -88,7 +96,7 @@
         freetype
         openssl
         alsa-lib
-        xorg.libX11
+        libx11
         libxcb
         mesa
         pipewire
@@ -108,8 +116,8 @@
             inherit (llvmFor pkgs) stdenv;
           }) (finalAttrs: {
             pname = "diddy";
-            # Keep in sync with [workspace.package] in Cargo.toml.
-            version = "0.1.0";
+            # The channel commits carry the version of their release here.
+            version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
 
             # Keep CI, documentation and unrelated packaging out of the
             # store path so edits to them can reuse the cached binary.
@@ -160,6 +168,9 @@
             ];
             # cmake is only there for crates' build scripts.
             dontUseCmakeConfigure = true;
+            # Build the C libraries the crates vendor, like the release builds;
+            # nixpkgs' cargo hook would demand system ones (aws-lc, SQLite).
+            dontCargoUseSystemLibs = true;
 
             # webrtc-sys only needs the glib headers, nothing links against it.
             buildInputs = runtimeLibs ++ [ pkgs.glib ];
@@ -169,6 +180,7 @@
             # records, so they must be findable at runtime.
             postFixup = ''
               wrapProgram $out/bin/diddy \
+                --set-default DIDDY_NO_UPDATE_CHECK 1 \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
             '';
 
