@@ -1,20 +1,24 @@
 use diddy_core::{IncomingCall, IncomingCallKind};
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, FontWeight, SharedString, Window, div, px, rgb};
+use gpui::{
+    AnyElement, App, ClickEvent, Entity, FontWeight, Hsla, SharedString, Window, div, px, rgb,
+};
 
 use super::call::join_call;
+use crate::avatar_motion_model::AvatarPlace;
 use crate::call_state::{ANSWER_ENDS_CALL, CallPrefs, answer_joins, incoming_text};
-use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::components::motion::{self, From};
+use crate::components::{Avatar, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, fs};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
-/// Call colours are the same in every theme, like on phones.
-const GREEN: u32 = 0x30d158;
-const RED: u32 = 0xff453a;
-const CARD_HEIGHT: f32 = 60.;
+/// The call colours are the same in every theme, like on phones, and dark
+/// enough for white text.
+const GREEN: u32 = 0x1a7f3c;
+const RED: u32 = 0xc92a2a;
 
-/// All banners, stacked below the top edge of the window; empty when nobody calls.
+/// All cards, stacked below the top edge of the window; empty when nobody calls.
 pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let calls = state.read(cx).calls.incoming();
     if calls.is_empty() {
@@ -24,147 +28,174 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     Some(
         v_flex()
             .absolute()
-            .top(px(10.))
+            .top(px(12.))
             .left_0()
             .right_0()
             .items_center()
             .gap(px(8.))
-            .children(calls.iter().map(|call| banner(state, call, cx)))
+            .children(calls.iter().map(|call| {
+                motion::appear(
+                    card(state, call, cx),
+                    SharedString::from(format!("incoming-{}", call.room_id)),
+                    motion::CALM,
+                    From::Above,
+                )
+            }))
             .into_any_element(),
     )
 }
 
-fn banner(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> AnyElement {
+/// One of the two wide buttons.
+fn button(
+    id: SharedString,
+    glyph: Icon,
+    label: &'static str,
+    (fill, text): (Hsla, Hsla),
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let button = h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .min_h(fs(40.))
+        .px(px(12.))
+        .gap(px(8.))
+        .justify_center()
+        .rounded(radius::CONTROL)
+        .bg(fill)
+        .text_color(text)
+        .text_size(fs(font_size::BODY))
+        .font_weight(FontWeight::SEMIBOLD);
+    focus::control(button, cx.theme())
+        .cursor_pointer()
+        .hover(|el| el.opacity(0.9))
+        .active(|el| el.opacity(0.8))
+        .child(icon(glyph, px(18.)).filled(true))
+        .child(div().min_w_0().truncate().child(label))
+        .on_click(on_click)
+}
+
+fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
     let theme = cx.theme();
-    // Buttons need an id of their own per row.
+    // Buttons need an id of their own per card.
     let id = |action: &str| SharedString::from(format!("{action}-call-{}", call.room_id));
     let (title, subtitle) = incoming_text(call);
     let joins = answer_joins(state.read(cx).calls.active_room(), &call.room_id);
-    let subtitle = if joins {
-        subtitle
-    } else {
-        diddy_i18n::text(ANSWER_ENDS_CALL).to_owned()
-    };
     let ring = call.kind == IncomingCallKind::Ring;
-
-    let circle = |id: SharedString, color: u32, tip: &'static str| {
-        div()
-            .id(id)
-            .size(px(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(rgb(color))
-            .text_color(gpui::white())
-            .cursor_pointer()
-            .hover(|el| el.opacity(0.9))
-            .active(|el| el.opacity(0.8))
-            .tooltip(move |_: &mut Window, cx| Tooltip::text(tip, cx))
-    };
-    // In another call, the room's prescreen asks before that call ends.
-    let answer = circle(
+    let accept = button(
         id("join"),
-        GREEN,
+        Icon::Phone,
+        // In another call, the room's prescreen asks before that call ends.
         if joins {
-            diddy_i18n::t!("Answer")
+            diddy_i18n::t!("Accept")
         } else {
             diddy_i18n::t!("Open the call")
         },
-    )
-    .child(icon(Icon::Phone, px(22.)).filled(true))
-    .on_click({
-        let state = state.clone();
-        let room_id = call.room_id.clone();
-        move |_, _, cx| {
-            state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
-            if joins {
-                join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
+        (rgb(GREEN).into(), gpui::white()),
+        cx,
+        {
+            let state = state.clone();
+            let room_id = call.room_id.clone();
+            move |_, _, cx| {
+                state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
+                if joins {
+                    join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
+                }
             }
-        }
-    });
-    let reject = if ring {
-        circle(id("decline"), RED, diddy_i18n::t!("Reject"))
-            .child(icon(Icon::PhoneDown, px(22.)).filled(true))
-            .on_click({
-                let state = state.clone();
-                let room_id = call.room_id.clone();
-                move |_, _, cx| {
+        },
+    );
+    let decline = button(
+        id(if ring { "decline" } else { "dismiss" }),
+        if ring { Icon::PhoneDown } else { Icon::Cross },
+        if ring {
+            diddy_i18n::t!("Decline")
+        } else {
+            diddy_i18n::t!("Ignore")
+        },
+        // Ignoring turns nobody down.
+        if ring {
+            (rgb(RED).into(), gpui::white())
+        } else {
+            (theme.list_active, theme.foreground)
+        },
+        cx,
+        {
+            let state = state.clone();
+            let room_id = call.room_id.clone();
+            move |_, _, cx| {
+                if ring {
                     let request = state.read(cx).core().decline_call(room_id.clone());
-                    close(&state, &room_id, cx);
                     cx.background_spawn(async move {
                         if let Err(err) = request.await {
                             tracing::warn!("declining the call failed: {err:#}");
                         }
                     })
                     .detach();
-                }
-            })
-    } else {
-        circle(id("dismiss"), RED, diddy_i18n::t!("Ignore"))
-            .child(icon(Icon::Cross, px(18.)))
-            .on_click({
-                let state = state.clone();
-                let room_id = call.room_id.clone();
-                move |_, _, cx| {
+                } else {
                     state.read(cx).core().dismiss_incoming_call(&room_id);
-                    close(&state, &room_id, cx);
                 }
-            })
-    };
+                close(&state, &room_id, cx);
+            }
+        },
+    );
 
-    h_flex()
-        // The banner floats over the header: clicks must not reach it.
+    v_flex()
+        // The card floats over the header: clicks must not reach it.
         .occlude()
-        .w(px(420.))
+        .w(px(360.))
         .max_w_full()
-        .h(px(CARD_HEIGHT))
-        .pl(px(10.))
-        .pr(px(10.))
-        .gap(px(12.))
-        .rounded(px(22.))
-        .bg(theme.surface_variant)
+        .p(px(16.))
+        .gap(px(16.))
+        .rounded(radius::SHEET)
+        .bg(theme.menu)
         .text_color(theme.foreground)
         .border_1()
-        .border_color(theme.foreground.opacity(0.1))
-        .shadow(super::call::banner_shadow())
+        .border_color(theme.rim)
+        .shadow(theme.shadow_3())
         .child(
-            div()
-                .size(px(40.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .bg(rgb(GREEN))
-                .text_color(gpui::white())
-                .child(icon(Icon::Phone, px(22.)).filled(true)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(1.))
+            h_flex()
+                .gap(px(12.))
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(fs(15.))
-                        .line_height(fs(19.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
+                    Avatar::new(call.caller_name.clone())
+                        .seed(call.caller_id.clone())
+                        .place(AvatarPlace::Calls)
+                        .image(call.caller_avatar_url.clone())
+                        .size(px(48.)),
                 )
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(fs(13.))
-                        .line_height(fs(17.))
-                        .text_color(theme.foreground.opacity(0.6))
-                        .child(subtitle),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(fs(font_size::CALLOUT))
+                                .line_height(fs(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(fs(font_size::BODY))
+                                .line_height(fs(18.))
+                                .text_color(theme.muted_foreground)
+                                .child(subtitle),
+                        )
+                        .when(!joins, |el| {
+                            el.child(
+                                div()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .line_height(fs(16.))
+                                    .text_color(theme.warning)
+                                    .child(diddy_i18n::text(ANSWER_ENDS_CALL)),
+                            )
+                        }),
                 ),
         )
-        .child(h_flex().gap(px(8.)).child(reject).child(answer))
-        .into_any_element()
+        .child(h_flex().gap(px(8.)).child(decline).child(accept))
 }
 
 /// Removes the banner and stops the ring right away.

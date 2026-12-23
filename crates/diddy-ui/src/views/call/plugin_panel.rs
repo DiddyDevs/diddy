@@ -1,16 +1,16 @@
 use diddy_plugins::call_view::{
-    ButtonPress, CallPanel, CallToast, ChoiceControl, PanelAction, PanelControl, VolumeControl,
+    CallDialog, CallPanel, CallToast, ChoiceControl, PanelAction, PanelControl, VolumeControl,
 };
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, ClickEvent, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, canvas, div, px, relative,
+    Anchor, AnyElement, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Window,
+    canvas, div, px, relative,
 };
 
 use super::plugin_dialog::{PluginDialog, PluginDialogClosed};
-use super::widgets::{Tone, control_button, menu_row, popover};
+use super::widgets::{choice_row, popover};
 use super::{BarMenu, CallView};
-use crate::components::{Button, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Button, IconButton, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::plugin_page::{self, current_presentation};
 use crate::plugin_page_model::{
@@ -20,54 +20,28 @@ use crate::plugin_page_model::{
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 impl CallView {
-    /// One button for each plugin that supplies one, in plugin id order.
-    pub(super) fn plugin_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let buttons: Vec<_> = plugin_page::views(cx)
-            .filter_map(|(id, view)| Some((id.to_owned(), view.button.clone()?)))
-            .collect();
-        buttons
-            .into_iter()
-            .map(|(plugin, button)| {
-                let press = button.press;
-                control_button(
-                    gpui::SharedString::from(format!("bar-plugin-{plugin}")),
-                    plugin_icon(&button.icon),
-                    button.lit,
-                    if button.lit {
-                        Tone::Primary
-                    } else {
-                        Tone::Neutral
-                    },
-                    button.label,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| match &press {
-                    ButtonPress::Action(id) => {
-                        plugin_page::press(plugin.clone(), id.clone(), None, cx).detach();
-                    }
-                    ButtonPress::Dialog(spec) => {
-                        this.close_menu(cx);
-                        let spec = spec.clone();
-                        let dialog =
-                            cx.new(|cx| PluginDialog::new(plugin.clone(), spec, window, cx));
-                        cx.subscribe(&dialog, |this, _, _: &PluginDialogClosed, cx| {
-                            this.plugin_dialog = None;
-                            cx.notify();
-                        })
-                        .detach();
-                        this.plugin_dialog = Some(dialog);
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-            })
-            .collect()
+    /// Opens the dialog that a plugin's row in the bar's menu asks for.
+    pub(super) fn open_plugin_dialog(
+        &mut self,
+        plugin: String,
+        spec: CallDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| PluginDialog::new(plugin, spec, window, cx));
+        cx.subscribe(&dialog, |this, _, _: &PluginDialogClosed, cx| {
+            this.plugin_dialog = None;
+            cx.notify();
+        })
+        .detach();
+        self.plugin_dialog = Some(dialog);
+        cx.notify();
     }
 
     /// The selected panel and every plugin's notices, including background ones.
     pub(super) fn plugin_panel(
         &mut self,
-        window: &gpui::Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let several = plugin_page::views(cx).count() > 1;
@@ -152,18 +126,16 @@ impl CallView {
             v_flex()
                 .flex_none()
                 .px(px(16.))
-                .pt(px(12.))
+                .pb(px(8.))
                 .gap(px(8.))
                 .children(toasts)
                 .child(
                     v_flex()
                         .id(gpui::SharedString::from(format!("plugin-panel-{plugin}")))
                         .gap(px(8.))
-                        .p(px(10.))
-                        .rounded(radius::CARD)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.card)
+                        .p(px(12.))
+                        .rounded(radius::PANEL)
+                        .bg(theme.surface_variant.opacity(0.6))
                         .children(plugin_tabs(&plugin, cx))
                         .child(plugin_header(&plugin, &panel, cx))
                         .children(page)
@@ -232,48 +204,21 @@ impl CallView {
             .and_then(|mute| toggle_value(&settings, mute))
             .unwrap_or(false);
         let silent = muted || value <= min;
-        let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
         let mute = control.mute_setting.clone().map(|mute| {
             let plugin = plugin.to_owned();
             let (mute_tip, unmute_tip) =
                 (control.mute_tooltip.clone(), control.unmute_tooltip.clone());
-            div()
-                .id(("plugin-mute", index))
-                .flex_none()
-                .size(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(silent, |el| el.bg(muted_bg))
-                .hover(move |el| el.bg(hover))
-                .tooltip(move |_, cx| {
-                    Tooltip::text(
-                        if muted {
-                            unmute_tip.clone()
-                        } else {
-                            mute_tip.clone()
-                        },
-                        cx,
-                    )
-                })
-                .child(
-                    icon(
-                        if silent {
-                            Icon::VolumeMute
-                        } else {
-                            Icon::VolumeHigh
-                        },
-                        px(16.),
-                    )
-                    .color(if silent {
-                        theme.danger
-                    } else {
-                        theme.foreground
-                    }),
-                )
-                .on_click(move |_, _, cx| plugin_page::toggle(&plugin, &mute, cx))
+            IconButton::new(
+                ("plugin-mute", index),
+                if silent {
+                    Icon::VolumeMute
+                } else {
+                    Icon::VolumeHigh
+                },
+                if muted { unmute_tip } else { mute_tip },
+            )
+            .active(silent)
+            .on_click(move |_, _, cx| plugin_page::toggle(&plugin, &mute, cx))
         });
         let shown = if muted {
             0.
@@ -385,36 +330,30 @@ impl CallView {
             return Vec::new();
         };
         let choice = BarMenu::PluginChoice(plugin.to_owned(), index);
-        let open = self.menu.as_ref().is_some_and(|(menu, _)| *menu == choice);
+        let open = self.menu_is_open(&choice);
         let hover = theme.list_hover;
         let tooltip = control.tooltip.clone();
-        let button = h_flex()
-            .id(("plugin-choice", index))
-            .h(px(28.))
-            .px(px(10.))
-            .gap(px(4.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .text_size(fs(font_size::CAPTION))
-            .text_color(theme.foreground)
-            .when(open, |el| el.bg(hover))
-            .hover(move |el| el.bg(hover))
-            .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
-            .child(chosen_label(&chosen, &options))
-            .child(icon(Icon::ChevronBottom, px(14.)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if this.menu.as_ref().is_some_and(|(menu, _)| *menu == choice) {
-                    this.close_menu(cx);
-                    return;
-                }
-                let mut position = event.position();
-                position.y += px(18.);
-                this.close_menu(cx);
-                this.menu = Some((choice.clone(), position));
-                cx.notify();
-            }));
+        let button = focus::control(
+            h_flex()
+                .id(("plugin-choice", index))
+                .relative()
+                .h(fs(28.))
+                .px(px(10.))
+                .gap(px(4.))
+                .rounded(radius::SMALL)
+                .border_1()
+                .border_color(theme.border)
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.foreground)
+                .when(open, |el| el.bg(theme.list_active)),
+            &theme,
+        )
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+        .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
+        .child(chosen_label(&chosen, &options))
+        .child(icon(Icon::ChevronBottom, px(14.)));
+        let button = self.opens(button, choice, cx);
         let mut parts = Vec::new();
         if !control.caption.is_empty() {
             parts.push(div().child(control.caption.clone()).into_any_element());
@@ -429,7 +368,7 @@ impl CallView {
         plugin: &str,
         index: usize,
         position: gpui::Point<Pixels>,
-        dismiss: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+        dismiss: impl Fn(&mut Window, &mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let setting = plugin_page::front(cx)
@@ -449,24 +388,17 @@ impl CallView {
                     let setting = setting.clone();
                     let plugin = plugin.to_owned();
                     let checked = value == chosen;
-                    menu_row(
-                        ("plugin-choice-option", row),
-                        None,
-                        label,
-                        checked,
-                        false,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_menu(cx);
-                        plugin_page::set_setting(
-                            &plugin,
-                            &setting,
-                            diddy_plugins::SettingValue::Choice(value.clone()),
-                            cx,
-                        );
-                    }))
-                    .into_any_element()
+                    choice_row(("plugin-choice-option", row), label, checked, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_menu(cx);
+                            plugin_page::set_setting(
+                                &plugin,
+                                &setting,
+                                diddy_plugins::SettingValue::Choice(value.clone()),
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
                 })
                 .collect(),
             _ => Vec::new(),
@@ -475,8 +407,7 @@ impl CallView {
             "plugin-choice-menu",
             position,
             Anchor::TopLeft,
-            px(160.),
-            cx,
+            px(200.),
             dismiss,
             v_flex().children(rows),
         )
@@ -501,12 +432,12 @@ fn plugin_tabs(front: &str, cx: &gpui::App) -> Option<AnyElement> {
                 let plugin = id.to_owned();
                 h_flex()
                     .id(gpui::SharedString::from(format!("plugin-tab-{id}")))
-                    .h(px(28.))
+                    .h(fs(28.))
                     .max_w(px(200.))
                     .min_w_0()
                     .px(px(8.))
                     .gap(px(4.))
-                    .rounded(px(6.))
+                    .rounded(radius::SMALL)
                     .cursor_pointer()
                     .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
@@ -571,10 +502,10 @@ fn plugin_toast(plugin: Option<String>, toast: &CallToast, cx: &gpui::App) -> An
         .gap(px(8.))
         .py(px(6.))
         .px(px(12.))
-        .rounded_full()
+        .rounded(radius::CONTROL)
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.material)
+        .border_color(theme.rim)
+        .bg(theme.menu)
         .text_size(fs(font_size::CAPTION))
         .child(icon(Icon::Info, px(16.)))
         .children(plugin.map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)))

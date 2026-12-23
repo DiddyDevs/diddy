@@ -6,7 +6,7 @@ use diddy_core::{CAMERA_CAPTURE_AVAILABLE, MediaDevice};
 use gpui::prelude::*;
 use gpui::{Context, SharedString, div, px};
 
-use super::widgets::menu_row;
+use super::widgets::{choice_row, popover_title};
 use crate::components::{Spinner, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::state::AppState;
@@ -112,7 +112,7 @@ impl Render for DeviceMenu {
             .map(str::to_owned);
         let note = |text: SharedString| {
             div()
-                .px(px(12.))
+                .px(px(8.))
                 .py(px(6.))
                 .text_size(fs(font_size::BODY))
                 .text_color(theme.muted_foreground)
@@ -148,7 +148,7 @@ impl Render for DeviceMenu {
                     .gap(px(2.))
                     .children(rows.into_iter().enumerate().map(|(ix, (id, label))| {
                         let checked = effective == id;
-                        menu_row(("device", ix), None, label, checked, false, cx).on_click(
+                        choice_row(("device", ix), label, checked, cx).on_click(
                             cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)),
                         )
                     }))
@@ -160,18 +160,11 @@ impl Render for DeviceMenu {
         };
         v_flex()
             .gap(px(4.))
-            .child(
-                div()
-                    .px(px(12.))
-                    .pt(px(4.))
-                    .text_size(fs(font_size::BODY))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.title()),
-            )
+            .child(popover_title(self.title()))
             .child(body)
             .children(self.error.clone().map(|error| {
                 div()
-                    .px(px(12.))
+                    .px(px(8.))
                     .text_size(fs(font_size::CAPTION))
                     .text_color(theme.danger)
                     .child(error)

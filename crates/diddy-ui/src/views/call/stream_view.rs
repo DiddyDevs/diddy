@@ -4,14 +4,15 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, DispatchPhase, FocusHandle, FontWeight, HitboxBehavior, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
-    ScrollEvent, SharedString, Window, anchored, canvas, deferred, div, point, px, rgb, rgba,
+    ScrollEvent, SharedString, Window, anchored, canvas, deferred, div, point, px, rgba,
 };
 
 use super::CallView;
+use super::tile::{scrim_bar, scrim_button};
 use crate::call_state::{self, StreamKey, StreamZoom};
-use crate::components::{Tooltip, h_flex, icon};
+use crate::components::{Tooltip, focus};
 use crate::icons::Icon;
-use crate::theme::{font_size, fs};
+use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// A press that moved this far is a drag of the picture, not a click.
 const DRAG_THRESHOLD: f32 = 4.;
@@ -349,125 +350,130 @@ impl CallView {
     }
 
     /// Zoom, full screen and "Stop watching", in the corner of the large
-    /// stream of `member_id`.
+    /// stream or camera `key`.
     pub(super) fn stream_toolbar(
         &self,
         key: &str,
-        member_id: &str,
+        group: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = cx.theme().clone();
         let zoom = self.stream.zoom;
         let full_screen = self.stream.full_screen.is_some();
-        let (key, member_id) = (key.to_owned(), member_id.to_owned());
-        let inset = px(if full_screen { 16. } else { 10. });
-        h_flex()
+        let member_id = key.strip_prefix("s:").map(str::to_owned);
+        let key = key.to_owned();
+        let inset = px(if full_screen { 16. } else { 8. });
+        let button = |id: &'static str, glyph: Icon, tip: &'static str, enabled: bool| {
+            scrim_button(id, glyph, tip, &theme).when(!enabled, |el| el.opacity(0.4))
+        };
+        scrim_bar()
             .id("stream-toolbar")
             .absolute()
             .top(inset)
             .right(inset)
-            .gap(px(2.))
-            .p(px(3.))
-            .rounded(px(10.))
-            .bg(rgba(0x121212a8))
-            .text_color(rgb(0xf2f2f2))
+            // On the whole screen it hides with a pointer that rests.
+            .when(!full_screen, |el| {
+                el.opacity(0.).group_hover(group, |el| el.opacity(1.))
+            })
             // Presses here are not clicks on the stream.
             .occlude()
             .child(
-                tool_button(
+                button(
                     "stream-zoom-out",
+                    Icon::ZoomOut,
                     diddy_i18n::t!("Zoom out"),
                     zoom.is_zoomed(),
                 )
-                .child(icon(Icon::ZoomOut, px(17.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_stream_zoom(this.stream.zoom.stepped_out(), cx);
                 })),
             )
             .child(
-                tool_button("stream-zoom-reset", zoom.reset_hint(), zoom.is_zoomed())
-                    .min_w(px(46.))
-                    .px(px(4.))
-                    .text_size(fs(font_size::CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{}%", zoom.percent()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_stream_zoom(StreamZoom::default(), cx);
-                    })),
+                focus::control(
+                    div()
+                        .id("stream-zoom-reset")
+                        .h(px(28.))
+                        .min_w(fs(46.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::SMALL)
+                        .text_size(fs(font_size::CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD),
+                    &theme,
+                )
+                .cursor_pointer()
+                .hover(|el| el.bg(rgba(0xffffff2e)))
+                .tooltip(move |_, cx| Tooltip::text(zoom.reset_hint(), cx))
+                .child(format!("{}%", zoom.percent()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_stream_zoom(StreamZoom::default(), cx);
+                })),
             )
             .child(
-                tool_button(
+                button(
                     "stream-zoom-in",
+                    Icon::ZoomIn,
                     diddy_i18n::t!("Zoom in"),
                     !zoom.is_at_max(),
                 )
-                .child(icon(Icon::ZoomIn, px(17.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_stream_zoom(this.stream.zoom.stepped_in(), cx);
                 })),
             )
-            .child(
-                tool_button(
-                    "stream-full-screen",
-                    if full_screen {
-                        diddy_i18n::t!("Exit full screen (Esc)")
-                    } else {
-                        diddy_i18n::t!("Full screen")
-                    },
-                    true,
+            .when(!full_screen, |el| {
+                el.child(
+                    button(
+                        "stream-back",
+                        Icon::Pin,
+                        diddy_i18n::t!("Back to the grid (Esc)"),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.focus = None;
+                        cx.notify();
+                    })),
                 )
-                .child(icon(
+            })
+            .child(
+                button(
+                    "stream-full-screen",
                     if full_screen {
                         Icon::FullscreenExit
                     } else {
                         Icon::Fullscreen
                     },
-                    px(17.),
-                ))
+                    if full_screen {
+                        diddy_i18n::t!("Exit full screen (Esc)")
+                    } else {
+                        diddy_i18n::t!("Full screen (F)")
+                    },
+                    true,
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.toggle_stream_full_screen(&key, window, cx);
                 })),
             )
-            .when(!full_screen, |el| {
-                el.child(
-                    tool_button(
-                        "stream-stop-watching",
-                        diddy_i18n::t!("Stop watching"),
-                        true,
-                    )
-                    .child(icon(Icon::EyeBlind, px(17.)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.watch_share(member_id.clone(), false, cx);
-                    })),
+            .children(member_id.filter(|_| !full_screen).map(|member_id| {
+                button(
+                    "stream-stop-watching",
+                    Icon::EyeBlind,
+                    diddy_i18n::t!("Stop watching"),
+                    true,
                 )
-            })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.watch_share(member_id.clone(), false, cx);
+                }))
+            }))
             .into_any_element()
     }
-}
-
-fn tool_button(
-    id: &'static str,
-    tip: impl Into<SharedString>,
-    enabled: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let tip: SharedString = tip.into();
-    div()
-        .id(id)
-        .h(px(28.))
-        .min_w(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.))
-        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-        .when(enabled, |el| {
-            el.cursor_pointer().hover(|el| el.bg(rgba(0xffffff24)))
-        })
-        .when(!enabled, |el| el.opacity(0.4))
 }
 
 /// `content` over the whole window.

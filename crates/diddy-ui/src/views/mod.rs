@@ -66,6 +66,7 @@ mod voice_recorder;
 mod welcome;
 mod workspace;
 
+pub(crate) use call::bind_keys as bind_call_keys;
 pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel};
 #[cfg(feature = "test-control")]
 pub(crate) use call::{join_call, press_microphone};

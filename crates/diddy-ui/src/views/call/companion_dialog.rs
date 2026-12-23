@@ -1,4 +1,4 @@
-//! "Phone as camera & mic" (#90) in three steps, as in the previous client:
+//! "Phone as camera & mic" (#90) in three steps:
 //! pick the phone and what it sends, confirm on the phone, connected with its
 //! switches.
 
@@ -11,12 +11,11 @@ use gpui::{
 };
 
 use crate::companion_model::{Part, SUGGESTED, outcome, seen_label};
-use crate::components::{Button, Modal, Spinner, h_flex, icon, v_flex};
+use crate::components::{Button, Modal, Spinner, Toggle, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
-use crate::views::settings::kit;
 
 /// The dialog has nothing more to do.
 pub struct CompanionDialogClosed;
@@ -76,13 +75,14 @@ fn choice(
             el.bg(theme.primary)
                 .child(icon(Icon::Check, px(12.)).color(theme.primary_foreground))
         });
-    h_flex()
+    let row = h_flex()
         .id(id)
         .w_full()
         .gap(px(12.))
-        .px(px(10.))
+        .px(px(12.))
         .py(px(8.))
-        .rounded(radius::ROW)
+        .rounded(radius::CONTROL);
+    focus::control(row, theme)
         .cursor_pointer()
         .hover(|el| el.bg(theme.list_hover))
         .child(mark)
@@ -326,15 +326,13 @@ impl CompanionDialog {
                 .gap(px(12.))
                 .child(icon(part_icon(part), px(18.)))
                 .child(div().flex_1().child(part.label()))
-                .child(kit::switch(
-                    cx,
-                    ("companion-switch", part as usize),
-                    part.of(view.sends),
-                    move |on, _, _| match part {
-                        Part::Microphone => core.switch_companion(Some(on), None),
-                        _ => core.switch_companion(None, Some(on)),
-                    },
-                ))
+                .child(
+                    Toggle::new(("companion-switch", part as usize), part.of(view.sends))
+                        .on_change(move |on, _, _| match part {
+                            Part::Microphone => core.switch_companion(Some(on), None),
+                            _ => core.switch_companion(None, Some(on)),
+                        }),
+                )
         });
         let camera_paused = view.background && view.sends.camera;
         v_flex()

@@ -154,6 +154,7 @@ pub fn init(
     theme::init(cx);
     components::init(cx);
     views::bind_composer_keys(cx);
+    views::bind_call_keys(cx);
     cx.bind_keys(key_bindings());
     rich_text::bind_keys(cx);
     // With nothing focused, a key goes to the window's outermost element

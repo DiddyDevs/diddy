@@ -1,17 +1,19 @@
 use diddy_core::{CallSessionView, CallStatus};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, FontWeight, Hsla, div, linear_gradient, px};
+use gpui::{AnyElement, Entity, FontWeight, div, px};
 
-use super::widgets::{Tone, soft};
-use super::{run_command, set_camera};
+use super::clock::CallClock;
+use super::controls::share_label;
+use super::widgets::{Tone, hovered, soft};
+use super::{run_command, set_camera, toggle_share};
 use crate::call_state::{self, CallLock};
-use crate::components::{Tooltip, h_flex, icon, v_flex};
+use crate::components::{Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
-/// The three signal bars, with the ping to the call server under them.
-fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+/// The three signal bars; the ping to the call server is their tooltip.
+pub(super) fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
     let signal = call_state::call_signal(&session.status, session.ping_ms);
     let color = if signal.poor {
         theme.warning
@@ -19,38 +21,30 @@ fn signal_bars(session: &CallSessionView, theme: &Theme) -> impl IntoElement + u
         theme.success
     };
     let tip = call_state::ping_label(session.ping_ms);
-    v_flex()
+    h_flex()
         .id("call-panel-ping")
         .flex_none()
-        .items_center()
+        .items_end()
+        .gap(px(2.))
+        .h(px(16.))
+        .pb(px(1.))
         .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-        .child(
-            h_flex()
-                .items_end()
-                .gap(px(2.))
-                .h(px(20.))
-                .pb(px(3.))
-                .children((1..=3).map(move |bar| {
-                    div()
-                        .w(px(3.))
-                        .h(px(5. + 4.5 * (bar - 1) as f32))
-                        .rounded(px(1.2))
-                        .bg(color)
-                        .opacity(if signal.bars >= bar { 1. } else { 0.3 })
-                })),
-        )
-        .children(session.ping_ms.map(|ms| {
+        .children((1..=3).map(move |bar| {
             div()
-                .text_size(fs(10.))
-                .line_height(fs(11.))
-                .text_color(color)
-                .child(diddy_i18n::t!("{{ms}} ms", ms = ms))
+                .w(px(3.))
+                .h(px(5. + 4. * (bar - 1) as f32))
+                .rounded(px(1.))
+                .bg(color)
+                .opacity(if signal.bars >= bar { 1. } else { 0.3 })
         }))
 }
 
 /// Whether the call is encrypted and everyone's key is there; orange with the
 /// number of missing keys, red with the number of refused ones.
-fn encryption_lock(session: &CallSessionView, theme: &Theme) -> impl IntoElement + use<> {
+pub(super) fn encryption_lock(
+    session: &CallSessionView,
+    theme: &Theme,
+) -> impl IntoElement + use<> {
     let lock = CallLock::of(session);
     let missing = lock.count();
     let (glyph, color) = match lock {
@@ -74,7 +68,18 @@ fn encryption_lock(session: &CallSessionView, theme: &Theme) -> impl IntoElement
         }))
 }
 
-/// The card, or `None` when we are in no call.
+/// What the panel says after the name of the room, until the clock runs.
+fn status_label(status: &CallStatus) -> Option<&'static str> {
+    match status {
+        CallStatus::Connecting => Some(diddy_i18n::t!("Connecting\u{2026}")),
+        CallStatus::Ringing => Some(diddy_i18n::t!("Calling\u{2026}")),
+        CallStatus::Reconnecting => Some(diddy_i18n::t!("Reconnecting\u{2026}")),
+        CallStatus::Connected | CallStatus::Ended(_) => None,
+    }
+}
+
+/// The card over the user panel, whose microphone and sound buttons belong to
+/// it, or `None` when we are in no call.
 pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement> {
     let theme = cx.theme().clone();
     let app = state.read(cx);
@@ -87,23 +92,17 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
         .iter()
         .find(|room| room.id == session.room_id)
         .map_or_else(|| session.room_id.clone(), |room| room.title().to_owned());
-    let mut seen = std::collections::HashSet::new();
-    let people = session
-        .participants
-        .iter()
-        .filter(|p| seen.insert(p.user_id.as_str()))
-        .count();
     let room_id = session.room_id.clone();
     let sharing = session.screen_sharing;
     let camera = app.calls.phone_camera().unwrap_or(session.camera_on);
+    let status = status_label(&session.status);
 
-    let button = |id: &'static str, glyph: Icon, on: bool, tip: &'static str| {
-        let (bg, fg): (Hsla, Hsla) = if on {
-            soft(&theme, Tone::Success)
-        } else {
-            (theme.list_hover, theme.foreground)
+    let button = |id: &'static str, glyph: Icon, tone: Tone, tip: String| {
+        let (bg, fg) = match tone {
+            Tone::Neutral => (theme.list_active, theme.foreground),
+            tone => soft(&theme, tone),
         };
-        div()
+        let button = div()
             .id(id)
             .flex_1()
             .min_w_0()
@@ -111,118 +110,86 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
             .flex()
             .items_center()
             .justify_center()
-            .rounded(radius::CONTROL)
+            .rounded(radius::SMALL)
             .bg(bg)
-            .text_color(fg)
+            .text_color(fg);
+        focus::control(button, &theme)
             .cursor_pointer()
-            .hover(move |el| el.bg(super::widgets::hovered(bg, fg)))
-            .tooltip(move |_, cx| Tooltip::text(tip, cx))
-            .child(icon(glyph, px(16.)).filled(on))
+            .hover(move |el| el.bg(hovered(bg, fg)))
+            .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+            .child(icon(glyph, px(18.)).filled(tone != Tone::Neutral))
     };
+    let on = |on: bool| if on { Tone::Primary } else { Tone::Neutral };
+
+    let hover = theme.list_hover;
+    let tip = diddy_i18n::t!("Open {{room_name}}", room_name = room_name);
+    let room = focus::control(
+        h_flex()
+            .id("call-panel-room")
+            .min_w_0()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(radius::SMALL),
+        &theme,
+    )
+    .cursor_pointer()
+    .hover(move |el| el.bg(hover))
+    .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+    .on_click({
+        let state = state.clone();
+        move |_, _, cx| {
+            let room_id = room_id.clone();
+            state.update(cx, |state, cx| state.reveal_room(room_id, cx));
+        }
+    })
+    .child(
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(fs(font_size::BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(room_name),
+            )
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(fs(font_size::CAPTION))
+                    .text_color(if session.status == CallStatus::Reconnecting {
+                        theme.warning
+                    } else {
+                        theme.success
+                    })
+                    .child(match status {
+                        Some(status) => div().truncate().child(status).into_any_element(),
+                        None => h_flex()
+                            .gap(px(4.))
+                            .child(diddy_i18n::t!("In call"))
+                            .child("\u{b7}")
+                            .child(CallClock)
+                            .into_any_element(),
+                    }),
+            ),
+    )
+    .child(signal_bars(&session, &theme))
+    .child(encryption_lock(&session, &theme));
 
     Some(
         v_flex()
             .id("call-panel")
             .flex_none()
             .w_full()
-            .pt(px(10.))
-            .px(px(8.))
-            .pb(px(8.))
+            .p(px(8.))
             .gap(px(8.))
             .border_b_1()
             .border_color(theme.border)
-            .bg(linear_gradient(
-                180.,
-                gpui::linear_color_stop(theme.primary.opacity(0.09), 0.),
-                gpui::linear_color_stop(theme.primary.opacity(0.), 1.),
-            ))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(signal_bars(&session, &theme))
-                    .child(
-                        v_flex()
-                            .id("call-panel-room")
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .mx(px(-4.))
-                            .my(px(-3.))
-                            .px(px(4.))
-                            .py(px(3.))
-                            .rounded(radius::CONTROL)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .tooltip({
-                                let tip =
-                                    diddy_i18n::t!("Open {{room_name}}", room_name = room_name);
-                                move |_, cx| Tooltip::text(tip.clone(), cx)
-                            })
-                            .on_click({
-                                let state = state.clone();
-                                move |_, _, cx| {
-                                    let room_id = room_id.clone();
-                                    state.update(cx, |state, cx| state.reveal_room(room_id, cx));
-                                }
-                            })
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(fs(font_size::BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(diddy_i18n::t!("In voice chat")),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(fs(font_size::CAPTION))
-                                    .text_color(theme.foreground.opacity(0.6))
-                                    .child(diddy_i18n::t!(
-                                        "Connected to {{room_name}}",
-                                        room_name = room_name
-                                    )),
-                            ),
-                    )
-                    .child(encryption_lock(&session, &theme))
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap(px(4.))
-                            .px(px(4.))
-                            .text_color(theme.foreground.opacity(0.8))
-                            .text_size(fs(font_size::BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(icon(Icon::User, px(16.)).filled(true))
-                            .child(people.to_string()),
-                    ),
-            )
+            .child(room)
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .child(
-                        button(
-                            "panel-share",
-                            Icon::ScreenShare,
-                            sharing,
-                            if sharing {
-                                diddy_i18n::t!("Stop screen share")
-                            } else {
-                                diddy_i18n::t!("Share screen")
-                            },
-                        )
-                        .on_click({
-                            let state = state.clone();
-                            move |_, _, cx| {
-                                if sharing {
-                                    run_command(&state, cx, |core| core.stop_call_screen_share());
-                                } else {
-                                    run_command(&state, cx, |core| {
-                                        core.start_call_screen_share(None)
-                                    });
-                                }
-                            }
-                        }),
-                    )
                     .child(
                         button(
                             "panel-camera",
@@ -231,12 +198,13 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                             } else {
                                 Icon::VideoCameraMute
                             },
-                            camera,
+                            on(camera),
                             if camera {
-                                diddy_i18n::t!("Stop camera")
+                                diddy_i18n::t!("Turn off camera")
                             } else {
-                                diddy_i18n::t!("Start camera")
-                            },
+                                diddy_i18n::t!("Turn on camera")
+                            }
+                            .to_owned(),
                         )
                         .on_click({
                             let state = state.clone();
@@ -244,28 +212,54 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                         }),
                     )
                     .child(
-                        div()
-                            .id("panel-hangup")
-                            .flex_grow(1.35)
-                            .flex_basis(px(0.))
-                            .min_w_0()
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(theme.danger)
-                            .text_color(theme.danger_foreground)
-                            .cursor_pointer()
-                            .hover(|el| el.opacity(0.9))
-                            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Leave call"), cx))
-                            .on_click({
-                                let state = state.clone();
-                                move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
-                            })
-                            .child(icon(Icon::PhoneDown, px(16.)).filled(true)),
+                        button(
+                            "panel-share",
+                            Icon::ScreenShare,
+                            on(sharing),
+                            share_label(sharing).to_owned(),
+                        )
+                        .on_click({
+                            let state = state.clone();
+                            move |_, _, cx| toggle_share(&state, sharing, cx)
+                        }),
+                    )
+                    .child(
+                        focus::control(
+                            div()
+                                .id("panel-hangup")
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(32.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(radius::SMALL)
+                                .bg(theme.danger)
+                                .text_color(theme.danger_foreground),
+                            &theme,
+                        )
+                        .cursor_pointer()
+                        .hover(|el| el.opacity(0.9))
+                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Leave call"), cx))
+                        .on_click({
+                            let state = state.clone();
+                            move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
+                        })
+                        .child(icon(Icon::PhoneDown, px(18.)).filled(true)),
                     ),
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_that_is_up_shows_its_clock() {
+        assert_eq!(status_label(&CallStatus::Connected), None);
+        assert_eq!(status_label(&CallStatus::Ringing), Some("Calling…"));
+        assert!(status_label(&CallStatus::Reconnecting).is_some());
+    }
 }
