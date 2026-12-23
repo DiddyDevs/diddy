@@ -6,21 +6,24 @@
 //! ([`super::video_message`]); audio files and voice messages have their
 //! players ([`super::audio_player`]); other files are cards you can save.
 
+use std::rc::Rc;
+
 use crate::theme::img;
 use diddy_core::{Caption, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, ElementId, EventEmitter, FontWeight, ImageSource, MouseButton, ObjectFit,
-    SharedString, div, px,
+    AnyElement, App, ClickEvent, Context, ElementId, EventEmitter, FontWeight, ImageSource,
+    MouseButton, ObjectFit, SharedString, Window, div, px,
 };
 
 use super::audio_player;
-use super::file_card::{self, download_label};
+use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use super::video_message;
 use crate::animations::{self, Moving};
-use crate::components::{Button, Spinner, Tooltip, h_flex, v_flex};
+use crate::components::{IconButton, Spinner, Tooltip, h_flex, v_flex};
+use crate::icons::Icon;
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, upload_fraction,
@@ -37,9 +40,6 @@ pub struct OpenViewer(pub MediaContent);
 
 impl EventEmitter<OpenViewer> for TimelineView {}
 impl EventEmitter<OpenViewer> for ThreadPanel {}
-
-/// Width of a file card, where there is room for it.
-const CARD_WIDTH: f32 = file_card::CARD_WIDTH;
 
 /// The body of a media message: picture or card, then the caption. Nothing is
 /// drawn wider than `max_width`. Used by the room timeline and thread panel.
@@ -68,7 +68,7 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
         MediaKind::File => render_card(&key, media, max_width, cx),
     };
     v_flex()
-        .gap_1()
+        .gap(px(4.))
         .items_start()
         .child(body)
         .children(media.caption.as_ref().map(|c| render_caption(c, cx)))
@@ -113,6 +113,7 @@ fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElem
     let theme = cx.theme().clone();
     let rich = cached_caption(caption, cx);
     div()
+        .max_w(fs(crate::timeline_model::TEXT_MEASURE))
         .child(rich_text_element(&rich, &theme, |_, _, _| {}))
         .into_any_element()
 }
@@ -260,7 +261,7 @@ pub(super) fn view_cover(theme: &crate::theme::Theme) -> AnyElement {
         .justify_center()
         .child(
             h_flex()
-                .h(px(32.))
+                .h(fs(32.))
                 .px(px(12.))
                 .gap(px(6.))
                 .rounded(px(8.))
@@ -302,7 +303,7 @@ pub(super) fn spoiler_cover(
                 .id(ElementId::Name(SharedString::from(format!(
                     "spoiler-{key}"
                 ))))
-                .h(px(32.))
+                .h(fs(32.))
                 .px(px(12.))
                 .flex()
                 .items_center()
@@ -322,6 +323,8 @@ pub(super) fn spoiler_cover(
         .into_any_element()
 }
 
+/// A file as a card: what it is, its name and size, and buttons to open and
+/// download it.
 fn render_card<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -329,19 +332,21 @@ fn render_card<V: EventEmitter<OpenViewer> + 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    v_flex()
-        .gap_1()
-        .child(
-            div()
-                .w(px(CARD_WIDTH.min(max_width)))
-                .max_w_full()
-                .rounded(px(file_card::CARD_RADIUS))
-                .overflow_hidden()
-                .bg(theme.list_hover)
-                .child(file_card_content(key, media, cx)),
-        )
+    let opens = media.kind == MediaKind::File
+        && media.upload.is_none()
+        && file_viewer(media.mimetype.as_deref(), &media.filename).is_some();
+    let open = opens.then(|| {
+        let media = media.clone();
+        Rc::new(cx.listener(move |_, _, _, cx| cx.emit(OpenViewer(media.clone())))) as OpenFile
+    });
+    file_card::shell(&theme)
+        .w(px(CARD_WIDTH.min(max_width)))
+        .p(px(CARD_PADDING - 2.))
+        .child(file_content(key, media, open, cx))
         .into_any_element()
 }
+
+type OpenFile = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Why the last Play of a video did not open it.
 pub(super) fn play_failure(
@@ -363,184 +368,116 @@ pub(super) fn play_failure(
     )
 }
 
-fn file_card_content<V: EventEmitter<OpenViewer> + 'static>(
+/// Badge, name, size (or what is happening to the file) and the buttons.
+fn file_content(
     key: &str,
     media: &MediaContent,
-    cx: &mut Context<V>,
+    open: Option<OpenFile>,
+    cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let state = media_cache::save_state(&media.source, cx);
-    let status = save_status(media, &state, &theme);
-    let saving = matches!(state, Some(SaveState::Saving));
-    let failed = matches!(state, Some(SaveState::Failed(_)));
-    let uploading = media.upload.is_some();
-    let owned = media.clone();
+    let (status, color) = save_status(media, &state, &theme)
+        .unwrap_or_else(|| (detail_line(media), theme.muted_foreground));
+    let tip = SharedString::from(match &status {
+        status if status.is_empty() => media.filename.clone(),
+        status => format!("{}\n{status}", media.filename),
+    });
+    let label = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(file_card::name_line(&media.filename))
+        .when(!status.is_empty(), |el| {
+            el.child(file_card::detail(status, color))
+        });
+    let about = h_flex()
+        .id(ElementId::Name(SharedString::from(format!("file-{key}"))))
+        .flex_1()
+        .min_w_0()
+        .gap(px(12.))
+        .child(file_card::badge_tile(file_badge(media), &theme))
+        .child(label)
+        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+        .when_some(open.clone(), |el, open| {
+            el.cursor_pointer()
+                .on_click(move |event, window, cx| open(event, window, cx))
+        });
     v_flex()
-        .child(file_header(key, media, file_badge(media), cx))
-        .when(
-            media.kind == MediaKind::File
-                && !uploading
-                && file_viewer(media.mimetype.as_deref(), &media.filename).is_some(),
-            |el| {
-                let open = owned.clone();
-                el.child(
-                    div().px_3().pb_2().child(
-                        Button::new(
-                            ElementId::Name(SharedString::from(format!("open-file-{key}"))),
-                            diddy_i18n::t!("Open File"),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(OpenViewer(open.clone()));
-                        })),
-                    ),
-                )
-            },
+        .w_full()
+        .gap(px(8.))
+        .child(
+            h_flex()
+                .gap(px(4.))
+                .child(about)
+                .children(open.map(|open| {
+                    IconButton::new(
+                        ElementId::Name(SharedString::from(format!("open-file-{key}"))),
+                        Icon::Eye,
+                        diddy_i18n::t!("Open File"),
+                    )
+                    .on_click(move |event, window, cx| open(event, window, cx))
+                }))
+                .child(save_button(key, media, &state)),
         )
-        .child(div().px_3().pb_3().child(download_button(
-            key, owned, saving, failed, uploading, &theme,
-        )))
-        .children(status.map(|(text, color)| {
-            div()
-                .px_3()
-                .pb_3()
-                .text_xs()
-                .text_color(color)
-                .child(SharedString::from(text))
-        }))
+        .children(media.upload.map(|progress| upload_bar(progress, &theme)))
         .into_any_element()
 }
 
-pub(super) fn file_header(
+/// Downloads the file: turns into a spinner meanwhile and offers another try
+/// after a failure.
+pub(super) fn save_button(
     key: &str,
     media: &MediaContent,
-    badge: String,
-    cx: &mut gpui::App,
+    state: &Option<SaveState>,
 ) -> AnyElement {
-    let theme = cx.theme().clone();
-    let state = media_cache::save_state(&media.source, cx);
-    let saving = matches!(state, Some(SaveState::Saving));
-    let failed = matches!(state, Some(SaveState::Failed(_)));
-    let uploading = media.upload.is_some();
-    let header_button = matches!(media.kind, MediaKind::Video | MediaKind::Audio).then(|| {
-        let owned = media.clone();
-        let mut button = div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "download-{key}"
-            ))))
-            .size(px(28.))
+    if matches!(state, Some(SaveState::Saving)) {
+        return div()
+            .size(px(32.))
             .flex_none()
-            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .when(!saving && !uploading, |el| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(theme.ghost_hover))
-                    .on_click(move |_, _, cx| media_cache::save(&owned, cx))
-            });
-        button = if saving {
-            button.child(Spinner::new().size(px(14.)).color(theme.foreground))
-        } else {
-            button.child(
-                crate::components::icon(crate::icons::Icon::Download, px(16.)).color(if failed {
-                    theme.danger
-                } else {
-                    theme.foreground
-                }),
-            )
-        };
-        button
-    });
-    h_flex()
-        .gap_2()
-        .p_3()
-        .items_center()
-        .child(
-            div()
-                .flex_none()
-                .max_w(px(100.))
-                .truncate()
-                .h(px(20.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .bg(theme.secondary)
-                .text_size(fs(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(badge),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .child(media.filename.clone()),
-        )
-        .children(header_button)
-        .into_any_element()
+            .child(Spinner::new().size(px(16.)))
+            .into_any_element();
+    }
+    let failed = matches!(state, Some(SaveState::Failed(_)));
+    let (glyph, label) = if failed {
+        (Icon::Reload, diddy_i18n::t!("Retry Download"))
+    } else {
+        (Icon::Download, diddy_i18n::t!("Download"))
+    };
+    let media = media.clone();
+    IconButton::new(
+        ElementId::Name(SharedString::from(format!("download-{key}"))),
+        glyph,
+        label,
+    )
+    .disabled(media.upload.is_some())
+    .on_click(move |_, _, cx| media_cache::save(&media, cx))
+    .into_any_element()
 }
 
-fn download_button(
-    key: &str,
-    media: MediaContent,
-    saving: bool,
-    failed: bool,
-    uploading: bool,
+/// How far the upload of a local echo is.
+pub(super) fn upload_bar(
+    progress: diddy_core::UploadProgress,
     theme: &crate::theme::Theme,
-) -> impl IntoElement {
-    let inert = saving || uploading;
-    let (bg, fg) = if failed {
-        (theme.danger.opacity(0.1), theme.danger)
-    } else {
-        (theme.secondary, theme.foreground)
-    };
-    let glyph = if failed {
-        crate::icons::Icon::Warning
-    } else {
-        crate::icons::Icon::Download
-    };
-    h_flex()
-        .id(ElementId::Name(SharedString::from(format!(
-            "download-label-{key}"
-        ))))
-        .h(px(40.))
-        .px_3()
-        .gap_2()
-        .justify_center()
-        .items_center()
-        .rounded(crate::theme::radius::CONTROL)
-        .bg(bg)
-        .when(failed, |el| el.border_1().border_color(theme.danger))
-        .text_color(fg)
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM)
-        .when(uploading, |el| el.opacity(0.5))
-        .map(|el| {
-            if saving {
-                el.child(Spinner::new().size(px(16.)).color(fg))
-            } else {
-                el.child(
-                    crate::components::icon(glyph, px(16.))
-                        .filled(true)
-                        .color(fg),
-                )
-            }
-        })
-        .child(download_label(media.size, failed))
-        .when(!inert, |el| {
-            el.cursor_pointer()
-                .hover(move |el| el.bg(bg.opacity(0.85)))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    media_cache::save(&media, cx)
-                })
-        })
+) -> gpui::Div {
+    div()
+        .h(px(4.))
+        .w_full()
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.12))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(theme.primary)
+                .w(gpui::relative(upload_fraction(progress).unwrap_or(0.05))),
+        )
 }
 
 /// The line under a file: the upload, the save in progress, or its outcome.
-fn save_status(
+pub(super) fn save_status(
     media: &MediaContent,
     state: &Option<SaveState>,
     theme: &crate::theme::Theme,
@@ -562,69 +499,26 @@ fn save_status(
     }
 }
 
-pub(super) fn file_row<V: 'static>(
-    key: &str,
-    media: &MediaContent,
-    cx: &mut Context<V>,
-) -> AnyElement {
+/// The name, size and download button under a video of `width`.
+pub(super) fn file_row(key: &str, media: &MediaContent, width: f32, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let state = media_cache::save_state(&media.source, cx);
-    let status = save_status(media, &state, &theme);
-    let saving = matches!(state, Some(SaveState::Saving));
-    let uploading = media.upload.is_some();
-    let owned = media.clone();
-    let detail = detail_line(media);
+    let (status, color) = save_status(media, &state, &theme)
+        .unwrap_or_else(|| (detail_line(media), theme.muted_foreground));
     h_flex()
-        .gap_3()
-        .items_center()
-        .child(
-            div()
-                .size(px(40.))
-                .flex_none()
-                .rounded_md()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.primary)
-                .text_color(theme.primary_foreground)
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .child(file_badge(media)),
-        )
+        .w(px(width))
+        .max_w_full()
+        .gap(px(8.))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .child(media.filename.clone()),
-                )
-                .when(!detail.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(detail),
-                    )
-                })
-                .children(status.map(|(text, color)| {
-                    div()
-                        .text_xs()
-                        .text_color(color)
-                        .child(SharedString::from(text))
-                })),
+                .child(file_card::name_line(&media.filename))
+                .when(!status.is_empty(), |el| {
+                    el.child(file_card::detail(status, color))
+                }),
         )
-        .child(
-            Button::new(
-                ElementId::Name(SharedString::from(format!("save-{key}"))),
-                diddy_i18n::t!("Save"),
-            )
-            .ghost()
-            .disabled(saving || uploading)
-            .on_click(move |_, _, cx| media_cache::save(&owned, cx)),
-        )
+        .child(save_button(key, media, &state))
         .into_any_element()
 }
 

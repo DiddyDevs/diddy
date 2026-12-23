@@ -4,25 +4,14 @@ use gpui::{
     div, px,
 };
 
-use crate::components::{Tooltip, h_flex, icon};
+use crate::components::{Tooltip, focus, h_flex, icon, motion};
 use crate::icons::Icon;
-use crate::theme::{Theme, fs};
+use crate::theme::{Theme, font_size, fs};
 use crate::timeline_model::{
     TYPING_DOTS_CYCLE, TYPING_DOTS_FPS, TYPING_PILL_HEIGHT, TYPING_PILL_RISE, TypingPart, css_ease,
     typing_dot_opacity, typing_pill_rise,
 };
 use diddy_i18n::t;
-
-fn capsule_shadow() -> Vec<gpui::BoxShadow> {
-    let layer = |y: f32, blur: f32, alpha: f32| gpui::BoxShadow {
-        color: gpui::hsla(0., 0., 0., alpha),
-        offset: gpui::point(px(0.), px(y)),
-        blur_radius: px(blur),
-        spread_radius: px(0.),
-        inset: false,
-    };
-    vec![layer(1., 2., 0.12), layer(6., 18., 0.18)]
-}
 
 /// Three 4 px dots that pulse one after another, at [`TYPING_DOTS_FPS`]
 /// rather than at the display's rate.
@@ -70,7 +59,7 @@ pub fn typing_pill(
             }
         }));
     h_flex()
-        .h(px(TYPING_PILL_HEIGHT))
+        .h(fs(TYPING_PILL_HEIGHT))
         .min_w_0()
         .max_w_full()
         .pl(px(12.))
@@ -114,40 +103,50 @@ pub fn typing_pill(
 }
 
 /// A floating capsule button: icon and label. `primary` is the accent
-/// variant ("Jump to Unread"), the other one the surface-variant fill.
+/// variant (something new waits there), the other one the colour of menus.
 pub fn float_chip(
     id: &'static str,
     glyph: Icon,
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
-    let (fill, border, text) = if primary {
+    let (fill, hover, border, text) = if primary {
         (
-            theme.primary_container,
-            theme.primary.opacity(0.45),
-            theme.primary_on_container,
+            theme.primary,
+            theme.primary_hover,
+            theme.primary,
+            theme.primary_foreground,
         )
     } else {
-        (theme.menu, theme.border, theme.foreground)
+        // An opaque fill, since messages scroll under it.
+        (
+            theme.menu,
+            theme.menu.blend(theme.ghost_active),
+            theme.rim,
+            theme.foreground,
+        )
     };
-    h_flex()
+    let chip = h_flex()
         .id(id)
-        .h(px(28.))
+        .h(fs(32.))
         .px(px(12.))
-        .gap(px(4.))
+        .gap(px(6.))
         .rounded_full()
         .bg(fill)
         .border_1()
         .border_color(border)
         .text_color(text)
-        .text_size(fs(12.))
+        .text_size(fs(font_size::BODY))
         .font_weight(FontWeight::MEDIUM)
-        .shadow(capsule_shadow())
+        .shadow(theme.shadow_1());
+    let chip = focus::control(chip, theme)
         .cursor_pointer()
+        .occlude()
+        .hover(move |chip| chip.bg(hover))
         .on_click(on_click)
-        .child(icon(glyph, px(12.)))
-        .child(label)
-        .into_any_element()
+        .child(icon(glyph, px(14.)))
+        .child(label.into());
+    motion::appear(h_flex().child(chip), id, motion::CALM, motion::From::Below).into_any_element()
 }

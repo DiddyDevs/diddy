@@ -7,19 +7,21 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, SharedString, canvas, div, px,
 };
 
-use super::file_card::{CARD_RADIUS, CARD_WIDTH};
+use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
+use super::media_message::{save_button, save_status, upload_bar};
 use crate::audio_model::{
     BAR_COUNT, audio_time, progress, rate_label, seek_fraction, voice_time, waveform_bars,
 };
-use crate::components::{Spinner, h_flex, icon, v_flex};
+use crate::components::{IconButton, IconButtonSize, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::media_cache;
 use crate::media_model::audio_badge;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::track_player::{self, Playback, Track};
 use crate::watchers::{self, Watched};
 
-/// Width of a voice message capsule, where there is room for it.
-const VOICE_WIDTH: f32 = 300.;
+/// Width of a voice message, where there is room for it.
+const VOICE_WIDTH: f32 = 320.;
 
 /// How long the track is as far as the message says; the decoded length wins
 /// once the track plays.
@@ -112,6 +114,16 @@ fn play_button(key: &str, media: &Track, state: &Playback, size: f32, theme: &Th
             el.cursor_pointer().hover(move |style| style.bg(hover))
         })
         .when(busy, |el| el.opacity(0.6))
+        .tooltip(move |_, cx| {
+            Tooltip::text(
+                if playing {
+                    diddy_i18n::t!("Pause")
+                } else {
+                    diddy_i18n::t!("Play")
+                },
+                cx,
+            )
+        })
         .child(if busy {
             Spinner::new()
                 .size(px(16.))
@@ -166,18 +178,15 @@ pub(super) fn render_voice(
     v_flex()
         .gap_1()
         .child(
-            h_flex()
+            file_card::shell(&theme)
                 .id(ElementId::Name(SharedString::from(format!("voice-{key}"))))
+                .flex_row()
+                .items_center()
                 .w(px(VOICE_WIDTH.min(max_width)))
-                .h(px(48.))
                 .flex_none()
                 .gap(px(10.))
-                .pl(px(6.))
-                .pr(px(14.))
-                .rounded(px(24.))
-                .bg(theme.surface_variant)
-                .border_1()
-                .border_color(theme.surface_variant_line)
+                .py(px(8.))
+                .px(px(CARD_PADDING - 2.))
                 .child(play_button(key, &track, &state, 36., &theme))
                 .child(
                     h_flex()
@@ -198,16 +207,15 @@ pub(super) fn render_voice(
                                 .bg(if played {
                                     theme.primary
                                 } else {
-                                    theme.surface_variant_line
+                                    theme.foreground.opacity(0.28)
                                 })
-                                .when(!played, |el| el.opacity(0.9))
                         }))
                         .when(seekable, |el| el.cursor_pointer().child(scrub_area(&track))),
                 )
                 .children(time.map(|time| {
                     div()
                         .flex_none()
-                        .min_w(px(34.))
+                        .min_w(fs(34.))
                         .text_size(fs(13.))
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(time))
@@ -216,17 +224,19 @@ pub(super) fn render_voice(
                     div()
                         .id(ElementId::Name(SharedString::from(format!("rate-{key}"))))
                         .flex_none()
-                        .min_w(px(34.))
-                        .h(px(22.))
+                        .min_w(fs(36.))
+                        .h(fs(24.))
                         .px(px(6.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(11.))
-                        .bg(theme.ghost_hover)
+                        .rounded_full()
+                        .bg(theme.foreground.opacity(0.08))
                         .text_size(fs(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
+                        .hover(|el| el.bg(theme.foreground.opacity(0.14)))
+                        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Playback speed"), cx))
                         .child(SharedString::from(rate_label(rate)))
                         .on_click(|_, _, cx| track_player::cycle_rate(cx)),
                 ),
@@ -272,79 +282,90 @@ pub(super) fn render_audio(
         _ => None,
     };
     let volume_shown = if muted { 0. } else { volume };
-    let header = super::media_message::file_header(key, media, audio_badge(media), cx);
+    let saved = media_cache::save_state(&media.source, cx);
+    let (detail, color) = match save_status(media, &saved, &theme) {
+        Some(status) => status,
+        // The length is beside the bar already.
+        None => (
+            media.size.map(diddy_core::format_size).unwrap_or_default(),
+            theme.muted_foreground,
+        ),
+    };
+    let detail = match detail {
+        detail if detail.is_empty() => audio_badge(media),
+        detail if media.upload.is_none() && saved.is_none() => {
+            format!("{} · {detail}", audio_badge(media))
+        }
+        detail => detail,
+    };
     v_flex()
         .gap_1()
         .child(
-            v_flex()
+            file_card::shell(&theme)
                 .id(ElementId::Name(SharedString::from(format!("audio-{key}"))))
                 .w(px(CARD_WIDTH.min(max_width)))
-                .max_w_full()
-                .rounded(px(CARD_RADIUS))
-                .bg(theme.list_hover)
-                .child(header)
+                .p(px(CARD_PADDING - 2.))
+                .gap(px(8.))
                 .child(
-                    v_flex()
-                        .px_3()
-                        .pb_3()
-                        .gap_3()
+                    h_flex()
+                        .gap(px(12.))
+                        .child(play_button(key, &track, &state, 40., &theme))
                         .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .child(play_chip(key, &track, &state, &theme))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(fs(font_size::CAPTION))
-                                                .child(SharedString::from(audio_time(
-                                                    shown, duration,
-                                                ))),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id(ElementId::Name(SharedString::from(format!(
-                                            "mute-{key}"
-                                        ))))
-                                        .size(px(28.))
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .hover(|el| el.bg(theme.ghost_hover))
-                                        .child(icon(
-                                            if muted || volume == 0. {
-                                                Icon::VolumeMute
-                                            } else {
-                                                Icon::VolumeHigh
-                                            },
-                                            px(14.),
-                                        ))
-                                        .on_click(|_, _, cx| track_player::toggle_mute(cx)),
-                                )
-                                .child(volume_slider(
-                                    key,
-                                    slider_bar(px(48.).into(), volume_shown, &theme),
-                                )),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(file_card::name_line(&media.filename))
+                                .child(file_card::detail(detail, color)),
                         )
+                        .child(save_button(key, media, &saved)),
+                )
+                .children(media.upload.map(|progress| upload_bar(progress, &theme)))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        // The knobs stay inside at both ends.
+                        .px(px(6.))
                         .child(
                             div()
                                 .relative()
-                                .w_full()
+                                .flex_1()
+                                .min_w_0()
                                 .h(px(16.))
                                 .flex()
                                 .items_center()
                                 .cursor_pointer()
                                 .child(slider_bar(gpui::relative(1.).into(), fraction, &theme))
                                 .when(error.is_none(), |el| el.child(scrub_area(&track))),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .pl(px(4.))
+                                .text_size(fs(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(audio_time(shown, duration))),
+                        )
+                        .child(
+                            IconButton::new(
+                                ElementId::Name(SharedString::from(format!("mute-{key}"))),
+                                if muted || volume == 0. {
+                                    Icon::VolumeMute
+                                } else {
+                                    Icon::VolumeHigh
+                                },
+                                if muted {
+                                    diddy_i18n::t!("Unmute")
+                                } else {
+                                    diddy_i18n::t!("Mute")
+                                },
+                            )
+                            .size(IconButtonSize::Small)
+                            .on_click(|_, _, cx| track_player::toggle_mute(cx)),
+                        )
+                        .child(volume_slider(
+                            key,
+                            slider_bar(px(48.).into(), volume_shown, &theme),
+                        )),
                 ),
         )
         .children(error.map(|error| {
@@ -359,71 +380,30 @@ pub(super) fn render_audio(
         .into_any_element()
 }
 
-fn play_chip(key: &str, media: &Track, state: &Playback, theme: &Theme) -> AnyElement {
-    let playing = matches!(state, Playback::Active { paused: false, .. });
-    let busy = matches!(state, Playback::Loading);
-    let media = media.clone();
-    let hover = theme.secondary_hover;
-    h_flex()
-        .id(ElementId::Name(SharedString::from(format!("play-{key}"))))
-        .flex_none()
-        .h(px(24.))
-        .pl(px(10.))
-        .pr(px(12.))
-        .gap(px(6.))
-        .rounded(px(8.))
-        .bg(theme.secondary)
-        .text_size(fs(font_size::BODY))
-        .font_weight(FontWeight::MEDIUM)
-        .when(!busy, |el| {
-            el.cursor_pointer().hover(move |style| style.bg(hover))
-        })
-        .when(busy, |el| el.opacity(0.6))
-        .child(if busy {
-            Spinner::new()
-                .size(px(12.))
-                .color(theme.foreground)
-                .into_any_element()
-        } else {
-            icon(if playing { Icon::Pause } else { Icon::Play }, px(12.))
-                .filled(true)
-                .into_any_element()
-        })
-        .child(if playing {
-            diddy_i18n::t!("Pause")
-        } else {
-            diddy_i18n::t!("Play")
-        })
-        .on_click(move |_, _, cx| track_player::toggle(&media, cx))
-        .into_any_element()
-}
-
 fn slider_bar(width: gpui::Length, value: f32, theme: &Theme) -> gpui::Div {
     let value = value.clamp(0., 1.);
     div()
         .relative()
         .w(width)
-        .h(px(8.))
+        .h(px(4.))
         .rounded_full()
-        .bg(theme.secondary)
+        .bg(theme.foreground.opacity(0.18))
         .child(
             div()
                 .h_full()
                 .rounded_full()
-                .bg(theme.foreground)
+                .bg(theme.primary)
                 .w(gpui::relative(value)),
         )
         .child(
             div()
                 .absolute()
-                .top(px(-3.))
+                .top(px(-4.))
                 .left(gpui::relative(value))
-                .ml(px(-7.))
-                .size(px(14.))
+                .ml(px(-6.))
+                .size(px(12.))
                 .rounded_full()
-                .bg(theme.foreground)
-                .border_1()
-                .border_color(theme.secondary_line),
+                .bg(theme.primary),
         )
 }
 

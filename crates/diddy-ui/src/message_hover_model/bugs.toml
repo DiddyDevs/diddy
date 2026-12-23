@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "hover-leaving-the-row-hides-the-bar"
+file = "message_hover_model.rs"
+find = "self.0 == Some((row, part))"
+plant = "self.row() == Some(row)"
+rule = "the bar is at the message under the pointer"
+
+[[bug]]
+name = "hover-bar-stays-at-the-row-number"
+file = "message_hover_model.rs"
+find = "*row - range.len() + count"
+plant = "*row"
+rule = "the bar is at the message under the pointer"

@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "unseen-count-survives-the-end"
+file = "unseen_model.rs"
+find = "self.count = 0"
+plant = "()"
+rule = "the pill counts what came in since the end was on screen"
+
+[[bug]]
+name = "unseen-counts-own-messages"
+file = "unseen_model.rs"
+find = "!event.is_own"
+plant = "true"
+rule = "the pill counts what came in since the end was on screen"

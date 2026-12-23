@@ -831,6 +831,14 @@ impl Watch {
         let latest = match &item.latest_event {
             Some(latest) => Some(ThreadReply {
                 sender: self.name_of(latest).await,
+                sender_id: latest.sender.to_string(),
+                sender_avatar: match &latest.sender_profile {
+                    TimelineDetails::Ready(profile) => {
+                        profile.avatar_url.as_ref().map(ToString::to_string)
+                    }
+                    _ => None,
+                },
+                sent_ms: latest.timestamp.0.into(),
                 snippet: snippet(latest),
             }),
             None => None,

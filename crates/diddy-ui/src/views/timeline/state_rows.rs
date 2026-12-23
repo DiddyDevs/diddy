@@ -12,8 +12,9 @@ use gpui::{
     StyledText, div, px,
 };
 
-use super::{GUTTER, MessageIntent, TimelineView, actions};
-use crate::components::{Avatar, Button, h_flex, icon, v_flex};
+use super::{MessageIntent, TimelineView, full_time_tooltip};
+use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
+use crate::message_hover_model::Part;
 use crate::message_model::Available;
 use crate::state_rows_model::{self as rows, UpdateRun};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -187,12 +188,11 @@ impl TimelineView {
         let key = run.key.clone();
         let label = if open { t!("Hide") } else { t!("Show") };
         let content = h_flex()
-            .flex_1()
             .min_w_0()
-            .gap(px(8.))
-            .items_center()
+            .gap(px(4.))
             .child(
                 div()
+                    .min_w_0()
                     .text_color(theme.muted_foreground)
                     .text_size(fs(font_size::BODY))
                     .truncate()
@@ -202,12 +202,17 @@ impl TimelineView {
                 run_toggle(ix, label, &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(&key, cx))),
             );
-        let time = self.time_labels.header_label(timestamp_ms);
         let row = state_row_shell(
-            ix,
+            ElementId::named_usize("run-row", ix),
             crate::icons::Icon::User,
             content.into_any_element(),
-            time,
+            state_time(
+                ix,
+                self.time_labels.clock_label(timestamp_ms),
+                timestamp_ms,
+                &theme,
+            ),
+            self.columns,
             &theme,
         );
         div()
@@ -237,7 +242,6 @@ impl TimelineView {
             )
         });
         let line = div()
-            .flex_1()
             .min_w_0()
             .text_color(theme.muted_foreground)
             .text_size(fs(font_size::BODY))
@@ -245,96 +249,120 @@ impl TimelineView {
             .into_any_element();
 
         let available = Available::for_event(&event, self.permissions, false);
-        let handler = self.action_handler(event.clone(), cx);
-        let group = SharedString::from(format!("message-{ix}"));
-        let more: actions::MoreHandler = {
-            let view = cx.weak_entity();
-            let event = event.clone();
-            Rc::new(move |position, _, cx| {
-                view.update(cx, |this, cx| this.open_menu(position, event.clone(), cx))
-                    .ok();
-            })
-        };
-        let time = self.time_labels.header_label(event.timestamp_ms);
-        let row = state_row_shell(ix, rows::state_icon(content.kind), line, time, &theme)
-            .group(group.clone())
-            .relative()
-            .when(available.any(), |row| {
-                let context_event = event.clone();
-                row.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, down: &MouseDownEvent, _, cx| {
-                        this.open_menu(down.position, context_event.clone(), cx)
-                    }),
-                )
-            })
-            .when(available.any(), |row| {
-                row.child(
-                    div()
-                        .absolute()
-                        .top(px(-16.))
-                        .right(px(8.))
-                        .invisible()
-                        .group_hover(group, |style| style.visible())
-                        .child(actions::hover_bar_with_more(
-                            ix,
-                            available,
-                            &handler,
-                            Some(more),
-                            &theme,
-                        )),
-                )
-            });
+        let hovered = self.hover.row() == Some(ix);
+        let bar = (available.any() && self.shows_bar(ix, &event))
+            .then(|| self.render_action_bar(ix, &event, available, false, cx));
+        let time = state_time(
+            ix,
+            self.time_labels.clock_label(event.timestamp_ms),
+            event.timestamp_ms,
+            &theme,
+        )
+        .when(!hovered, |time| time.invisible());
+        let row = state_row_shell(
+            ElementId::named_usize("state-row", ix),
+            rows::state_icon(content.kind),
+            line,
+            time,
+            self.columns,
+            &theme,
+        )
+        .relative()
+        .when(hovered, |row| row.bg(theme.list_hover))
+        .on_hover(self.hover_listener(ix, Part::Row, cx))
+        .when(available.any(), |row| {
+            let context_event = event.clone();
+            row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                    this.open_menu(down.position, context_event.clone(), cx)
+                }),
+            )
+        })
+        .children(bar);
         div().w_full().px(px(8.)).child(row).into_any_element()
     }
 
-    /// Three grey placeholder messages above the first row while older
-    /// history loads, below the column's own `S600` at the top.
+    /// Grey placeholder messages above the first row while older history
+    /// loads. They stand still: a breathing one would draw all messages again.
     pub(super) fn render_skeleton(&self, cx: &mut Context<Self>) -> AnyElement {
-        let fill = cx.theme().surface_variant;
-        let bar = move |width: f32| {
-            div()
-                .h(px(16.))
-                .w(px(width))
-                .flex_none()
-                .rounded(px(4.))
-                .bg(fill)
-        };
+        let theme = cx.theme().clone();
+        let fill = theme.foreground.opacity(0.07);
         v_flex()
             .w_full()
             .pt(px(24.))
             .children((0..rows::SKELETON_ROWS).map(|n| {
-                let widths = rows::skeleton_row(n);
-                h_flex()
-                    .w_full()
-                    .px(px(20.))
-                    .pt(px(12.))
-                    .pb(px(4.))
-                    .gap(px(12.))
-                    .items_start()
-                    .child(div().size(px(36.)).flex_none().rounded_full().bg(fill))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .pt(px(3.))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .gap(px(8.))
-                                    .child(bar(widths.name))
-                                    .child(bar(widths.time)),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .gap(px(8.))
-                                    .children(widths.message.map(bar)),
-                            ),
-                    )
+                self.skeleton_message(n, &theme, |width, height| {
+                    div()
+                        .flex_none()
+                        .w(width)
+                        .h(height)
+                        .rounded(height.min(px(16.)) / 2.)
+                        .bg(fill)
+                        .into_any_element()
+                })
             }))
+            .into_any_element()
+    }
+
+    /// The room while its first messages load.
+    pub(super) fn render_opening(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        v_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .overflow_hidden()
+            .justify_end()
+            .pb(px(rows::TIMELINE_END_PADDING))
+            .children((0..rows::OPENING_ROWS).map(|n| {
+                self.skeleton_message(n, &theme, |width, height| skeleton(width, height, &theme))
+            }))
+            .into_any_element()
+    }
+
+    /// One placeholder message, made of what `bar` draws, in the place of a
+    /// real one.
+    fn skeleton_message(
+        &self,
+        n: usize,
+        theme: &crate::theme::Theme,
+        bar: impl Fn(gpui::Pixels, gpui::Pixels) -> AnyElement,
+    ) -> AnyElement {
+        let widths = rows::skeleton_row(n);
+        h_flex()
+            .id(ElementId::named_usize("skeleton-message", n))
+            .flex_none()
+            .w_full()
+            .items_start()
+            .px(px(20.))
+            .pt(px(model::group_gap(12., self.spacing) + 6.))
+            .pb(px(2.))
+            .gap(px(self.columns.gutter - self.columns.avatar))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(self.columns.avatar))
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.07)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(8.))
+                    .pt(px(4.))
+                    .child(bar(px(widths.name), px(12.)))
+                    .children(
+                        widths
+                            .message
+                            .into_iter()
+                            .filter(|width| *width > 0.)
+                            .map(|width| bar(px(width), px(12.))),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -345,7 +373,10 @@ impl TimelineView {
         let name = room
             .as_ref()
             .map_or_else(String::new, |room| room.title().to_owned());
-        let topic = room.as_ref().and_then(|room| room.topic.clone());
+        let topic = room
+            .as_ref()
+            .and_then(|room| room.topic.clone())
+            .filter(|topic| !topic.trim().is_empty());
         let is_direct = room.as_ref().is_some_and(|room| room.is_direct);
         let seed = room.as_ref().map(|room| room.id.clone());
         let image = room.as_ref().and_then(|room| room.avatar_url.clone());
@@ -365,13 +396,14 @@ impl TimelineView {
             .creator_name
             .as_deref()
             .zip(info.created_ms)
+            .filter(|_| !is_direct)
             .and_then(|(creator, ts)| created_by(creator, ts));
 
         let room_id = self.room_id.clone().unwrap_or_default();
         let invite = info.can_invite.then(|| {
-            let room_id = room_id.clone();
             Button::new("intro-invite", t!("Invite Member"))
                 .secondary()
+                .before(icon(crate::icons::Icon::UserPlus, px(16.)))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(MessageIntent::InviteToRoom(room_id.clone()))
                 }))
@@ -389,97 +421,107 @@ impl TimelineView {
                 this.open_old_room(old_id.clone(), last_event.clone(), joined, cx)
             }))
         });
+        let has_buttons = invite.is_some() || old_room.is_some();
 
         v_flex()
             .w_full()
-            .gap(px(20.))
+            .items_start()
+            .gap(px(4.))
             .pl(px(rows::intro::LEFT))
             .pr(px(rows::intro::RIGHT))
             .pt(px(rows::intro::TOP))
             .pb(px(rows::intro::BOTTOM))
-            .child(avatar)
+            .child(div().pb(px(12.)).child(avatar))
             .child(
-                v_flex()
-                    .gap(px(12.))
-                    .child(
-                        v_flex()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(fs(rows::intro::NAME_SIZE))
-                                    .line_height(fs(rows::intro::NAME_LINE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(SharedString::from(name)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(fs(rows::intro::TOPIC_SIZE))
-                                    .line_height(fs(rows::intro::TOPIC_LINE))
-                                    .text_color(theme.foreground)
-                                    .child(SharedString::from(
-                                        rows::intro_topic(topic.as_deref()).to_owned(),
-                                    )),
-                            )
-                            .children(created.map(|line| {
-                                div()
-                                    .text_size(fs(rows::intro::CREATED_SIZE))
-                                    .line_height(fs(rows::intro::CREATED_LINE))
-                                    .text_color(theme.muted_foreground)
-                                    .child(line)
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .flex_wrap()
-                            .children(invite)
-                            .children(old_room),
-                    ),
+                div()
+                    .text_size(fs(24.))
+                    .line_height(fs(32.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(SharedString::from(rows::intro_title(&name, is_direct))),
             )
+            .child(
+                div()
+                    .text_size(fs(font_size::CALLOUT))
+                    .line_height(fs(22.))
+                    .text_color(theme.foreground.opacity(0.8))
+                    .child(SharedString::from(rows::intro_line(&name, is_direct))),
+            )
+            .children(topic.map(|topic| {
+                div()
+                    .max_w(fs(model::TEXT_MEASURE))
+                    .text_size(fs(font_size::CALLOUT))
+                    .line_height(fs(22.))
+                    .text_color(theme.foreground.opacity(0.8))
+                    .child(SharedString::from(topic))
+            }))
+            .children(created.map(|line| {
+                div()
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(line)
+            }))
+            .when(has_buttons, |el| {
+                el.child(
+                    h_flex()
+                        .pt(px(12.))
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .children(invite)
+                        .children(old_room),
+                )
+            })
             .into_any_element()
     }
 }
 
-/// The frame all state rows share: the icon centred in the avatar column, the
-/// content, the time at the right.
+/// The frame all state rows share: the icon under the avatars, the content and
+/// the time after it.
 fn state_row_shell(
-    ix: usize,
+    id: ElementId,
     glyph: crate::icons::Icon,
     content: AnyElement,
-    time: SharedString,
+    time: impl IntoElement,
+    columns: model::Columns,
     theme: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover_bg = theme.list_hover;
     h_flex()
-        .id(ElementId::named_usize("state-row", ix))
-        .items_center()
+        .id(id)
         .w_full()
         .flex_none()
         .pl(px(12.))
         .pr(px(8.))
-        .py(px(4.))
-        .gap(px(12.))
+        .py(px(3.))
         .rounded(radius::ROW)
-        .hover(|style| style.bg(hover_bg))
+        .line_height(fs(20.))
         .child(
             div()
-                .w(GUTTER - px(12.))
+                .w(px(columns.avatar))
+                .mr(px(columns.gutter - columns.avatar))
                 .flex_none()
                 .flex()
                 .justify_center()
-                .opacity(0.6)
-                .text_color(theme.foreground)
-                .child(icon(glyph, px(16.))),
+                .child(icon(glyph, px(14.)).color(theme.foreground.opacity(0.45))),
         )
         .child(content)
-        .child(
-            div()
-                .flex_none()
-                .text_size(fs(font_size::CAPTION))
-                .text_color(theme.muted_foreground)
-                .child(time),
-        )
+        .child(time)
+}
+
+/// The time of day after a state line, the date in its tooltip.
+fn state_time(
+    ix: usize,
+    clock: SharedString,
+    timestamp_ms: u64,
+    theme: &crate::theme::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(ElementId::named_usize("state-time", ix))
+        .flex_none()
+        .ml(px(8.))
+        .text_size(fs(font_size::CAPTION2))
+        .text_color(theme.muted_foreground)
+        .tooltip(move |_, cx| full_time_tooltip(timestamp_ms, cx))
+        .child(clock)
 }
 
 fn created_by(creator: &str, timestamp_ms: u64) -> Option<StyledText> {
@@ -502,16 +544,14 @@ fn run_toggle(
     h_flex()
         .id(ElementId::named_usize("run-toggle", ix))
         .flex_none()
-        .h(px(22.))
+        .h(fs(22.))
         .px(px(6.))
-        .items_center()
-        .rounded(px(6.))
-        .opacity(0.8)
+        .rounded(radius::SMALL)
         .text_size(fs(font_size::CAPTION))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.foreground)
+        .text_color(theme.foreground.opacity(0.8))
         .cursor_pointer()
-        .hover(move |style| style.opacity(1.).bg(hover_bg))
+        .hover(move |style| style.bg(hover_bg))
         .active(move |style| style.bg(active_bg))
         .child(label)
 }

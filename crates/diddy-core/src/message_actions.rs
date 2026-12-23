@@ -120,6 +120,11 @@ impl ReplyPreview {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadReply {
     pub sender: String,
+    /// Matrix ID of the sender.
+    pub sender_id: String,
+    /// `mxc://` URI of the sender's avatar, if they have one.
+    pub sender_avatar: Option<String>,
+    pub sent_ms: u64,
     pub snippet: String,
 }
 
@@ -460,6 +465,17 @@ fn embedded_sender(event: &EmbeddedEvent, name_of: &dyn Fn(&UserId) -> String) -
     }
 }
 
+fn embedded_avatar(
+    event: &EmbeddedEvent,
+    avatar_of: &dyn Fn(&UserId) -> Option<String>,
+) -> Option<String> {
+    match &event.sender_profile {
+        TimelineDetails::Ready(profile) => profile.avatar_url.as_ref().map(ToString::to_string),
+        _ => None,
+    }
+    .or_else(|| avatar_of(&event.sender))
+}
+
 fn map_reply(
     details: &InReplyToDetails,
     name_of: &dyn Fn(&UserId) -> String,
@@ -469,13 +485,7 @@ fn map_reply(
         TimelineDetails::Ready(event) => ReplyState::Ready {
             sender: embedded_sender(event, name_of),
             sender_id: event.sender.to_string(),
-            sender_avatar: match &event.sender_profile {
-                TimelineDetails::Ready(profile) => {
-                    profile.avatar_url.as_ref().map(ToString::to_string)
-                }
-                _ => None,
-            }
-            .or_else(|| avatar_of(&event.sender)),
+            sender_avatar: embedded_avatar(event, avatar_of),
             snippet: embedded_snippet(event),
             sent_ms: u64::from(event.timestamp.0),
         },
@@ -569,6 +579,9 @@ pub(crate) fn map_relations(
             latest: match &summary.latest_event {
                 TimelineDetails::Ready(latest) => Some(ThreadReply {
                     sender: embedded_sender(latest, name_of),
+                    sender_id: latest.sender.to_string(),
+                    sender_avatar: embedded_avatar(latest, avatar_of),
+                    sent_ms: u64::from(latest.timestamp.0),
                     snippet: embedded_snippet(latest),
                 }),
                 _ => None,

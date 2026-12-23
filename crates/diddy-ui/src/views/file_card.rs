@@ -1,63 +1,67 @@
+//! The frame and the parts that file, audio, voice, video, poll and link cards
+//! share, so that they look like one family.
+
+use gpui::prelude::*;
+use gpui::{Div, FontWeight, Hsla, SharedString, div};
+
+use crate::components::v_flex;
+use crate::theme::{Theme, font_size, fs, radius};
+
 /// The card is 400 px wide, or less in a narrow timeline.
 pub const CARD_WIDTH: f32 = 400.;
-/// Corner radius of the card.
-pub const CARD_RADIUS: f32 = 12.;
+/// The space between the edge of a card and its content.
+pub const CARD_PADDING: f32 = 12.;
 
-pub fn bytes_to_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = [
-        diddy_i18n::t_mark!("Bytes"),
-        diddy_i18n::t_mark!("KB"),
-        diddy_i18n::t_mark!("MB"),
-        diddy_i18n::t_mark!("GB"),
-        diddy_i18n::t_mark!("TB"),
-    ];
-    if bytes == 0 {
-        return "0KB".to_owned();
-    }
-    let index = ((bytes as f64).ln() / 1000f64.ln()).floor().max(1.0) as usize;
-    let index = index.min(UNITS.len() - 1);
-    format!(
-        "{:.1} {}",
-        bytes as f64 / 1000f64.powi(index as i32),
-        diddy_i18n::text(UNITS[index])
-    )
+/// The frame of a card: a fill that shows on the timeline, on a message under
+/// the pointer and in a bubble alike.
+pub fn shell(theme: &Theme) -> Div {
+    v_flex()
+        .max_w_full()
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(theme.foreground.opacity(0.08))
+        .bg(theme.foreground.opacity(0.05))
+        .text_color(theme.foreground)
 }
 
-/// The label of the download button: "Download (1.2 MB)", or the retry
-/// label after a failed save. A file of unknown size shows no size.
-pub fn download_label(size: Option<u64>, failed: bool) -> String {
-    let verb = if failed {
-        diddy_i18n::t!("Retry Download")
-    } else {
-        diddy_i18n::t!("Download")
-    };
-    match size {
-        Some(size) => format!("{verb} ({})", bytes_to_size(size)),
-        None => verb.to_owned(),
-    }
+/// A file name on one line. It is shortened in the middle, so that the
+/// extension stays readable.
+pub fn name_line(name: &str) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+        .text_size(fs(14.))
+        .line_height(fs(20.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(SharedString::from(name.to_owned()))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The quiet line under a name: size, time, or what is happening.
+pub fn detail(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_size(fs(font_size::CAPTION))
+        .line_height(fs(17.))
+        .text_color(color)
+        .child(text.into())
+}
 
-    #[test]
-    fn sizes_have_at_least_kilobytes_and_one_decimal() {
-        assert_eq!(bytes_to_size(0), "0KB");
-        assert_eq!(bytes_to_size(1), "0.0 KB");
-        assert_eq!(bytes_to_size(999), "1.0 KB");
-        assert_eq!(bytes_to_size(1_000), "1.0 KB");
-        assert_eq!(bytes_to_size(1_200_000), "1.2 MB");
-        assert_eq!(bytes_to_size(5_000_000_000), "5.0 GB");
-    }
-
-    #[test]
-    fn download_button_says_the_size() {
-        assert_eq!(download_label(Some(1_200_000), false), "Download (1.2 MB)");
-        assert_eq!(
-            download_label(Some(1_200_000), true),
-            "Retry Download (1.2 MB)"
-        );
-        assert_eq!(download_label(None, false), "Download");
-    }
+/// The square that says what kind of file it is.
+pub fn badge_tile(badge: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .size(fs(40.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(radius::SMALL)
+        .bg(theme.primary_container)
+        .text_color(theme.primary_on_container)
+        .text_size(fs(font_size::CAPTION2))
+        .font_weight(FontWeight::BOLD)
+        .child(badge.into())
 }

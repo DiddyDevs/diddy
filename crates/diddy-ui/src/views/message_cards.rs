@@ -236,16 +236,11 @@ fn render_bot_card(
 
 /// The box every card but the note sits in.
 fn card_frame(max_width: f32, theme: &Theme) -> gpui::Div {
-    v_flex()
+    super::file_card::shell(theme)
         .w_full()
         .max_w(px(CARD_MAX_WIDTH.min(max_width)))
         .p(px(12.))
         .gap(px(10.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(theme.surface_variant_line)
-        .bg(theme.surface_variant)
-        .text_color(theme.foreground)
 }
 
 fn section_title(text: &str) -> AnyElement {
@@ -643,7 +638,7 @@ fn player_button(
     };
     div()
         .id(ElementId::Name(SharedString::from(id)))
-        .h(px(32.))
+        .h(fs(32.))
         .min_w(px(32.))
         .px(px(11.))
         .rounded(px(9.))
@@ -1059,7 +1054,7 @@ fn more_panel(
                         .id(ElementId::Name(SharedString::from(format!(
                             "card-more-{key}-{ix}"
                         ))))
-                        .min_h(px(30.))
+                        .min_h(fs(30.))
                         .px(px(10.))
                         .rounded(px(7.))
                         .flex()

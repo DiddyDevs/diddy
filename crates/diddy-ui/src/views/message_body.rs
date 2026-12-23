@@ -18,9 +18,10 @@ use crate::rich_text::{
 };
 use crate::state::AppState;
 use crate::theme::{Theme, fs};
+use crate::timeline_model::TEXT_MEASURE;
 
-pub const JUMBO_EMOJI_SIZE: f32 = 22.5;
-const JUMBO_LINE_HEIGHT: f32 = 30.;
+pub const JUMBO_EMOJI_SIZE: f32 = 32.;
+const JUMBO_LINE_HEIGHT: f32 = 42.;
 
 /// Parsed rich text and extracted link-card URLs cached for one message.
 #[derive(Clone)]
@@ -175,6 +176,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         view.update(cx, |_, cx| cx.emit(intent)).ok();
     };
     div()
+        .max_w(fs(TEXT_MEASURE))
         // The text takes the focus when it is selected, so that the copy and
         // escape keys reach it.
         .key_context(SELECTION_CONTEXT)
@@ -196,10 +198,8 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         .when(*style == MessageStyle::Notice, |el| {
             el.text_color(theme.muted_foreground)
         })
-        // Emotes: the name in bold, all of it in green italics.
-        .when(*style == MessageStyle::Emote, |el| {
-            el.text_color(theme.success).italic()
-        })
+        // Emotes: the name in bold, all of it in italics.
+        .when(*style == MessageStyle::Emote, |el| el.italic())
         .child(rich_text_element_in(rich, theme, mentions, on_mention))
         .into_any_element()
 }

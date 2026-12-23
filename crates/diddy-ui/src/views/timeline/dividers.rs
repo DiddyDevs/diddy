@@ -1,63 +1,52 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, SharedString, div, px};
+use gpui::{AnyElement, FontWeight, Hsla, SharedString, div, px};
 
 use crate::components::h_flex;
-use crate::theme::{Theme, fs};
+use crate::theme::{Theme, font_size, fs};
 use diddy_i18n::t;
 
-/// The small capsule text of both dividers: 11 px, 14 px line, semibold.
-fn pill_text(label: impl Into<SharedString>) -> gpui::Div {
+/// The small text of both dividers.
+fn label_text(label: impl Into<SharedString>) -> gpui::Div {
     div()
-        .text_size(fs(11.))
+        .flex_none()
+        .text_size(fs(font_size::CAPTION2))
         .line_height(fs(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }
 
-/// A centred capsule on the surface-variant fill with a hairline, quiet text.
-/// There are no lines beside it.
-pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+/// A line across the messages with something in the middle.
+fn across(middle: gpui::Div, line: Hsla) -> AnyElement {
+    let line = || div().flex_1().h(px(1.)).bg(line);
     h_flex()
         .w_full()
-        .justify_center()
-        .px(px(8.))
-        .pt(px(12.))
+        .gap(px(12.))
+        .px(px(20.))
+        .pt(px(16.))
         .pb(px(4.))
-        .child(
-            div()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.foreground.opacity(0.08))
-                .bg(theme.surface_variant)
-                .text_color(theme.foreground.opacity(0.72))
-                .child(pill_text(label)),
-        )
+        .child(line())
+        .child(middle)
+        .child(line())
         .into_any_element()
 }
 
-/// The marker above the first unread message: lines of the accent colour at
-/// 60 % around a solid "New Messages" pill.
+/// The day the messages below are from: quiet text on a hairline.
+pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+    across(
+        label_text(label).text_color(theme.foreground.opacity(0.65)),
+        theme.border,
+    )
+}
+
+/// The marker above the first unread message, in the accent colour.
 pub fn new_messages_divider(theme: &Theme) -> AnyElement {
-    let line = || div().flex_1().h(px(1.)).bg(theme.primary.opacity(0.6));
-    h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(8.))
-        .px(px(20.))
-        .pt(px(12.))
-        .pb(px(4.))
-        .child(line())
-        .child(
-            div()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded_full()
-                .bg(theme.primary)
-                .text_color(theme.primary_foreground)
-                .child(pill_text(t!("New Messages"))),
-        )
-        .child(line())
-        .into_any_element()
+    across(
+        label_text(t!("New Messages"))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded_full()
+            .bg(theme.primary)
+            .text_color(theme.primary_foreground),
+        theme.primary.opacity(0.7),
+    )
 }

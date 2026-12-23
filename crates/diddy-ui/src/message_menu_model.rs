@@ -116,6 +116,21 @@ pub fn quick_reactions(ranked: &[String], can_react: bool) -> Vec<String> {
     ranked.iter().take(QUICK_REACTIONS).cloned().collect()
 }
 
+/// How many quick reactions the action bar of a message offers.
+pub const BAR_REACTIONS: usize = 3;
+
+/// The quick reactions of the action bar: the emojis used most, filled up with
+/// common ones so that there are always [`BAR_REACTIONS`].
+pub fn bar_reactions(ranked: &[String]) -> Vec<String> {
+    let mut reactions: Vec<String> = ranked.iter().take(BAR_REACTIONS).cloned().collect();
+    for common in ["👍", "❤️", "😂"] {
+        if reactions.len() < BAR_REACTIONS && !reactions.iter().any(|used| used == common) {
+            reactions.push(common.to_owned());
+        }
+    }
+    reactions
+}
+
 /// The `matrix.to` link of an event: `https://matrix.to/#/!room/$event?via=a&via=b`.
 pub fn event_permalink(room_id: &str, event_id: &str, via: &[String]) -> String {
     let mut link = format!("https://matrix.to/#/{room_id}/{event_id}");
@@ -281,6 +296,15 @@ mod tests {
             menu_groups(available, false),
             [vec![MenuItem::CopyText], vec![MenuItem::Report]]
         );
+    }
+
+    #[test]
+    fn the_bar_always_offers_three_reactions() {
+        assert_eq!(bar_reactions(&[]), ["👍", "❤️", "😂"]);
+        assert_eq!(bar_reactions(&["🎉".into()]), ["🎉", "👍", "❤️"]);
+        assert_eq!(bar_reactions(&["❤️".into()]), ["❤️", "👍", "😂"]);
+        let many = ["1", "2", "3", "4"].map(str::to_owned);
+        assert_eq!(bar_reactions(&many), ["1", "2", "3"]);
     }
 
     #[test]
