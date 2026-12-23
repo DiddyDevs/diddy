@@ -26,7 +26,7 @@ use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessa
 use matrix_sdk::ruma::{DeviceId, MilliSecondsSinceUnixEpoch};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::encryption::{
     CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, PasswordRequired,
@@ -559,49 +559,14 @@ impl Core {
     }
 
     async fn run_sas(self, meta: FlowMeta, sas: SasVerification) {
-        let mut changes = Box::pin(sas.changes());
-        let mut next = Some(sas.state());
-        let mut accepted = false;
-        loop {
-            let state = match next.take() {
-                Some(state) => state,
-                None => match changes.next().await {
-                    Some(state) => state,
-                    None => break,
-                },
-            };
-            let stage = match state {
-                SasState::Created { .. } | SasState::Accepted { .. } => {
-                    VerificationStage::EmojiWaiting
-                }
-                SasState::Started { .. } => {
-                    // The other side picked emojis; agree so keys get exchanged.
-                    if !sas.we_started() && !accepted {
-                        accepted = true;
-                        if let Err(err) = sas.accept().await {
-                            warn!("could not accept the emoji verification: {err:#}");
-                        }
-                    }
-                    VerificationStage::EmojiWaiting
-                }
-                SasState::KeysExchanged { decimals, .. } => VerificationStage::Emoji {
-                    emojis: sas
-                        .emoji()
-                        .map(|emojis| emoji_entries(&emojis))
-                        .unwrap_or_default(),
-                    decimals,
-                },
-                SasState::Confirmed => VerificationStage::Confirming,
-                SasState::Done { .. } => VerificationStage::Done,
-                SasState::Cancelled(info) => cancelled_stage(&info),
-            };
+        follow_sas(sas, |stage| {
             let finished = stage.is_finished();
             self.emit_flow(&meta, stage);
             if finished {
                 self.refresh_encryption();
-                break;
             }
-        }
+        })
+        .await;
     }
 
     async fn run_qr(
@@ -783,6 +748,60 @@ impl Core {
 }
 
 /// What a flow looks like independent of its stage.
+/// Follows an emoji comparison and reports each stage until it is over.
+async fn follow_sas(sas: SasVerification, mut report: impl FnMut(VerificationStage)) {
+    let mut changes = Box::pin(sas.changes());
+    let mut next = Some(sas.state());
+    let mut accepted = false;
+    loop {
+        let state = match next.take() {
+            Some(state) => state,
+            None => match changes.next().await {
+                Some(state) => state,
+                None => break,
+            },
+        };
+        let stage = match state {
+            SasState::Created { .. } | SasState::Accepted { .. } => VerificationStage::EmojiWaiting,
+            SasState::Started { .. } => {
+                // Only a start the other side sent ends up here (ours is `Created`), and it
+                // needs our accept before keys get exchanged. `sas.we_started()` is about
+                // who sent the request, not this start.
+                if !accepted {
+                    accepted = true;
+                    info!("accepting the emoji comparison the other session started");
+                    if let Err(err) = sas.accept().await {
+                        warn!("could not accept the emoji verification: {err:#}");
+                    }
+                }
+                VerificationStage::EmojiWaiting
+            }
+            SasState::KeysExchanged { decimals, .. } => VerificationStage::Emoji {
+                emojis: sas
+                    .emoji()
+                    .map(|emojis| emoji_entries(&emojis))
+                    .unwrap_or_default(),
+                decimals,
+            },
+            SasState::Confirmed => VerificationStage::Confirming,
+            SasState::Done { .. } => VerificationStage::Done,
+            SasState::Cancelled(info) => {
+                info!(
+                    code = info.cancel_code().as_str(),
+                    by_us = info.cancelled_by_us(),
+                    "emoji verification cancelled"
+                );
+                cancelled_stage(&info)
+            }
+        };
+        let finished = stage.is_finished();
+        report(stage);
+        if finished {
+            break;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct FlowMeta {
     flow_id: String,
@@ -957,7 +976,107 @@ fn recovery_error(err: RecoveryError) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use matrix_sdk::ruma::{DeviceId, device_id, user_id};
+    use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
+
     use super::*;
+
+    /// Hands the to-device messages waiting for `recipient` to its sync, once each.
+    async fn deliver(
+        server: &MatrixMockServer,
+        queue: &Mutex<PendingToDeviceMessages>,
+        recipient: &Client,
+    ) {
+        let messages = queue
+            .lock()
+            .unwrap()
+            .get_mut(recipient.user_id().unwrap())
+            .and_then(|devices| devices.remove(recipient.device_id().unwrap()))
+            .unwrap_or_default();
+        for message in messages {
+            server
+                .mock_sync()
+                .ok_and_run(recipient, |sync| {
+                    sync.add_to_device_event(message.deserialize_as().unwrap());
+                })
+                .await;
+        }
+    }
+
+    /// "Verify this session": Diddy sends the request, the phone starts the emoji comparison.
+    #[tokio::test]
+    async fn a_comparison_the_other_session_starts_reaches_the_emojis() {
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let user = user_id!("@alice:example.org");
+        let phone_id: &DeviceId = device_id!("PHONE");
+        let diddy = server
+            .client_builder_for_crypto_end_to_end(user, device_id!("DIDDY"))
+            .build()
+            .await;
+        diddy
+            .encryption()
+            .bootstrap_cross_signing(None)
+            .await
+            .unwrap();
+        let phone = server
+            .set_up_new_device_for_encryption(&diddy, phone_id, Vec::new())
+            .await;
+        let queue = Arc::new(Mutex::new(PendingToDeviceMessages::default()));
+        let _traffic = server
+            .capture_put_to_device_traffic(user, queue.clone())
+            .await;
+
+        let device = diddy
+            .encryption()
+            .get_device(user, phone_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = device.request_verification().await.unwrap();
+        deliver(&server, &queue, &phone).await;
+        let incoming = phone
+            .encryption()
+            .get_verification_request(user, request.flow_id())
+            .await
+            .unwrap();
+        incoming.accept().await.unwrap();
+        deliver(&server, &queue, &diddy).await;
+        incoming.start_sas().await.unwrap().unwrap();
+        deliver(&server, &queue, &diddy).await;
+
+        let sas = diddy
+            .encryption()
+            .get_verification(user, request.flow_id())
+            .await
+            .unwrap()
+            .sas()
+            .unwrap();
+        let (stages, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(follow_sas(sas, move |stage| {
+            let _ = stages.send(stage);
+        }));
+
+        let emojis = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                deliver(&server, &queue, &phone).await;
+                deliver(&server, &queue, &diddy).await;
+                while let Ok(stage) = received.try_recv() {
+                    if let VerificationStage::Emoji { emojis, .. } = stage {
+                        return emojis;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the keys were never exchanged");
+        assert_eq!(emojis.len(), 7);
+        follower.abort();
+    }
 
     #[test]
     fn unrelated_recovery_failures_keep_their_detail() {

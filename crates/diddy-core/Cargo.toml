@@ -78,4 +78,6 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 
 [dev-dependencies]
 diddy-spec.workspace = true
+# The mock homeserver that runs a device verification without a real one.
+matrix-sdk = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
