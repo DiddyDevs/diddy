@@ -3,8 +3,8 @@
 //! element with a click handler), and a ring shows where the focus is.
 
 use gpui::{
-    App, BoxShadow, Div, FocusHandle, InteractiveElement as _, KeyBinding, MouseButton, Stateful,
-    Styled as _, Window, actions, point, px,
+    App, BoxShadow, Div, FocusHandle, InteractiveElement as _, KeyBinding, Keystroke, MouseButton,
+    Stateful, Styled as _, Window, actions, point, px,
 };
 
 use crate::theme::Theme;
@@ -15,24 +15,52 @@ actions!(focus, [FocusNext, FocusPrev]);
 /// the dialog are still in the window's tab order and have to be passed.
 const MOST_STEPS: usize = 2_000;
 
+/// The key context of a dialog that keeps Tab to itself ([`trap`]).
+const DIALOG_CONTEXT: &str = "Dialog";
+
 pub(super) fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", FocusNext, None),
-        KeyBinding::new("shift-tab", FocusPrev, None),
-    ]);
-    // Reached when no dialog kept the key: it works with nothing focused too.
-    cx.on_action(|_: &FocusNext, cx| move_focus(cx, |window, cx| window.focus_next(cx)));
-    cx.on_action(|_: &FocusPrev, cx| move_focus(cx, |window, cx| window.focus_prev(cx)));
+    for context in [super::text_input::CONTEXT, DIALOG_CONTEXT] {
+        cx.bind_keys([
+            KeyBinding::new("tab", FocusNext, Some(context)),
+            KeyBinding::new("shift-tab", FocusPrev, Some(context)),
+        ]);
+    }
+    // Everywhere else Tab is only taken when nothing else wanted it: views
+    // that record or use it as a key of their own come first.
+    cx.observe_keystrokes(|event, window, cx| {
+        if event.action.is_some() || crate::push_to_talk::uses_key(&event.keystroke.key, cx) {
+            return;
+        }
+        match tab_direction(&event.keystroke) {
+            Some(true) => window.focus_next(cx),
+            Some(false) => window.focus_prev(cx),
+            None => {}
+        }
+    })
+    .detach();
 }
 
-fn move_focus(cx: &mut App, step: impl FnOnce(&mut Window, &mut App) + 'static) {
-    let Some(window) = cx.active_window() else {
-        return;
-    };
-    // The window is being updated while the action runs.
-    cx.defer(move |cx| {
-        window.update(cx, |_, window, cx| step(window, cx)).ok();
-    });
+/// Whether the key moves the focus forwards or backwards, if it does.
+fn tab_direction(keystroke: &Keystroke) -> Option<bool> {
+    let modifiers = keystroke.modifiers;
+    let others = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
+    (keystroke.key == "tab" && !others).then_some(!modifiers.shift)
+}
+
+/// Tab in a text field: the dialog around it decides where the focus goes,
+/// or it goes to the next control of the window.
+pub(super) fn leave_field(forward: bool, window: &mut Window, cx: &mut App) {
+    let in_dialog = window
+        .context_stack()
+        .iter()
+        .any(|context| context.contains(DIALOG_CONTEXT));
+    if in_dialog {
+        cx.propagate();
+    } else if forward {
+        window.focus_next(cx);
+    } else {
+        window.focus_prev(cx);
+    }
 }
 
 /// Takes `steps` until `inside` says the focus is where it may be, or gives
@@ -45,6 +73,7 @@ fn step_until_inside(limit: usize, mut step: impl FnMut() -> bool) -> bool {
 pub(super) fn trap(element: Stateful<Div>, focus: &FocusHandle) -> Stateful<Div> {
     let (next, prev) = (focus.clone(), focus.clone());
     element
+        .key_context(DIALOG_CONTEXT)
         .on_action(move |_: &FocusNext, window, cx| {
             step_within(&next, window, cx, |window, cx| window.focus_next(cx));
         })
@@ -113,6 +142,16 @@ mod tests {
             false
         }));
         assert_eq!(steps, 10);
+    }
+
+    #[test]
+    fn only_plain_tab_moves_the_focus() {
+        let direction = |key: &'static str| tab_direction(&Keystroke::parse(key).unwrap());
+        assert_eq!(direction("tab"), Some(true));
+        assert_eq!(direction("shift-tab"), Some(false));
+        assert_eq!(direction("ctrl-tab"), None);
+        assert_eq!(direction("alt-tab"), None);
+        assert_eq!(direction("a"), None);
     }
 
     #[test]

@@ -23,14 +23,14 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
-use super::focus::FocusNext;
+use super::focus::{self, FocusNext, FocusPrev};
 use super::undo::{EditKind, UndoStack};
 use crate::spelling;
 use crate::theme::{ActiveTheme, fs};
 use diddy_i18n::t;
 use layout::TextLayout;
 
-const CONTEXT: &str = "TextInput";
+pub(super) const CONTEXT: &str = "TextInput";
 const MASK: char = '•';
 
 actions!(
@@ -1081,13 +1081,16 @@ impl TextInput {
         }
     }
 
-    fn focus_next(&mut self, _: &FocusNext, _: &mut Window, cx: &mut Context<Self>) {
+    fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         if self.intercept {
             cx.emit(InputEvent::PressTab);
             return;
         }
-        // The dialog around the field, or the window, moves the focus.
-        cx.propagate();
+        focus::leave_field(true, window, cx);
+    }
+
+    fn focus_prev(&mut self, _: &FocusPrev, window: &mut Window, cx: &mut Context<Self>) {
+        focus::leave_field(false, window, cx);
     }
 
     fn show_character_palette(
@@ -1610,6 +1613,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::shift_enter))
             .on_action(cx.listener(Self::secondary_enter))
             .on_action(cx.listener(Self::focus_next))
+            .on_action(cx.listener(Self::focus_prev))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
