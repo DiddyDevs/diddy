@@ -127,6 +127,24 @@ pub fn kbd(label: impl Into<SharedString>, theme: &Theme) -> Div {
 /// One breath of a [`skeleton`].
 const BREATH: Duration = Duration::from_millis(1600);
 
+/// A [`skeleton`] in the place of a round picture.
+pub fn skeleton_circle(size: Pixels, theme: &Theme) -> AnyElement {
+    div()
+        .flex_none()
+        .size(size)
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.10))
+        .with_animation(
+            "skeleton",
+            Animation::new(BREATH)
+                .repeat_synced()
+                .with_max_fps(15.)
+                .with_easing(pulsating_between(0.45, 1.)),
+            |el, strength| el.opacity(strength),
+        )
+        .into_any_element()
+}
+
 /// A grey bar in the place of something that is still loading. All of them
 /// breathe together, and 15 times a second is enough to look smooth.
 pub fn skeleton(width: Pixels, height: Pixels, theme: &Theme) -> AnyElement {

@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "gallery-keeps-the-pictures-from-opening"
+file = "viewer_gallery_model.rs"
+find = "self.pictures.is_empty()"
+plant = "true"
+rule = "an arrow leads to the nearest picture the timeline shows"
+
+[[bug]]
+name = "gallery-steps-back-to-a-deleted-picture"
+file = "viewer_gallery_model.rs"
+find = "std::mem::take(&mut self.gone)"
+plant = "false"
+rule = "there is an arrow exactly where there is a picture"

@@ -159,11 +159,14 @@ pub struct ThreadListEntry {
     pub root_event_id: String,
     /// Display name of whoever started the thread.
     pub root_sender: String,
+    pub root_sender_id: String,
     /// Short plain text of the first message.
     pub root_snippet: String,
     /// Replies in the thread, not counting the root.
     pub reply_count: u32,
     pub latest: Option<ThreadReply>,
+    /// Who wrote the latest reply.
+    pub latest_sender_id: Option<String>,
     /// Time of the latest reply, or of the root if there is none.
     pub last_activity_ms: u64,
     pub unread: Option<ThreadUnread>,
@@ -419,6 +422,8 @@ mod tests {
         ThreadListEntry {
             root_event_id: id.into(),
             root_sender: String::new(),
+            root_sender_id: String::new(),
+            latest_sender_id: None,
             root_snippet: String::new(),
             reply_count: 1,
             latest: None,

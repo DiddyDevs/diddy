@@ -15,22 +15,73 @@ const CARD_LIFT: f32 = 24.;
 /// Distance the card keeps from the window edges.
 pub const WINDOW_MARGIN: f32 = 8.;
 
-/// Where the card opens for a click at `(x, y)`: beside the click, on the
-/// right if it fits, else on the left. Returns the top corner on the click's
-/// side and whether that is the card's right corner (it opens to the left).
-/// Running off the bottom is left to the snapping of the popover.
-pub fn card_position(x: f32, y: f32, window_width: f32) -> (f32, f32, bool) {
+/// How far into the room a click still counts as one on a message's avatar or
+/// name.
+const NAME_COLUMN: f32 = 240.;
+/// Where the avatars of the messages start in the room.
+const AVATAR_INSET: f32 = 16.;
+/// How much of what it should keep clear the card may still cover, rather than
+/// going somewhere else.
+const OVERLAP: f32 = 40.;
+
+/// The horizontal span of what a click on a person belongs to, which the card
+/// should not cover: the side panel they were clicked in, else the avatar and
+/// name column of the message. `content_left` is where the room starts,
+/// `panels_left` where the open side panels start.
+pub fn kept_span(
+    x: f32,
+    window_width: f32,
+    content_left: f32,
+    panels_left: Option<f32>,
+) -> Option<(f32, f32)> {
+    match panels_left {
+        Some(left) if x >= left => Some((left, window_width)),
+        _ if x >= content_left && x < content_left + NAME_COLUMN => {
+            Some((content_left + AVATAR_INSET, content_left + NAME_COLUMN))
+        }
+        _ => None,
+    }
+}
+
+/// Where the card opens for a click at `(x, y)`: its left and top. With a
+/// span to keep clear, it goes beside that span, on the left if there is room,
+/// so it does not hide the message that was clicked. Otherwise beside the
+/// click, on the right if it fits. Running off the bottom is left to the
+/// snapping of the popover.
+pub fn card_position(
+    x: f32,
+    y: f32,
+    window_width: f32,
+    card_width: f32,
+    keep: Option<(f32, f32)>,
+) -> (f32, f32) {
     let top = (y - CARD_LIFT).max(WINDOW_MARGIN);
-    let fits_right = x + CARD_GAP + CARD_WIDTH + WINDOW_MARGIN <= window_width;
-    if fits_right {
-        (x + CARD_GAP, top, false)
-    } else if x - CARD_GAP - CARD_WIDTH >= WINDOW_MARGIN {
-        (x - CARD_GAP, top, true)
+    let fits =
+        |left: f32| left >= WINDOW_MARGIN && left + card_width + WINDOW_MARGIN <= window_width;
+    if let Some((from, to)) = keep {
+        let before = from - CARD_GAP - card_width;
+        if fits(before) {
+            return (before, top);
+        }
+        // The window's edge, if that covers only a little of the span.
+        if WINDOW_MARGIN + card_width <= from + OVERLAP && fits(WINDOW_MARGIN) {
+            return (WINDOW_MARGIN, top);
+        }
+        if fits(to + CARD_GAP) {
+            return (to + CARD_GAP, top);
+        }
+    }
+    let after = x + CARD_GAP;
+    let before = x - CARD_GAP - card_width;
+    let left = if fits(after) {
+        after
+    } else if fits(before) {
+        before
     } else {
         // Neither side has room: as far right as the window allows.
-        let left = (window_width - CARD_WIDTH - WINDOW_MARGIN).max(WINDOW_MARGIN);
-        (left, top, false)
-    }
+        (window_width - card_width - WINDOW_MARGIN).max(WINDOW_MARGIN)
+    };
+    (left, top)
 }
 
 /// The server part of a Matrix ID.
@@ -226,14 +277,50 @@ mod tests {
 
     #[test]
     fn opens_beside_the_click() {
-        assert_eq!(card_position(100., 200., 1200.), (112., 176., false));
+        let at = |x, y, width| card_position(x, y, width, CARD_WIDTH, None);
+        assert_eq!(at(100., 200., 1200.), (112., 176.));
         // Too close to the right edge: opens to the left of the click.
-        assert_eq!(card_position(1100., 200., 1200.), (1088., 176., true));
+        assert_eq!(at(1100., 200., 1200.), (748., 176.));
         // Near the top it keeps the margin.
-        assert_eq!(card_position(100., 10., 1200.).1, WINDOW_MARGIN);
+        assert_eq!(at(100., 10., 1200.).1, WINDOW_MARGIN);
         // A window too narrow for either side.
-        assert_eq!(card_position(200., 100., 400.), (52., 76., false));
-        assert_eq!(card_position(10., 100., 300.).0, WINDOW_MARGIN);
+        assert_eq!(at(200., 100., 400.), (52., 76.));
+        assert_eq!(at(10., 100., 300.).0, WINDOW_MARGIN);
+    }
+
+    #[test]
+    fn a_click_keeps_its_message_or_panel() {
+        let kept = |x, panels| kept_span(x, 1200., 340., panels);
+        // The avatar and the name of a message.
+        assert_eq!(kept(378., None), Some((356., 580.)));
+        assert_eq!(kept(460., Some(912.)), Some((356., 580.)));
+        // The member drawer and the thread panel.
+        assert_eq!(kept(1000., Some(912.)), Some((912., 1200.)));
+        // The sidebar and the middle of the room keep nothing.
+        assert_eq!(kept(100., None), None);
+        assert_eq!(kept(700., Some(912.)), None);
+    }
+
+    #[test]
+    fn the_card_goes_beside_what_it_keeps_clear() {
+        // Over the room list, not over the message: a little of the avatar
+        // column may be covered.
+        let keep = Some((356., 580.));
+        let (left, top) = card_position(460., 400., 1200., CARD_WIDTH, keep);
+        assert_eq!((left, top), (WINDOW_MARGIN, 376.));
+        assert!(left + CARD_WIDTH <= 356. + OVERLAP);
+        // With room enough it stays off the span altogether.
+        let (left, _) = card_position(700., 400., 1600., CARD_WIDTH, Some((600., 800.)));
+        assert_eq!(left, 600. - CARD_GAP - CARD_WIDTH);
+        // Beside a panel on the right.
+        let (left, _) = card_position(1000., 100., 1200., CARD_WIDTH, Some((912., 1200.)));
+        assert_eq!(left + CARD_WIDTH + CARD_GAP, 912.);
+        // No room on the left: after the span.
+        let (left, _) = card_position(60., 100., 1200., CARD_WIDTH, Some((56., 280.)));
+        assert_eq!(left, 292.);
+        // No room anywhere beside it: by the click.
+        let (left, _) = card_position(100., 100., 500., CARD_WIDTH, Some((56., 280.)));
+        assert_eq!(left, 112.);
     }
 
     #[test]

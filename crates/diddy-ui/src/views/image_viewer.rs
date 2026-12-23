@@ -1,38 +1,236 @@
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::{MediaContent, MediaKind};
+use diddy_core::{EventContent, ItemKind, MediaContent, MediaKind, TimelineFilter, TimelineItem};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    SharedString, Stateful, Window, div, hsla, px,
+    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, Pixels, Point, SharedString, Stateful, Window, div, hsla, px,
 };
 
 use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
 use crate::audio_model::audio_time;
-use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Button, Spinner, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
 use crate::originals;
-use crate::theme::{ActiveTheme as _, fs};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
+use crate::timeline_model::{is_shown, local_header_time_label};
 use crate::video_model::{play_label, skip_fraction};
 use crate::video_player;
+use crate::viewer_gallery_model::Gallery;
+use crate::views::thread_panel::ThreadPanel;
+use crate::views::timeline::TimelineView;
 
 pub enum ViewerEvent {
     Closed,
 }
 
-/// Space kept free around the picture: the title on top, the control pill below.
-const TOP: f32 = 56.;
+/// Space kept free around the picture: the bar on top, the control pill below.
+const TOP: f32 = 68.;
 const BOTTOM: f32 = 76.;
-const SIDE: f32 = 24.;
-/// The viewer is always dark, in both themes.
-const ON_DARK: Hsla = hsla(0., 0., 1., 0.92);
-const ON_DARK_SOFT: Hsla = hsla(0., 0., 1., 0.62);
+const SIDE: f32 = 56.;
+/// The viewers are always dark, in every theme.
+pub(super) const ON_DARK: Hsla = hsla(0., 0., 1., 0.92);
+pub(super) const ON_DARK_SOFT: Hsla = hsla(0., 0., 1., 0.62);
+/// The dark stage the viewers show their content on.
+pub(super) const STAGE: Hsla = hsla(0., 0., 0.04, 0.93);
+
+pub use crate::viewer_gallery_model::{Credit, ViewerEntry, credit_of};
+
+/// The timeline a viewer is opened from, for its names, dates and arrows.
+#[derive(Clone)]
+pub enum ViewerSource {
+    /// The room's timeline, and the room it showed then.
+    Room(Entity<TimelineView>, Option<String>),
+    Thread(Entity<ThreadPanel>),
+}
+
+impl ViewerSource {
+    pub fn room(timeline: Entity<TimelineView>, cx: &App) -> Self {
+        let room = timeline.read(cx).room_id().map(str::to_owned);
+        Self::Room(timeline, room)
+    }
+
+    /// The files it shows now; none once it shows another room.
+    pub fn entries(&self, cx: &App) -> Vec<ViewerEntry> {
+        match self {
+            Self::Room(timeline, room) => room_entries(timeline.read(cx), room.as_deref()),
+            Self::Thread(panel) => panel.read(cx).viewer_entries(),
+        }
+    }
+}
+
+fn room_entries(timeline: &TimelineView, room: Option<&str>) -> Vec<ViewerEntry> {
+    if timeline.room_id() == room {
+        timeline.viewer_entries()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The files of the messages a timeline shows, oldest first.
+pub fn viewer_entries(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<ViewerEntry> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| {
+            let ItemKind::Event(event) = &item.kind else {
+                return None;
+            };
+            let EventContent::Media(media) = &event.content else {
+                return None;
+            };
+            is_shown(items, ix, filter).then(|| ViewerEntry {
+                media: MediaContent::clone(media),
+                credit: Credit {
+                    sender: event.sender.name.clone(),
+                    timestamp_ms: event.timestamp_ms,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The line under a viewer's title: "Mia · 10:17 PM · 3 of 12".
+pub(super) fn credit_line(
+    sender: Option<&str>,
+    date: Option<&str>,
+    position: Option<(usize, usize)>,
+) -> String {
+    let position = position
+        .filter(|(_, count)| *count > 1)
+        .map(|(at, count)| diddy_i18n::t!("{{index}} of {{count}}", index = at + 1, count = count));
+    [
+        sender.map(str::to_owned),
+        date.filter(|date| !date.is_empty()).map(str::to_owned),
+        position,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// The sender and date of `credit` for [`credit_line`].
+pub(super) fn credit_parts(credit: Option<&Credit>) -> (Option<&str>, Option<String>) {
+    (
+        credit.map(|credit| credit.sender.as_str()),
+        credit.map(|credit| local_header_time_label(credit.timestamp_ms)),
+    )
+}
+
+/// A round 32 px icon button on the dark material, with its tooltip.
+pub(super) fn bar_button(
+    id: &'static str,
+    glyph: Icon,
+    tooltip: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    focus::control(round_button(id, glyph), theme)
+        .cursor_pointer()
+        .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
+        .tooltip(move |_, cx| Tooltip::text(tooltip, cx))
+}
+
+/// The bar at the top of a viewer: what it shows and who sent it on the left,
+/// what one can do with it on the right. A click on it does not close the
+/// viewer.
+pub(super) fn top_bar(
+    title: String,
+    credit: String,
+    status: Option<(String, Hsla)>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    h_flex()
+        .flex_none()
+        .min_h(fs(56.))
+        .pl(px(20.))
+        .pr(px(12.))
+        .py(px(8.))
+        .gap(px(4.))
+        .text_color(ON_DARK)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(fs(14.))
+                        .line_height(fs(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .when(!credit.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(fs(font_size::CAPTION))
+                            .line_height(fs(16.))
+                            .text_color(ON_DARK_SOFT)
+                            .child(credit),
+                    )
+                })
+                .children(status.map(|(text, color)| {
+                    div()
+                        .truncate()
+                        .text_size(fs(font_size::CAPTION))
+                        .text_color(color)
+                        .child(text)
+                })),
+        )
+        .children(actions)
+}
+
+/// What a save of the file says, for the bar.
+pub(super) fn save_status(state: &Option<SaveState>, theme: &Theme) -> Option<(String, Hsla)> {
+    match state {
+        Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), ON_DARK_SOFT)),
+        Some(SaveState::Saved(path)) => Some((
+            diddy_i18n::t!("Saved to {{path}}", path = path.display()),
+            theme.success,
+        )),
+        Some(SaveState::Failed(error)) => Some((
+            diddy_i18n::t!("Could not save: {{error}}", error = error),
+            theme.danger,
+        )),
+        None => None,
+    }
+}
+
+/// The original of a picture as far as it is there, and the task that brings
+/// the rest. A video's file is not a picture: its poster stands in.
+#[allow(clippy::type_complexity)]
+fn load_original(
+    media: &MediaContent,
+    cx: &mut Context<ImageViewer>,
+) -> (
+    Option<Result<Arc<gpui::RenderImage>, ()>>,
+    Option<gpui::Task<()>>,
+) {
+    if media.kind == MediaKind::Video {
+        return (None, None);
+    }
+    let loading = originals::load(&media.source, cx);
+    // Already there when the pointer rested on the picture.
+    let original = originals::finished(&loading).map(|image| image.ok_or(()));
+    let task = original.is_none().then(|| {
+        cx.spawn(async move |this, cx| {
+            let image = loading.await;
+            let _ = this.update(cx, |this, cx| {
+                this.original = Some(image.ok_or(()));
+                cx.notify();
+            });
+        })
+    });
+    (original, task)
+}
 
 pub struct ImageViewer {
     media: MediaContent,
@@ -47,6 +245,9 @@ pub struct ImageViewer {
     pan: (f32, f32),
     /// Where the mouse was while the picture is being dragged.
     drag: Option<Point<Pixels>>,
+    credit: Option<Credit>,
+    /// The pictures the arrows step through.
+    gallery: Gallery,
 }
 
 impl EventEmitter<ViewerEvent> for ImageViewer {}
@@ -61,28 +262,13 @@ impl ImageViewer {
     pub fn new(media: MediaContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mut original = None;
-        let mut task = None;
-        if media.kind != MediaKind::Video {
-            let loading = originals::load(&media.source, cx);
-            // Already there when the pointer rested on the picture.
-            original = originals::finished(&loading).map(|image| image.ok_or(()));
-            if original.is_none() {
-                task = Some(cx.spawn(async move |this, cx| {
-                    let image = loading.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.original = Some(image.ok_or(()));
-                        cx.notify();
-                    });
-                }));
+        let (original, task) = load_original(&media, cx);
+        cx.on_release(|this, cx| {
+            if let Some(Ok(image)) = this.original.take() {
+                cx.drop_image(image, None);
             }
-            cx.on_release(|this, cx| {
-                if let Some(Ok(image)) = this.original.take() {
-                    cx.drop_image(image, None);
-                }
-            })
-            .detach();
-        }
+        })
+        .detach();
         Self {
             media,
             original,
@@ -91,7 +277,55 @@ impl ImageViewer {
             zoom: 1.,
             pan: (0., 0.),
             drag: None,
+            credit: None,
+            gallery: Gallery::default(),
         }
+    }
+
+    /// Names the sender and lets the arrows step through the pictures of the
+    /// timeline the viewer was opened from, as it goes on.
+    pub fn among(mut self, source: ViewerSource, cx: &mut Context<Self>) -> Self {
+        let entries = source.entries(cx);
+        self.credit = credit_of(&entries, &self.media);
+        self.gallery = Gallery::open(entries, &self.media);
+        match &source {
+            ViewerSource::Room(timeline, room) => {
+                let room = room.clone();
+                cx.observe(timeline, move |this, timeline, cx| {
+                    let entries = room_entries(timeline.read(cx), room.as_deref());
+                    this.gallery.loaded(entries);
+                    cx.notify();
+                })
+                .detach();
+            }
+            ViewerSource::Thread(panel) => {
+                cx.observe(panel, |this, panel, cx| {
+                    this.gallery.loaded(panel.read(cx).viewer_entries());
+                    cx.notify();
+                })
+                .detach();
+            }
+        }
+        self
+    }
+
+    /// Shows the next or the previous picture.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(entry) = self.gallery.step(forward) else {
+            return;
+        };
+        if let Some(Ok(image)) = self.original.take() {
+            cx.drop_image(image, None);
+        }
+        let (original, task) = load_original(&entry.media, cx);
+        self.media = entry.media;
+        self.credit = Some(entry.credit);
+        self.original = original;
+        self._loading = task;
+        self.zoom = 1.;
+        self.pan = (0., 0.);
+        self.drag = None;
+        cx.notify();
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
@@ -110,7 +344,11 @@ impl ImageViewer {
         self.media.kind == MediaKind::Video
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Space on a button reached with Tab presses that button.
+        if event.keystroke.key == "space" && !self.focus.is_focused(window) {
+            return;
+        }
         if self.is_video() {
             match event.keystroke.key.as_str() {
                 "escape" => self.close(cx),
@@ -134,6 +372,8 @@ impl ImageViewer {
             "0" => self.set_zoom(1., cx),
             "+" | "=" => self.set_zoom(step_zoom(self.zoom, 1), cx),
             "-" => self.set_zoom(step_zoom(self.zoom, -1), cx),
+            "left" => self.step(false, cx),
+            "right" => self.step(true, cx),
             _ => {}
         }
     }
@@ -185,11 +425,17 @@ fn round_button(id: &'static str, glyph: Icon) -> Stateful<gpui::Div> {
         .child(icon(glyph, px(16.)))
 }
 
-fn close_button() -> Stateful<gpui::Div> {
-    round_button("viewer-close", Icon::Cross)
-        .size(px(36.))
-        .bg(hsla(0., 0., 0.12, 0.6))
-        .hover(|el| el.bg(hsla(0., 0., 0.24, 0.8)))
+/// The arrow beside the picture that leads to the previous or next one.
+fn side_button(
+    id: &'static str,
+    glyph: Icon,
+    tooltip: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    focus::control(round_button(id, glyph).size(px(40.)), theme)
+        .bg(hsla(0., 0., 0.14, 0.8))
+        .hover(|el| el.bg(hsla(0., 0., 0.24, 0.9)))
+        .tooltip(move |_, cx| Tooltip::text(tooltip, cx))
 }
 
 impl Render for ImageViewer {
@@ -248,18 +494,7 @@ impl Render for ImageViewer {
         let fitted_zoom = is_fitted(self.zoom);
 
         let state = media_cache::save_state(&self.media.source, cx);
-        let status = match &state {
-            Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), ON_DARK_SOFT)),
-            Some(SaveState::Saved(path)) => Some((
-                diddy_i18n::t!("Saved to {{path}}", path = path.display()),
-                theme.success,
-            )),
-            Some(SaveState::Failed(error)) => Some((
-                diddy_i18n::t!("Could not save: {{error}}", error = error),
-                theme.danger,
-            )),
-            None => None,
-        };
+        let status = save_status(&state, &theme);
         let media = self.media.clone();
         let saving = matches!(state, Some(SaveState::Saving));
         let dragging = self.drag.is_some();
@@ -278,7 +513,7 @@ impl Render for ImageViewer {
                     .id("viewer-picture")
             });
 
-        v_flex()
+        let root = v_flex()
             .id("image-viewer")
             .track_focus(&self.focus)
             .key_context("ImageViewer")
@@ -291,7 +526,7 @@ impl Render for ImageViewer {
             .left_0()
             .size_full()
             .overflow_hidden()
-            .bg(hsla(0., 0., 0.05, 0.86))
+            .bg(STAGE)
             .text_color(ON_DARK)
             .occlude()
             .child(
@@ -379,37 +614,84 @@ impl Render for ImageViewer {
                         .child(diddy_i18n::t!("Could not load the full picture.")),
                 )
             })
-            .child(
-                // The title fades in over the picture; it must not block clicks.
-                h_flex()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .px_4()
-                    .py_3()
-                    .gap_3()
-                    .bg(gpui::linear_gradient(
-                        180.,
-                        gpui::linear_color_stop(hsla(0., 0., 0., 0.45), 0.),
-                        gpui::linear_color_stop(hsla(0., 0., 0., 0.), 1.),
-                    ))
-                    .child(close_button().on_click(cx.listener(|this, _, _, cx| this.close(cx))))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
+            .child({
+                let (sender, date) = credit_parts(self.credit.as_ref());
+                let line = credit_line(sender, date.as_deref(), self.gallery.position());
+                let save = bar_button(
+                    "viewer-save",
+                    Icon::Download,
+                    diddy_i18n::t!("Download"),
+                    &theme,
+                )
+                .on_click(move |_, _, cx| {
+                    if !saving {
+                        media_cache::save(&media, cx)
+                    }
+                });
+                let close =
+                    bar_button("viewer-close", Icon::Cross, diddy_i18n::t!("Close"), &theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                top_bar(
+                    self.media.filename.clone(),
+                    line,
+                    status,
+                    vec![save.into_any_element(), close.into_any_element()],
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+            })
+            .when(
+                self.gallery.can_step(false) || self.gallery.can_step(true),
+                |el| {
+                    let beside = |left: bool, button: Stateful<Div>| {
+                        div()
+                            .absolute()
+                            .top(px(TOP))
+                            .bottom(px(BOTTOM))
+                            .map(|el| {
+                                if left {
+                                    el.left(px(8.))
+                                } else {
+                                    el.right(px(8.))
+                                }
+                            })
+                            .flex()
+                            .items_center()
                             .child(
                                 div()
-                                    .text_size(fs(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(self.media.filename.clone()),
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .child(button),
                             )
-                            .children(status.map(|(text, color)| {
-                                div().text_xs().text_color(color).child(text)
-                            })),
-                    ),
+                    };
+                    el.when(self.gallery.can_step(false), |el| {
+                        el.child(beside(
+                            true,
+                            side_button(
+                                "viewer-previous",
+                                Icon::ChevronLeft,
+                                diddy_i18n::t!("Previous"),
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                        ))
+                    })
+                    .when(self.gallery.can_step(true), |el| {
+                        el.child(beside(
+                            false,
+                            side_button(
+                                "viewer-next",
+                                Icon::ChevronRight,
+                                diddy_i18n::t!("Next"),
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+                        ))
+                    })
+                },
             )
             .child(
                 h_flex()
@@ -432,23 +714,10 @@ impl Render for ImageViewer {
                             .map(|el| match &video {
                                 Some(state) => el.children(self.video_controls(state, cx)),
                                 None => el.children(self.zoom_controls(cx)),
-                            })
-                            .child(
-                                div()
-                                    .w(px(1.))
-                                    .h(px(18.))
-                                    .mx(px(4.))
-                                    .bg(hsla(0., 0., 1., 0.16)),
-                            )
-                            .child(control("viewer-save", Icon::Download, saving).on_click(
-                                move |_, _, cx| {
-                                    if !saving {
-                                        media_cache::save(&media, cx)
-                                    }
-                                },
-                            )),
+                            }),
                     ),
-            )
+            );
+        focus::trap(root, &self.focus)
     }
 }
 
@@ -571,11 +840,25 @@ impl ImageViewer {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_under_the_title_says_who_when_and_which() {
+        assert_eq!(
+            credit_line(Some("Mia"), Some("today"), Some((2, 12))),
+            "Mia · today · 3 of 12"
+        );
+        assert_eq!(credit_line(Some("Mia"), None, Some((0, 1))), "Mia");
+        assert_eq!(credit_line(None, None, None), "");
+    }
+
     #[test]
     fn viewer_buttons_set_hover_only_once() {
         // GPUI debug-asserts on a second hover during construction, before
         // drawing the window or loading the media.
-        let _ = super::close_button();
-        let _ = super::control("viewer-save", super::Icon::Download, true);
+        let theme = Theme::dark(None);
+        let _ = bar_button("viewer-close", Icon::Cross, "Close", &theme);
+        let _ = side_button("viewer-next", Icon::ChevronRight, "Next", &theme);
+        let _ = control("viewer-play", Icon::Play, true);
     }
 }

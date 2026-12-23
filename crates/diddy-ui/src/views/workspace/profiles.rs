@@ -1,13 +1,16 @@
 //! The profile card as seen from the workspace. At most one is open.
 
 use diddy_core::UserRef;
+use diddy_core::settings::ROOM_LIST_WIDTH_DEFAULT;
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{Focusable, Window};
 
-use super::Workspace;
+use super::{Workspace, header};
+use crate::profile_card_model::kept_span;
 use crate::views::OpenProfileSettings;
 use crate::views::profile_card::{ProfileCard, ProfileCardEvent};
+use crate::views::{member_panel, sidebar, thread_list};
 
 impl Workspace {
     /// Opens the card of `user` next to the mouse, which just clicked their
@@ -25,7 +28,26 @@ impl Workspace {
             .is_none()
             .then(|| state.selected_room.clone())
             .flatten();
-        let card = cx.new(|cx| ProfileCard::new(user.clone(), room_id, click, window, cx));
+        let width = f32::from(window.viewport_size().width);
+        // Where the side panels start, so that the card does not cover the one
+        // the person was clicked in.
+        let mut panels = width;
+        if state.show_members && header::members_fit(width) {
+            panels -= f32::from(member_panel::PANEL_WIDTH);
+        }
+        if state.page.is_none() && (self.thread_panel().is_some() || self.thread_list().is_some()) {
+            panels -= f32::from(thread_list::PANEL_WIDTH);
+        }
+        let keep = kept_span(
+            f32::from(click.x),
+            width,
+            // Where the room starts: the list can be dragged wider.
+            sidebar::RAIL_WIDTH
+                + f32::from(ROOM_LIST_WIDTH_DEFAULT)
+                + sidebar::extra_width(&self.sidebar, window, cx),
+            (panels < width).then_some(panels),
+        );
+        let card = cx.new(|cx| ProfileCard::new(user.clone(), room_id, click, keep, window, cx));
         cx.subscribe_in(
             &card,
             window,

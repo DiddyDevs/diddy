@@ -11,9 +11,9 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ElementId, Entity, EventEmitter, Focusable, FollowMode, FontWeight, ListAlignment,
-    ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    StyleRefinement, Task, Window, div, list, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, Focusable, FollowMode,
+    FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, StyleRefinement, Task, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -28,8 +28,9 @@ use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::{self, sender};
-use crate::components::{Avatar, Button, InputEvent, Spinner, TextInput, h_flex, v_flex};
+use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
+use crate::icons::Icon;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
@@ -174,6 +175,7 @@ impl ThreadPanel {
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder(diddy_i18n::t!("Reply in thread"))
+                .bare(true)
                 .multiline(true)
                 .spell_check(true)
         });
@@ -194,6 +196,8 @@ impl ThreadPanel {
                 }
                 InputEvent::PressUp => this.edit_last(window, cx),
                 InputEvent::PressEscape => this.cancel_mode(window, cx),
+                // The send button follows what is typed.
+                InputEvent::Change => cx.notify(),
                 _ => {}
             },
         )
@@ -331,6 +335,11 @@ impl ThreadPanel {
             Err(err) => tracing::warn!("loading the room's senders failed: {err:#}"),
         })
         .detach();
+    }
+
+    /// The files of the replies shown, for the viewers.
+    pub fn viewer_entries(&self) -> Vec<super::image_viewer::ViewerEntry> {
+        super::image_viewer::viewer_entries(&self.items, &self.filter)
     }
 
     pub fn root_event_id(&self) -> &str {
@@ -564,6 +573,80 @@ impl ThreadPanel {
         self.list.set_follow_mode(FollowMode::Tail);
         self.at_bottom = true;
         cx.notify();
+    }
+
+    /// The emoji picker of the composer, at the click that opened it.
+    fn open_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let recents = self.core.data_dir().join("emoji-recents.json");
+        self.picker = Some(ReactionPicker::open(
+            String::new(),
+            recents,
+            window.mouse_position(),
+            window,
+            cx,
+            |this: &mut Self, _, picked, window, cx| {
+                if let EmojiPickerEvent::Picked(emoji) = picked {
+                    this.composer
+                        .update(cx, |input, cx| input.insert(emoji, window, cx));
+                    this.composer.focus_handle(cx).focus(window, cx);
+                }
+                this.picker = None;
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// The composer, framed like the one of the room: emoji, text and send,
+    /// with what is being answered or edited above them.
+    fn render_composer(
+        &self,
+        mode_bar: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
+        let empty = self.composer.read(cx).value().trim().is_empty();
+        let (emoji, send) = (cx.weak_entity(), cx.weak_entity());
+        v_flex()
+            .relative()
+            .rounded(radius::CARD)
+            .border_1()
+            .border_color(theme.foreground.opacity(if focused { 0.22 } else { 0.10 }))
+            .bg(theme.background.opacity(0.94))
+            .shadow(theme.shadow_1())
+            .children(mode_bar)
+            .child(
+                h_flex()
+                    .items_end()
+                    .min_h(px(48.))
+                    .pl(px(8.))
+                    .pr(px(8.))
+                    .gap(px(4.))
+                    .child(
+                        div().mb(px(8.)).child(
+                            IconButton::new("thread-emoji", Icon::Smile, diddy_i18n::t!("Emoji"))
+                                .round()
+                                .on_click(move |_, window, cx| {
+                                    emoji
+                                        .update(cx, |this, cx| this.open_emoji(window, cx))
+                                        .ok();
+                                }),
+                        ),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    .child(
+                        div().mb(px(8.)).child(
+                            IconButton::new("thread-send", Icon::Send, diddy_i18n::t!("Send"))
+                                .round()
+                                .disabled(empty)
+                                .on_click(move |_, window, cx| {
+                                    send.update(cx, |this, cx| this.submit(window, cx)).ok();
+                                }),
+                        ),
+                    ),
+            )
     }
 
     /// Up in an empty composer edits our last message of the thread.
@@ -819,16 +902,23 @@ impl ThreadPanel {
                 }
                 let replies = thread_panel_reply_count(&self.items, &self.root_event_id);
                 v_flex()
+                    // Without a width the root message would not wrap.
+                    .w_full()
                     .child(row)
                     .child(
-                        div()
+                        h_flex()
                             .px_3()
-                            .pt_1()
-                            .pb_2()
-                            .text_size(fs(font_size::BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
-                            .child(thread_reply_count_label(replies)),
+                            .py_2()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child(thread_reply_count_label(replies)),
+                            )
+                            .child(div().flex_1().h(px(1.)).bg(theme.border)),
                     )
                     .into_any_element()
             }
@@ -945,44 +1035,22 @@ impl ThreadPanel {
             cx,
         );
         let failed = match &event.send_state {
-            SendState::Failed { error } => {
-                let retry_id = event.transaction_id.clone();
-                let discard_id = event.transaction_id.clone();
-                Some(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(diddy_i18n::t!("Not sent: {{error}}", error = error))
-                        .when_some(retry_id, |row, id| {
-                            let retry = cx.listener(move |this: &mut Self, _, _, cx| {
-                                this.retry(id.clone(), cx)
-                            });
-                            row.child(
-                                Button::new(
-                                    ElementId::named_usize("thread-retry", ix),
-                                    diddy_i18n::t!("Retry"),
-                                )
-                                .on_click(retry),
-                            )
-                        })
-                        .when_some(discard_id, |row, id| {
-                            let discard = cx.listener(move |this: &mut Self, _, _, cx| {
-                                this.discard(id.clone(), cx)
-                            });
-                            row.child(
-                                Button::new(
-                                    ElementId::named_usize("thread-discard", ix),
-                                    diddy_i18n::t!("Remove"),
-                                )
-                                .on_click(discard),
-                            )
-                        }),
-                )
-            }
+            SendState::Failed { error } => Some(error.clone()),
             _ => None,
         };
+        let failed = failed.map(|error| {
+            let retry = event.transaction_id.clone().map(|id| {
+                Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                    this.retry(id.clone(), cx)
+                })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
+            });
+            let remove = event.transaction_id.clone().map(|id| {
+                Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                    this.discard(id.clone(), cx)
+                })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
+            });
+            actions::not_sent(ix, &error, retry, remove, &theme)
+        });
         let pills_me = rich.as_ref().is_some_and(|rich| {
             let own = AppState::global(cx)
                 .read(cx)
@@ -1043,6 +1111,9 @@ impl ThreadPanel {
             .relative()
             .w_full()
             .px_3()
+            // As large as the messages of the room.
+            .text_size(fs(15.))
+            .line_height(fs(22.))
             .pt(if group_start {
                 px(crate::timeline_model::group_gap(8., self.spacing))
             } else {
@@ -1242,6 +1313,7 @@ impl Render for ThreadPanel {
             )
         });
 
+        let composer = self.render_composer(mode_bar, window, cx);
         let view = cx.weak_entity();
         v_flex()
             .id("thread-panel")
@@ -1287,7 +1359,6 @@ impl Render for ThreadPanel {
                     })
                     .children(failure),
             )
-            .children(mode_bar)
             .children(self.error.clone().map(|error| {
                 div()
                     .px_3()
@@ -1296,7 +1367,7 @@ impl Render for ThreadPanel {
                     .text_color(theme.danger)
                     .child(error)
             }))
-            .child(div().p_3().child(self.composer.clone()))
+            .child(div().p_3().child(composer))
             .children(menu)
             .children(picker)
             .children(viewer)

@@ -13,7 +13,9 @@ use gpui::{
 };
 
 use super::ProfileCard;
-use crate::components::{Avatar, Button, InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
+use crate::components::{
+    Avatar, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, v_flex,
+};
 use crate::profile_card_model::{AwaitedChange, RoomEntry, invite_candidates};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
@@ -372,7 +374,10 @@ impl ProfileCard {
             } => {
                 let action = *action;
                 let confirm = Button::new("profile-dialog-confirm", button_label(action))
-                    .primary()
+                    .map(|button| match action {
+                        ModerationAction::Kick | ModerationAction::Ban => button.danger(),
+                        _ => button.primary(),
+                    })
                     .loading(*busy)
                     .on_click(cx.listener(|this, _, _, cx| this.confirm_moderation(cx)));
                 Modal::new("profile-moderation", confirm_title(action, &name))
@@ -417,7 +422,7 @@ impl ProfileCard {
                     let room_id = room.id.clone();
                     h_flex()
                         .id(SharedString::from(format!("invite-{}", room.id)))
-                        .h(px(40.))
+                        .min_h(fs(40.))
                         .px_2()
                         .gap_2()
                         .rounded(radius::ROW)
@@ -440,7 +445,8 @@ impl ProfileCard {
                                         .child(diddy_i18n::t!("Invited")),
                                 )
                             } else {
-                                el.cursor_pointer()
+                                focus::control(el, &theme)
+                                    .cursor_pointer()
                                     .hover(|el| el.bg(theme.list_hover))
                                     .child(
                                         div()

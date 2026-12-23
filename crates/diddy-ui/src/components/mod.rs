@@ -24,7 +24,7 @@ mod unread_badge;
 pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
-pub use empty_state::{EmptyState, kbd, skeleton};
+pub use empty_state::{EmptyState, kbd, skeleton, skeleton_circle};
 pub use field_frame::FieldFrame;
 pub use icon::{Glyph, icon, icon_20};
 pub use icon_button::{IconButton, IconButtonSize};

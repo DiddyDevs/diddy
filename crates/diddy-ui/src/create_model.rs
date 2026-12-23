@@ -1,7 +1,8 @@
 use diddy_core::create_options::restricted_supported;
-use diddy_core::{RoomAccess, RoomSummary};
+use diddy_core::{RoomAccess, RoomSummary, UserSuggestion};
 
 use crate::icons::Icon;
+use crate::rail::looks_like_user_id;
 use diddy_i18n::{t, t_mark};
 
 /// What is being created.
@@ -17,6 +18,14 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::ChatRoom => t!("New Chat Room"),
         Kind::VoiceRoom => t!("New Voice Room"),
         Kind::Space => t!("New Space"),
+    }
+}
+
+/// What the main button of the form says.
+pub fn action(kind: Kind) -> &'static str {
+    match kind {
+        Kind::ChatRoom | Kind::VoiceRoom => t!("Create Room"),
+        Kind::Space => t!("Create Space"),
     }
 }
 
@@ -130,6 +139,99 @@ pub fn founder_suggestions(rooms: &[RoomSummary], typed: &str, picked: &[String]
     found
 }
 
+/// How many people a picker lists at once.
+pub const PEOPLE_SHOWN: usize = 5;
+
+/// The people one has a direct chat with, most recently active first.
+pub fn recent_people(rooms: &[RoomSummary]) -> Vec<UserSuggestion> {
+    let mut direct: Vec<&RoomSummary> = rooms
+        .iter()
+        .filter(|room| room.is_direct && room.dm_user_id.is_some())
+        .collect();
+    direct.sort_by(|a, b| b.recency.cmp(&a.recency).then_with(|| a.id.cmp(&b.id)));
+    let mut people: Vec<UserSuggestion> = Vec::new();
+    for room in direct {
+        let user_id = room.dm_user_id.clone().unwrap_or_default();
+        if people.iter().all(|person| person.user_id != user_id) {
+            people.push(UserSuggestion {
+                user_id,
+                display_name: room
+                    .dm_display_name
+                    .clone()
+                    .or_else(|| Some(room.title().to_owned()).filter(|name| !name.is_empty())),
+                avatar_url: room.dm_avatar_url.clone(),
+            });
+        }
+    }
+    people
+}
+
+/// The full Matrix ID that was typed, unless it is one's own.
+pub fn typed_id(typed: &str, own: Option<&str>) -> Option<String> {
+    let typed = typed.trim();
+    (looks_like_user_id(typed) && own != Some(typed)).then(|| typed.to_owned())
+}
+
+/// What a picker lists under its field: the recent people while nothing is
+/// typed; else the typed ID itself, the recent people that match and what the
+/// user directory found. Nobody who is chosen already, and not oneself.
+pub fn people_rows(
+    recents: &[UserSuggestion],
+    found: &[UserSuggestion],
+    typed: &str,
+    chosen: &[&str],
+    own: Option<&str>,
+) -> Vec<UserSuggestion> {
+    let term = typed.trim().trim_start_matches('@').to_lowercase();
+    let listed = |person: &&UserSuggestion| {
+        !chosen.contains(&person.user_id.as_str()) && own != Some(person.user_id.as_str())
+    };
+    let mut rows: Vec<UserSuggestion> = Vec::new();
+    let push = |person: &UserSuggestion, rows: &mut Vec<UserSuggestion>| {
+        if listed(&person) && rows.iter().all(|row| row.user_id != person.user_id) {
+            rows.push(person.clone());
+        }
+    };
+    if let Some(user_id) = typed_id(typed, own) {
+        let known = recents
+            .iter()
+            .chain(found)
+            .find(|person| person.user_id == user_id);
+        let typed = known.cloned().unwrap_or(UserSuggestion {
+            user_id,
+            display_name: None,
+            avatar_url: None,
+        });
+        push(&typed, &mut rows);
+    }
+    let matches = |person: &&UserSuggestion| {
+        term.is_empty()
+            || person.name().to_lowercase().contains(&term)
+            || person.user_id.to_lowercase().contains(&term)
+    };
+    for person in recents.iter().filter(matches) {
+        push(person, &mut rows);
+    }
+    if !term.is_empty() {
+        for person in found {
+            push(person, &mut rows);
+        }
+    }
+    rows.truncate(PEOPLE_SHOWN);
+    rows
+}
+
+/// Whom a dialog acts on: the chosen people, and the ID still in the field.
+pub fn people_targets(chosen: &[&str], typed: &str, own: Option<&str>) -> Vec<String> {
+    let mut targets: Vec<String> = chosen.iter().map(|id| (*id).to_owned()).collect();
+    if let Some(typed) = typed_id(typed, own)
+        && !targets.contains(&typed)
+    {
+        targets.push(typed);
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +314,84 @@ mod tests {
             ["@alice:a.org"]
         );
         assert!(founder_suggestions(&rooms, " ", &[]).is_empty());
+    }
+
+    fn person(id: &str, name: Option<&str>) -> UserSuggestion {
+        UserSuggestion {
+            user_id: id.into(),
+            display_name: name.map(Into::into),
+            avatar_url: None,
+        }
+    }
+
+    fn ids(people: &[UserSuggestion]) -> Vec<&str> {
+        people
+            .iter()
+            .map(|person| person.user_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn recent_people_are_the_direct_chats_newest_first() {
+        let dm = |room: &str, user: &str, recency| RoomSummary {
+            id: room.into(),
+            is_direct: true,
+            dm_user_id: Some(user.into()),
+            recency,
+            ..Default::default()
+        };
+        let group = RoomSummary {
+            id: "!g".into(),
+            ..Default::default()
+        };
+        let rooms = [
+            dm("!1", "@old:a", Some(1)),
+            dm("!2", "@new:a", Some(9)),
+            group,
+            dm("!3", "@never:a", None),
+            dm("!4", "@new:a", Some(2)),
+        ];
+        assert_eq!(
+            ids(&recent_people(&rooms)),
+            ["@new:a", "@old:a", "@never:a"]
+        );
+    }
+
+    #[test]
+    fn a_picker_lists_recent_people_until_one_types() {
+        let recents = [person("@bob:a", Some("Bob")), person("@eve:a", Some("Eve"))];
+        let found = [person("@bobby:a", None), person("@bob:a", Some("Bob"))];
+        let rows =
+            |typed, chosen: &[&str]| people_rows(&recents, &found, typed, chosen, Some("@me:a"));
+        assert_eq!(ids(&rows("", &[])), ["@bob:a", "@eve:a"]);
+        assert_eq!(ids(&rows("@BOB", &[])), ["@bob:a", "@bobby:a"]);
+        assert_eq!(ids(&rows("bob", &["@bob:a"])), ["@bobby:a"]);
+        // A full ID nobody knows can be chosen as it is.
+        assert_eq!(ids(&rows("@zed:b", &[]))[0], "@zed:b");
+        assert!(rows("@me:a", &[]).iter().all(|p| p.user_id != "@me:a"));
+    }
+
+    #[test]
+    fn a_picker_shows_only_a_handful() {
+        let many: Vec<_> = (0..20).map(|n| person(&format!("@u{n}:a"), None)).collect();
+        assert_eq!(people_rows(&many, &[], "", &[], None).len(), PEOPLE_SHOWN);
+    }
+
+    #[test]
+    fn the_id_in_the_field_counts_too() {
+        assert_eq!(people_targets(&["@a:x"], "@b:x", None), ["@a:x", "@b:x"]);
+        assert_eq!(people_targets(&["@a:x"], "@a:x", None), ["@a:x"]);
+        assert_eq!(people_targets(&[], "bob", None), Vec::<String>::new());
+        assert_eq!(
+            people_targets(&[], "@me:x", Some("@me:x")),
+            Vec::<String>::new()
+        );
+        assert_eq!(typed_id(" @b:x ", None).as_deref(), Some("@b:x"));
+    }
+
+    #[test]
+    fn the_main_button_names_what_it_makes() {
+        assert_eq!(action(Kind::VoiceRoom), "Create Room");
+        assert_eq!(action(Kind::Space), "Create Space");
     }
 }

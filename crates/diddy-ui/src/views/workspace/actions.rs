@@ -438,8 +438,9 @@ impl Workspace {
         cx.subscribe_in(
             &panel,
             window,
-            |this, _, OpenViewer(media): &OpenViewer, window, cx| {
-                this.open_viewer(media.clone(), window, cx)
+            |this, panel, OpenViewer(media): &OpenViewer, window, cx| {
+                let source = crate::views::image_viewer::ViewerSource::Thread(panel.clone());
+                this.open_viewer(media.clone(), source, window, cx)
             },
         )
         .detach();

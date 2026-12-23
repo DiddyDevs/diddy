@@ -197,6 +197,17 @@ pub struct TimelineView {
 impl EventEmitter<MessageIntent> for TimelineView {}
 
 impl TimelineView {
+    /// The room on screen.
+    pub fn room_id(&self) -> Option<&str> {
+        self.room_id.as_deref()
+    }
+
+    /// The files of the messages shown, for the viewers' names, dates and
+    /// arrows.
+    pub fn viewer_entries(&self) -> Vec<super::image_viewer::ViewerEntry> {
+        super::image_viewer::viewer_entries(&self.items, &self.filter)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, state, window, cx| {

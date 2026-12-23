@@ -847,6 +847,11 @@ impl Watch {
         ThreadListEntry {
             root_event_id: item.root_event.event_id.to_string(),
             root_sender: self.name_of(&item.root_event).await,
+            root_sender_id: item.root_event.sender.to_string(),
+            latest_sender_id: item
+                .latest_event
+                .as_ref()
+                .map(|latest| latest.sender.to_string()),
             root_snippet: if is_expired(item.root_event.timestamp.0.into(), cutoff) {
                 diddy_i18n::t!("Original message not available").to_owned()
             } else {

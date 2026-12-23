@@ -1,21 +1,23 @@
-//! Create Chat: the page behind "New Message", where the user starts a direct
-//! chat by typing a user ID and choosing whether it is encrypted.
+//! "New Message": the page where the user starts a direct chat, by picking
+//! somebody or typing a user ID, and chooses whether it is encrypted.
 
 use gpui::prelude::*;
 use gpui::{Entity, Focusable, FontWeight, SharedString, Window, div, px};
 
+use super::room_dialogs::choice::switch_row;
+use super::room_dialogs::people::{PeopleEvent, PeoplePicker};
 use super::sidebar::HEADER_HEIGHT;
-use crate::components::{Button, InputEvent, TextInput, Toggle, h_flex, icon, v_flex};
+use crate::components::{Button, IconButton, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::rail::{self, RailSelection};
+use crate::rail::RailSelection;
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::theme::{ActiveTheme as _, font_size, fs};
 
-const CONTENT_WIDTH: f32 = 520.;
+const CONTENT_WIDTH: f32 = 480.;
 
 pub struct CreateChatView {
     state: Entity<AppState>,
-    user_id: Entity<TextInput>,
+    people: Entity<PeoplePicker>,
     encrypted: bool,
     invalid_user_id: bool,
     busy: bool,
@@ -25,22 +27,21 @@ pub struct CreateChatView {
 impl CreateChatView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let user_id = cx.new(|cx| TextInput::new(window, cx).placeholder("@username:server"));
+        let people = cx.new(|cx| PeoplePicker::new(diddy_i18n::t!("To"), true, window, cx));
         cx.subscribe_in(
-            &user_id,
+            &people,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.edited(cx),
-                InputEvent::PressEnter { .. } => this.create(window, cx),
-                InputEvent::PressEscape => this.state.update(cx, |state, cx| state.close_page(cx)),
-                _ => {}
+            |this, _, event: &PeopleEvent, window, cx| match event {
+                PeopleEvent::Changed => this.edited(cx),
+                PeopleEvent::Submit => this.create(window, cx),
+                PeopleEvent::Escape => this.state.update(cx, |state, cx| state.close_page(cx)),
             },
         )
         .detach();
-        user_id.focus_handle(cx).focus(window, cx);
+        people.focus_handle(cx).focus(window, cx);
         Self {
             state,
-            user_id,
+            people,
             encrypted: true,
             invalid_user_id: false,
             busy: false,
@@ -48,14 +49,11 @@ impl CreateChatView {
         }
     }
 
-    /// The user changed the user ID, so the errors about the old one are
-    /// stale.
+    /// The user changed the choice, so the errors about the old one are stale.
     fn edited(&mut self, cx: &mut Context<Self>) {
-        if self.invalid_user_id || self.error.is_some() {
-            self.invalid_user_id = false;
-            self.error = None;
-            cx.notify();
-        }
+        self.invalid_user_id = false;
+        self.error = None;
+        cx.notify();
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -64,16 +62,12 @@ impl CreateChatView {
         }
         self.invalid_user_id = false;
         self.error = None;
-        let user_id = self.user_id.read(cx).value().trim().to_string();
-        if user_id.is_empty() {
-            cx.notify();
-            return;
-        }
-        if !rail::looks_like_user_id(&user_id) {
+        // An ID still in the field counts over the person picked before it.
+        let Some(user_id) = self.people.read(cx).targets(cx).pop() else {
             self.invalid_user_id = true;
             cx.notify();
             return;
-        }
+        };
         self.busy = true;
         cx.notify();
 
@@ -81,15 +75,15 @@ impl CreateChatView {
             .state
             .read(cx)
             .core()
-            .create_chat(user_id, self.encrypted);
+            .create_chat(user_id.clone(), self.encrypted);
         cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
                     Ok(room_id) => {
-                        this.user_id
-                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        this.people
+                            .update(cx, |people, cx| people.finish(&[user_id], window, cx));
                         this.state.update(cx, |state, cx| {
                             state.select_rail(RailSelection::Home, cx);
                             state.select_room_when_available(room_id, cx);
@@ -108,117 +102,58 @@ impl Render for CreateChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
-        let label = |text: &'static str| {
-            div()
-                .text_size(fs(font_size::BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .child(text)
-        };
-        let warning = |text: SharedString, color| {
+        let ready = !self.people.read(cx).targets(cx).is_empty();
+        let warning = |text: SharedString| {
             h_flex()
                 .gap(px(6.))
-                .text_color(color)
+                .text_color(theme.danger)
+                .text_size(fs(font_size::BODY))
                 .child(icon(Icon::Warning, px(16.)))
-                .child(
-                    div()
-                        .text_size(fs(font_size::BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(text),
-                )
+                .child(div().flex_1().min_w_0().child(text))
         };
 
         let form = v_flex()
             .w_full()
             .max_w(px(CONTENT_WIDTH))
-            .gap(px(24.))
+            .gap(px(16.))
             .child(
-                v_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pb(px(8.))
-                    .child(icon(Icon::Mention, px(40.)))
-                    .child(
-                        div()
-                            .text_size(fs(font_size::TITLE2))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Create Chat")),
-                    )
-                    .child(
-                        div()
-                            .text_size(fs(font_size::BODY))
-                            .text_color(theme.muted_foreground)
-                            .text_center()
-                            .child(diddy_i18n::t!(
-                                "Start a private, encrypted chat by entering a user ID."
-                            )),
-                    ),
+                div()
+                    .text_size(fs(font_size::BODY))
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::t!(
+                        "Start a direct chat with somebody you know or with any Matrix ID."
+                    )),
             )
+            .child(self.people.clone())
+            .when(self.invalid_user_id, |el| {
+                el.child(warning(
+                    diddy_i18n::t!("Please enter a valid User ID.").into(),
+                ))
+            })
+            .child(switch_row(
+                "create-chat-encryption",
+                diddy_i18n::t!("End-to-End Encryption"),
+                diddy_i18n::t!("Can't be turned off once the room exists."),
+                self.encrypted,
+                move |checked, _, cx| {
+                    this.update(cx, |this, cx| {
+                        this.encrypted = checked;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+                &theme,
+            ))
+            .children(self.error.clone().map(warning))
             .child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(label(diddy_i18n::t!("User ID")))
-                    .child(self.user_id.clone())
-                    .when(self.invalid_user_id, |el| {
-                        el.child(warning(
-                            diddy_i18n::t!("Please enter a valid User ID.").into(),
-                            theme.danger,
-                        ))
-                    }),
-            )
-            .child(
-                v_flex()
-                    .gap(px(4.))
-                    .child(label(diddy_i18n::t!("Options")))
-                    .child(
-                        h_flex()
-                            .p(px(12.))
-                            .gap(px(16.))
-                            .rounded(radius::CONTROL)
-                            .bg(theme.surface_variant)
-                            .border_1()
-                            .border_color(theme.surface_variant_line)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(fs(font_size::BODY))
-                                            .child(diddy_i18n::t!("End-to-End Encryption")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(fs(font_size::CAPTION))
-                                            .text_color(theme.muted_foreground)
-                                            .child(
-                                                diddy_i18n::t!(
-                                                    "Once this feature is enabled, it can't be disabled after the room is created."
-                                                ),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                Toggle::new("create-chat-encryption", self.encrypted)
-                                    .disabled(self.busy)
-                                    .on_change(move |checked, _, cx| {
-                                        this.update(cx, |this, cx| {
-                                            this.encrypted = checked;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                    }),
-                            ),
-                    ),
-            )
-            .children(self.error.clone().map(|error| warning(error, theme.danger)))
-            .child(
-                Button::new("create-chat-submit", diddy_i18n::t!("Create"))
-                    .primary()
-                    .tall()
-                    .loading(self.busy)
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                h_flex().justify_end().child(
+                    Button::new("create-chat-submit", diddy_i18n::t!("Start Chat"))
+                        .primary()
+                        .tall()
+                        .loading(self.busy)
+                        .disabled(self.busy || !ready)
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                ),
             );
 
         v_flex()
@@ -230,30 +165,23 @@ impl Render for CreateChatView {
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
                     .pl(px(16.))
-                    .pr(px(8.))
+                    .pr(px(12.))
                     .gap(px(8.))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(icon(Icon::Mention, px(20.)))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(fs(font_size::CALLOUT))
                             .line_height(fs(20.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Create Chat")),
+                            .child(diddy_i18n::t!("New Message")),
                     )
-                    .child(div().flex_1())
                     .child(
-                        div()
-                            .id("create-chat-close")
-                            .size(px(36.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(radius::CONTROL)
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(icon(Icon::Cross, px(20.)))
+                        IconButton::new("create-chat-close", Icon::Cross, diddy_i18n::t!("Close"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |state, cx| state.close_page(cx))
                             })),
@@ -268,7 +196,7 @@ impl Render for CreateChatView {
                         h_flex()
                             .justify_center()
                             .px(px(16.))
-                            .py(px(32.))
+                            .py(px(24.))
                             .child(form),
                     ),
             )

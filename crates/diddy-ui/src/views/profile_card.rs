@@ -3,10 +3,11 @@
 //! of [`ProfileCard`] next to the clicked name and for the preview of the
 //! profile settings.
 //!
-//! On somebody else's card, Call and Message sit right of the avatar and a
-//! row of chips (share, server, power, mutual rooms, options) below; the
-//! options hold Invite, Block and the moderation of the room the card was
-//! opened in (`chips.rs`, `dialogs.rs`).
+//! On somebody else's card, Message (the main action), Call and a menu sit
+//! right of the avatar, and a row of chips (their role, mutual rooms, a
+//! foreign server) below the profile. The menu holds what else one can do:
+//! copying, the server, Invite, Block and the moderation of the room the card
+//! was opened in (`chips.rs`, `dialogs.rs`).
 
 mod chips;
 mod dialogs;
@@ -20,16 +21,16 @@ use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, ClipboardItem, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, Hsla, Image, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, SharedString,
-    Task, Window, anchored, deferred, div, linear_color_stop, linear_gradient, point, px,
+    AnyElement, App, ClipboardItem, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, Hsla,
+    Image, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, SharedString, Task, Window,
+    anchored, deferred, div, linear_color_stop, linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
 use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
-use crate::components::{Avatar, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
 use crate::profile_card_model::{
@@ -38,7 +39,7 @@ use crate::profile_card_model::{
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     CardLayout, CardTab, CardTheme, card_layout, hero_size, meta_chips, shown_layout,
@@ -47,6 +48,8 @@ use diddy_core::profile_layout::{
 
 /// Ring around the avatar that sets it off from the banner.
 const AVATAR_RING: f32 = 4.;
+/// The height of the header of a profile without a banner or colours.
+const PLAIN_BANNER: f32 = 64.;
 /// How long a chip shows its check after copying.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// How long Call waits for a new direct chat to arrive before it calls.
@@ -78,8 +81,10 @@ pub type AvatarHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// What the owner of a card adds to it.
 #[derive(Default)]
 pub struct CardParts {
-    /// Buttons right of the avatar, below the banner (Call, Message).
+    /// Buttons right of the avatar, below the banner (Message, Call).
     pub actions: Option<AnyElement>,
+    /// The button after the user ID that copies it.
+    pub id_action: Option<AnyElement>,
     /// The chips below the profile.
     pub meta: Option<AnyElement>,
     /// Notices and errors at the bottom.
@@ -93,6 +98,9 @@ pub struct CardParts {
     pub on_tab: Option<TabHandler>,
     /// Opens the large profile window.
     pub on_avatar: Option<AvatarHandler>,
+    /// The banner's top corners, to fit the surface around the card; small
+    /// when `None`.
+    pub corner: Option<Pixels>,
 }
 
 /// The colours of a card: the owner can pin it to light or dark.
@@ -153,18 +161,21 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
             avatar.into_any_element()
         }
     };
-    let presence_line = [
-        data.presence.map(|p| presence_label(p).to_owned()),
-        data.status_message
-            .filter(|m| !m.trim().is_empty())
-            .map(str::to_owned),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let status_message = data
+        .status_message
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
 
-    let banner = banner(data.profile, data.banner_preview, color, banner_height, cx);
+    let corner = parts.corner.unwrap_or(radius::SMALL);
+    let banner = banner(
+        data.profile,
+        data.banner_preview,
+        color,
+        banner_height,
+        corner,
+        cx,
+    );
     let badges: Vec<AnyElement> = data
         .profile
         .iter()
@@ -229,6 +240,8 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
                 .child(ring)
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .justify_end()
                         .gap_2()
                         .when(data.profile.is_none(), |el| {
                             el.child(Spinner::new().size(px(16.)))
@@ -245,10 +258,24 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(styled_name(name, &name_style, Some(color))),
                 )
-                .child(small(data.user_id.to_owned()))
-                .when(!presence_line.is_empty(), |el| {
-                    el.child(small(presence_line))
-                })
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(small(data.user_id.to_owned()).min_w_0().truncate())
+                        .children(parts.id_action),
+                )
+                .children(data.presence.map(|presence| {
+                    h_flex()
+                        .gap(px(6.))
+                        .child(status_icon(presence, px(10.)))
+                        .child(small(presence_label(presence).to_owned()))
+                }))
+                .children(status_message.map(|message| {
+                    div()
+                        .text_size(fs(font_size::BODY))
+                        .line_height(fs(18.))
+                        .child(message)
+                }))
                 .when(!badges.is_empty(), |el| {
                     el.child(h_flex().flex_wrap().gap_1p5().children(badges))
                 }),
@@ -272,6 +299,7 @@ fn banner(
     preview: Option<Arc<Image>>,
     name: Hsla,
     height: f32,
+    corner: Pixels,
     cx: &mut App,
 ) -> AnyElement {
     let diddy = profile.and_then(|p| p.diddy.as_ref());
@@ -285,7 +313,7 @@ fn banner(
             .w_full()
             .h(px(height))
             .flex_none()
-            .rounded_t_lg()
+            .rounded_t(corner)
             .object_fit(ObjectFit::Cover)
             .into_any_element();
     }
@@ -294,7 +322,14 @@ fn banner(
     let from = card.and_then(|c| color(c.from.as_ref()));
     let to = card.and_then(|c| color(c.to.as_ref()));
     let accent = card.and_then(|c| color(c.accent.as_ref()));
-    let area = div().w_full().h(px(height)).flex_none().rounded_t_lg();
+    // Without a picture or colours of their own the header stays low and
+    // quiet: a tint of the name colour.
+    let height = if from.or(accent).is_none() {
+        height.min(PLAIN_BANNER)
+    } else {
+        height
+    };
+    let area = div().w_full().h(px(height)).flex_none().rounded_t(corner);
     match (from, to) {
         (Some(from), Some(to)) => {
             let angle = card.and_then(|c| c.angle).unwrap_or(135.) as f32;
@@ -304,7 +339,7 @@ fn banner(
                 linear_color_stop(to, 1.),
             ))
         }
-        _ => area.bg(from.or(accent).unwrap_or_else(|| name.opacity(0.5))),
+        _ => area.bg(from.or(accent).unwrap_or_else(|| name.opacity(0.22))),
     }
     .into_any_element()
 }
@@ -373,20 +408,20 @@ pub enum ProfileCardEvent {
     ExploreServer(String),
 }
 
-/// The chip menus of the card.
+/// The menus of the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardMenu {
-    Share,
     Server,
     Power,
     Mutual,
     Options,
 }
 
-/// Which chip shows its check after copying.
+/// Which button shows its check after copying.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Copied {
-    Share,
+    /// The user ID or the link to the user.
+    User,
     Server,
 }
 
@@ -404,10 +439,9 @@ pub struct ProfileCard {
     /// The room the card was opened in: moderation and power apply there.
     room_id: Option<String>,
     focus: FocusHandle,
-    /// The card's top corner in window coordinates, and whether that is its
-    /// right corner.
-    corner: Point<Pixels>,
-    opens_left: bool,
+    /// Where the card was clicked, and the span of the window it keeps clear.
+    click: Point<Pixels>,
+    keep: Option<(f32, f32)>,
     /// The direct chat is being opened.
     opening_chat: bool,
     /// The direct chat is being opened to call.
@@ -443,11 +477,13 @@ impl EventEmitter<ProfileCardEvent> for ProfileCard {}
 
 impl ProfileCard {
     /// A card for `user`, next to a click at `click` (window coordinates),
-    /// about their membership of `room_id`.
+    /// about their membership of `room_id`. `keep` is what it should not
+    /// cover (see [`crate::profile_card_model::kept_span`]).
     pub fn new(
         user: UserRef,
         room_id: Option<String>,
         click: Point<Pixels>,
+        keep: Option<(f32, f32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -475,18 +511,13 @@ impl ProfileCard {
         }
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (x, y, opens_left) = card_position(
-            f32::from(click.x),
-            f32::from(click.y),
-            f32::from(window.viewport_size().width),
-        );
         let mut this = Self {
             state,
             user,
             room_id,
             focus,
-            corner: point(px(x), px(y)),
-            opens_left,
+            click,
+            keep,
             opening_chat: false,
             calling: false,
             copied: None,
@@ -799,60 +830,93 @@ impl ProfileCard {
         }
     }
 
-    /// Message, or Edit profile on the own card, as pills; Call before
-    /// Message. Message takes the profile's accent colour.
-    fn actions(&self, own: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// Message, or Edit profile on the own card, as the main action, then
+    /// Call and the menu. Message takes the profile's accent colour.
+    fn actions(&self, own: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let profile = self.state.read(cx).profile(&self.user.id);
         let (fill, text) = accent_of(profile).unwrap_or((theme.primary, theme.primary_foreground));
-        let solid = move |id: &'static str, glyph: Icon, label: &'static str, busy: bool| {
-            pill(id, glyph, label, busy)
-                .bg(fill)
-                .text_color(text)
-                .hover(move |el| el.opacity(0.9))
+        let solid = {
+            let theme = theme.clone();
+            move |id: &'static str, glyph: Icon, label: &'static str, busy: bool| {
+                focus::control(pill(id, glyph, label, busy), &theme)
+                    .bg(fill)
+                    .text_color(text)
+                    .hover(move |el| el.opacity(0.9))
+            }
         };
-        if own {
-            return solid(
+        let main = if own {
+            solid(
                 "profile-edit",
                 Icon::Pencil,
                 diddy_i18n::t!("Edit Profile"),
                 false,
             )
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileCardEvent::Edit)))
-            .into_any_element();
-        }
-        let in_call = self.state.read(cx).calls.active_room().is_some();
-        let call_tip = if in_call {
-            diddy_i18n::t!("Leaves your current call")
         } else {
-            diddy_i18n::t!("Call Privately")
+            solid(
+                "profile-message",
+                Icon::Message,
+                diddy_i18n::t!("Message"),
+                self.opening_chat,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.message(cx)))
         };
+        let call = (!own).then(|| {
+            let in_call = self.state.read(cx).calls.active_room().is_some();
+            let tip = if in_call {
+                diddy_i18n::t!("Leaves your current call")
+            } else {
+                diddy_i18n::t!("Call Privately")
+            };
+            round("profile-call", Icon::Phone, tip, self.calling, theme)
+                .on_click(cx.listener(|this, _, _, cx| this.call(cx)))
+        });
+        let more = round(
+            "profile-more",
+            Icon::HorizontalDots,
+            diddy_i18n::t!("More options"),
+            self.blocking,
+            theme,
+        )
+        .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Options, event, cx)));
         h_flex()
-            .gap_2()
-            .child(
-                pill(
-                    "profile-call",
-                    Icon::Phone,
-                    diddy_i18n::t!("Call"),
-                    self.calling,
-                )
-                .bg(theme.secondary)
-                .border_1()
-                .border_color(theme.secondary_line)
-                .text_color(theme.foreground)
-                .hover(|el| el.bg(theme.secondary_hover))
-                .tooltip(move |_, cx| Tooltip::text(call_tip, cx))
-                .on_click(cx.listener(|this, _, _, cx| this.call(cx))),
-            )
-            .child(
-                solid(
-                    "profile-message",
-                    Icon::Message,
-                    diddy_i18n::t!("Message"),
-                    self.opening_chat,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.message(cx))),
-            )
+            .flex_wrap()
+            .justify_end()
+            .gap(px(4.))
+            .child(main)
+            .children(call)
+            .child(more)
+            .into_any_element()
+    }
+
+    /// The button after the user ID that copies it.
+    fn copy_id(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.user.id.clone();
+        let copied = self.copied == Some(Copied::User);
+        let hover = theme.ghost_hover;
+        let button = h_flex()
+            .id("profile-copy-id")
+            .flex_none()
+            .size(px(22.))
+            .justify_center()
+            .rounded(radius::SMALL)
+            .child(if copied {
+                icon(Icon::Check, px(14.)).color(theme.success)
+            } else {
+                icon(Icon::Link, px(14.)).color(theme.muted_foreground)
+            })
+            .tooltip(move |_, cx| {
+                let tip = if copied {
+                    diddy_i18n::t!("Copied")
+                } else {
+                    diddy_i18n::t!("Copy User ID")
+                };
+                Tooltip::text(tip, cx)
+            });
+        focus::control(button, theme)
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.copy(id.clone(), Copied::User, cx)))
             .into_any_element()
     }
 }
@@ -867,8 +931,10 @@ fn pill(
     h_flex()
         .id(id)
         .flex_none()
-        .h(px(32.))
-        .px(px(14.))
+        .h(fs(32.))
+        // Tight, so that the row also fits beside the avatar at the largest
+        // text size.
+        .px(px(10.))
         .gap(px(6.))
         .rounded_full()
         .cursor_pointer()
@@ -882,6 +948,40 @@ fn pill(
             }
         })
         .child(label)
+}
+
+/// A round 30 px button next to the pill, in the card's colours, which may be
+/// pinned to light or dark.
+fn round(
+    id: &'static str,
+    glyph: Icon,
+    tooltip: &'static str,
+    busy: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = theme.secondary_hover;
+    let button = h_flex()
+        .id(id)
+        .flex_none()
+        // Only an icon, which does not grow with the text either.
+        .size(px(30.))
+        .justify_center()
+        .rounded_full()
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.secondary_line)
+        .text_color(theme.foreground)
+        .tooltip(move |_, cx| Tooltip::text(tooltip, cx))
+        .map(|el| {
+            if busy {
+                el.child(Spinner::new().size(px(14.)))
+            } else {
+                el.child(icon(glyph, px(16.)))
+            }
+        });
+    focus::control(button, theme)
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
 }
 
 impl Render for ProfileCard {
@@ -924,8 +1024,9 @@ impl Render for ProfileCard {
             view.update(cx, |this, cx| this.open_large(window, cx)).ok();
         });
         let parts = CardParts {
-            actions: Some(self.actions(own, cx)),
-            meta: Some(self.chips(own, show, &card_theme, cx)),
+            actions: Some(self.actions(own, &card_theme, cx)),
+            id_action: Some(self.copy_id(&card_theme, cx)),
+            meta: self.chips(own, show, &card_theme, cx),
             footer: self.notices(cx),
             large: self.large,
             shared_rooms: (show.mutual_tab && !own)
@@ -934,6 +1035,8 @@ impl Render for ProfileCard {
             tab: self.tab,
             on_tab: Some(on_tab),
             on_avatar: (!self.large).then_some(on_avatar),
+            // Inside the card's border.
+            corner: Some(radius::PANEL - px(2.)),
         };
         let body = card_body(
             CardData {
@@ -980,7 +1083,7 @@ impl Render for ProfileCard {
             .w(px(width))
             .max_h(max_height)
             .overflow_y_scroll()
-            .rounded_lg()
+            .rounded(radius::PANEL)
             .map(|el| match accent {
                 Some(accent) => el.border_2().border_color(accent),
                 None => el.border_1().border_color(card_theme.border),
@@ -1024,15 +1127,16 @@ impl Render for ProfileCard {
             )
             .with_priority(1)
         } else {
-            let corner = if self.opens_left {
-                Anchor::TopRight
-            } else {
-                Anchor::TopLeft
-            };
+            let (x, y) = card_position(
+                f32::from(self.click.x),
+                f32::from(self.click.y),
+                f32::from(viewport.width),
+                width,
+                self.keep,
+            );
             deferred(
                 anchored()
-                    .position(self.corner)
-                    .anchor(corner)
+                    .position(point(px(x), px(y)))
                     .snap_to_window_with_margin(px(WINDOW_MARGIN))
                     .child(surface),
             )

@@ -1,17 +1,17 @@
-//! The chips below the profile (Share, server, power, mutual rooms and
-//! options) and the menus they open.
+//! The chips below the profile (role, mutual rooms and a foreign server), the
+//! menus they open and the menu of the card's "…" button.
 
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Pixels, Point, SharedString,
-    Stateful, anchored, deferred, div, point, px,
+    Stateful, WeakEntity, Window, anchored, deferred, div, point, px,
 };
 
 use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
 use diddy_core::member_moderation::menu_label;
 use diddy_core::profile_layout::MetaChips;
 
-use crate::components::{Avatar, Glyph, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Avatar, ContextMenu, Glyph, Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_card_model::{
     group_mutual_rooms, invite_candidates, mutual_rooms_label, server_of, server_url, user_link,
@@ -19,7 +19,7 @@ use crate::profile_card_model::{
 use crate::profile_model::parse_color;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
-const CHIP_HEIGHT: f32 = 26.;
+const CHIP_HEIGHT: f32 = 28.;
 const MENU_WIDTH: f32 = 200.;
 /// Where a chip's menu opens relative to the click on the chip.
 const MENU_OFFSET: Point<Pixels> = point(px(-16.), px(16.));
@@ -38,11 +38,11 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
         Some(tone) => tone.opacity(0.2),
         None => theme.secondary_hover,
     };
-    h_flex()
+    let chip = h_flex()
         .id(id)
         .flex_none()
         .max_w(px(220.))
-        .h(px(CHIP_HEIGHT))
+        .h(fs(CHIP_HEIGHT))
         .px(px(10.))
         .gap(px(6.))
         .rounded_full()
@@ -51,7 +51,8 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
         .bg(bg)
         .text_color(fg)
         .text_size(fs(font_size::CAPTION))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::MEDIUM);
+    focus::control(chip, theme)
         .cursor_pointer()
         .hover(move |el| el.bg(hover))
 }
@@ -130,14 +131,15 @@ fn menu_row(
     };
     h_flex()
         .id(id)
-        .h(px(32.))
+        .min_h(fs(32.))
         .px_2()
         .gap_2()
-        .rounded_md()
+        .rounded(radius::SMALL)
         .text_color(color)
         .when(disabled, |el| el.opacity(0.5))
         .when(!disabled, |el| {
-            el.cursor_pointer()
+            focus::control(el, theme)
+                .cursor_pointer()
                 .hover(|el| el.bg(theme.list_hover))
                 .active(|el| el.bg(theme.list_active))
         })
@@ -158,7 +160,12 @@ fn heading(text: &'static str, theme: &Theme) -> Div {
 }
 
 impl ProfileCard {
-    fn toggle_menu(&mut self, menu: CardMenu, event: &ClickEvent, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(
+        &mut self,
+        menu: CardMenu,
+        event: &ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = match self.menu {
             Some((open, _)) if open == menu => None,
             _ => Some((menu, event.position())),
@@ -170,45 +177,28 @@ impl ProfileCard {
         self.menu.is_some_and(|(open, _)| open == menu)
     }
 
-    /// The chips row of the card.
+    /// The chips row of the card, if it has any: the role in the room, the
+    /// rooms in common and the server, when it is another one than one's own.
     pub(super) fn chips(
         &self,
         own: bool,
         show: MetaChips,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let theme = theme.clone();
         let state = self.state.read(cx);
         let own_server = state.own_user_id().and_then(server_of).map(str::to_owned);
         let user_id = self.user.id.clone();
 
-        let share = chip(
-            "profile-chip-share",
-            (self.copied == Some(Copied::Share)).then_some(theme.success),
-            &theme,
-        )
-        .child(if self.copied == Some(Copied::Share) {
-            icon(Icon::Check, px(14.))
-        } else {
-            lead(self.menu_open(CardMenu::Share), Icon::Link)
-        })
-        .child(diddy_i18n::t!("Share"))
-        .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Share, event, cx)));
-
         let server = server_of(&user_id)
             .filter(|_| show.server_and_power)
+            .filter(|server| own_server.as_deref() != Some(*server))
             .map(|server| {
-                let foreign = own_server.as_deref() != Some(server);
-                let tone = if self.copied == Some(Copied::Server) {
-                    Some(theme.success)
-                } else if foreign {
-                    Some(theme.warning)
-                } else {
-                    None
-                };
-                chip("profile-chip-server", tone, &theme)
-                    .child(if self.copied == Some(Copied::Server) {
+                let copied = self.copied == Some(Copied::Server);
+                let tone = if copied { theme.success } else { theme.warning };
+                chip("profile-chip-server", Some(tone), &theme)
+                    .child(if copied {
                         icon(Icon::Check, px(14.))
                     } else {
                         lead(self.menu_open(CardMenu::Server), Icon::Server)
@@ -217,6 +207,7 @@ impl ProfileCard {
                     .on_click(cx.listener(|this, event, _, cx| {
                         this.toggle_menu(CardMenu::Server, event, cx)
                     }))
+                    .into_any_element()
             });
 
         let power = self
@@ -247,39 +238,21 @@ impl ProfileCard {
                         this.toggle_menu(CardMenu::Power, event, cx)
                     }))
                 })
+                .into_any_element()
             });
 
         let mutual = (!own && show.mutual_chip)
             .then(|| self.mutual_chip(&theme, cx))
             .flatten();
 
-        let options =
-            (!own).then(|| {
-                chip("profile-chip-options", None, &theme)
-                    .px(px(8.))
-                    .map(|el| {
-                        if self.blocking {
-                            el.child(Spinner::new().size(px(12.)))
-                        } else {
-                            el.child(icon(Icon::HorizontalDots, px(14.)))
-                        }
-                    })
-                    .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("More options"), cx))
-                    .on_click(cx.listener(|this, event, _, cx| {
-                        this.toggle_menu(CardMenu::Options, event, cx)
-                    }))
-            });
-
-        h_flex()
-            .pt_1()
-            .flex_wrap()
-            .gap_1p5()
-            .child(share)
-            .children(server)
-            .children(power)
-            .children(mutual)
-            .children(options)
-            .into_any_element()
+        let chips: Vec<AnyElement> = [power, mutual, server].into_iter().flatten().collect();
+        (!chips.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_1p5()
+                .children(chips)
+                .into_any_element()
+        })
     }
 
     /// The mutual rooms chip; `None` when the server does not tell.
@@ -313,7 +286,7 @@ impl ProfileCard {
         .map(IntoElement::into_any_element)
     }
 
-    /// The open chip menu, if any.
+    /// The open menu of the card, if any.
     pub(super) fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (menu, position) = self.menu?;
         let theme = cx.theme().clone();
@@ -324,11 +297,12 @@ impl ProfileCard {
             }
         };
         let body = match menu {
-            CardMenu::Share => self.share_menu(&theme, cx),
             CardMenu::Server => self.server_menu(&theme, cx)?,
             CardMenu::Power => self.power_menu(&theme, cx)?,
             CardMenu::Mutual => self.mutual_menu(&theme, cx)?,
-            CardMenu::Options => self.options_menu(&theme, cx),
+            CardMenu::Options => {
+                return Some(self.options_menu(position, cx).into_any_element());
+            }
         };
         Some(menu_popover(
             "profile-card-menu",
@@ -337,39 +311,6 @@ impl ProfileCard {
             body,
             &theme,
         ))
-    }
-
-    fn share_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let id = self.user.id.clone();
-        let link = user_link(&id);
-        v_flex()
-            .child(
-                menu_item(
-                    "share-copy-id",
-                    diddy_i18n::t!("Copy User ID"),
-                    false,
-                    false,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    this.copy(id.clone(), Copied::Share, cx);
-                })),
-            )
-            .child(
-                menu_item(
-                    "share-copy-link",
-                    diddy_i18n::t!("Copy User Link"),
-                    false,
-                    false,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu = None;
-                    this.copy(link.clone(), Copied::Share, cx);
-                })),
-            )
-            .into_any_element()
     }
 
     fn server_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -495,70 +436,134 @@ impl ProfileCard {
         Some(body.into_any_element())
     }
 
-    fn options_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let blocked = self.ignored == Some(true);
+    /// Everything else one can do with this person, behind the "…" button.
+    fn options_menu(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> ContextMenu {
+        let view = cx.weak_entity();
         let state = self.state.read(cx);
+        let own = state.own_user_id() == Some(self.user.id.as_str());
+        let own_server = state.own_user_id().and_then(server_of).map(str::to_owned);
+        let blocked = self.ignored == Some(true);
         let mutual: &[String] = match &self.mutual {
             Mutual::Loaded(ids) => ids,
             _ => &[],
         };
-        let can_invite =
-            !invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref())
+        let can_invite = !own
+            && !invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref())
                 .is_empty();
         let moderation = self
             .moderation
             .as_ref()
+            .filter(|_| !own)
             .map(|m| m.menu_actions())
             .unwrap_or_default();
-        v_flex()
-            .child(
-                menu_item(
-                    "options-block",
+        // Runs `act` on the card.
+        fn on_card(
+            view: &WeakEntity<ProfileCard>,
+            act: impl Fn(&mut ProfileCard, &mut Window, &mut Context<ProfileCard>) + 'static,
+        ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+            let view = view.clone();
+            move |_, window, cx| {
+                view.update(cx, |this, cx| {
+                    this.menu = None;
+                    act(this, window, cx);
+                    cx.notify();
+                })
+                .ok();
+            }
+        }
+        let dismiss = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.close_menu(cx)).ok();
+            }
+        };
+        let id = self.user.id.clone();
+        let link = user_link(&id);
+        let mut menu = ContextMenu::new(position, dismiss)
+            .item(
+                diddy_i18n::t!("Copy User ID"),
+                None,
+                false,
+                on_card(&view, move |this, _, cx| {
+                    this.copy(id.clone(), Copied::User, cx)
+                }),
+            )
+            .item(
+                diddy_i18n::t!("Copy User Link"),
+                None,
+                false,
+                on_card(&view, move |this, _, cx| {
+                    this.copy(link.clone(), Copied::User, cx)
+                }),
+            );
+        if let Some(server) = server_of(&self.user.id) {
+            let foreign = own_server.as_deref() != Some(server);
+            let (copy, explore, url) = (server.to_owned(), server.to_owned(), server_url(server));
+            menu = menu
+                .separator()
+                .item(
+                    diddy_i18n::t!("Copy Server"),
+                    None,
+                    false,
+                    on_card(&view, move |this, _, cx| {
+                        this.copy(copy.clone(), Copied::Server, cx)
+                    }),
+                )
+                .item(
+                    diddy_i18n::t!("Explore Community"),
+                    None,
+                    false,
+                    on_card(&view, move |_, _, cx| {
+                        cx.emit(ProfileCardEvent::ExploreServer(explore.clone()))
+                    }),
+                )
+                .item(
+                    diddy_i18n::t!("Open in Browser"),
+                    None,
+                    false,
+                    on_card(&view, move |_, _, cx| cx.open_url(&url)),
+                );
+            if foreign {
+                menu = menu.danger();
+            }
+        }
+        if can_invite || !own {
+            menu = menu.separator();
+        }
+        if can_invite {
+            menu = menu.item(
+                diddy_i18n::t!("Invite to Room"),
+                None,
+                false,
+                on_card(&view, |this, window, cx| this.open_invite(window, cx)),
+            );
+        }
+        for action in moderation {
+            menu = menu
+                .item(
+                    menu_label(action),
+                    None,
+                    false,
+                    on_card(&view, move |this, window, cx| {
+                        this.open_moderation(action, window, cx)
+                    }),
+                )
+                .danger();
+        }
+        if !own {
+            menu = menu
+                .item(
                     if blocked {
                         diddy_i18n::t!("Unblock User")
                     } else {
                         diddy_i18n::t!("Block User")
                     },
-                    true,
+                    None,
                     self.blocking,
-                    theme,
+                    on_card(&view, |this, _, cx| this.toggle_block(cx)),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.toggle_block(cx);
-                })),
-            )
-            .when(can_invite || !moderation.is_empty(), |el| {
-                el.child(separator(theme))
-            })
-            .when(can_invite, |el| {
-                el.child(
-                    menu_item(
-                        "options-invite",
-                        diddy_i18n::t!("Invite to Room"),
-                        false,
-                        false,
-                        theme,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.menu = None;
-                        this.open_invite(window, cx);
-                    })),
-                )
-            })
-            .children(moderation.into_iter().map(|action| {
-                menu_item(
-                    SharedString::from(format!("options-{action:?}")),
-                    menu_label(action),
-                    true,
-                    false,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.menu = None;
-                    this.open_moderation(action, window, cx);
-                }))
-            }))
-            .into_any_element()
+                .danger();
+        }
+        menu
     }
 }

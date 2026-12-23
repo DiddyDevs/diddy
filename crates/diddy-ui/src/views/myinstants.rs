@@ -17,7 +17,9 @@ use gpui::{
 };
 
 use crate::audio::{self, Audio, Soundboard};
-use crate::components::{Button, InputEvent, Modal, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{
+    Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::myinstants_model::{self as model, Tally};
@@ -57,6 +59,9 @@ pub struct MyInstantsImport {
     more_failed: bool,
     /// How far the results are scrolled.
     scroll: ScrollHandle,
+    /// One focus handle per result, and the row that had the keyboard.
+    row_focus: Vec<FocusHandle>,
+    focused_row: Option<usize>,
     busy: bool,
     /// "Stop" was pressed.
     stop: bool,
@@ -95,6 +100,8 @@ impl MyInstantsImport {
             next_page: None,
             more_failed: false,
             scroll: ScrollHandle::new(),
+            row_focus: Vec::new(),
+            focused_row: None,
             busy: false,
             stop: false,
             status: None,
@@ -320,6 +327,24 @@ impl MyInstantsImport {
         .detach();
     }
 
+    /// Keeps the row with the keyboard on screen.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.row_focus
+            .resize_with(self.results.len(), || cx.focus_handle());
+        let focused = self
+            .row_focus
+            .iter()
+            .position(|row| row.contains_focused(window, cx));
+        if focused != self.focused_row {
+            self.focused_row = focused;
+            if let Some(row) = focused
+                && window.last_input_was_keyboard()
+            {
+                self.scroll.scroll_to_item(row);
+            }
+        }
+    }
+
     fn row(&self, index: usize, sound: &Sound, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let selected = self.selected.contains(&sound.path);
@@ -346,16 +371,15 @@ impl MyInstantsImport {
             });
         let path = sound.path.clone();
         let tip: SharedString = model::preview_label(&sound.name, playing).into();
+        let hover = theme.list_hover;
         let listen = div()
             .id(("myinstants-preview", index))
             .flex_none()
-            .size(px(28.))
+            .size(fs(28.))
             .flex()
             .items_center()
             .justify_center()
             .rounded(radius::CONTROL)
-            .cursor_pointer()
-            .hover(move |el| el.bg(theme.list_hover))
             .tooltip(move |_, cx| crate::components::Tooltip::text(tip.clone(), cx))
             .child(if loading {
                 Spinner::new().into_any_element()
@@ -368,9 +392,17 @@ impl MyInstantsImport {
                 cx.stop_propagation();
                 this.toggle_preview(path.clone(), cx);
             }));
+        let listen = focus::control(listen, &theme)
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover));
         let path = sound.path.clone();
+        let ring = focus::ring(&theme);
         h_flex()
             .id(("myinstants-result", index))
+            .when_some(self.row_focus.get(index), |el, handle| {
+                el.track_focus(&handle.clone().tab_index(0).tab_stop(true))
+            })
+            .focus_visible(move |el| el.shadow(ring))
             .flex_none()
             .gap(px(8.))
             .px(px(8.))
@@ -489,13 +521,22 @@ impl Render for MyInstantsImport {
             self.load_near_end(window, cx);
         }
         let theme = cx.theme().clone();
+        self.follow_focus(window, cx);
         let can_search = !self.busy && !self.input.read(cx).value().trim().is_empty();
         let search = h_flex()
             .gap(px(8.))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(
                 Button::new("myinstants-search", diddy_i18n::t!("Search"))
-                    .primary()
+                    // Importing is the main action once there is something
+                    // to import.
+                    .map(|button| {
+                        if self.results.is_empty() {
+                            button.primary()
+                        } else {
+                            button.secondary()
+                        }
+                    })
                     .loading(self.busy)
                     .disabled(!can_search)
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
@@ -576,7 +617,10 @@ impl Render for MyInstantsImport {
                         .max_h(px(300.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
-                        .child(v_flex().gap(px(2.)).children(rows))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children(rows)
                         // More results load as the end comes near.
                         .when(more && !self.more_failed, |el| {
                             el.child(h_flex().justify_center().py(px(8.)).child(Spinner::new()))

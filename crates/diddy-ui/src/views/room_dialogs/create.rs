@@ -3,20 +3,19 @@ use std::time::Duration;
 use diddy_core::create_options::{can_knock, creators_supported};
 use diddy_core::{CreateOptions, CreateSpaceRequest, NewRoom, RoomAccess, RoomVersions};
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Div, Entity, Focusable as _, FontWeight, SharedString, Stateful, Window, div, px,
-};
+use gpui::{AnyElement, Div, Entity, Focusable as _, FontWeight, SharedString, Window, div, px};
 
+use super::choice::{Choice, field, radio_cards, switch_row};
 use super::{Dialog, RoomDialogs};
-use crate::components::{Button, InputEvent, TextInput, Toggle, h_flex, icon, v_flex};
+use crate::components::{Button, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::create_model::{
-    ADDRESS_TAKEN, Address, Kind, access, access_choices, access_icon, access_text, address_text,
-    founder_suggestions, refusal, title,
+    ADDRESS_TAKEN, Address, Kind, access, access_choices, access_icon, access_text, action,
+    address_text, founder_suggestions, refusal, title,
 };
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use diddy_i18n::{t, t_mark};
+use diddy_i18n::t;
 
 /// How long the typing pauses before the address is checked.
 const ADDRESS_DELAY: Duration = Duration::from_millis(500);
@@ -401,56 +400,53 @@ impl RoomDialogs {
         let kind = form.kind;
         let access = form.access();
         let version = form.version().to_owned();
+        let named = !form.name.read(cx).value().trim().is_empty();
 
-        let mut body = v_flex()
-            .id("create-form")
-            // The form is longer than small windows are high.
-            .max_h((window.viewport_size().height - px(200.)).max(px(200.)))
-            .overflow_y_scroll()
-            .gap(px(16.));
+        // One child per part, so that Tab scrolls to where it is.
+        let mut parts: Vec<AnyElement> = vec![
+            field(t!("Name"), form.name.clone()).into_any_element(),
+            field(t!("Topic (Optional)"), form.topic.clone()).into_any_element(),
+        ];
         if !form.type_fixed {
-            body = body.child(self.type_tiles(kind, &theme, cx));
+            parts.push(self.type_cards(kind, window, cx));
         }
-        let tiles = form.choices().into_iter().map(|choice| {
-            let (title, text) = access_text(choice);
-            tile(
-                SharedString::from(format!("create-access-{title}")),
-                access_icon(kind, choice),
-                diddy_i18n::text(title),
-                diddy_i18n::text(text),
-                choice == access,
-                &theme,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.edit_form(cx, |form| form.picked = Some(choice))
-            }))
-        });
-        body = body
-            .child(field(t!("Access"), v_flex().gap(px(4.)).children(tiles)))
-            .child(field(t!("Name"), form.name.clone()))
-            .child(field(t!("Topic (Optional)"), form.topic.clone()));
+        parts.push(self.access_cards(form, window, cx));
         if access == RoomAccess::Public {
-            body = body.child(self.address_field(form, &theme, cx));
+            parts.push(self.address_field(form, &theme, cx).into_any_element());
         }
         if let Some((_, space)) = &form.space
             && !form.fixed_space
         {
-            body = body.child(self.switch_card(
-                "create-in-space",
-                t!("Add to {{space}}", space = space).into(),
-                t!("Lists the room in this space."),
-                form.in_space,
-                |form, on| form.in_space = on,
-                &theme,
-                cx,
-            ));
+            parts.push(
+                self.option(
+                    "create-in-space",
+                    t!("Add to {{space}}", space = space).into(),
+                    t!("Lists the room in this space."),
+                    form.in_space,
+                    |form, on| form.in_space = on,
+                    &theme,
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
-
+        if kind != Kind::Space && access != RoomAccess::Public {
+            parts.push(
+                self.option(
+                    "create-encrypted",
+                    t!("End-to-End Encryption").into(),
+                    t!("Can't be turned off once the room exists."),
+                    form.encrypted,
+                    |form, on| form.encrypted = on,
+                    &theme,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
         let advanced = form.advanced;
-        let mut options = v_flex().gap(px(4.)).child(
+        parts.push(
             h_flex()
-                .child(label(t!("Options")))
-                .child(div().flex_1())
                 .child(
                     Button::new("create-advanced", t!("Advanced Options"))
                         .ghost()
@@ -465,87 +461,124 @@ impl RoomDialogs {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.edit_form(cx, |form| form.advanced = !form.advanced)
                         })),
-                ),
+                )
+                .into_any_element(),
         );
-        if creators_supported(&version) {
-            options = options.child(self.founders_card(form, &theme, cx));
-        }
-        if kind != Kind::Space && access != RoomAccess::Public {
-            options = options.child(self.switch_card(
-                "create-encrypted",
-                t!("End-to-End Encryption").into(),
-                t!("Once this feature is enabled, it can't be disabled after the room is created."),
-                form.encrypted,
-                |form, on| form.encrypted = on,
-                &theme,
-                cx,
-            ));
-        }
-        if advanced && can_knock(access, &version) {
-            let text = if kind == Kind::Space {
-                t!("Anyone can send request to join this space.")
-            } else {
-                t!("Anyone can send request to join this room.")
-            };
-            options = options.child(self.switch_card(
-                "create-knock",
-                t!("Knock to Join").into(),
-                text,
-                form.knock,
-                |form, on| form.knock = on,
-                &theme,
-                cx,
-            ));
-        }
-        options = options.child(self.switch_card(
-            "create-federate",
-            t!("Allow Federation").into(),
-            t!("Users from other servers can join."),
-            form.federate,
-            |form, on| form.federate = on,
-            &theme,
-            cx,
-        ));
-        if advanced && !form.versions.available.is_empty() {
-            options = options.child(self.version_card(form, &theme, cx));
+        if advanced {
+            if creators_supported(&version) {
+                parts.push(self.founders_card(form, &theme, cx).into_any_element());
+            }
+            if can_knock(access, &version) {
+                let text = if kind == Kind::Space {
+                    t!("Anyone can send request to join this space.")
+                } else {
+                    t!("Anyone can send request to join this room.")
+                };
+                parts.push(
+                    self.option(
+                        "create-knock",
+                        t!("Knock to Join").into(),
+                        text,
+                        form.knock,
+                        |form, on| form.knock = on,
+                        &theme,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            parts.push(
+                self.option(
+                    "create-federate",
+                    t!("Allow Federation").into(),
+                    t!("Users from other servers can join."),
+                    form.federate,
+                    |form, on| form.federate = on,
+                    &theme,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            if !form.versions.available.is_empty() {
+                parts.push(self.version_card(form, &theme, cx).into_any_element());
+            }
         }
 
-        self.modal(title(kind).into(), t!("Create"), cx)
-            .width(px(480.))
-            .child(body.child(options))
+        self.modal(title(kind).into(), action(kind), named, cx)
+            .width(px(520.))
+            .children(parts)
             .children(self.render_error(&theme))
             .into_any_element()
     }
 
-    fn type_tiles(&self, kind: Kind, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let types = [
-            (
-                Kind::ChatRoom,
-                Icon::Hash,
-                t_mark!("Chat Room"),
-                t_mark!("Messages, photos, and videos."),
-            ),
-            (
-                Kind::VoiceRoom,
-                Icon::VolumeHigh,
-                t_mark!("Voice Room"),
-                t_mark!("Live audio and video conversations."),
-            ),
+    fn type_cards(&self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const TYPES: [Kind; 2] = [Kind::ChatRoom, Kind::VoiceRoom];
+        let choices = vec![
+            Choice {
+                glyph: Icon::Hash,
+                title: t!("Chat Room"),
+                text: t!("Messages, photos, and videos."),
+            },
+            Choice {
+                glyph: Icon::VolumeHigh,
+                title: t!("Voice Room"),
+                text: t!("Live audio and video conversations."),
+            },
         ];
-        let tiles = types.map(|(choice, glyph, title, text)| {
-            tile(
-                SharedString::from(format!("create-type-{title}")),
-                glyph,
-                diddy_i18n::text(title),
-                diddy_i18n::text(text),
-                choice == kind,
-                theme,
-            )
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.edit_form(cx, |form| form.kind = choice)),
-            )
-        });
-        field(t!("Type"), v_flex().gap(px(4.)).children(tiles))
+        let selected = TYPES.iter().position(|t| *t == kind).unwrap_or(0);
+        let view = cx.weak_entity();
+        let cards = radio_cards(
+            "create-type",
+            choices,
+            selected,
+            move |ix, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.edit_form(cx, |form| form.kind = TYPES[ix])
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+        field(t!("Type"), cards).into_any_element()
+    }
+
+    fn access_cards(
+        &self,
+        form: &CreateForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let offered = form.choices();
+        let access = form.access();
+        let choices = offered
+            .iter()
+            .map(|choice| {
+                let (title, text) = access_text(*choice);
+                Choice {
+                    glyph: access_icon(form.kind, *choice),
+                    title: diddy_i18n::text(title),
+                    text: diddy_i18n::text(text),
+                }
+            })
+            .collect();
+        let selected = offered.iter().position(|c| *c == access).unwrap_or(0);
+        let view = cx.weak_entity();
+        let cards = radio_cards(
+            "create-access",
+            choices,
+            selected,
+            move |ix, _, cx| {
+                let choice = offered[ix];
+                view.update(cx, |this, cx| {
+                    this.edit_form(cx, |form| form.picked = Some(choice))
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+        field(t!("Access"), cards).into_any_element()
     }
 
     fn address_field(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -557,21 +590,18 @@ impl RoomDialogs {
             .map(|(_, server)| server.to_owned())
             .unwrap_or_default();
         let note = match form.address_state {
-            Address::Unknown => None,
-            Address::Checking => Some((t!("Checking…"), theme.muted_foreground)),
-            Address::Free => Some((t!("This address is available."), theme.success)),
-            Address::Taken => Some((diddy_i18n::text(ADDRESS_TAKEN), theme.danger)),
+            Address::Unknown => (
+                t!("Pick a unique address to make it discoverable."),
+                theme.muted_foreground,
+            ),
+            Address::Checking => (t!("Checking…"), theme.muted_foreground),
+            Address::Free => (t!("This address is available."), theme.success),
+            Address::Taken => (diddy_i18n::text(ADDRESS_TAKEN), theme.danger),
         };
         field(
             t!("Address (Optional)"),
             v_flex()
                 .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(fs(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .child(t!("Pick a unique address to make it discoverable.")),
-                )
                 .child(
                     h_flex()
                         .gap(px(8.))
@@ -584,18 +614,18 @@ impl RoomDialogs {
                                 .child(format!(":{server}")),
                         ),
                 )
-                .children(note.map(|(text, color)| {
+                .child(
                     div()
                         .text_size(fs(font_size::CAPTION))
-                        .text_color(color)
-                        .child(text)
-                })),
+                        .text_color(note.1)
+                        .child(note.0),
+                ),
         )
     }
 
-    /// A card with a title, an explanation and a switch.
+    /// A row with a switch of the form.
     #[allow(clippy::too_many_arguments)]
-    fn switch_card(
+    fn option(
         &self,
         id: &'static str,
         title: SharedString,
@@ -606,27 +636,18 @@ impl RoomDialogs {
         cx: &mut Context<Self>,
     ) -> Div {
         let view = cx.weak_entity();
-        card(theme).child(
-            h_flex()
-                .gap(px(12.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(
-                            div()
-                                .text_size(fs(font_size::CAPTION))
-                                .text_color(theme.muted_foreground)
-                                .child(text),
-                        ),
-                )
-                .child(Toggle::new(id, on).on_change(move |on, _, cx| {
-                    view.update(cx, |this, cx| {
-                        this.edit_form(cx, |form| change(form, on));
-                    })
-                    .ok();
-                })),
+        switch_row(
+            id,
+            title,
+            text,
+            on,
+            move |on, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.edit_form(cx, |form| change(form, on));
+                })
+                .ok();
+            },
+            theme,
         )
     }
 
@@ -635,42 +656,50 @@ impl RoomDialogs {
         let own = state.own_user_id().unwrap_or_default().to_owned();
         let typed = form.founder.read(cx).value().to_owned();
         let suggestions = founder_suggestions(&state.rooms, &typed, &form.founders);
-        let chip = |text: String| {
+        let chip = |id: SharedString, text: String| {
             h_flex()
+                .id(id)
                 .gap(px(4.))
                 .px(px(10.))
-                .h(px(26.))
+                .min_h(fs(28.))
                 .rounded_full()
                 .text_size(fs(font_size::CAPTION))
                 .child(text)
         };
-        let picked = form.founders.iter().map(|founder| {
-            let remove = founder.clone();
-            chip(founder.clone())
-                .id(SharedString::from(format!("create-founder-{founder}")))
-                .bg(theme.secondary)
-                .cursor_pointer()
-                .child(icon(Icon::Cross, px(12.)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edit_form(cx, |form| form.founders.retain(|id| *id != remove))
-                }))
-        });
-        let suggested =
-            suggestions.into_iter().map(|user_id| {
+        let picked: Vec<_> = form
+            .founders
+            .iter()
+            .map(|founder| {
+                let remove = founder.clone();
+                let id = SharedString::from(format!("create-founder-{founder}"));
+                focus::control(chip(id, founder.clone()).bg(theme.secondary), theme)
+                    .cursor_pointer()
+                    .child(icon(Icon::Cross, px(12.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_form(cx, |form| form.founders.retain(|id| *id != remove))
+                    }))
+            })
+            .collect();
+        let suggested: Vec<_> = suggestions
+            .into_iter()
+            .map(|user_id| {
                 let add = user_id.clone();
-                div()
+                let hover = theme.list_hover;
+                let row = h_flex()
                     .id(SharedString::from(format!("create-suggest-{user_id}")))
                     .px(px(8.))
-                    .py(px(4.))
+                    .min_h(fs(28.))
                     .rounded(radius::CONTROL)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.list_hover))
                     .text_size(fs(font_size::CAPTION))
-                    .child(user_id)
+                    .child(user_id);
+                focus::control(row, theme)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.add_founder(add.clone(), window, cx)
                     }))
-            });
+            })
+            .collect();
         let valid = rail::looks_like_user_id(typed.trim());
         card(theme)
             .child(div().font_weight(FontWeight::MEDIUM).child(t!("Founders")))
@@ -687,7 +716,7 @@ impl RoomDialogs {
                 h_flex()
                     .flex_wrap()
                     .gap(px(4.))
-                    .child(chip(own).bg(theme.primary_container))
+                    .child(chip("create-founder-own".into(), own).bg(theme.primary_container))
                     .children(picked),
             )
             .child(
@@ -708,50 +737,43 @@ impl RoomDialogs {
 
     fn version_card(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let current = form.version().to_owned();
-        let chips = form.versions.available.iter().map(|version| {
-            let selected = *version == current;
-            let pick = version.clone();
-            h_flex()
-                .id(SharedString::from(format!("create-version-{version}")))
-                .px(px(10.))
-                .h(px(26.))
-                .rounded(radius::CONTROL)
-                .cursor_pointer()
-                .text_size(fs(font_size::CAPTION))
-                .when(selected, |el| {
-                    el.bg(theme.primary_container)
-                        .text_color(theme.primary_on_container)
-                })
-                .when(!selected, |el| el.bg(theme.secondary))
-                .child(version.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let pick = pick.clone();
-                    this.edit_form(cx, |form| {
-                        // The default stays "whatever the server says".
-                        form.version = (pick != form.versions.default).then_some(pick);
+        let chips: Vec<_> = form
+            .versions
+            .available
+            .iter()
+            .map(|version| {
+                let selected = *version == current;
+                let pick = version.clone();
+                let chip = h_flex()
+                    .id(SharedString::from(format!("create-version-{version}")))
+                    .justify_center()
+                    .px(px(10.))
+                    .min_w(px(32.))
+                    .min_h(fs(28.))
+                    .rounded(radius::SMALL)
+                    .border_1()
+                    .border_color(if selected {
+                        theme.primary
+                    } else {
+                        theme.surface_variant_line
                     })
-                }))
-        });
+                    .text_size(fs(font_size::CAPTION))
+                    .child(version.clone());
+                focus::control(chip, theme)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let pick = pick.clone();
+                        this.edit_form(cx, |form| {
+                            // The default stays "whatever the server says".
+                            form.version = (pick != form.versions.default).then_some(pick);
+                        })
+                    }))
+            })
+            .collect();
         card(theme)
             .child(div().font_weight(FontWeight::MEDIUM).child(t!("Version")))
             .child(h_flex().flex_wrap().gap(px(4.)).children(chips))
     }
-}
-
-fn label(text: &'static str) -> Div {
-    div()
-        .text_size(fs(font_size::CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text)
-}
-
-/// A part of the form under its label.
-fn field(title: &'static str, content: impl IntoElement) -> Div {
-    v_flex()
-        .flex_none()
-        .gap(px(4.))
-        .child(label(title))
-        .child(content)
 }
 
 fn card(theme: &Theme) -> Div {
@@ -761,44 +783,4 @@ fn card(theme: &Theme) -> Div {
         .p(px(12.))
         .rounded(radius::ROW)
         .bg(theme.surface_variant)
-}
-
-/// One choice of a group: icon, name, explanation, and a check mark when it
-/// is the chosen one.
-fn tile(
-    id: SharedString,
-    glyph: Icon,
-    title: &'static str,
-    text: &'static str,
-    selected: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    h_flex()
-        .id(id)
-        .gap(px(12.))
-        .p(px(12.))
-        .rounded(radius::ROW)
-        .cursor_pointer()
-        .when(selected, |el| {
-            el.bg(theme.primary_container)
-                .text_color(theme.primary_on_container)
-        })
-        .when(!selected, |el| {
-            el.bg(theme.surface_variant)
-                .hover(|el| el.bg(theme.surface_variant_active))
-        })
-        .child(icon(glyph, px(24.)))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(
-                    div()
-                        .text_size(fs(font_size::CAPTION))
-                        .opacity(0.75)
-                        .child(text),
-                ),
-        )
-        .when(selected, |el| el.child(icon(Icon::Check, px(16.))))
 }

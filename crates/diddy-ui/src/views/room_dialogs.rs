@@ -2,22 +2,19 @@
 //! creating spaces and for inviting people. One at a time, owned by the workspace; the sidebar, room
 //! header and member panel open them.
 
+pub(super) mod choice;
 mod create;
+pub(super) mod people;
 
-use std::time::Duration;
-
-use diddy_core::user_directory::{search_term, visible_suggestions};
-use diddy_core::{AddressError, LeaveWarning, UserSuggestion, parse_room_address};
+use diddy_core::{AddressError, LeaveWarning, parse_room_address};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Focusable, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div, px};
 
-use crate::components::{Alert, Avatar, Button, InputEvent, Modal, TextInput, h_flex, v_flex};
-use crate::rail;
+use self::choice::field;
+use self::people::{PeopleEvent, PeoplePicker};
+use crate::components::{Alert, Button, InputEvent, Modal, TextInput, h_flex, v_flex};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, Theme};
-
-/// How long the typing pauses before the user directory is asked.
-const SUGGEST_DELAY: Duration = Duration::from_millis(300);
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 
 pub struct RoomDialogs {
     state: Entity<AppState>,
@@ -27,9 +24,6 @@ pub struct RoomDialogs {
     error: Option<SharedString>,
     /// Changes with every dialog, so a late result of a closed one is ignored.
     generation: u64,
-    /// Changes with every change of the invite dialog's "User ID", so only
-    /// the last search is answered.
-    search_serial: u64,
 }
 
 enum Dialog {
@@ -52,10 +46,8 @@ enum Dialog {
     Invite {
         room_id: String,
         name: String,
-        user: Entity<TextInput>,
+        people: Entity<PeoplePicker>,
         reason: Entity<TextInput>,
-        /// People of the user directory that match the "User ID".
-        suggestions: Vec<UserSuggestion>,
         /// Who was invited last, for the success line.
         invited: Option<SharedString>,
     },
@@ -81,7 +73,6 @@ impl RoomDialogs {
             busy: false,
             error: None,
             generation: 0,
-            search_serial: 0,
         }
     }
 
@@ -106,7 +97,7 @@ impl RoomDialogs {
     }
 
     /// Enter submits and Escape closes, from any of the dialog's fields, and
-    /// an edit clears the error.
+    /// an edit clears the error and may enable the main button.
     fn input(
         &self,
         placeholder: &'static str,
@@ -210,82 +201,31 @@ impl RoomDialogs {
                     .map(|space| space.name.clone())
             })
             .unwrap_or_else(|| diddy_i18n::t!("this room").to_owned());
-        let user = self.input("@user:example.org", window, cx);
-        // Suggestions follow the typing.
-        cx.subscribe_in(&user, window, |this, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.suggest(cx);
+        let people = cx.new(|cx| PeoplePicker::new(diddy_i18n::t!("To"), false, window, cx));
+        cx.subscribe(&people, |this, _, event: &PeopleEvent, cx| match event {
+            PeopleEvent::Changed => {
+                if let Some(Dialog::Invite { invited, .. }) = &mut this.dialog {
+                    *invited = None;
+                }
+                this.edited(cx);
+                cx.notify();
             }
+            PeopleEvent::Submit => this.submit(cx),
+            PeopleEvent::Escape => this.close(cx),
         })
         .detach();
         let reason = self.input(diddy_i18n::t!("Reason"), window, cx);
-        user.focus_handle(cx).focus(window, cx);
+        people.focus_handle(cx).focus(window, cx);
         self.show(
             Dialog::Invite {
                 room_id,
                 name,
-                user,
+                people,
                 reason,
-                suggestions: Vec::new(),
                 invited: None,
             },
             cx,
         );
-    }
-
-    /// Looks the "User ID" up in the user directory once the typing pauses.
-    fn suggest(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Invite {
-            user,
-            invited,
-            suggestions,
-            ..
-        }) = &mut self.dialog
-        else {
-            return;
-        };
-        *invited = None;
-        let typed = user.read(cx).value().to_owned();
-        self.search_serial += 1;
-        let serial = self.search_serial;
-        let Some(term) = search_term(&typed) else {
-            suggestions.clear();
-            cx.notify();
-            return;
-        };
-        let generation = self.generation;
-        let state = self.state.clone();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SUGGEST_DELAY).await;
-            let request = this
-                .update(cx, |this, cx| {
-                    (this.search_serial == serial && this.generation == generation)
-                        .then(|| state.read(cx).core().search_users(term))
-                })
-                .ok()
-                .flatten();
-            let Some(request) = request else {
-                return;
-            };
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                if this.search_serial != serial || this.generation != generation {
-                    return;
-                }
-                if let Some(Dialog::Invite {
-                    user, suggestions, ..
-                }) = &mut this.dialog
-                {
-                    // A failed search only leaves the list empty; typing the
-                    // full ID still works.
-                    let found = result.unwrap_or_default();
-                    *suggestions = visible_suggestions(user.read(cx).value(), found);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Reports a failure of an action that has no dialog of its own.
@@ -306,9 +246,8 @@ impl RoomDialogs {
 
     /// The user changed a field, so the error about the old value is stale.
     fn edited(&mut self, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
-            cx.notify();
-        }
+        self.error = None;
+        cx.notify();
     }
 
     fn fail(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -334,12 +273,12 @@ impl RoomDialogs {
             }
             Some(Dialog::Invite {
                 room_id,
-                user,
+                people,
                 reason,
                 ..
             }) => {
-                let user_id = user.read(cx).value().trim().to_owned();
-                if !rail::looks_like_user_id(&user_id) {
+                let targets = people.read(cx).targets(cx);
+                if targets.is_empty() {
                     self.fail(
                         diddy_i18n::t!("Enter a Matrix ID like @alice:example.org."),
                         cx,
@@ -347,22 +286,31 @@ impl RoomDialogs {
                     return;
                 }
                 let reason = reason.read(cx).value().trim().to_owned();
-                let request = self.state.read(cx).core().invite_user_with_reason(
-                    room_id.clone(),
-                    user_id.clone(),
-                    (!reason.is_empty()).then_some(reason),
-                );
-                self.invite(request, user_id, cx);
+                let reason = (!reason.is_empty()).then_some(reason);
+                let core = self.state.read(cx).core().clone();
+                let requests = targets
+                    .into_iter()
+                    .map(|user_id| {
+                        let request = core.invite_user_with_reason(
+                            room_id.clone(),
+                            user_id.clone(),
+                            reason.clone(),
+                        );
+                        (user_id, request)
+                    })
+                    .collect();
+                self.invite(requests, cx);
             }
             Some(Dialog::Failed { .. }) => self.close(cx),
             None => {}
         }
     }
 
+    /// Invites everybody who is chosen. The dialog stays open for more, says
+    /// who got an invite and keeps the chips of those who did not.
     fn invite(
         &mut self,
-        request: diddy_core::CoreFuture<()>,
-        user_id: String,
+        requests: Vec<(String, diddy_core::CoreFuture<()>)>,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
@@ -370,31 +318,36 @@ impl RoomDialogs {
         cx.notify();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let result = request.await;
+            let mut done = Vec::new();
+            let mut failed = Vec::new();
+            for (user_id, request) in requests {
+                match request.await {
+                    Ok(()) => done.push(user_id),
+                    Err(err) => failed.push(format!("{user_id}: {err:#}")),
+                }
+            }
             this.update_in(cx, |this, window, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.busy = false;
-                match result {
-                    Ok(()) => {
-                        if let Some(Dialog::Invite {
-                            user,
-                            reason,
-                            suggestions,
-                            invited,
-                            ..
-                        }) = &mut this.dialog
-                        {
-                            user.update(cx, |input, cx| input.set_value("", window, cx));
-                            reason.update(cx, |input, cx| input.set_value("", window, cx));
-                            suggestions.clear();
-                            *invited = Some(
-                                diddy_i18n::t!("Invited {{user_id}}.", user_id = user_id).into(),
-                            );
-                        }
+                if let Some(Dialog::Invite {
+                    people,
+                    reason,
+                    invited,
+                    ..
+                }) = &mut this.dialog
+                {
+                    people.update(cx, |people, cx| people.finish(&done, window, cx));
+                    if failed.is_empty() {
+                        reason.update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                    *invited = (!done.is_empty()).then(|| {
+                        diddy_i18n::t!("Invited {{user_id}}.", user_id = done.join(", ")).into()
+                    });
+                }
+                if !failed.is_empty() {
+                    this.error = Some(failed.join("\n").into());
                 }
                 cx.notify();
             })
@@ -467,8 +420,14 @@ impl RoomDialogs {
         .detach();
     }
 
-    /// Cancel plus the main action.
-    fn modal(&self, title: String, action: &'static str, cx: &mut Context<Self>) -> Modal {
+    /// Cancel plus the main action, which waits until the form is filled in.
+    fn modal(
+        &self,
+        title: String,
+        action: &'static str,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) -> Modal {
         Modal::new("room-dialog", title)
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .footer(
@@ -480,6 +439,7 @@ impl RoomDialogs {
                 Button::new("room-dialog-confirm", action)
                     .primary()
                     .loading(self.busy)
+                    .disabled(!ready)
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
@@ -544,43 +504,33 @@ impl Render for RoomDialogs {
             Dialog::Join { address } => self
                 .modal(
                     diddy_i18n::t!("Join with Address").into(),
-                    diddy_i18n::t!("Open"),
+                    diddy_i18n::t!("Join"),
+                    !address.read(cx).value().trim().is_empty(),
                     cx,
                 )
                 .child(
-                    v_flex()
-                        .gap_2()
-                        .child(div().child(diddy_i18n::t!(
-                            "Enter public address to join the community. Addresses looks like:"
-                        )))
-                        .child(
-                            v_flex()
-                                .pl_4()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .children(
-                                    JOIN_EXAMPLES
-                                        .iter()
-                                        .map(|example| h_flex().gap_2().child("•").child(*example)),
-                                ),
-                        ),
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(diddy_i18n::t!("Enter the address of a room or space.")),
                 )
+                .child(field(diddy_i18n::t!("Address"), address.clone()).children(
+                    self.error.clone().map(|error| {
+                        div()
+                            .text_size(fs(font_size::CAPTION))
+                            .text_color(theme.danger)
+                            .child(error)
+                    }),
+                ))
                 .child(
                     v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(diddy_i18n::t!("Address")),
-                        )
-                        .child(address.clone())
-                        .children(self.error.clone().map(|error| {
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.danger)
-                                .child(error)
+                        .gap(px(2.))
+                        .text_size(fs(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child(diddy_i18n::t!("Addresses look like:"))
+                        .children(JOIN_EXAMPLES.iter().map(|example| {
+                            h_flex()
+                                .font_family(crate::assets::MONO_FONT)
+                                .child(*example)
                         })),
                 )
                 .into_any_element(),
@@ -627,86 +577,20 @@ impl Render for RoomDialogs {
                 .into_any_element(),
             Dialog::Invite {
                 name,
-                user,
+                people,
                 reason,
-                suggestions,
                 invited,
                 ..
             } => {
-                let rows: Vec<_> = suggestions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, person)| {
-                        let id = person.user_id.clone();
-                        h_flex()
-                            .id(gpui::ElementId::named_usize("invite-suggestion", index))
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(
-                                Avatar::new(person.name().to_owned())
-                                    .seed(person.user_id.clone())
-                                    .image(person.avatar_url.clone())
-                                    .size(px(28.)),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(div().truncate().child(person.name().to_owned()))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(person.user_id.clone()),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(Dialog::Invite {
-                                    user, suggestions, ..
-                                }) = &mut this.dialog
-                                {
-                                    user.update(cx, |input, cx| {
-                                        input.set_value(id.clone(), window, cx)
-                                    });
-                                    suggestions.clear();
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .collect();
+                let ready = !people.read(cx).targets(cx).is_empty();
                 self.modal(
                     diddy_i18n::t!("Invite to {{name}}", name = name),
                     diddy_i18n::t!("Invite"),
+                    ready,
                     cx,
                 )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(diddy_i18n::t!("User ID")),
-                        )
-                        .child(user.clone()),
-                )
-                .children((!suggestions.is_empty()).then(|| v_flex().children(rows)))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(diddy_i18n::t!("Reason (Optional)")),
-                        )
-                        .child(reason.clone()),
-                )
+                .child(people.clone())
+                .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
                 .children(
                     invited
                         .clone()

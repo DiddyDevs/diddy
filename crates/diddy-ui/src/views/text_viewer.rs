@@ -1,7 +1,7 @@
 //! Text file overlay of "Open File": the file in a monospace column on a panel
-//! over the whole window, with "Copy All" and "Download". Opens files up to
+//! on a dark stage over the whole window, with "Copy All" and "Download". Opens files up to
 //! [`MAX_TEXT_BYTES`], shows the first lines of long ones, and closes on
-//! Escape or a click next to the panel.
+//! Escape or a click beside the panel.
 
 use std::sync::Arc;
 
@@ -12,13 +12,16 @@ use gpui::{
     MouseButton, SharedString, Window, div, hsla, px,
 };
 
+use super::image_viewer::{
+    Credit, ON_DARK, STAGE, bar_button, credit_line, credit_parts, save_status, top_bar,
+};
 use crate::assets::MONO_FONT;
-use crate::components::{Button, Spinner, h_flex, icon, v_flex};
+use crate::components::{Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{MAX_TEXT_BYTES, TextPage, text_page, text_too_big};
 use crate::state::AppState;
-use crate::theme::{ActiveTheme as _, fs};
+use crate::theme::{ActiveTheme as _, fs, radius};
 
 pub enum TextViewerEvent {
     Closed,
@@ -32,6 +35,8 @@ enum Load {
 
 pub struct TextViewer {
     media: MediaContent,
+    /// Who sent the file, when it was opened from a timeline.
+    credit: Option<Credit>,
     focus: FocusHandle,
     load: Load,
     /// "Copy All" was pressed: the button says "Copied" for a moment.
@@ -63,6 +68,7 @@ impl TextViewer {
         };
         let mut this = Self {
             media,
+            credit: None,
             focus,
             load,
             copied: false,
@@ -98,6 +104,12 @@ impl TextViewer {
             .ok();
         })
         .detach();
+    }
+
+    /// Names the sender of the file in the bar.
+    pub fn credited(mut self, credit: Option<Credit>) -> Self {
+        self.credit = credit;
+        self
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -137,23 +149,9 @@ impl Render for TextViewer {
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 48.).clamp(280., 960.);
-        let height = (f32::from(viewport.height) * 0.9).max(240.);
         let state = media_cache::save_state(&self.media.source, cx);
         let saving = matches!(state, Some(SaveState::Saving));
-        let status = match &state {
-            Some(SaveState::Saving) => {
-                Some((diddy_i18n::t!("Saving…").to_owned(), theme.muted_foreground))
-            }
-            Some(SaveState::Saved(path)) => Some((
-                diddy_i18n::t!("Saved to {{path}}", path = path.display()),
-                theme.success,
-            )),
-            Some(SaveState::Failed(error)) => Some((
-                diddy_i18n::t!("Could not save: {{error}}", error = error),
-                theme.danger,
-            )),
-            None => None,
-        };
+        let status = save_status(&state, &theme);
         let media = self.media.clone();
         let ready = matches!(self.load, Load::Ready(_));
 
@@ -185,7 +183,7 @@ impl Render for TextViewer {
                             .line_height(fs(20.))
                             .children(page.lines.iter().map(|line| {
                                 // An empty line keeps its height.
-                                div().min_h(px(20.)).child(if line.is_empty() {
+                                div().min_h(fs(20.)).child(if line.is_empty() {
                                     SharedString::from(" ")
                                 } else {
                                     SharedString::from(line.clone())
@@ -208,7 +206,61 @@ impl Render for TextViewer {
             }
         };
 
-        div()
+        let copy = {
+            let chip = h_flex()
+                .id("text-viewer-copy")
+                .flex_none()
+                .h(fs(32.))
+                .px(px(12.))
+                .gap(px(6.))
+                .justify_center()
+                .rounded_full()
+                .text_size(fs(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ON_DARK)
+                .when(self.copied, |el| el.child(icon(Icon::Check, px(14.))))
+                .child(if self.copied {
+                    diddy_i18n::t!("Copied")
+                } else {
+                    diddy_i18n::t!("Copy All")
+                });
+            if ready {
+                focus::control(chip, &theme)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx)))
+                    .into_any_element()
+            } else {
+                chip.opacity(0.4).into_any_element()
+            }
+        };
+        let save = bar_button(
+            "text-viewer-save",
+            Icon::Download,
+            diddy_i18n::t!("Download"),
+            &theme,
+        )
+        .on_click(move |_, _, cx| {
+            if !saving {
+                media_cache::save(&media, cx)
+            }
+        });
+        let close = bar_button(
+            "text-viewer-close",
+            Icon::Cross,
+            diddy_i18n::t!("Close"),
+            &theme,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let (sender, date) = credit_parts(self.credit.as_ref());
+        let bar = top_bar(
+            self.media.filename.clone(),
+            credit_line(sender, date.as_deref(), None),
+            status,
+            vec![copy, save.into_any_element(), close.into_any_element()],
+        );
+
+        let root = v_flex()
             .id("text-viewer")
             .track_focus(&self.focus)
             .key_context("TextViewer")
@@ -217,85 +269,30 @@ impl Render for TextViewer {
             .top_0()
             .left_0()
             .size_full()
-            .flex()
             .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., 0.55))
+            .bg(STAGE)
             .occlude()
-            // A click on the dark area around the panel closes the viewer.
+            // A click on the dark area around the text closes the viewer.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .child(div().w_full().child(bar))
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .mb(px(24.))
                     .w(px(width))
-                    .h(px(height))
-                    .rounded(px(16.))
+                    .rounded(radius::PANEL)
                     .overflow_hidden()
                     .border_1()
                     .border_color(theme.card_line)
                     .bg(theme.background)
                     .text_color(theme.foreground)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        h_flex()
-                            .h(px(52.))
-                            .flex_none()
-                            .px(px(8.))
-                            .gap(px(8.))
-                            .border_b_1()
-                            .border_color(theme.card_line)
-                            .child(
-                                div()
-                                    .id("text-viewer-close")
-                                    .size(px(36.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .hover(|el| el.bg(theme.ghost_hover))
-                                    .child(icon(Icon::ArrowLeft, px(20.)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(fs(14.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(self.media.filename.clone()),
-                                    )
-                                    .children(status.map(|(text, color)| {
-                                        div().truncate().text_xs().text_color(color).child(text)
-                                    })),
-                            )
-                            .child(
-                                Button::new(
-                                    "text-viewer-copy",
-                                    if self.copied {
-                                        diddy_i18n::t!("Copied")
-                                    } else {
-                                        diddy_i18n::t!("Copy All")
-                                    },
-                                )
-                                .ghost()
-                                .disabled(!ready)
-                                .on_click(cx.listener(|this, _, _, cx| this.copy_all(cx))),
-                            )
-                            .child(
-                                Button::new("text-viewer-save", diddy_i18n::t!("Download"))
-                                    .ghost()
-                                    .disabled(saving)
-                                    .on_click(move |_, _, cx| media_cache::save(&media, cx)),
-                            ),
-                    )
                     .child(body),
-            )
+            );
+        focus::trap(root, &self.focus)
     }
 }

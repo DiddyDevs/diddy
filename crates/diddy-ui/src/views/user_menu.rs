@@ -112,7 +112,7 @@ pub fn user_menu(
 
 /// Opens the direct chat with `user_id`, creating it if there is none yet,
 /// like the profile card's Message button.
-fn message_user(user_id: String, cx: &mut App) {
+pub(super) fn message_user(user_id: String, cx: &mut App) {
     let state = AppState::global(cx);
     let start = state.read(cx).core().start_dm(user_id);
     cx.spawn(async move |cx| match start.await {
