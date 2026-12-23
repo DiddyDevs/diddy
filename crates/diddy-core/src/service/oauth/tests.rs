@@ -1,6 +1,8 @@
 //! The browser login against a mock homeserver and issuer on the loopback
 //! interface. The mock behaves like the Matrix Authentication Service where it
 //! matters: access tokens expire and every refresh replaces the refresh token.
+//! It also answers a password login and Matrix's own `/refresh`, for the
+//! tests of an expired session.
 //!
 //! Token revocation is not covered: the `oauth2` crate refuses to send it to
 //! a plain `http` endpoint, which is all the mock has.
@@ -208,7 +210,7 @@ fn the_client_is_registered_once_per_issuer() {
 /// Drives a core command to its end, but never hangs the test run. The limit
 /// is generous because opening an encrypted store takes many seconds when the
 /// dependencies are not optimised.
-fn wait<T>(command: CoreFuture<T>) -> Result<T> {
+pub(in crate::service) fn wait<T>(command: CoreFuture<T>) -> Result<T> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -221,7 +223,7 @@ fn wait<T>(command: CoreFuture<T>) -> Result<T> {
 
 /// What quitting the app does: this core stops talking to the server, lets go
 /// of the store, and the session stays on disk.
-fn quit(core: Core) {
+pub(in crate::service) fn quit(core: Core) {
     let handle = core.clone();
     wait(core.run(async move {
         if let Some(active) = handle.inner.active.lock().await.take() {
@@ -250,7 +252,7 @@ fn send_concurrent_requests(core: &Core, count: usize) {
     .unwrap();
 }
 
-fn query_of(url: &str) -> HashMap<String, String> {
+pub(in crate::service) fn query_of(url: &str) -> HashMap<String, String> {
     Url::parse(url)
         .unwrap()
         .query_pairs()
@@ -260,7 +262,10 @@ fn query_of(url: &str) -> HashMap<String, String> {
 
 /// Plays the browser coming back from the issuer. The connection waits in the
 /// listener's backlog until `oauth_complete` accepts it.
-fn redirect(authorization: &HashMap<String, String>, answer: &str) -> TcpStream {
+pub(in crate::service) fn redirect(
+    authorization: &HashMap<String, String>,
+    answer: &str,
+) -> TcpStream {
     let target = Url::parse(&authorization["redirect_uri"]).unwrap();
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, target.port().unwrap())).unwrap();
     let state = &authorization["state"];
@@ -282,17 +287,19 @@ struct ServerState {
     /// Number of the valid token pair; 0 before anybody signed in.
     generation: u32,
     access_expired: bool,
+    /// The server has ended the session: no token of it works any more.
+    revoked: bool,
     refreshed_with: Vec<String>,
     hold_whoami: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
-struct MockServer {
-    url: String,
+pub(in crate::service) struct MockServer {
+    pub(in crate::service) url: String,
     state: Arc<Mutex<ServerState>>,
 }
 
 impl MockServer {
-    fn start() -> Self {
+    pub(in crate::service) fn start() -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(ServerState::default()));
@@ -307,7 +314,7 @@ impl MockServer {
         Self { url, state }
     }
 
-    fn request(&self, create_account: bool) -> OAuthLoginRequest {
+    pub(in crate::service) fn request(&self, create_account: bool) -> OAuthLoginRequest {
         OAuthLoginRequest {
             homeserver: self.url.clone(),
             create_account,
@@ -323,6 +330,16 @@ impl MockServer {
         let (release, resume) = mpsc::channel();
         self.state().hold_whoami = Some((notify, resume));
         (arrived, release)
+    }
+
+    /// Ends the session: the access and the refresh token are both refused.
+    pub(in crate::service) fn revoke(&self) {
+        self.state().revoked = true;
+    }
+
+    /// How often a refresh was asked for, refused or not.
+    pub(in crate::service) fn refresh_attempts(&self) -> usize {
+        self.state().refreshed_with.len()
     }
 
     fn expire_access_token(&self) {
@@ -428,7 +445,7 @@ fn answer(
             let form = form();
             if form["grant_type"] == "refresh_token" {
                 let used = form["refresh_token"].clone();
-                let valid = used == format!("refresh-{}", state.generation);
+                let valid = used == format!("refresh-{}", state.generation) && !state.revoked;
                 state.refreshed_with.push(used);
                 if !valid {
                     return ("400 Bad Request", json!({"error": "invalid_grant"}));
@@ -445,7 +462,26 @@ fn answer(
                 "unstable_features": {"org.matrix.simplified_msc3575": true},
             }),
         ),
-        "/_matrix/client/v3/login" => ("200 OK", json!({"flows": []})),
+        "/_matrix/client/v3/login" if body.is_empty() => ("200 OK", json!({"flows": []})),
+        "/_matrix/client/v3/login" => {
+            state.generation += 1;
+            let mut response = tokens(state.generation);
+            response["user_id"] = json!("@alice:localhost");
+            response["device_id"] = json!("DEVICE");
+            ("200 OK", response)
+        }
+        "/_matrix/client/v3/refresh" => {
+            let request: Value = serde_json::from_slice(body).unwrap_or_default();
+            let used = request["refresh_token"].as_str().unwrap_or_default();
+            let valid = used == format!("refresh-{}", state.generation) && !state.revoked;
+            state.refreshed_with.push(used.to_owned());
+            if !valid {
+                return unknown_token("refresh token does not exist", false);
+            }
+            state.generation += 1;
+            state.access_expired = false;
+            ("200 OK", tokens(state.generation))
+        }
         path if path.ends_with("/auth_metadata") => (
             "200 OK",
             json!({
@@ -464,11 +500,8 @@ fn answer(
         ),
         path => {
             let valid = format!("access-{}", state.generation);
-            if bearer.is_some_and(|token| token != valid || state.access_expired) {
-                return (
-                    "401 Unauthorized",
-                    json!({"errcode": "M_UNKNOWN_TOKEN", "error": "expired", "soft_logout": true}),
-                );
+            if bearer.is_some_and(|token| token != valid || state.access_expired || state.revoked) {
+                return unknown_token("expired", !state.revoked);
             }
             if path.ends_with("/account/whoami") {
                 return ("200 OK", json!({"user_id": "@alice:localhost"}));
@@ -479,4 +512,11 @@ fn answer(
             )
         }
     }
+}
+
+fn unknown_token(error: &str, soft_logout: bool) -> (&'static str, Value) {
+    (
+        "401 Unauthorized",
+        json!({"errcode": "M_UNKNOWN_TOKEN", "error": error, "soft_logout": soft_logout}),
+    )
 }

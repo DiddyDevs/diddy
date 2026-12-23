@@ -87,6 +87,7 @@ pub mod senders;
 pub mod server_acl;
 mod service;
 mod session;
+mod session_end;
 pub mod settings;
 pub mod settings_file;
 pub mod settings_sync;

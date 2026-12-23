@@ -1,0 +1,114 @@
+//! A saved session that the server has ended: it refuses the access token and
+//! the refresh token, and goes on answering `/versions`. The app has to say so,
+//! stop asking, and still be able to sign out.
+
+use std::time::{Duration, Instant};
+
+use super::oauth::tests::{MockServer, query_of, quit, redirect, wait};
+use super::*;
+use crate::events::SyncState;
+
+#[test]
+fn a_rejected_matrix_refresh_token_stops_the_sync_and_lets_the_user_sign_out() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+
+    let (core, _events) = Core::new(paths.clone()).unwrap();
+    wait(core.login(LoginRequest {
+        homeserver: server.url.clone(),
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }))
+    .unwrap();
+    quit(core);
+
+    restore_expired_and_sign_out(&server, &paths);
+}
+
+#[test]
+fn a_rejected_oauth_refresh_token_stops_the_sync_and_lets_the_user_sign_out() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+
+    let (core, _events) = Core::new(paths.clone()).unwrap();
+    let authorization = wait(core.oauth_begin(server.request(false)))
+        .unwrap()
+        .expect("not cancelled");
+    let browser = redirect(&query_of(&authorization.url), "code=the-code");
+    assert!(wait(core.oauth_complete()).unwrap());
+    drop(browser);
+    quit(core);
+
+    // The mock has no revocation endpoint that the SDK would use, so this
+    // only passes because nothing is left to revoke.
+    restore_expired_and_sign_out(&server, &paths);
+}
+
+fn restore_expired_and_sign_out(server: &MockServer, paths: &AppPaths) {
+    server.revoke();
+    let (core, events) = Core::new(paths.clone()).unwrap();
+    assert!(wait(core.restore()).unwrap());
+
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !seen
+        .iter()
+        .any(|event| matches!(event, CoreEvent::SessionExpired))
+    {
+        assert!(Instant::now() < deadline, "no expiry was reported");
+        std::thread::sleep(Duration::from_millis(20));
+        seen.extend(std::iter::from_fn(|| events.try_recv().ok()));
+    }
+    // The UI forgets an expiry when it hears of a new session.
+    let announced = seen
+        .iter()
+        .position(|event| matches!(event, CoreEvent::Session(SessionState::LoggedIn { .. })));
+    let expired = seen
+        .iter()
+        .position(|event| matches!(event, CoreEvent::SessionExpired));
+    assert!(announced.is_some() && announced < expired, "{seen:?}");
+
+    assert_settles(server, &events, &mut seen);
+    // "Try again" asks once more, and that is all.
+    wait(core.retry_sync()).unwrap();
+    assert_settles(server, &events, &mut seen);
+
+    wait(core.logout()).unwrap();
+    assert!(!paths.session_file().exists());
+}
+
+/// After a moment the sync is left alone: no further state reaches the UI, the
+/// last one is not a failing sync's, and nobody asks for new tokens.
+fn assert_settles(
+    server: &MockServer,
+    events: &async_channel::Receiver<CoreEvent>,
+    seen: &mut Vec<CoreEvent>,
+) {
+    let drain = || std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+    std::thread::sleep(Duration::from_secs(2));
+    seen.extend(drain());
+    let attempts = server.refresh_attempts();
+    // Longer than a `Running` is held back.
+    std::thread::sleep(Duration::from_secs(4));
+    let later = drain();
+    let states: Vec<_> = later.iter().filter_map(sync_of).collect();
+    assert_eq!(states, Vec::<&SyncState>::new(), "the sync goes on");
+    // A background task may still make its one request; a sync that goes on
+    // makes hundreds in this time.
+    let more = server.refresh_attempts() - attempts;
+    assert!(
+        more <= 5,
+        "the server was asked {more} more times for new tokens"
+    );
+    let last = seen.iter().rev().find_map(sync_of);
+    assert_eq!(last, Some(&SyncState::Idle));
+}
+
+fn sync_of(event: &CoreEvent) -> Option<&SyncState> {
+    match event {
+        CoreEvent::Sync(state) => Some(state),
+        _ => None,
+    }
+}

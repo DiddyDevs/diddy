@@ -9,7 +9,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::config::StoreConfig;
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::api::client::profile::get_profile;
-use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
     events::{
@@ -19,8 +18,8 @@ use matrix_sdk::ruma::{
     serde::Raw,
 };
 use matrix_sdk::{
-    Client, Room, SessionChange, SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore,
-    SqliteStateStore,
+    Client, HttpError, Room, SessionChange, SqliteCryptoStore, SqliteEventCacheStore,
+    SqliteMediaStore, SqliteStateStore,
 };
 use matrix_sdk_ui::sync_service::SyncService;
 use tokio::runtime::Runtime;
@@ -40,6 +39,7 @@ use crate::presence::{Presence, PresenceSettings};
 use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
+use crate::session_end::server_ended_session;
 use crate::space_hierarchy::SpaceListings;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
 
@@ -54,6 +54,8 @@ mod accounts;
 mod cache;
 mod closed_dms;
 mod create_space;
+#[cfg(test)]
+mod expired_session_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
@@ -1073,6 +1075,7 @@ impl Core {
         let presence_client = client.clone();
         let presence_settings = settings;
         let presence_core = self.downgrade();
+        let (announce, announced) = tokio::sync::oneshot::channel();
         let tasks = vec![
             self.spawn(async move {
                 let Some(core) = presence_core.upgrade() else {
@@ -1102,7 +1105,10 @@ impl Core {
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().watch_sync(sync.clone())),
-            self.spawn(self.clone().watch_session(session_changes)),
+            self.spawn(
+                self.clone()
+                    .watch_session(session_changes, sync.clone(), announced),
+            ),
             self.spawn(self.clone().watch_encryption(client.clone())),
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
@@ -1128,6 +1134,8 @@ impl Core {
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
         self.emit(CoreEvent::Session(logged_in));
+        // Only now may an expiry be reported, see `watch_session`.
+        let _ = announce.send(());
         self.record_account_login().await;
         Ok(())
     }
@@ -1255,12 +1263,37 @@ impl Core {
             .await;
     }
 
-    /// Reports an expired session. Refreshed tokens are saved by
-    /// [`Core::persist_token_refreshes`].
-    async fn watch_session(self, mut changes: tokio::sync::broadcast::Receiver<SessionChange>) {
+    /// Stops the sync of an expired session and reports it. Refreshed tokens
+    /// are saved by [`Core::persist_token_refreshes`].
+    ///
+    /// The SDK reports an unknown token only when the session is gone for good:
+    /// there is no refresh token, or the server rejected it. Its sync service
+    /// does not notice a rejected refresh token, takes it for a lost connection
+    /// and tries again for ever, so it has to be stopped from here.
+    ///
+    /// `announced` resolves once the UI was told about the session. It forgets
+    /// an expiry when it hears of a new one, so none is reported before that.
+    async fn watch_session(
+        self,
+        mut changes: tokio::sync::broadcast::Receiver<SessionChange>,
+        sync: Arc<SyncService>,
+        announced: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let mut announced = Some(announced);
         loop {
             match changes.recv().await {
-                Ok(SessionChange::UnknownToken(_)) => self.emit(CoreEvent::SessionExpired),
+                Ok(SessionChange::UnknownToken(_)) => {
+                    // At every report: the first can come from a request made
+                    // before the sync was started, which there is nothing to
+                    // stop yet. The sync's own requests then report it again.
+                    sync.stop().await;
+                    if let Some(announced) = announced.take()
+                        && announced.await.is_err()
+                    {
+                        break;
+                    }
+                    self.emit(CoreEvent::SessionExpired);
+                }
                 Ok(SessionChange::TokensRefreshed) => {
                     #[cfg(test)]
                     self.inner.token_refreshes.send_modify(|count| *count += 1);
@@ -1325,6 +1358,11 @@ impl Core {
             // revocation of an expired one. Any request refreshes it first.
             match tokio::time::timeout(REFRESH_BEFORE_LOGOUT, client.whoami()).await {
                 Ok(Ok(_)) => {}
+                // A rejected refresh: the issuer has ended the session, and
+                // there is nothing left to revoke.
+                Ok(Err(err @ HttpError::RefreshToken(_))) if server_ended_session(&err) => {
+                    return Ok(());
+                }
                 Ok(Err(err)) => warn!("could not refresh the token before logging out: {err}"),
                 Err(_) => warn!("timed out refreshing the token before logging out"),
             }
@@ -1333,14 +1371,7 @@ impl Core {
         let result = match tokio::time::timeout(LOGOUT_WAIT, client.logout()).await {
             Ok(Ok(())) => Ok(()),
             // The server has ended it already.
-            Ok(Err(err))
-                if matches!(
-                    err.client_api_error_kind(),
-                    Some(ErrorKind::UnknownToken { .. })
-                ) =>
-            {
-                Ok(())
-            }
+            Ok(Err(matrix_sdk::Error::Http(err))) if server_ended_session(&err) => Ok(()),
             Ok(Err(err)) => Err(anyhow!(err)),
             Err(_) => Err(anyhow!("the server did not answer")),
         };

@@ -92,9 +92,10 @@ impl Recovery {
         !self.reached_running && !self.dismissed
     }
 
-    /// The card to show for `sync`, if any.
-    pub fn phase(&self, sync: &SyncState, now: Instant) -> Option<Phase> {
-        if !self.is_waiting() {
+    /// The card to show for `sync`, if any. None for an `expired` session: the
+    /// server answers, and the way to sign out is in the app behind the card.
+    pub fn phase(&self, sync: &SyncState, expired: bool, now: Instant) -> Option<Phase> {
+        if expired || !self.is_waiting() {
             return None;
         }
         match sync {
@@ -196,9 +197,12 @@ mod tests {
     fn nothing_shows_while_the_sync_runs_or_is_young() {
         let start = Instant::now();
         let recovery = Recovery::new(start);
-        assert_eq!(recovery.phase(&SyncState::Running, at(60, start)), None);
-        assert_eq!(recovery.phase(&SyncState::Idle, at(0, start)), None);
-        assert_eq!(recovery.phase(&SyncState::Idle, at(7, start)), None);
+        assert_eq!(
+            recovery.phase(&SyncState::Running, false, at(60, start)),
+            None
+        );
+        assert_eq!(recovery.phase(&SyncState::Idle, false, at(0, start)), None);
+        assert_eq!(recovery.phase(&SyncState::Idle, false, at(7, start)), None);
     }
 
     #[test]
@@ -206,7 +210,7 @@ mod tests {
         let start = Instant::now();
         let recovery = Recovery::new(start);
         assert_eq!(
-            recovery.phase(&SyncState::Idle, at(8, start)),
+            recovery.phase(&SyncState::Idle, false, at(8, start)),
             Some(Phase::Slow)
         );
         assert!(Phase::Slow.waiting());
@@ -218,11 +222,24 @@ mod tests {
         let recovery = Recovery::new(start);
         for sync in [SyncState::Offline, SyncState::Error("timeout".into())] {
             assert_eq!(
-                recovery.phase(&sync, at(0, start)),
+                recovery.phase(&sync, false, at(0, start)),
                 Some(Phase::Unreachable)
             );
         }
         assert!(!Phase::Unreachable.waiting());
+    }
+
+    #[test]
+    fn an_expired_session_keeps_the_app_on_screen() {
+        let start = Instant::now();
+        let recovery = Recovery::new(start);
+        for sync in [
+            SyncState::Idle,
+            SyncState::Offline,
+            SyncState::Error("refused".into()),
+        ] {
+            assert_eq!(recovery.phase(&sync, true, at(60, start)), None);
+        }
     }
 
     #[test]
@@ -233,7 +250,10 @@ mod tests {
         assert!(recovery.is_waiting());
         recovery.observe(&SyncState::Running);
         assert!(!recovery.is_waiting());
-        assert_eq!(recovery.phase(&SyncState::Offline, at(60, start)), None);
+        assert_eq!(
+            recovery.phase(&SyncState::Offline, false, at(60, start)),
+            None
+        );
     }
 
     #[test]
@@ -241,17 +261,20 @@ mod tests {
         let start = Instant::now();
         let mut recovery = Recovery::new(start);
         recovery.dismiss();
-        assert_eq!(recovery.phase(&SyncState::Offline, at(1, start)), None);
+        assert_eq!(
+            recovery.phase(&SyncState::Offline, false, at(1, start)),
+            None
+        );
         recovery.retry(at(10, start));
         // The sync gets its eight seconds again…
-        assert_eq!(recovery.phase(&SyncState::Idle, at(17, start)), None);
+        assert_eq!(recovery.phase(&SyncState::Idle, false, at(17, start)), None);
         assert_eq!(
-            recovery.phase(&SyncState::Idle, at(18, start)),
+            recovery.phase(&SyncState::Idle, false, at(18, start)),
             Some(Phase::Slow)
         );
         // …and an unreachable server shows the card again.
         assert_eq!(
-            recovery.phase(&SyncState::Offline, at(11, start)),
+            recovery.phase(&SyncState::Offline, false, at(11, start)),
             Some(Phase::Unreachable)
         );
     }

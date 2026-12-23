@@ -24,8 +24,13 @@ pub struct Banner {
     pub connections: bool,
 }
 
-/// The banner for a sync state, `None` while the sync runs.
-pub fn banner(sync: &SyncState) -> Option<Banner> {
+/// The banner for a sync state, `None` while the sync runs. None either for an
+/// expired session: its sync is stopped on purpose, and the bar that says so is
+/// the one to read.
+pub fn banner(sync: &SyncState, expired: bool) -> Option<Banner> {
+    if expired {
+        return None;
+    }
     let (text, tone, connections) = match sync {
         SyncState::Running => return None,
         SyncState::Idle => (diddy_i18n::t!("Connecting..."), Tone::Neutral, false),
@@ -56,8 +61,8 @@ fn dot(tone: Tone, theme: &Theme) -> gpui::Hsla {
 }
 
 /// A slim bar above the app while the sync does not run.
-pub(super) fn render(sync: &SyncState, cx: &App) -> Option<Div> {
-    let banner = banner(sync)?;
+pub(super) fn render(sync: &SyncState, expired: bool, cx: &App) -> Option<Div> {
+    let banner = banner(sync, expired)?;
     let theme = cx.theme();
     let hover = theme.list_hover;
     let connections = banner.connections.then(|| {
@@ -106,22 +111,34 @@ mod tests {
 
     #[test]
     fn no_banner_while_the_sync_runs() {
-        assert_eq!(banner(&SyncState::Running), None);
+        assert_eq!(banner(&SyncState::Running, false), None);
+    }
+
+    #[test]
+    fn an_expired_session_has_no_banner_of_the_sync() {
+        for sync in [
+            SyncState::Idle,
+            SyncState::Running,
+            SyncState::Offline,
+            SyncState::Error("refused".into()),
+        ] {
+            assert_eq!(banner(&sync, true), None);
+        }
     }
 
     #[test]
     fn every_stopped_state_has_its_wording_and_colour() {
-        let connecting = banner(&SyncState::Idle).unwrap();
+        let connecting = banner(&SyncState::Idle, false).unwrap();
         assert_eq!(
             (connecting.text, connecting.tone, connecting.connections),
             ("Connecting...", Tone::Neutral, false)
         );
-        let lost = banner(&SyncState::Offline).unwrap();
+        let lost = banner(&SyncState::Offline, false).unwrap();
         assert_eq!(
             (lost.text, lost.tone, lost.connections),
             ("Connection lost – trying again …", Tone::Warning, true)
         );
-        let error = banner(&SyncState::Error("timeout".into())).unwrap();
+        let error = banner(&SyncState::Error("timeout".into()), false).unwrap();
         assert_eq!(
             (error.text, error.tone, error.connections),
             ("Homeserver unreachable", Tone::Critical, true)

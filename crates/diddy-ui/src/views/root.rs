@@ -386,7 +386,10 @@ impl Render for DiddyRoot {
             }
             SessionState::LoggedIn { user_id, .. } => {
                 let state = self.state.read(cx);
-                match self.recovery.phase(&state.sync, Instant::now()) {
+                match self
+                    .recovery
+                    .phase(&state.sync, state.session_expired, Instant::now())
+                {
                     Some(phase) => connection_recovery::render(
                         phase,
                         connection_recovery::server_of(user_id),
