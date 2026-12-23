@@ -10,7 +10,7 @@ use http_body_util::Full;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 
-use crate::pages::{self, Assets};
+use crate::pages::{self, Assets, View};
 use crate::release::{Release, Releases};
 use crate::rules::{self, Encoding};
 
@@ -21,6 +21,8 @@ pub struct Entry {
     identity: Bytes,
     brotli: Option<Bytes>,
     gzip: Option<Bytes>,
+    /// Set for a page.
+    view: Option<View>,
 }
 
 impl Entry {
@@ -39,6 +41,14 @@ impl Entry {
             identity: body.into(),
             brotli,
             gzip,
+            view: None,
+        }
+    }
+
+    fn page(view: View, html: String) -> Self {
+        Self {
+            view: Some(view),
+            ..Self::new("/", "text/html; charset=utf-8", html.into_bytes())
         }
     }
 
@@ -94,21 +104,84 @@ const PUBLIC: &[(&str, &[u8])] = &[
         "/og-rooftop.png",
         include_bytes!("../assets/og-rooftop.png"),
     ),
+    (
+        "/og-balloon-en.png",
+        include_bytes!("../assets/og-balloon-en.png"),
+    ),
+    (
+        "/og-balloon-de.png",
+        include_bytes!("../assets/og-balloon-de.png"),
+    ),
 ];
 
 const STYLE: &str = include_str!("style.css");
-const ROOFTOP: &[u8] = include_bytes!("../assets/rooftop.webp");
-const MANROPE_LATIN: &[u8] = include_bytes!("../assets/fonts/manrope-latin-wght-normal.woff2");
-const MANROPE_LATIN_EXT: &[u8] =
-    include_bytes!("../assets/fonts/manrope-latin-ext-wght-normal.woff2");
 
-/// The download page and the release it was rendered with.
-type RenderedDownload = (Option<Arc<Release>>, Arc<Entry>);
+macro_rules! asset {
+    ($name:literal, $file:literal) => {
+        ($name, include_bytes!(concat!("../assets/", $file)))
+    };
+}
+
+/// Files served under `/assets/` with their hash in the name. The pages ask for them by the
+/// name here, the styles as `{name}`.
+const HASHED: &[(&str, &[u8])] = &[
+    asset!("figtree.woff2", "fonts/figtree-latin.woff2"),
+    asset!("bagel-fat-one.woff2", "fonts/bagel-fat-one-latin.woff2"),
+    asset!("balloon-diddy.webp", "img/balloon-diddy.webp"),
+    asset!("app-en-diddy-1280.webp", "img/app-en-diddy-1280.webp"),
+    asset!("app-en-diddy-2400.webp", "img/app-en-diddy-2400.webp"),
+    asset!("app-de-diddy-1280.webp", "img/app-de-diddy-1280.webp"),
+    asset!("app-de-diddy-2400.webp", "img/app-de-diddy-2400.webp"),
+    asset!("balloon-daaark.webp", "img/balloon-daaark.webp"),
+    asset!("app-en-daaark-1280.webp", "img/app-en-daaark-1280.webp"),
+    asset!("app-en-daaark-2400.webp", "img/app-en-daaark-2400.webp"),
+    asset!("app-de-daaark-1280.webp", "img/app-de-daaark-1280.webp"),
+    asset!("app-de-daaark-2400.webp", "img/app-de-daaark-2400.webp"),
+    asset!("balloon-butter.webp", "img/balloon-butter.webp"),
+    asset!("app-en-butter-1280.webp", "img/app-en-butter-1280.webp"),
+    asset!("app-en-butter-2400.webp", "img/app-en-butter-2400.webp"),
+    asset!("app-de-butter-1280.webp", "img/app-de-butter-1280.webp"),
+    asset!("app-de-butter-2400.webp", "img/app-de-butter-2400.webp"),
+    asset!("balloon-easter.webp", "img/balloon-easter.webp"),
+    asset!("app-en-easter-1280.webp", "img/app-en-easter-1280.webp"),
+    asset!("app-en-easter-2400.webp", "img/app-en-easter-2400.webp"),
+    asset!("app-de-easter-1280.webp", "img/app-de-easter-1280.webp"),
+    asset!("app-de-easter-2400.webp", "img/app-de-easter-2400.webp"),
+    asset!("balloon-newyear.webp", "img/balloon-newyear.webp"),
+    asset!("app-en-newyear-1280.webp", "img/app-en-newyear-1280.webp"),
+    asset!("app-en-newyear-2400.webp", "img/app-en-newyear-2400.webp"),
+    asset!("app-de-newyear-1280.webp", "img/app-de-newyear-1280.webp"),
+    asset!("app-de-newyear-2400.webp", "img/app-de-newyear-2400.webp"),
+    asset!("balloon-green.webp", "img/balloon-green.webp"),
+    asset!("app-en-green-1280.webp", "img/app-en-green-1280.webp"),
+    asset!("app-en-green-2400.webp", "img/app-en-green-2400.webp"),
+    asset!("app-de-green-1280.webp", "img/app-de-green-1280.webp"),
+    asset!("app-de-green-2400.webp", "img/app-de-green-2400.webp"),
+    asset!("call-en-1100.webp", "img/call-en-1100.webp"),
+    asset!("call-en-2000.webp", "img/call-en-2000.webp"),
+    asset!("poker-en.webp", "img/poker-en.webp"),
+    asset!("call-de-1100.webp", "img/call-de-1100.webp"),
+    asset!("call-de-2000.webp", "img/call-de-2000.webp"),
+    asset!("poker-de.webp", "img/poker-de.webp"),
+    asset!("crew.webp", "img/crew.webp"),
+    asset!("face-juno.webp", "img/face-juno.webp"),
+    asset!("face-mochi.webp", "img/face-mochi.webp"),
+    asset!("face-luna.webp", "img/face-luna.webp"),
+    asset!("face-pixel.webp", "img/face-pixel.webp"),
+    asset!("face-otis.webp", "img/face-otis.webp"),
+    asset!("face-wren.webp", "img/face-wren.webp"),
+    asset!("face-kiki.webp", "img/face-kiki.webp"),
+    asset!("face-ferris.webp", "img/face-ferris.webp"),
+];
+
+/// The download page in every view and the release it was rendered with.
+type RenderedDownload = (Option<Arc<Release>>, [Arc<Entry>; 4]);
 
 pub struct Site {
     files: HashMap<String, Entry>,
     assets: Assets,
-    home: Entry,
+    /// In the order of [`View::ALL`], like the download page.
+    home: [Entry; 4],
     releases: Arc<Releases>,
     download: Mutex<Option<RenderedDownload>>,
 }
@@ -122,33 +195,23 @@ impl Site {
                 Entry::new(path, rules::content_type(path), content.to_vec()),
             );
         }
-        let mut hashed = |name: &str, content: &[u8]| {
+        let mut assets = Assets::default();
+        let mut style = STYLE.to_owned();
+        let mut hash = |name: &'static str, content: &[u8]| {
             let path = format!("/assets/{}", rules::hashed_name(name, content));
             files.insert(
                 path.clone(),
                 Entry::new(&path, rules::content_type(name), content.to_vec()),
             );
+            assets.insert(name, path.clone());
             path
         };
-        let rooftop = hashed("rooftop.webp", ROOFTOP);
-        let style = STYLE
-            .replace(
-                "{manrope-latin}",
-                &hashed("manrope-latin.woff2", MANROPE_LATIN),
-            )
-            .replace(
-                "{manrope-latin-ext}",
-                &hashed("manrope-latin-ext.woff2", MANROPE_LATIN_EXT),
-            )
-            .replace("{rooftop}", &rooftop);
-        let style = hashed("style.css", style.as_bytes());
-
-        let assets = Assets { style, rooftop };
-        let home = Entry::new(
-            "/",
-            "text/html; charset=utf-8",
-            pages::home(&assets).into_bytes(),
-        );
+        for (name, content) in HASHED {
+            let path = hash(name, content);
+            style = style.replace(&format!("{{{name}}}"), &path);
+        }
+        hash("style.css", style.as_bytes());
+        let home = View::ALL.map(|view| Entry::page(view, pages::home(&assets, view)));
         Self {
             files,
             assets,
@@ -167,10 +230,12 @@ impl Site {
                 .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
             return response;
         }
-        let accept = request
-            .headers()
-            .get(header::ACCEPT_ENCODING)
-            .and_then(|value| value.to_str().ok());
+        let value = |name| {
+            let value = request.headers().get(name)?;
+            value.to_str().ok()
+        };
+        let accept = value(header::ACCEPT_ENCODING);
+        let accept_language = value(header::ACCEPT_LANGUAGE);
         let path = request.uri().path();
         let mut response = match path {
             "/healthz" => plain(StatusCode::OK, "ok\n"),
@@ -182,15 +247,24 @@ impl Site {
                 set(&mut response, header::CACHE_CONTROL, "no-store");
                 response
             }
-            _ => match rules::normalise_path(path).as_deref() {
-                Some("/") => serve(&self.home, accept, StatusCode::OK),
-                Some("/download") => serve(&*self.download_page().await, accept, StatusCode::OK),
-                Some(key) => match self.files.get(key) {
-                    Some(entry) => serve(entry, accept, StatusCode::OK),
-                    None => serve(&self.home, accept, StatusCode::NOT_FOUND),
-                },
-                None => serve(&self.home, accept, StatusCode::NOT_FOUND),
-            },
+            _ => {
+                let path = rules::normalise_path(path);
+                let (asked, route) =
+                    rules::split_language(path.as_deref().unwrap_or("/not a path"));
+                let view = View {
+                    language: asked.unwrap_or_else(|| rules::pick_language(accept_language)),
+                    explicit: asked.is_some(),
+                };
+                let file = path.and_then(|path| self.files.get(&path));
+                match (route.as_str(), file) {
+                    ("/", _) => serve(&self.home[view.index()], accept, StatusCode::OK),
+                    ("/download", _) => {
+                        serve(&*self.download_page(view).await, accept, StatusCode::OK)
+                    }
+                    (_, Some(entry)) => serve(entry, accept, StatusCode::OK),
+                    _ => serve(&self.home[view.index()], accept, StatusCode::NOT_FOUND),
+                }
+            }
         };
         for (name, value) in rules::SECURITY_HEADERS {
             set(&mut response, *name, value);
@@ -203,21 +277,20 @@ impl Site {
     }
 
     /// Renders the download page again only when the release changed.
-    async fn download_page(&self) -> Arc<Entry> {
+    async fn download_page(&self, view: View) -> Arc<Entry> {
         let release = self.releases.get().await;
         let mut cached = self.download.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((rendered_for, entry)) = cached.as_ref()
+        if let Some((rendered_for, entries)) = cached.as_ref()
             && *rendered_for == release
         {
-            return Arc::clone(entry);
+            return Arc::clone(&entries[view.index()]);
         }
-        let html = pages::download(&self.assets, release.as_deref());
-        let entry = Arc::new(Entry::new(
-            "/download",
-            "text/html; charset=utf-8",
-            html.into_bytes(),
-        ));
-        *cached = Some((release, Arc::clone(&entry)));
+        let entries = View::ALL.map(|view| {
+            let html = pages::download(&self.assets, view, release.as_deref());
+            Arc::new(Entry::page(view, html))
+        });
+        let entry = Arc::clone(&entries[view.index()]);
+        *cached = Some((release, entries));
         entry
     }
 }
@@ -264,9 +337,85 @@ fn serve(entry: &Entry, accept: Option<&str>, status: StatusCode) -> Response<Fu
             "no-store"
         }),
     );
-    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    let by_language = entry.view.is_some_and(|view| !view.explicit);
+    headers.insert(
+        header::VARY,
+        HeaderValue::from_static(if by_language {
+            "Accept-Encoding, Accept-Language"
+        } else {
+            "Accept-Encoding"
+        }),
+    );
+    if let Some(view) = entry.view {
+        headers.insert(
+            header::CONTENT_LANGUAGE,
+            HeaderValue::from_static(view.language.tag()),
+        );
+    }
     if let Some(value) = encoding.header() {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(value));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site() -> Site {
+        Site::new(Arc::new(Releases::new().expect("client")))
+    }
+
+    /// Every `/assets/` link of the pages and the styles leads to a file.
+    #[test]
+    fn asset_links_lead_somewhere() {
+        let site = site();
+        let text = |body: &Bytes| String::from_utf8(body.to_vec()).expect("text");
+        let mut documents = vec![text(&site.files[site.assets.url("style.css")].identity)];
+        for view in View::ALL {
+            documents.push(text(&site.home[view.index()].identity));
+            documents.push(pages::download(&site.assets, view, None));
+        }
+        for document in documents {
+            let links: Vec<&str> = document
+                .split("/assets/")
+                .skip(1)
+                .map(|rest| rest.split(['"', ')', ' ']).next().unwrap_or_default())
+                .collect();
+            assert!(!links.is_empty());
+            for link in links {
+                assert!(
+                    site.files.contains_key(&format!("/assets/{link}")),
+                    "{link}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_in_the_language_of_the_visitor() {
+        let site = site();
+        for (path, accept, status, language, vary) in [
+            ("/", "de-DE,en;q=0.5", 200, "de", true),
+            ("/", "fr", 200, "en", true),
+            ("/en", "de", 200, "en", false),
+            ("/de/", "en", 200, "de", false),
+            ("/nowhere", "de", 404, "de", true),
+            ("/de/nowhere", "en", 404, "de", false),
+            // A language goes before pages, not before files.
+            ("/de/favicon.svg", "en", 404, "de", false),
+        ] {
+            let request = Request::builder()
+                .uri(path)
+                .header(header::ACCEPT_LANGUAGE, accept)
+                .body(())
+                .expect("request");
+            let response = site.respond(request).await;
+            let header = |name| response.headers()[name].to_str().expect("text");
+            assert_eq!(response.status(), status, "{path}");
+            assert_eq!(header(header::CONTENT_LANGUAGE), language, "{path}");
+            let by_language = header(header::VARY).contains("Accept-Language");
+            assert_eq!(by_language, vary, "{path}");
+        }
+    }
 }

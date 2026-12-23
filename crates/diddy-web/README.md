@@ -1,16 +1,22 @@
 # diddy-web
 
 The website at <https://diddy.zip>: the landing page and `/download`, rendered on the server by one
-Rust binary with every file compiled in. No JavaScript: the example views switch with radio buttons
-and the FAQ uses `<details>`, so the pages work with HTML and CSS alone.
+Rust binary with every file compiled in. No JavaScript: the theme picker is a group
+of radio buttons, and `html:has(#theme-…:checked)` in the CSS recolours the page and swaps the pictures. Until
+a theme is picked, the page follows the device: Diddy in light mode, DAAARK in dark mode.
+
+The pages exist in English and German. `/` and `/download` answer in the language the browser prefers
+(`Accept-Language`, English when it prefers neither); `/en…` and `/de…` are fixed, and links there stay
+in that language.
 
 ```sh
 cargo run -p diddy-web          # serves on :8080 (PORT)
 cargo test -p diddy-web
 ```
 
+- `src/texts.rs` – every text in both languages.
 - `src/pages.rs` – the pages (maud templates), `src/style.css` – all styles, `src/icons.rs` – inline SVG icons.
-- `src/rules.rs` – pure rules of the server (encoding choice, caching, path normalisation, asset names).
+- `src/rules.rs` – pure rules of the server (encoding and language choice, caching, path normalisation, asset names).
 - `src/release.rs` – which GitHub release the download page offers: the first complete stable or
   nightly build (all six packages and `SHA256SUMS`) among the ten newest releases. GitHub is asked at
   most once every five minutes; during outages the last complete build stays, and on a cold start
@@ -19,8 +25,25 @@ cargo test -p diddy-web
   assets under `/assets/` are cached for a year; GET and HEAD only, security headers on every
   response, unknown paths get the landing page with 404. `/healthz` answers `ok`.
 
-`assets/` holds the images, the two Manrope subsets (Latin and Latin Extended) and `licenses.txt`,
-the third-party notices for the icons and the font.
+`assets/` holds the images, the Latin subsets of Bagel Fat One (headings) and Figtree (text) and
+`licenses.txt`, the third-party notices for the icons and the fonts. `og.png` and `og-rooftop.png`
+are the pictures of older link previews and stay for them.
+
+## Pictures
+
+`assets/img/app-<language>-*` and `call-<language>-*` are screenshots of the real app at twice the size,
+in a made-up community on a local homeserver; `poker-<language>` is the page of the games plugin (`diddy-games`).
+A new theme on the page needs `app-{en,de}-<id>-{1280,2400}.webp`, `balloon-<id>.webp`, an entry in `THEMES`
+(`src/pages.rs`) and its name in `src/texts.rs`, and its colours in `src/style.css`; a test finds a missing one.
+
+The balloon letter and the crew are rendered with Blender (Cycles) from the scripts in `art/`:
+
+```sh
+cd crates/diddy-web/art
+chromium --headless --window-size=1024,1024 --screenshot=letter.png letter.html
+python3 letter.py                                         # letter.npz, the inflated logo
+blender -b --factory-startup -P hero.py -- diddy 1200 64  # hero-diddy.png
+```
 
 ## Image
 

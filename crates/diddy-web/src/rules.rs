@@ -40,17 +40,7 @@ pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> E
         if name.is_empty() {
             continue;
         }
-        let weight = params
-            .map(str::trim)
-            .find_map(|param| param.strip_prefix("q="))
-            .map_or(1.0, |value| {
-                value
-                    .trim()
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|q| q.is_finite())
-                    .unwrap_or(0.0)
-            });
+        let weight = weight(params);
         // A repeated name counts with its last weight.
         weights.retain(|(known, _)| *known != name);
         weights.push((name, weight));
@@ -76,6 +66,77 @@ pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> E
         }
     }
     best
+}
+
+/// A language the pages exist in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    English,
+    German,
+}
+
+impl Language {
+    pub const ALL: [Self; 2] = [Self::English, Self::German];
+
+    /// The language tag; also the first segment of the paths that ask for this language.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::German => "de",
+        }
+    }
+}
+
+/// The language for a visitor: of those we have, the one the browser likes best (the first of
+/// equals), whichever region it names. English when it asks for none of them.
+pub fn pick_language(accept_language: Option<&str>) -> Language {
+    let mut best = (Language::English, 0.0);
+    for part in accept_language.unwrap_or_default().split(',') {
+        let mut params = part.split(';');
+        let range = params.next().unwrap_or_default().trim();
+        let primary = range.split('-').next().unwrap_or_default();
+        let Some(language) = Language::ALL
+            .into_iter()
+            .find(|language| language.tag().eq_ignore_ascii_case(primary))
+        else {
+            continue;
+        };
+        let weight = weight(params);
+        if weight > best.1 {
+            best = (language, weight);
+        }
+    }
+    best.0
+}
+
+/// Splits a normalised path into the language it asks for (`/de/download`) and the route
+/// without it. Without one the browser decides.
+pub fn split_language(path: &str) -> (Option<Language>, String) {
+    for language in Language::ALL {
+        if let Some(rest) = path
+            .strip_prefix('/')
+            .and_then(|path| path.strip_prefix(language.tag()))
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            return (Some(language), page_route(rest));
+        }
+    }
+    (None, path.to_owned())
+}
+
+/// The `q` among the parameters of an `Accept-…` entry: 1 without one, 0 for a broken one.
+fn weight<'a>(params: impl Iterator<Item = &'a str>) -> f32 {
+    params
+        .map(str::trim)
+        .find_map(|param| param.strip_prefix("q="))
+        .map_or(1.0, |value| {
+            value
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|q| q.is_finite())
+                .unwrap_or(0.0)
+        })
 }
 
 /// Files under `/assets/` carry a content hash in their name and never change; everything else
@@ -109,11 +170,17 @@ pub fn normalise_path(raw: &str) -> Option<String> {
             collapsed.push(c);
         }
     }
-    Some(match collapsed.as_str() {
-        "/index.html" => "/".to_owned(),
-        "/download/" | "/download/index.html" => "/download".to_owned(),
-        _ => collapsed,
-    })
+    Some(page_route(&collapsed))
+}
+
+/// The one spelling of a page's path; any other path stays as it is.
+fn page_route(path: &str) -> String {
+    match path {
+        "" | "/index.html" => "/",
+        "/download/" | "/download/index.html" => "/download",
+        _ => path,
+    }
+    .to_owned()
 }
 
 /// Decodes `%XX` escapes. `None` for a broken escape or bytes that are not UTF-8.
@@ -200,11 +267,15 @@ fn fnv1a(content: &[u8]) -> u64 {
 }
 
 /// A package size as the download page shows it: megabytes (10⁶ bytes) with one decimal.
-pub fn megabytes(bytes: u64) -> String {
+pub fn megabytes(bytes: u64, language: Language) -> String {
     // Lossy only beyond 2^53 bytes.
     #[allow(clippy::cast_precision_loss)]
     let megabytes = bytes as f64 / 1_000_000.0;
-    format!("{megabytes:.1} MB")
+    let text = format!("{megabytes:.1} MB");
+    match language {
+        Language::English => text,
+        Language::German => text.replace('.', ","),
+    }
 }
 
 /// Whether a raw HTTP/1.x response has status 200 (the health check reads one by hand).
@@ -247,6 +318,47 @@ mod tests {
         assert_eq!(pick_encoding(Some("br, gzip"), &[]), Encoding::Identity);
         assert_eq!(pick_encoding(None, BOTH), Encoding::Identity);
         assert_eq!(pick_encoding(Some(""), BOTH), Encoding::Identity);
+    }
+
+    #[test]
+    fn the_browser_picks_the_language() {
+        for (header, language) in [
+            (None, Language::English),
+            (Some(""), Language::English),
+            (Some("*"), Language::English),
+            (Some("fr-FR,fr;q=0.9"), Language::English),
+            (Some("de"), Language::German),
+            (Some("de-AT,de;q=0.9,en;q=0.8"), Language::German),
+            (Some("DE-ch"), Language::German),
+            (Some("en-US,en;q=0.9,de;q=0.8"), Language::English),
+            (Some("en;q=0.5, de;q=0.7"), Language::German),
+            // The one it has comes before English, which it never asked for.
+            (Some("fr, de;q=0.3"), Language::German),
+            (Some("de;q=0, en;q=0.1"), Language::English),
+            (Some("de;q=0"), Language::English),
+            (Some("de;q=oops, en;q=0.1"), Language::English),
+            // Lower Sorbian and Dutch-like tags are not German.
+            (Some("dsb, den"), Language::English),
+        ] {
+            assert_eq!(pick_language(header), language, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_can_ask_for_a_language() {
+        for (path, language, route) in [
+            ("/", None, "/"),
+            ("/download", None, "/download"),
+            ("/de", Some(Language::German), "/"),
+            ("/de/", Some(Language::German), "/"),
+            ("/de/index.html", Some(Language::German), "/"),
+            ("/en/download/", Some(Language::English), "/download"),
+            ("/de/nothing", Some(Language::German), "/nothing"),
+            ("/demo", None, "/demo"),
+            ("/download/de", None, "/download/de"),
+        ] {
+            assert_eq!(split_language(path), (language, route.to_owned()), "{path}");
+        }
     }
 
     #[test]
@@ -341,8 +453,9 @@ mod tests {
 
     #[test]
     fn sizes_in_megabytes() {
-        assert_eq!(megabytes(98_765_432), "98.8 MB");
-        assert_eq!(megabytes(1_000_000), "1.0 MB");
-        assert_eq!(megabytes(0), "0.0 MB");
+        assert_eq!(megabytes(98_765_432, Language::English), "98.8 MB");
+        assert_eq!(megabytes(98_765_432, Language::German), "98,8 MB");
+        assert_eq!(megabytes(1_000_000, Language::English), "1.0 MB");
+        assert_eq!(megabytes(0, Language::English), "0.0 MB");
     }
 }
