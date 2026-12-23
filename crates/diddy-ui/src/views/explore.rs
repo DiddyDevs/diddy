@@ -30,6 +30,7 @@ use crate::icons::Icon;
 use crate::search_model::escape_clears;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::waiting_room_model::Ticket;
 
 /// A featured room or space: its preview once loaded.
 enum Featured {
@@ -106,6 +107,8 @@ pub struct ExploreView {
     featured: HashMap<String, Featured>,
     /// The joins under way, by [`CardData::key`].
     joins: Joins,
+    /// The request behind the join whose room is to be shown, see [`AppState::ask_for_room`].
+    shown_ticket: Option<Ticket>,
     join_errors: HashMap<String, String>,
     /// Where the "Page Limit" menu is open.
     limit_menu: Option<Point<Pixels>>,
@@ -159,6 +162,7 @@ impl ExploreView {
             page: ServerPage::default(),
             featured: HashMap::new(),
             joins: Joins::default(),
+            shown_ticket: None,
             join_errors: HashMap::new(),
             limit_menu: None,
             scroll: ScrollHandle::new(),
@@ -307,6 +311,10 @@ impl ExploreView {
     fn join(&mut self, key: String, address: RoomAddress, open: bool, cx: &mut Context<Self>) {
         self.join_errors.remove(&key);
         cx.notify();
+        if open {
+            // Replaces the wait for a room asked for elsewhere, and the other way round.
+            self.shown_ticket = Some(self.state.update(cx, |state, _| state.ask_for_room()));
+        }
         if !self.joins.ask(&key, open) {
             return;
         }
@@ -332,6 +340,12 @@ impl ExploreView {
     /// Shows the room that was waited for, once the room list has it.
     fn open_joined(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
+        if self
+            .shown_ticket
+            .is_some_and(|ticket| !state.is_still_asked(ticket))
+        {
+            self.joins.left();
+        }
         if let Some(room_id) = self.joins.take_ready(|id| state.is_joined(id)) {
             self.state
                 .update(cx, |state, cx| state.reveal_room(room_id, cx));
