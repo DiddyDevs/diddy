@@ -1,0 +1,57 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "poker-late-move-acts-in-a-later-turn"
+file = "poker.rs"
+find = "table.to_act != Some(seat) || turn != table.turn"
+plant = "table.to_act != Some(seat)"
+rule = "a move for another turn does nothing"
+
+[[bug]]
+name = "poker-clock-acts-early"
+file = "poker/table.rs"
+find = "ctx.now >= self.deadline"
+plant = "true"
+rule = "the clock acts only when the time is up"
+
+[[bug]]
+name = "poker-leaver-keeps-the-turn"
+file = "poker/table.rs"
+find = "alone || turn == seat || !self.needs_action(turn)"
+plant = "false"
+rule = "somebody can always go on"
+
+[[bug]]
+name = "poker-leaver-takes-chips-out-of-the-pot"
+file = "poker/table.rs"
+find = "self.seats[seat].left = true"
+plant = "self.seats[seat].put_in = Chips::ZERO; self.seats[seat].left = true"
+rule = "no chip appears or vanishes"
+
+[[bug]]
+name = "poker-leaver-gets-uncalled-chips-back"
+file = "poker/pots.rs"
+find = "stakes[top].live && excess > Chips::ZERO"
+plant = "excess > Chips::ZERO"
+rule = "a folded hand gets nothing back"
+
+[[bug]]
+name = "poker-coming-back-gives-a-new-stack"
+file = "poker/table.rs"
+find = "self.balances.remove(&player)"
+plant = "None::<Chips>"
+rule = "no chip appears or vanishes"
+
+[[bug]]
+name = "poker-rebuy-while-all-in"
+file = "poker/table.rs"
+find = "!(self.running() && at.hole.is_some())"
+plant = "true"
+rule = "chips are bought only without cards in a running hand"
+
+[[bug]]
+name = "poker-hand-nobody-called-is-shown"
+file = "poker/table.rs"
+find = "seat.live() && live.len() > 1"
+plant = "seat.live()"
+rule = "a hand nobody called stays hidden"

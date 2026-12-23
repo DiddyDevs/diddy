@@ -1,0 +1,101 @@
+/* Poker (#831). Scope every rule under .game-poker. */
+
+/* --- the middle: board, pot, result ------------------------------------------------------------ */
+.game-poker .table-center { top: 52%; gap: 0.25em; max-width: 26em; }
+.game-poker .poker-middle { position: relative; }
+.game-poker .poker-slots, .game-poker .poker-board { display: flex; gap: 0.25em; }
+.game-poker .poker-slots { position: absolute; inset: 0; }
+.game-poker .poker-slots span { box-sizing: border-box; width: var(--card-w); height: calc(var(--card-w) * 1.4);
+  border: 1px solid rgba(207, 224, 215, 0.2); border-radius: calc(var(--card-w) * 0.1); }
+.game-poker .poker-board { position: relative; justify-content: flex-start; width: calc(var(--card-w) * 5 + 1em);
+  min-height: calc(var(--card-w) * 1.4); }
+.game-poker .poker-pot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.1em 0.45em; }
+.game-poker .poker-pot-total { font-weight: 650; font-variant-numeric: tabular-nums; }
+.game-poker .poker-pot .pile { font-size: 0.85em; }
+.game-poker .poker-sidepots { display: contents; }
+.game-poker .poker-sidepots span { padding: 0 0.4em; border-radius: 0.4em; background: rgba(9, 9, 11, 0.4);
+  color: var(--felt-text); font-size: 0.85em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.game-poker .poker-result { line-height: 1.25; text-wrap: balance; }
+.game-poker .poker-winner { font-size: 1.1em; font-weight: 700; }
+.game-poker .poker-reason { color: var(--felt-text); font-size: 0.92em; }
+
+/* --- seats ------------------------------------------------------------------------------------- */
+.game-poker .seat-cards { min-height: 0; }
+.game-poker .seat.is-shown .seat-cards { --card-w: 2.3em; }
+/* Folded, all in, out, waiting and left, told apart without reading twice. */
+.game-poker .seat[data-state="all_in"] .seat-plate { border: 2px solid var(--text); }
+.game-poker .seat[data-state="all_in"] .seat-state:not(.is-move), .game-poker .seat[data-state="all_in"] .seat-state.is-move {
+  padding: 0 0.45em; border-radius: 0.35em; background: var(--text); color: #121214; font-weight: 700; }
+.game-poker .seat.is-shown[data-state="all_in"] .seat-state { background: none; color: var(--text); padding: 0; }
+.game-poker .seat[data-state="waiting"] .seat-plate { border: 1px dashed #8a8a96; }
+.game-poker .seat[data-state="out"] .seat-plate { border: 1px dashed #8d4f4a; }
+.game-poker .seat[data-state="out"] .seat-state { color: #ee8a80; }
+.game-poker .seat[data-state="left"] .seat-name { text-decoration: line-through; }
+.game-poker .seat[data-state="left"] .seat-plate { opacity: 0.6; }
+.game-poker .seat:not([data-state="all_in"]) .seat-state.is-move { padding: 0 0.4em; border-radius: 0.35em;
+  background: #44444f; color: var(--text); font-weight: 650; animation: poker-note 0.25s ease; }
+.game-poker .seat.is-shown .seat-state { color: var(--text); font-weight: 650; }
+.game-poker .seat.is-winner .seat-plate { border: 2px solid #fff; background: #2d2d36; }
+.game-poker .poker-won .stack-label { background: var(--text); color: #121214; font-weight: 700; }
+@keyframes poker-note {
+  from { opacity: 0; transform: scale(1.25); }
+}
+.game-poker .poker-blind { position: absolute; top: -0.6em; left: -0.45em; box-sizing: border-box; padding: 0 0.3em;
+  border: 1px solid #8a8a96; border-radius: 0.6em; background: var(--raised); color: var(--text); font-size: 0.72em;
+  font-weight: 700; line-height: 1.5; }
+.game-poker .seat-dealer:not([hidden]) ~ .poker-blind { left: 1.3em; }
+
+/* --- the dock ---------------------------------------------------------------------------------- */
+.game-poker .dock { min-height: 5.8em; }
+.game-poker .dock-hand { flex: none; align-self: center; justify-content: center; gap: 0.3em; min-width: 0;
+  padding: 0.35em 0.2em 0.45em; --card-w: 3.4em; }
+.game-poker .dock-side { flex: 1; min-width: 0; align-self: center; }
+.game-poker .dock-hand:empty + .dock-side { flex: 0 1 auto; }
+.game-poker .dock-note { display: flex; align-items: center; justify-content: flex-end; gap: 0.45em; }
+.game-poker .dock-note .ring { width: 1.7em; height: 1.7em; }
+.game-poker .dock-amount { max-width: 100%; }
+.game-poker .poker-payout { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.2em 0.4em; margin: 0; padding: 0;
+  list-style: none; font-size: 0.9em; }
+.game-poker .poker-payout li { display: flex; gap: 0.45em; padding: 0.05em 0.55em; border: 1px solid var(--line-strong);
+  border-radius: 0.45em; font-variant-numeric: tabular-nums; }
+.game-poker .poker-payout span { color: var(--muted); }
+.game-poker .poker-payout b { font-weight: 650; }
+
+/* The buttons say whose turn it is; the words are for windows with room to spare. */
+@media (max-height: 599px) {
+  .game-poker.my-turn .dock-note { display: none; }
+}
+@media (min-height: 600px) and (min-width: 800px) {
+  .game-poker .dock-hand { --card-w: 4.8em; }
+  .game-poker .table-center { --card-w: 3.5em; gap: 0.45em; max-width: 30em; }
+  .game-poker .seat-cards { --card-w: 2.4em; }
+  .game-poker .seat.is-shown .seat-cards { --card-w: 2.8em; }
+}
+@media (max-width: 640px) {
+  .game-poker .btn kbd { display: none; }
+  .game-poker .btn { padding-inline: 0.7em; }
+  .game-poker .amount-field { width: 4.8em; }
+  .game-poker .amount-slider { width: 5em; }
+}
+@media (max-height: 360px) {
+  .game-poker .dock { min-height: 5.6em; }
+  .game-poker .dock-hand { --card-w: 3.2em; }
+  .game-poker .seat.is-shown .seat-cards { --card-w: 1.85em; }
+  .game-poker .table-center { gap: 0.1em; line-height: 1.2; }
+  .game-poker .dock-side:has(> :not(:empty)) { padding-block: 0.25em 0.4em; }
+  .game-poker .poker-pot .pile { display: none; }
+  .game-poker .poker-winner { font-size: 1em; }
+  .game-poker .poker-payout { font-size: 0.82em; }
+}
+/* In a low window what a seat won hangs below the seat, not beside the cards where it would cover
+   the board or the next seat's. */
+@media (max-height: 400px) {
+  /* Along the bottom the cards tuck behind the plate: their ranks stay, and the board has room. */
+  .game-poker .seat[data-side="s"] .seat-cards { margin-bottom: -0.9em; }
+  .game-poker .table-ring .seat.is-winner[data-side] .seat-bet:has(.poker-won) { top: auto; right: auto; bottom: -0.7em;
+    left: 50%; translate: -50% 0; }
+  /* Along the top the cards are below the plate: over their lower half, the ranks stay free. */
+  .game-poker .table-ring .seat.is-winner[data-side="n"] .seat-bet:has(.poker-won) { bottom: -0.2em; }
+  .game-poker .poker-won .pile { display: none; }
+  .game-poker .poker-won .stack-label { font-size: 0.9em; line-height: 1.2; }
+}

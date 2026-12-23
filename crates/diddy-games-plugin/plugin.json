@@ -1,0 +1,10 @@
+{
+  "id": "games",
+  "name": "Games",
+  "version": "1.0.0",
+  "author": "Diddy",
+  "description": "Play games together in a call. Chips are for fun only.",
+  "permissions": ["call", "page"],
+  "entry": "games.wasm",
+  "call-events": ["app.diddy.games"]
+}

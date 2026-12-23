@@ -21,6 +21,13 @@ const outline=(cx,cy,r)=>({k:'circle',cx,cy,r}); const cut=(d)=>({k:'cut',d}); c
 const icon=(parts,transform)=>({parts,transform}); const icon2=(o,f)=>({parts:o,filledParts:f});
 `;
 const defs = new Function(pre + code + '\nreturn DIDDY_ICONS;')();
+// Drawn for Diddy after the old client, in the same style; diddyIcons.tsx does not have them.
+Object.assign(defs, new Function(pre + `return {
+  Dice: icon([
+    shape('M4 7.5a3.5 3.5 0 0 1 3.5-3.5h9a3.5 3.5 0 0 1 3.5 3.5v9a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 16.5z'),
+    cutDot(8.5, 8.5), cutDot(15.5, 8.5), cutDot(12, 12), cutDot(8.5, 15.5), cutDot(15.5, 15.5),
+  ]),
+};`)());
 const stroke = 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"';
 const render = (parts) => parts.map((p) => {
   switch (p.k) {

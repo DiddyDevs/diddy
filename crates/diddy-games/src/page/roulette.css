@@ -1,0 +1,140 @@
+/* Roulette (#834). Scope every rule under .game-roulette. */
+/* The picture on the game's tile. */
+.emblem-wheel { width: 3.8em; height: 3.8em; }
+
+/* The felt is all the game's: the wheel left, the layout right. */
+.game-roulette .table-row .table-center { top: 3.6em; right: 0; bottom: 0; left: 0; width: auto; max-width: none;
+  padding: 0.35em 0.55em 0.55em; translate: none; }
+.game-roulette .rl { display: flex; flex: 1; align-self: stretch; align-items: center; justify-content: center;
+  gap: 0.6em; min-width: 0; min-height: 0; overflow: hidden; }
+.game-roulette .rl-side { display: flex; flex: none; flex-direction: column; align-items: center; gap: 0.25em;
+  width: var(--side, 8em); }
+.game-roulette .rl-wheel-box { position: relative; width: 100%; aspect-ratio: 1; }
+.game-roulette .rl-wheel { display: block; width: 100%; height: 100%; }
+.game-roulette .rl-track { fill: #14241e; stroke: #6c8f7f; stroke-width: 2; }
+.game-roulette .rl-pocket { stroke: #d9d6cc; stroke-width: 0.6; }
+.game-roulette .rl-pocket.is-red { fill: #a83a43; }
+.game-roulette .rl-pocket.is-black { fill: #1d1e24; }
+.game-roulette .rl-pocket.is-green { fill: #2f7d55; }
+.game-roulette .rl-wheel text { fill: #f4f1e8; font-size: 9.5px; font-weight: 700; text-anchor: middle; }
+.game-roulette .rl-hub { fill: #23232a; stroke: #d9d6cc; stroke-width: 1.2; }
+.game-roulette .rl-ball { fill: #fff; stroke: #17171b; stroke-width: 1.4; }
+/* What came up, large in the middle of the wheel. */
+.game-roulette .rl-number { position: absolute; inset: 24%; display: grid; place-items: center;
+  border: 2px solid #f4f1e8; border-radius: 50%; color: #fff; font-size: calc(var(--side, 8em) * 0.25);
+  font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1; }
+.game-roulette .rl-phase { display: flex; align-items: center; justify-content: center; gap: 0.35em;
+  max-width: 100%; min-height: 1.55em; font-size: 0.9em; font-weight: 650; line-height: 1.15; }
+.game-roulette .rl-phase .ring { width: 1.65em; height: 1.65em; }
+.game-roulette .rl-phase.is-winner { font-size: 1.15em; }
+
+.game-roulette .rl-main { display: flex; flex: none; flex-direction: column; gap: 0.3em;
+  width: calc(var(--cw, 2em) * 14); }
+.game-roulette .rl-line { display: flex; align-items: center; gap: 0.6em; height: 1.45em; }
+.game-roulette .rl-readout { flex: 1; min-width: 0; overflow: hidden; font-size: 0.92em; text-align: left;
+  text-overflow: ellipsis; white-space: nowrap; }
+.game-roulette .rl-readout.is-warning { color: #ffc9c0; font-weight: 650; }
+/* What does not fit goes to a second line, which is not shown: no number is cut in half. */
+.game-roulette .rl-history { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-start; gap: 2px;
+  max-width: 44%; height: 1.2em; margin: 0; padding: 0; overflow: hidden; list-style: none; }
+.game-roulette .rl-history li { display: grid; flex: none; place-items: center; width: 1.5em; height: 1.5em;
+  border-radius: 50%; color: #fff; font-size: 0.8em; font-weight: 700; font-variant-numeric: tabular-nums; }
+.game-roulette .rl-history li:first-child { box-shadow: inset 0 0 0 1.5px #fff; }
+.game-roulette .is-red:is(li, .rl-number) { background: #a83a43; }
+.game-roulette .is-black:is(li, .rl-number) { background: #1d1e24; }
+.game-roulette .is-green:is(li, .rl-number) { background: #2f7d55; }
+
+/* One measure for everything on the layout: a column (--cw) and a row (--ch). */
+.game-roulette .rl-board { position: relative; width: calc(var(--cw, 2em) * 14); height: calc(var(--ch, 2.4em) * 5.22); }
+.game-roulette .rl-grid, .game-roulette .rl-chips { position: absolute; inset: 0; }
+.game-roulette .rl-chips { pointer-events: none; }
+.game-roulette .rl-spot, .game-roulette .rl-pile { position: absolute; left: calc(var(--x) * var(--cw, 2em));
+  top: calc(var(--y) * var(--ch, 2.4em)); translate: -50% -50%; }
+.game-roulette .rl-spot { box-sizing: border-box; margin: 0; padding: 0; color: #fff; font: inherit; cursor: pointer; }
+.game-roulette .rl-spot[aria-disabled="true"] { cursor: default; }
+.game-roulette .rl-field { display: flex; align-items: center; justify-content: center;
+  width: calc(var(--w) * var(--cw, 2em)); height: calc(var(--h) * var(--ch, 2.4em)); overflow: hidden;
+  border: 1px solid #7a9c8c; background: transparent; font-weight: 700;
+  font-size: min(var(--cw, 2em) * 0.48, var(--ch, 2.4em) * 0.44); font-variant-numeric: tabular-nums;
+  line-height: 1; white-space: nowrap; }
+.game-roulette .rl-field.is-red { background: #a83a43; }
+.game-roulette .rl-field.is-black { background: #1d1e24; }
+.game-roulette .rl-field.is-green { background: #2f7d55; }
+.game-roulette :is(.rl-low, .rl-high, .rl-even, .rl-odd, .rl-red, .rl-black, .rl-dozen1, .rl-dozen2, .rl-dozen3) {
+  font-size: min(var(--cw, 2em) * 0.33, var(--ch, 2.4em) * 0.4); font-weight: 650; }
+.game-roulette :is(.rl-column1, .rl-column2, .rl-column3) { font-size: min(var(--cw, 2em) * 0.4, var(--ch, 2.4em) * 0.4); }
+/* With chips on it a field's name moves up, and they lie below. */
+.game-roulette .rl-field.has-chips:not(.rl-straight) { align-items: flex-start; padding-top: 1px; }
+/* A number with a chip on it steps into the corner. */
+.game-roulette .rl-straight.has-chips { align-items: flex-start; justify-content: flex-start; padding: 1px 0 0 2px;
+  font-size: min(var(--cw, 2em) * 0.36, var(--ch, 2.4em) * 0.32); }
+.game-roulette .rl-edge { width: max(9px, calc(var(--w) * var(--cw, 2em))); height: max(9px, calc(var(--h) * var(--ch, 2.4em)));
+  border: 0; border-radius: 4px; background: transparent; z-index: 1; }
+.game-roulette .rl-edge:hover, .game-roulette .rl-edge:focus-visible { background: rgba(255, 255, 255, 0.75); }
+.game-roulette .rl-field:hover, .game-roulette .rl-field.is-covered { box-shadow: inset 0 0 0 100px rgba(255, 255, 255, 0.2); }
+.game-roulette .rl-field.is-covered { border-color: #fff; }
+.game-roulette .rl-spot:focus-visible { z-index: 2; outline: 2px solid #fff; outline-offset: 0; }
+/* The result: what won is framed, the rest steps back. */
+.game-roulette .rl-field.is-hit { border: 2px solid #fff; }
+.game-roulette .rl-straight.is-hit { z-index: 1; box-shadow: 0 0 0 2px #fff; }
+
+.game-roulette .rl-pile { --d: min(var(--cw, 2em) * 0.72, var(--ch, 2.4em) * 0.6); z-index: 3; width: 0; height: 0; }
+.game-roulette .rl-pile > span { position: absolute; box-sizing: border-box; display: grid; place-items: center;
+  border-radius: 999px; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap;
+  translate: -50% -50%; }
+/* One's own chip: light, with the amount, on top. */
+.game-roulette .rl-own { z-index: 1; min-width: var(--d); height: var(--d); padding: 0 2px; border: 2px solid var(--player);
+  background: #f4f1e8; box-shadow: 0 0 0 1px #17171b, 0 1px 3px rgba(0, 0, 0, 0.6); color: #17171b;
+  font-size: max(8.5px, var(--d) * 0.46); }
+.game-roulette .rl-own.is-pending { border-style: dashed; background: #cfccc2; }
+/* The others': smaller, in their colour, with their initial; beside one's own if there is one. */
+.game-roulette .rl-other { --o: max(10px, var(--d) * 0.74); width: var(--o); height: var(--o); border: 1px solid #17171b;
+  left: calc((var(--i) - (var(--others) - 1) / 2) * var(--o) * 0.55); top: 0; background: var(--player); color: #111113;
+  font-size: max(7.5px, var(--o) * 0.6); }
+.game-roulette .has-own .rl-other { left: calc(var(--d) * 0.42 + var(--i) * var(--o) * 0.4); top: calc(var(--d) * -0.4); }
+.game-roulette .rl-more { background: #2a2a33; color: #fff; }
+.game-roulette .rl-other.rl-more { min-width: var(--o); width: auto; padding: 0 1px; }
+.game-roulette .rl-pile.is-lost { opacity: 0.35; }
+.game-roulette .rl-pile.is-won .rl-own { box-shadow: 0 0 0 2px #fff, 0 0 0 3px #17171b; }
+.game-roulette .rl-pile.is-won .rl-other { border-color: #fff; }
+
+/* The seats: the colour of a player's chips along the top. */
+.game-roulette .seat { container-type: inline-size; }
+.game-roulette .seat-plate { border-top: 3px solid var(--player, var(--line-strong)); }
+.game-roulette .seat.is-ready .seat-state { color: #9fe0b5; font-weight: 650; }
+.game-roulette .seat.is-winner .seat-state { color: #9fe0b5; font-weight: 700; }
+.game-roulette .seat.is-loser .seat-state { color: #ffb3a8; font-weight: 700; }
+/* Narrow seats say what is going on instead of the stack; what is bet can be seen on the layout. */
+@container (max-width: 8em) {
+  .game-roulette .seat:not(.says-bet) .seat-line:has(.seat-state:not(:empty)) .seat-stack { display: none; }
+  .game-roulette .seat.says-bet .seat-state { display: none; }
+}
+
+/* The dock in one line: the money, the chips, the moves. */
+/* As high in every phase, so that the table does not jump. */
+/* The chips are the tallest thing in it, and the line that says "your turn" is kept free. */
+.game-roulette .dock { align-items: center; min-height: calc(3.34em + 8px); border-top: 2px solid transparent; }
+.game-roulette .dock-hand { flex: none; min-width: 0; }
+.game-roulette .dock-side { flex: 1; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+  gap: 0.35em 0.8em; min-width: 0; margin: 0; padding: 0.3em 0 0.4em; }
+.game-roulette .rl-money { display: flex; gap: 0.9em; margin: 0; }
+.game-roulette .rl-money div { min-width: 3.2em; }
+.game-roulette .rl-money dt { color: var(--muted); font-size: 0.82em; line-height: 1.2; }
+.game-roulette .rl-money dd { margin: 0; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.game-roulette .rl-chooser { display: flex; gap: 0.25em; }
+.game-roulette .rl-choice { display: flex; margin: 0; padding: 2px; border: 2px solid transparent; border-radius: 50%;
+  background: none; font: inherit; line-height: 1.2; cursor: pointer; }
+.game-roulette .rl-choice .chip { font-size: 1.1em; }
+.game-roulette .rl-choice[aria-pressed="true"] { border-color: var(--text); }
+.game-roulette .rl-choice.is-short { opacity: 0.4; }
+
+@media (max-width: 620px) {
+  .game-roulette .btn kbd { display: none; }
+  .game-roulette .dock { gap: 0.5em; }
+  .game-roulette .dock-side { gap: 0.3em 0.45em; }
+  .game-roulette .dock-actions { flex-wrap: nowrap; gap: 0.25em; }
+  .game-roulette .btn { padding-inline: 0.6em; }
+  .game-roulette .rl-money { gap: 0.6em; }
+  .game-roulette .rl-money div { min-width: 2.6em; }
+  .game-roulette .rl-chooser { gap: 0.1em; }
+}

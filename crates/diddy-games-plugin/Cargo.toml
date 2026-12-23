@@ -1,0 +1,31 @@
+[package]
+name = "diddy-games-plugin"
+description = "Games in calls (#830) as a diddy:plugin WebAssembly component; built into assets/plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The workspace forbids unsafe code; the bindings `wit-bindgen` generates need it. Everything
+# else follows the workspace's lints.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[lib]
+# A component for wasm32-wasip2 (`cargo xtask plugins`); on the host the crate only builds, so
+# that the workspace checks cover it.
+crate-type = ["cdylib"]
+
+[dependencies]
+diddy-games = { path = "../diddy-games" }
+# The system's secure random numbers, from `wasi:random` in the component.
+getrandom = "0.3"
+wit-bindgen = "0.57"

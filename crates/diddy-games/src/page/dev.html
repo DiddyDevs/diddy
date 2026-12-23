@@ -1,0 +1,606 @@
+<!doctype html><!-- Development only, not part of the shipped page: the lobby and the shared pieces with made-up snapshots. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Games, development</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="poker.css">
+<link rel="stylesheet" href="last_card.css">
+<link rel="stylesheet" href="blackjack.css">
+<link rel="stylesheet" href="roulette.css">
+<style>
+  .sheet { overflow: auto; padding: 0.6em 0.9em; display: flex; flex-direction: column; gap: 0.7em; }
+  .sheet > div { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6em; flex: none; }
+  .index { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 1em; background: #0d0d0f; }
+  .index a { color: #ececf0; display: block; margin: 0.3em 0; }
+</style>
+</head>
+<body>
+<script>
+"use strict";
+// Stands in for diddy.js: what the page sends is logged and kept in `dev.sent`.
+const dev = { sent: [], post: () => {} };
+window.diddy = {
+  send(text) { dev.sent.push(JSON.parse(text)); console.log("sent", text); },
+  listen(callback) { dev.post = (snapshot) => callback(JSON.stringify(snapshot)); },
+};
+</script>
+<script src="i18n.js"></script>
+<script src="shell.js"></script>
+<script src="cards.js"></script>
+<script src="chips.js"></script>
+<script src="poker.js"></script>
+<script src="last_card.js"></script>
+<script src="blackjack.js"></script>
+<script src="roulette.js"></script>
+<script>
+"use strict";
+// Open as dev.html#<scenario> or #<scenario>,de.
+const SCENARIOS = ["choose", "lobby-host", "lobby-spectator", "lobby-full", "running", "running-spectator",
+  "closed", "waiting", "ended", "row", "sheet", "seats", "arc", "fan", "check",
+  "poker-preflop", "poker-check", "poker-bet", "poker-short", "poker-headsup", "poker-eight", "poker-showdown",
+  "poker-folds", "poker-spectator", "poker-broke", "poker-waiting"];
+const [scenario, language = "en"] = location.hash.slice(1).split(",");
+const NAMES = ["Alice", "Bob", "Cem", "Dana", "Eli", "Frieda-Marie Oberhausen", "Gus", "Hana", "Ivo", "Jule"];
+const user = (i) => `@${NAMES[i].split(" ")[0].toLowerCase()}:example.org`;
+const names = Object.fromEntries(NAMES.map((name, i) => [user(i), name]));
+const HOST = { user_id: user(0), device_id: "A" };
+
+function snapshot({ kind = "poker", phase = "lobby", seated = 3, me = 0, host = true, public: shown = {},
+  private: hand = null, seq = 4, refusal = null, joinRefusal = null } = {}) {
+  const players = Array.from({ length: seated }, (_, i) => (
+    { id: i + 1, user_id: user(i), device_id: "A", private_seq: null }));
+  const own = me === null ? { user_id: "@you:example.org", device_id: "Y" } : { user_id: user(me), device_id: "A" };
+  const reason = me === null ? joinRefusal : "already_seated";
+  return {
+    language, names, own, role: host ? "host" : me === null ? "spectator" : "player",
+    player: me === null ? null : me + 1, can_join: reason === null, join_refusal: reason,
+    can_start: host && phase === "lobby" && seated >= 2, refusal, offset_ms: 0,
+    table: { id: { generation: 1, host: HOST, nonce: "0123456789abcdef" }, seq, kind, left: [],
+      options: { stack: 1000, small_blind: 5, big_blind: 10, move_seconds: 30 }, phase, players,
+      public: phase === "lobby" ? null : shown },
+    private: hand,
+  };
+}
+
+// A game made up to show the shared pieces the way the real ones are meant to use them.
+function demo(kind, layout, parts) {
+  Games.register(kind, {
+    mount(root, ctx) {
+      const table = Table.create(root, { layout });
+      return parts(table, ctx, root);
+    },
+  });
+}
+
+function ringDemo(table, ctx) {
+  const board = UI.h("div");
+  const pot = Chips.stack(1835);
+  table.center.append(board, pot);
+  const fan = Cards.fan(table.hand);
+  const amount = Amount.create({ min: 40, max: 965, step: 10, value: 120, presets: [
+    { id: "min", label: "Min", value: 40 }, { id: "half", label: "½ Pot", value: 915 },
+    { id: "all", label: "All in", value: 965 }] });
+  table.amount.append(amount.element);
+  return {
+    update(pub, priv, state) {
+      ctx.turn(true);
+      Cards.row(board, ["Ah", "Td", "7c", null, null], { from: table.area, animate: !state.initial });
+      const seats = table.seats(state.players.map((p, i) => ({
+        id: p.id, name: p.name, me: p.me, stack: [965, 1420, 880, 2300, 15000, 640, 1000, 75, 990, 1000][i],
+        state: i === 2 ? "Folded" : i === 3 ? "All in" : "", dim: i === 2, dealer: i === 1, turn: i === 0,
+        deadline: i === 0 ? pub.deadline : null, total: 30000,
+      })));
+      for (const [id, seat] of seats) {
+        if (id !== 1 && id !== 3 && seat.cards.childElementCount === 0) {
+          seat.cards.append(Cards.french(id === 4 ? "Ks" : null), Cards.french(id === 4 ? "Kd" : null));
+        }
+        if ((id === 2 || id === 5) && !seat.bet.childElementCount) seat.bet.append(Chips.stack(id === 2 ? 10 : 120));
+      }
+      fan.update([{ key: "a", create: () => Cards.french("As") }, { key: "b", create: () => Cards.french("Qh") }],
+        { animate: !state.initial, from: table.area });
+      Actions.update(table.actions, [
+        { id: "fold", label: "Fold", key: "f", press: () => ctx.send({ do: "fold" }) },
+        { id: "call", label: "Call", detail: ctx.chips(40), key: "c", press: () => ctx.send({ do: "call" }) },
+        { id: "raise", label: "Raise to", detail: ctx.chips(amount.value()), key: "r", tone: "turn",
+          disabled: state.busy, press: () => ctx.send({ do: "raise", to: amount.value() }) },
+      ]);
+    },
+  };
+}
+
+function arcDemo(table, ctx) {
+  const bank = UI.h("div");
+  table.top.append(bank);
+  table.center.append(UI.h("p", { class: "placeholder-note" }, "Blackjack 3 : 2"));
+  return {
+    update(pub, priv, state) {
+      Cards.row(bank, ["9s", null], { animate: false });
+      const seats = table.seats(state.players.map((p, i) => ({
+        id: p.id, name: p.name, me: p.me, stack: 990 - 10 * i, turn: i === 2, state: i === 4 ? "Bust" : "",
+        deadline: i === 2 ? pub.deadline : null, total: 30000 })));
+      for (const [id, seat] of seats) {
+        Cards.row(seat.cards, id === 5 ? ["Th", "6d", "9c"] : ["8h", "Ac"], { animate: false });
+        if (!seat.bet.childElementCount) seat.bet.append(Chips.stack(10 * id * id));
+      }
+      Actions.update(table.actions, ["Hit", "Stand", "Double", "Split"].map((label, i) => (
+        { id: label, label, key: label[0], tone: i === 0 ? "turn" : "plain", disabled: i === 3, press: () => {} })));
+    },
+  };
+}
+
+function fanDemo(table) {
+  const fan = Cards.fan(table.hand);
+  table.center.append(UI.h("p", { class: "placeholder-note" }, "20 cards"));
+  const codes = ["2c", "3c", "7c", "Tc", "Kc", "4d", "5d", "9d", "Qd", "Ad", "2h", "8h", "Th", "Jh", "Ah",
+    "3s", "6s", "Ts", "Qs", "As"];
+  return {
+    update(pub, priv, state) {
+      table.seats(state.players.map((p) => ({ id: p.id, name: p.name, me: p.me, state: "20" })));
+      fan.update(codes.map((code, i) => ({ key: code, create: () => Cards.french(code),
+        disabled: i % 4 === 1, selected: i === 12, press: () => dev.sent.push(code) })),
+      { animate: !state.initial });
+      Actions.update(table.actions, [{ id: "draw", label: "Draw", key: "d", press: () => {} }]);
+    },
+  };
+}
+
+function sheet() {
+  const row = (...children) => UI.h("div", {}, ...children);
+  const flip = Cards.french(null);
+  flip.addEventListener("click", () => Cards.set(flip, flip.classList.contains("is-hidden") ? "Qc" : null));
+  const actions = UI.h("div");
+  Actions.update(actions, [
+    { id: "a", label: "Your move", key: "y", tone: "turn" }, { id: "b", label: "Primary", tone: "primary" },
+    { id: "c", label: "Call", detail: "250", key: "c" }, { id: "d", label: "Quiet", tone: "quiet" },
+    { id: "e", label: "Danger", tone: "danger" }, { id: "f", label: "Disabled", disabled: true }]);
+  const amount = Amount.create({ min: 10, max: 5000, step: 10, value: 250,
+    presets: [{ id: "min", label: "Min", value: 10 }, { id: "max", label: "All in", value: 5000 }] });
+  const ringElement = Countdown.ring();
+  Countdown.set(ringElement, Date.now() + 18000, 30000);
+  const element = UI.h("main", { class: "screen sheet" },
+    row(...["As", "Kh", "Qd", "Jc", "Ts", "7h", "2d"].map((c) => Cards.french(c)), Cards.french(null),
+      Cards.french("Ah", { highlight: true }), Cards.french("9c", { dim: true }), flip),
+    UI.h("div", { vars: { "--card-w": "2em" } }, ...["As", "Th", "8d", "Qc"].map((c) => Cards.french(c)),
+      Cards.french(null), UI.h("span", { class: "tile-players" }, Cards.label("Qh")), ringElement),
+    row(...Chips.VALUES.map((v) => Chips.disc(v)), Chips.disc(25, { color: UI.color(4), text: "B" }),
+      ...[1, 40, 185, 1830, 99999].map((v) => Chips.stack(v))),
+    row(actions),
+    row(amount.element));
+  document.getElementById("app").replaceChildren(element);
+}
+
+// The pure rules of the pieces.
+// The pure rules of the poker table.
+function checkPoker(expect) {
+  const R = PokerRules;
+  const same = (name, a, b) => expect(name, JSON.stringify(a) === JSON.stringify(b));
+  same("options kept", R.options(POKER_OPTIONS), POKER_OPTIONS);
+  same("blinds clamped", R.options({ stack: 100, small_blind: 80, big_blind: 90, move_seconds: 30 }),
+    { stack: 100, small_blind: 50, big_blind: 50, move_seconds: 30 });
+  same("options from nothing", R.options({}), POKER_OPTIONS);
+  same("small stack", R.options({ stack: 3, small_blind: 9, big_blind: 9, move_seconds: 9999 }),
+    { stack: 10, small_blind: 5, big_blind: 5, move_seconds: 600 });
+
+  const table = (seats, more) => pokerView(seats, more);
+  const base = table([chair(1, 995, 5), chair(2, 990, 10), chair(3, 1000)], { to_act: toAct(3, 10, 20, 1000) });
+  same("offer not mine", R.offer(base, 1), null);
+  same("offer", R.offer(base, 3), { check: false, call: 10, raise: { kind: "raise", min: 20, max: 1000 },
+    allIn: 1000 });
+  same("offer short", R.offer(pokerView([chair(1, 75)], { to_act: toAct(1, 75, null, null) }), 1),
+    { check: false, call: null, raise: null, allIn: 75 });
+  same("offer all-in raise only", R.offer(pokerView([chair(1, 15)], { to_act: toAct(1, 0, 15, 15) }), 1),
+    { check: true, call: null, raise: null, allIn: 15 });
+  same("pot sizes", R.sizes(base), { min: 20, half: 22, pot: 35, max: 1000 });
+
+  const moved = (a, b) => Array.from(R.moves(a, b));
+  const next = (seats, more) => table(seats, { turn: 18, ...more });
+  same("call", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 990, 10)])), [[3, "call"]]);
+  same("raise", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 960, 40)])), [[3, "raise"]]);
+  same("fold", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 1000, 0, "folded")])), [[3, "fold"]]);
+  same("all in", moved(base, next([chair(1, 995, 5), chair(2, 990, 10), chair(3, 0, 1000, "all_in")])),
+    [[3, "all_in"]]);
+  same("same view", moved(base, base), []);
+  same("new hand", moved(base, next([chair(3, 1000, 0, "folded")], { hand: 4 })), []);
+  const flop = table([chair(1, 990), chair(2, 990), chair(3, 990)], { state: "flop", board: ["2c", "3c", "4c"],
+    to_act: toAct(2, 0, 10, 990) });
+  const checked = { ...flop, turn: 18, to_act: toAct(3, 0, 10, 990) };
+  same("check", moved(flop, checked), [[2, "check"]]);
+  same("bet", moved(flop, { ...checked, bet: 50, seats: [chair(1, 990), chair(2, 940, 50), chair(3, 990)] }),
+    [[2, "bet"]]);
+  // Two turns at once: only one can have bet.
+  same("bet and call skipped", moved(flop, { ...checked, turn: 19, bet: 50,
+    seats: [chair(1, 990), chair(2, 940, 50), chair(3, 940, 50)] }), []);
+  // The call that ends the street.
+  const last = table([chair(1, 995, 5), chair(2, 990, 10)], { small_blind: 1, big_blind: 2,
+    to_act: toAct(1, 5, 20, 1000) });
+  const dealt = table([chair(1, 990), chair(2, 990)], { turn: 18, state: "flop", board: ["2c", "3c", "4c"],
+    to_act: toAct(2, 0, 10, 990) });
+  same("closing call", moved(last, dealt), [[1, "call"]]);
+  same("chips into the pot", R.collected(last, dealt, R.moves(last, dealt)),
+    [{ player: 1, amount: 10 }, { player: 2, amount: 10 }]);
+  same("nothing collected", R.collected(base, base, new Map()), []);
+
+  const [shown] = POKER["poker-showdown"]();
+  same("winnings", R.winnings(shown.result), [{ player: 1, amount: 501 }, { player: 2, amount: 500 }]);
+  same("winning cards", [...R.best(shown.result).cards].sort(), ["7c", "7s", "Ac", "Ah", "As", "Kd"]);
+  same("full house", R.words("full_house", ["Kc", "Kd", "Kh", "2s", "2c"]),
+    { key: "hand.full_house", a: { rank: "K", many: true }, b: { rank: "2", many: true } });
+  expect("short name", R.short("Bob") === "Bob" && R.short("Bartholomäus von Hohenstein") === "Bartholomäus vo…");
+  same("royal", R.words("straight_flush", ["As", "Ks", "Qs", "Js", "Ts"]), { key: "hand.royal_flush" });
+}
+
+function check() {
+  const problems = [];
+  const expect = (name, ok) => { if (!ok) problems.push(name); };
+  expect("clamp", Amount.clamp(5, 10, 20) === 10 && Amount.clamp(25, 10, 20) === 20 && Amount.clamp(3, 10, 5) === 10);
+  expect("parse", Amount.parse("1.250") === 1250 && Amount.parse("1,250") === 1250 && Amount.parse("x") === null &&
+    Amount.parse("") === null && Amount.parse("-5") === null);
+  I18n.setLanguage("de-DE");
+  expect("german", Chips.format(12500) === "12.500" && Chips.compact(2500) === "2,5k" &&
+    Cards.label("As") === "Pik-Ass" && Cards.label(null) === "Verdeckte Karte");
+  I18n.setLanguage("en");
+  expect("english", Chips.format(12500) === "12,500" && Chips.compact(999) === "999" &&
+    Chips.compact(1999) === "1.9k" && Cards.label("Td") === "10 of diamonds");
+  expect("plural", I18n.t("shared", "lobby.need", { n: 1 }) === "1 more player needed");
+  expect("columns", JSON.stringify(Chips.columns(1835)) ===
+    JSON.stringify([{ value: 1000, count: 1 }, { value: 500, count: 1 }, { value: 100, count: 3 }]));
+  expect("spread", Cards.spread(1, 100, 20).start === 40 && Cards.spread(20, 200, 30).step * 19 + 30 <= 200.001);
+  for (let n = 1; n <= 10; n++) {
+    const points = Table.ring(n, 3);
+    expect("ring " + n, points.length === n && points[0].x === 0.5 && points[0].y === 1 &&
+      points.every((p) => p.x >= -1e-9 && p.x <= 1 + 1e-9 && p.y >= -1e-9 && p.y <= 1 + 1e-9) &&
+      new Set(points.map((p) => p.x.toFixed(3) + "/" + p.y.toFixed(3))).size === n);
+  }
+  expect("ring goes left first", Table.ring(4, 3)[1].x < 0.5);
+  checkPoker(expect);
+  checkRoulette(expect);
+  document.title = problems.length ? "failed: " + problems.join(", ") : "passed";
+  document.getElementById("app").replaceChildren(UI.h("p", { class: "calm" }, document.title));
+}
+
+// --- Poker ---------------------------------------------------------------------------------------
+const POKER_OPTIONS = { stack: 1000, small_blind: 5, big_blind: 10, move_seconds: 30 };
+const chair = (player, stack, bet = 0, state = "playing", more = {}) => ({ player, stack, bet, state,
+  has_cards: state === "playing" || state === "all_in", can_rebuy: state === "out", ...more });
+
+function pokerView(seats, more = {}) {
+  const pots = more.pots ?? [];
+  const sum = (list, value) => list.reduce((total, item) => total + value(item), 0);
+  return { hand: 3, turn: 17, state: "preflop", options: POKER_OPTIONS, seats, button: 1, small_blind: 2,
+    big_blind: 3, board: [], bet: Math.max(0, ...seats.map((s) => s.bet)), pots,
+    pot: sum(pots, (p) => p.amount) + sum(seats, (s) => s.bet), to_act: null, next_hand_at: null, result: null,
+    ...more };
+}
+
+const toAct = (player, toCall, min, max, canAllIn = true) => ({ player, deadline: Date.now() + 21000,
+  to_call: toCall, min_raise_to: min, max_raise_to: max, can_all_in: canAllIn });
+const showdown = (more) => ({ state: "over", next_hand_at: Date.now() + 6000, ...more });
+
+// Each is [public view, private view, arguments of snapshot()].
+const POKER = {
+  // Preflop, a raise to call.
+  "poker-preflop": () => [pokerView([chair(1, 1000, 0), chair(2, 995, 5), chair(3, 960, 40), chair(4, 1000)],
+    { to_act: toAct(1, 40, 70, 1000) }), { hand: 3, cards: ["As", "Kd"] }, { seated: 4 }],
+  // My turn without a bet: check is free.
+  "poker-check": () => [pokerView([chair(1, 980), chair(2, 1980), chair(3, 990), chair(4, 1000, 0, "folded",
+    { has_cards: false })], { state: "flop", board: ["Qh", "7c", "2d"], pots: [{ amount: 60, players: [1, 2, 3] }],
+    to_act: toAct(1, 0, 10, 980) }), { hand: 3, cards: ["Qs", "Jd"] }, { seated: 4 }],
+  // My turn facing a bet.
+  "poker-bet": () => [pokerView([chair(1, 965), chair(2, 905, 80), chair(3, 990, 0, "folded", { has_cards: false }),
+    chair(4, 700), chair(5, 1320)], { state: "turn", board: ["Ah", "Td", "7c", "2s"],
+    pots: [{ amount: 140, players: [1, 2, 4, 5] }], to_act: toAct(1, 80, 160, 965) }),
+    { hand: 3, cards: ["Ac", "Kh"] }, { seated: 5 }],
+  // Less than the bet left: all there is to do is fold or go all in.
+  "poker-short": () => [pokerView([chair(1, 75), chair(2, 700, 300), chair(3, 0, 120, "all_in")],
+    { to_act: toAct(1, 75, null, null) }), { hand: 3, cards: ["9s", "9d"] }, { seated: 3 }],
+  "poker-headsup": () => [pokerView([chair(1, 995, 5), chair(2, 990, 10)],
+    { small_blind: 1, big_blind: 2, to_act: toAct(1, 5, 20, 1000) }), { hand: 3, cards: ["8h", "7h"] }, { seated: 2 }],
+  // Eight players, long names, side pots.
+  "poker-eight": () => [pokerView([chair(1, 12450), chair(2, 0, 0, "all_in"), chair(3, 0, 0, "all_in"),
+    chair(4, 8800, 1200), chair(5, 990, 0, "folded", { has_cards: false }), chair(6, 15000),
+    chair(7, 0, 0, "out"), chair(8, 1000, 0, "waiting")], { state: "flop", board: ["Ks", "Kd", "4h"],
+    pots: [{ amount: 1500, players: [1, 2, 3, 4, 6] }, { amount: 2400, players: [1, 3, 4, 6] },
+      { amount: 900, players: [1, 4, 6] }], button: 4, small_blind: 5, big_blind: 6,
+    to_act: toAct(1, 1200, 2400, 12450) }), { hand: 3, cards: ["Kh", "Ac"] }, { seated: 8, long: true }],
+  // A split main pot and a side pot.
+  "poker-showdown": () => [pokerView([chair(1, 1150), chair(2, 1150), chair(3, 0, 0, "out", { has_cards: true }),
+    chair(4, 1400), chair(5, 990, 0, "folded", { has_cards: false })], showdown({ board: ["Ah", "Kd", "7c", "7s", "2d"],
+    result: { pots: [
+      { amount: 601, players: [1, 2, 3, 4], winners: [{ player: 1, amount: 301 }, { player: 2, amount: 300 }] },
+      { amount: 400, players: [1, 2, 4], winners: [{ player: 1, amount: 200 }, { player: 2, amount: 200 }] }],
+      shown: [{ player: 1, cards: ["As", "Qc"], category: "two_pair", best: ["Ah", "As", "7c", "7s", "Kd"] },
+        { player: 2, cards: ["Ac", "Jh"], category: "two_pair", best: ["Ah", "Ac", "7c", "7s", "Kd"] },
+        { player: 3, cards: ["Qd", "Qh"], category: "two_pair", best: ["Qd", "Qh", "7c", "7s", "Ah"] },
+        { player: 4, cards: ["Ks", "9h"], category: "two_pair", best: ["Ks", "Kd", "7c", "7s", "Ah"] }] } })),
+    { hand: 3, cards: ["As", "Qc"] }, { seated: 5 }],
+  "poker-folds": () => [pokerView([chair(1, 995, 0, "folded", { has_cards: false }), chair(2, 1030),
+    chair(3, 975, 0, "folded", { has_cards: false })], showdown({ result: { pots: [
+    { amount: 45, players: [2], winners: [{ player: 2, amount: 45 }] }], shown: [] } })),
+    { hand: 3, cards: ["4c", "2d"] }, { seated: 3 }],
+  "poker-spectator": () => [pokerView([chair(1, 965), chair(2, 905, 80), chair(3, 990, 0, "folded",
+    { has_cards: false }), chair(4, 700)], { state: "turn", board: ["Ah", "Td", "7c", "2s"],
+    pots: [{ amount: 140, players: [1, 2, 4] }], to_act: toAct(4, 80, 160, 700) }), null,
+    { seated: 4, me: null, host: false }],
+  // Out of chips.
+  "poker-broke": () => [pokerView([chair(1, 0, 0, "out"), chair(2, 1990), chair(3, 990, 10)],
+    { to_act: toAct(2, 10, 20, 1990) }), null, { seated: 3 }],
+  "poker-waiting": () => [pokerView([chair(1, 1000, 0, "waiting"), chair(2, 990, 10), chair(3, 980, 20)],
+    { to_act: toAct(2, 10, 30, 1000) }), null, { seated: 3 }],
+};
+
+function pokerSnapshot(name) {
+  const [shown, hand, { long, ...rest }] = POKER[name]();
+  const made = snapshot({ phase: "running", public: shown, private: hand, ...rest });
+  if (long) {
+    made.names = { ...names, [user(1)]: "Bartholomäus von Hohenstein-Lichtenberg",
+      [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  }
+  return made;
+}
+dev.poker = pokerSnapshot;
+
+Games.start();
+const running = { deadline: Date.now() + 21000 };
+const show = {
+  "choose": () => dev.post({ ...snapshot(), table: null, role: "spectator", player: null }),
+  "lobby-host": () => dev.post(snapshot()),
+  "lobby-spectator": () => dev.post(snapshot({ me: null, host: false })),
+  "lobby-full": () => dev.post(snapshot({ kind: "roulette", seated: 10, host: false, me: 3 })),
+  "running": () => dev.post(snapshot({ phase: "running", seated: 5, public: {} })),
+  "running-spectator": () => dev.post(snapshot({ kind: "blackjack", phase: "running", me: null, host: false,
+    public: {} })),
+  "closed": () => dev.post(snapshot({ phase: "closed", seated: 4, public: {} })),
+  "row": () => dev.post(snapshot({ kind: "roulette", phase: "running", seated: 10, public: {} })),
+  "waiting": () => {},
+  "ended": () => { dev.post(snapshot()); dev.post(null); },
+  "sheet": sheet,
+  "seats": () => {
+    demo("poker", "ring", ringDemo);
+    dev.post(snapshot({ phase: "running", seated: 8, public: running }));
+  },
+  "arc": () => {
+    demo("blackjack", "arc", arcDemo);
+    dev.post(snapshot({ kind: "blackjack", phase: "running", seated: 7, public: running }));
+  },
+  "fan": () => {
+    demo("last_card", "ring", fanDemo);
+    dev.post(snapshot({ kind: "last_card", phase: "running", seated: 4, public: {} }));
+  },
+  "check": check,
+  ...Object.fromEntries(Object.keys(POKER).map((name) => [name, () => dev.post(pokerSnapshot(name))])),
+};
+dev.snapshot = snapshot;
+// --- Blackjack -----------------------------------------------------------------------------------
+const blackjackCases = ["bet", "turn", "split", "seven", "bank", "results", "watch", "broke", "waiting", "solo"];
+function blackjack(mode) {
+  const options = { stack: 1000, min_bet: 10, max_bet: 500, bet_seconds: 20, move_seconds: 20 };
+  const hand = (cards, value, state = "open", outcome = null, soft = false) => ({
+    cards: cards.split(" "), value, soft, bet: 50, state,
+    result: outcome ? { outcome, payout: { blackjack: 125, win: 100, draw: 50, loss: 0 }[outcome] } : null,
+  });
+  const betting = ["bet", "broke"].includes(mode);
+  const over = ["bank", "results"].includes(mode);
+  const watch = mode === "watch";
+  const waiting = mode === "waiting";
+  const count = mode === "solo" ? 1 : ["seven", "split", "results", "watch"].includes(mode) ? 7 : 4;
+  const seats = Array.from({ length: count }, (_, i) => ({
+    player: i + 1, stack: 950 - 50 * i, bet: 50, last_bet: 50, state: "playing", can_rebuy: false,
+    hands: [[hand("8s 8h", 16)], [hand("As 6d", 17, "open", null, true)], [hand("Jc Ad", 21, "blackjack")],
+      [hand("Qs 9c", 19)], [hand("6h 5s", 11)], [hand("9h 7d", 16)], [hand("4d Kc", 14)]][i],
+  }));
+  function empty(i, state) {
+    Object.assign(seats[i], { hands: [], bet: state === "bet" ? 50 : 0, state });
+  }
+  if (betting) {
+    ["betting", "bet", "out", "betting"].forEach((state, i) => empty(i, state));
+    if (mode === "broke") Object.assign(seats[0], { stack: 4, can_rebuy: true });
+  }
+  if (mode === "split") {
+    seats[0].hands = [hand("8s 3d 9c", 20, "stand"), hand("8h 2s", 10), hand("8c 7d", 15), hand("8d Ad", 19, "open", null, true)];
+    seats[0].stack = 800;
+  }
+  if (mode === "seven") {
+    empty(3, "out");
+    empty(4, "waiting");
+    seats[6].state = "left";
+  }
+  if (waiting) empty(0, "waiting");
+  if (over) {
+    const outcomes = mode === "bank" ? ["loss", "loss", "draw", "loss"]
+      : ["win", "draw", "blackjack", "loss", "win", "loss", "loss"];
+    const cards = ["Th 9s", "Ts 8c", "Jc Ad", "Qs 6d 8h", "6h 5s Tc", "9h 7d", "4d Kc"];
+    if (mode === "bank") cards[3] = "Qs 6d";
+    seats.forEach((s, i) => {
+      const value = [19, 18, 21, mode === "bank" ? 16 : 24, 21, 16, 14][i];
+      s.hands = [hand(cards[i], value, i === 2 ? "blackjack" : value > 21 ? "bust" : "stand", outcomes[i], i === 2)];
+      s.stack += s.hands[0].result.payout;
+    });
+  }
+  const bank = betting ? { cards: [], value: 0, soft: false }
+    : mode === "bank" ? { cards: ["As", "Ks"], value: 21, soft: true }
+    : over ? { cards: ["6s", "4c", "8h"], value: 18, soft: false }
+    : { cards: ["6s", null], value: 6, soft: false };
+  const actor = waiting || watch ? 2 : 1;
+  if (watch) seats[0].hands[0].state = "stand";
+  const moves = ["hit", "stand", "double"];
+  if (actor === 1 && mode !== "split") moves.push("split");
+  const shown = { phase: betting ? "betting" : over ? "over" : "playing", round: 4, turn: 17,
+    deadline: Date.now() + (over ? 6500 : 18500), options, bank, seats,
+    to_act: over || betting ? null : { player: actor, hand: mode === "split" ? 1 : 0, moves } };
+  const view = snapshot({ kind: "blackjack", phase: "running", public: shown, seated: count,
+    me: watch ? null : 0, host: !watch, joinRefusal: watch ? "table_full" : null });
+  view.table.options = options;
+  if (mode === "seven") view.table.players.pop();
+  view.names = { ...names, [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  return view;
+}
+dev.blackjack = blackjack;
+for (const mode of blackjackCases) {
+  SCENARIOS.push("blackjack-" + mode);
+  show["blackjack-" + mode] = () => dev.post(blackjack(mode));
+}
+
+const lastCardCases = ["turn", "other", "wild", "drawn", "two", "forgot", "catch", "many", "full",
+  "round", "match", "watch", "waiting", "few"];
+function lastCard(mode) {
+  const over = ["round", "match", "few"].includes(mode);
+  const mine = !over && !["other", "forgot", "watch", "waiting"].includes(mode);
+  const seated = mode === "few" ? 1 : ["full", "many", "match"].includes(mode) ? 8 : mode === "two" ? 2 : 4;
+  const hand = mode === "many" ? "c0 c2 c2 c7 cs cr cd a1 a3 a4 a6 t2 t7 tr td v1 v5 vs w w4"
+    : mode === "two" ? "t2 w" : mode === "forgot" ? "v1" : "c2 cs a5 t2 tr v7 w";
+  const cards = hand.split(" ");
+  const drawn = mode === "drawn";
+  const seats = Array.from({ length: seated }, (_, i) => ({
+    player: i + 1, cards: i === 0 ? cards.length : i === 1 ? over ? 0 : 1 : 7,
+    called: !over && i === 1 && mode !== "catch", points: i === 1 ? (mode === "match" ? 156 : 98) : i * 13,
+    playing: i !== 0 || mode !== "waiting",
+  }));
+  const shown = { phase: over ? "over" : "playing", seats, turn: 17, current: over ? null : mine ? 1 : 2,
+    deadline: mode === "few" ? null : Date.now() + (over ? 6000 : 27000), drawn, direction: mine ? 1 : -1,
+    top: mode === "wild" ? "w" : "t5", colour: "teal", draw_pile: 62, target: 150, seconds: 30,
+    catch: mode === "forgot" ? 1 : mode === "catch" ? 2 : null,
+    result: over ? { winner: mode === "few" ? null : 2, match: mode === "match", points: 84 } : null,
+    last: { seq: 4, event: "dealt", player: 1 } };
+  const view = snapshot({ kind: "last_card", phase: "running", seated, me: mode === "watch" ? null : 0,
+    host: mode !== "watch", public: shown, private: ["watch", "waiting"].includes(mode) ? null : {
+      hand: cards, playable: !mine ? [] : drawn ? ["tr"] : cards.filter(c => c.startsWith("t") || c === "w" ||
+        (c.endsWith("5") && mode !== "wild")), drawn: drawn ? "tr" : null } });
+  view.table.options = { target: shown.target, seconds: shown.seconds };
+  return view;
+}
+dev.lastCard = lastCard;
+for (const mode of lastCardCases) {
+  SCENARIOS.push("last-" + mode);
+  show["last-" + mode] = () => dev.post(lastCard(mode));
+}
+// --- Roulette ------------------------------------------------------------------------------------
+const ROULETTE_OPTIONS = { stack: 1000, min_chip: 5, max_bet: 1000, bet_seconds: 30 };
+const punter = (player, stack, bets = [], more = {}) => ({ player, stack, bets, ready: false, can_rebuy: false,
+  ...more });
+const spot = (kind, amount, ...numbers) => [kind, numbers, amount];
+
+function rouletteView(seats, more = {}) {
+  const phase = more.phase ?? "betting";
+  const number = more.number ?? null;
+  return { round: 5, phase, deadline: Date.now() + (phase === "betting" ? 21000 : 6000), options: ROULETTE_OPTIONS,
+    seats, winnings: [], history: [3, 26, 0, 32, 15, 19, 4, 21, 2, 25, 17, 34], ...more,
+    number, color: number === null ? null : RouletteRules.color(number) };
+}
+
+const MINE = [spot("straight", 25, 17), spot("split", 10, 17, 20), spot("red", 50), spot("dozen2", 25),
+  spot("corner", 5, 25, 26, 28, 29), spot("street", 5, 0, 1, 2), spot("line", 10, 31, 32, 33, 34, 35, 36)];
+const tableOfFour = () => [punter(1, 870, MINE), punter(2, 940, [spot("straight", 25, 17), spot("black", 35)],
+  { ready: true }), punter(3, 1190, [spot("split", 5, 0, 2), spot("column3", 100), spot("straight", 5, 0)]),
+  punter(4, 1000, [], { ready: true })];
+// Everybody on the same places, and then some.
+const tableOfTen = () => Array.from({ length: 10 }, (_, i) => punter(i + 1, [870, 15000, 7, 990, 120000, 640, 1000,
+  75, 990, 1000][i], [spot("straight", 5 * (i + 1), 17), spot("red", 10), spot("split", 5, 17, 20),
+  spot("straight", 5, i * 3 + 1)], { ready: i % 3 === 1 }));
+/** What `number` pays the seats, as the host works it out. */
+function settled(seats, number) {
+  const all = RouletteRules.spots();
+  const winnings = [];
+  const after = seats.map((seat) => {
+    const bet = seat.bets.reduce((sum, [, , amount]) => sum + amount, 0);
+    const won = seat.bets.reduce((sum, [kind, numbers, amount]) => {
+      const found = all.find((s) => s.key === RouletteRules.keyOf(kind, numbers));
+      return sum + (found.covers.includes(number) ? amount * (RouletteRules.PAYS[kind] + 1) : 0);
+    }, 0);
+    if (bet) winnings.push({ player: seat.player, bet, won });
+    return { ...seat, ready: false, stack: seat.stack + won };
+  });
+  return { seats: after, winnings };
+}
+function result(seats, number) {
+  const paid = settled(seats, number);
+  return rouletteView(paid.seats, { phase: "result", number, winnings: paid.winnings,
+    history: [26, 0, 32, 15, 19, 4, 21, 2, 25, 17, 34, number] });
+}
+
+// Each is [public view, arguments of snapshot()].
+const ROULETTE = {
+  "roulette-bet": () => [rouletteView(tableOfFour()), { seated: 4 }],
+  "roulette-fresh": () => [rouletteView([punter(1, 1000)], { round: 1, history: [] }), { seated: 1 }],
+  "roulette-ten": () => [rouletteView(tableOfTen()), { seated: 10, long: true }],
+  "roulette-spin": () => [rouletteView(tableOfFour(), { phase: "spinning", number: 17 }), { seated: 4 }],
+  "roulette-midspin": () => [rouletteView(tableOfFour(), { phase: "spinning", number: 17,
+    deadline: Date.now() + 2000 }), { seated: 4 }],
+  "roulette-result": () => [result(tableOfFour(), 17), { seated: 4 }],
+  "roulette-lost": () => [result(tableOfFour(), 8), { seated: 4 }],
+  "roulette-zero": () => [result(tableOfFour(), 0), { seated: 4 }],
+  "roulette-ten-result": () => [result(tableOfTen(), 17), { seated: 10, long: true }],
+  "roulette-watch": () => [rouletteView(tableOfFour()), { seated: 4, me: null, host: false }],
+  "roulette-broke": () => [rouletteView([punter(1, 3, [], { can_rebuy: true }), ...tableOfFour().slice(1)]),
+    { seated: 4 }],
+  "roulette-waiting": () => [rouletteView(tableOfFour().slice(1), { phase: "spinning", number: 8 }), { seated: 4 }],
+};
+
+function rouletteSnapshot(name) {
+  const [shown, { long, ...rest }] = ROULETTE[name]();
+  const made = snapshot({ kind: "roulette", phase: "running", public: shown, ...rest });
+  made.table.options = ROULETTE_OPTIONS;
+  if (long) {
+    made.names = { ...names, [user(1)]: "Bartholomäus von Hohenstein-Lichtenberg",
+      [user(3)]: "Maximiliane Schmidt-Rottluff" };
+  }
+  return made;
+}
+dev.roulette = rouletteSnapshot;
+for (const name of Object.keys(ROULETTE)) {
+  SCENARIOS.push(name);
+  show[name] = () => dev.post(rouletteSnapshot(name));
+}
+
+// The pure rules of the roulette table.
+function checkRoulette(expect) {
+  const R = RouletteRules;
+  const same = (name, a, b) => expect(name, JSON.stringify(a) === JSON.stringify(b));
+  const all = R.spots();
+  const count = (kind) => all.filter((s) => s.kind === kind).length;
+  same("spots", ["straight", "split", "street", "corner", "line"].map(count), [37, 60, 14, 23, 11]);
+  expect("spot keys", all.length === 157 && new Set(all.map((s) => s.key)).size === 157);
+  expect("every spot pays 36 in all", all.every((s) => s.covers.length * (R.PAYS[s.kind] + 1) === 36));
+  expect("wheel", R.WHEEL.length === 37 && new Set(R.WHEEL).size === 37 &&
+    R.WHEEL.every((n, i) => i === 0 || R.color(n) !== R.color(R.WHEEL[i - 1])));
+  same("colors", [R.color(0), R.color(1), R.color(10), R.color(19)], ["green", "red", "black", "red"]);
+  same("options kept", R.options(ROULETTE_OPTIONS), ROULETTE_OPTIONS);
+  same("options from nothing", R.options({}), ROULETTE_OPTIONS);
+  same("options clamped", R.options({ stack: 5, min_chip: 500, max_bet: 1, bet_seconds: 9999 }),
+    { stack: 10, min_chip: 10, max_bet: 10, bet_seconds: 600 });
+  same("chips", [R.chips(5, 1000), R.chips(7, 50), R.chips(1, 1000000)],
+    [[5, 25, 100, 500, 1000], [7, 25], [1, 5, 25, 100, 500]]);
+  same("key", R.keyOf("split", [20, 17]), "split:17-20");
+  const at = (key) => all.find((s) => s.key === key);
+  const go = (key, dx, dy) => R.neighbor(all, at(key), dx, dy)?.key ?? null;
+  same("right of 1", [go("straight:1", 1, 0), go("split:1-4", 1, 0)], ["split:1-4", "straight:4"]);
+  same("up from 1", [go("straight:1", 0, -1), go("split:1-2", 0, -1)], ["split:1-2", "straight:2"]);
+  same("zero", [go("straight:0", 1, 0), go("straight:0", -1, 0)], ["split:0-2", null]);
+  expect("down from 1", go("straight:1", 0, 1) === "street:1-2-3" && go("street:1-2-3", 0, 1) === "dozen1:");
+  // Every spot can be reached with the arrow keys from zero.
+  const seen = new Set(["straight:0"]);
+  for (const key of seen) {
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const next = go(key, dx, dy);
+      if (next) seen.add(next);
+    }
+  }
+  same("keyboard reaches all", all.filter((s) => !seen.has(s.key)).map((s) => s.key), []);
+  // The wheel stands and the ball lies on the number when the spin is over.
+  for (const n of [0, 17, 26]) {
+    const end = R.pose(1, n, 7);
+    expect("lands " + n, end.wheel === 0 && end.out === 0 &&
+      Math.abs(end.ball - (R.WHEEL.indexOf(n) * 360) / 37) < 1e-9);
+  }
+  expect("the ball starts in the track", R.pose(0, 17, 7).out === 1 && R.pose(-1, 17, 7).out === 1);
+}
+
+if (show[scenario]) show[scenario]();
+else {
+  document.body.append(UI.h("nav", { class: "index" }, SCENARIOS.flatMap((name) => ["", ",de"].map((suffix) =>
+    UI.h("a", { href: "#" + name + suffix, on: { click: () => setTimeout(() => location.reload()) } }, name + suffix)))));
+}
+</script>
+</body>
+</html>

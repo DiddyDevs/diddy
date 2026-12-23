@@ -1,0 +1,57 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "last-card-late-message-acts"
+file = "last_card.rs"
+find = "turn != self.turn"
+plant = "false"
+rule = "a late message never acts in a later turn"
+
+[[bug]]
+name = "last-card-turns-share-a-number"
+file = "last_card.rs"
+find = "self.turn += 1"
+plant = "()"
+rule = "every turn has its own number"
+
+[[bug]]
+name = "last-card-any-card-after-drawing"
+file = "last_card.rs"
+find = "drawn.is_some_and(|drawn| drawn != card)"
+plant = "false"
+rule = "after drawing only that card can be played"
+
+[[bug]]
+name = "last-card-call-stays-with-more-cards"
+file = "last_card.rs"
+find = "seat.called = false"
+plant = "()"
+rule = "who has called holds one card"
+
+[[bug]]
+name = "last-card-caller-can-be-caught"
+file = "last_card.rs"
+find = "(!call).then_some(player)"
+plant = "Some(player)"
+rule = "who can be caught holds one card and has not called"
+
+[[bug]]
+name = "last-card-anybody-can-be-caught"
+file = "last_card.rs"
+find = "self.forgot != Some(forgetful)"
+plant = "false"
+rule = "only a forgotten call is caught"
+
+[[bug]]
+name = "last-card-catch-window-stays-open"
+file = "last_card.rs"
+find = "self.forgot = None"
+plant = "()"
+rule = "the next move ends the chance to catch"
+
+[[bug]]
+name = "last-card-leaver-keeps-the-cards"
+file = "last_card.rs"
+find = "self.draw.extend(seat.hand)"
+plant = "()"
+rule = "no card appears or gets lost"

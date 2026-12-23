@@ -32,6 +32,7 @@ pub enum Icon {
     Cross,
     Cup,
     Delete,
+    Dice,
     Download,
     Explore,
     External,
@@ -158,6 +159,7 @@ impl Icon {
             Icon::Cross => "icons/diddy/cross.svg",
             Icon::Cup => "icons/diddy/cup.svg",
             Icon::Delete => "icons/diddy/delete.svg",
+            Icon::Dice => "icons/diddy/dice.svg",
             Icon::Download => "icons/diddy/download.svg",
             Icon::Explore => "icons/diddy/explore.svg",
             Icon::External => "icons/diddy/external.svg",
@@ -284,6 +286,7 @@ impl Icon {
             Icon::Cross => "icons/diddy/cross-filled.svg",
             Icon::Cup => "icons/diddy/cup-filled.svg",
             Icon::Delete => "icons/diddy/delete-filled.svg",
+            Icon::Dice => "icons/diddy/dice-filled.svg",
             Icon::Download => "icons/diddy/download-filled.svg",
             Icon::Explore => "icons/diddy/explore-filled.svg",
             Icon::External => "icons/diddy/external-filled.svg",
@@ -378,6 +381,14 @@ impl Icon {
 
 /// Every icon file, for the asset source.
 pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
+    (
+        "icons/diddy/dice.svg",
+        include_bytes!("../../../assets/icons/diddy/dice.svg"),
+    ),
+    (
+        "icons/diddy/dice-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/dice-filled.svg"),
+    ),
     (
         "icons/diddy/fullscreen.svg",
         include_bytes!("../../../assets/icons/diddy/fullscreen.svg"),
