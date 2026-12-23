@@ -201,6 +201,24 @@ impl Model for Room {
                 },
             ),
             Rule::step(
+                "a folded hand gets nothing back",
+                "□ (running ∧ dealt(p) ∧ (folded(p) ∨ leaves(p)) ⇒ chips′(p) ≤ chips(p))",
+                |_, s: &State, action: &Action, after: &State| {
+                    let (before, after) = (table(s), table(after));
+                    let mut out = before.seats.iter().filter(|seat| {
+                        let leaves = *action == Action::Leave(seat.player);
+                        before.running() && seat.hole.is_some() && (seat.folded || leaves)
+                    });
+                    out.all(|seat| {
+                        let chips = match after.seat_of(seat.player) {
+                            Some(i) => Some(&after.seats[i].stack),
+                            None => after.balances.get(&seat.player),
+                        };
+                        chips.is_some_and(|chips| *chips <= seat.stack)
+                    })
+                },
+            ),
+            Rule::step(
                 "a move for another turn does nothing",
                 "□ (arrives(m) ∧ m.turn ≠ turn ⇒ T′ = T)",
                 |_, s: &State, action: &Action, after: &State| {

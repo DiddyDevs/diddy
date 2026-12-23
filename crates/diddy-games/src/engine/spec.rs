@@ -286,8 +286,9 @@ impl Model for Scenario {
                 c.flush(other, 2200);
             }
             Step::Recover => {
-                // Long enough to miss the statements of a host who is still there.
-                let now = if c.departed == Some(0) {
+                // Long enough to miss the statements of a host who is still there. Whoever
+                // left the call must be noticed without that.
+                let now = if *self == Self::HostCrashes {
                     60_000
                 } else {
                     20_000

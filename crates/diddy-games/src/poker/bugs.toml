@@ -33,7 +33,7 @@ name = "poker-leaver-gets-uncalled-chips-back"
 file = "poker/pots.rs"
 find = "stakes[top].live && excess > Chips::ZERO"
 plant = "excess > Chips::ZERO"
-rule = "no chip appears or vanishes"
+rule = "a folded hand gets nothing back"
 
 [[bug]]
 name = "poker-coming-back-gives-a-new-stack"
