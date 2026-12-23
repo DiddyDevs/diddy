@@ -15,8 +15,10 @@ use tracing::trace;
 
 use crate::direct;
 use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
+use crate::latest_message::{self, LatestMessage};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::profile;
+use crate::retention;
 use crate::spaces::{self, RawChild, RawSpace};
 
 /// Everything the sidebar needs, computed from one pass over the known rooms.
@@ -96,6 +98,7 @@ pub(crate) async fn load(
     let joined_ids: HashSet<&RoomId> = joined.iter().map(|room| room.room_id()).collect();
     reads.retain(|room_id| joined_ids.contains(&room_id));
     reads.fetch_missing(&joined).await;
+    let now_ms = retention::now_ms();
     for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {
@@ -152,6 +155,7 @@ pub(crate) async fn load(
             is_favourite: room.is_favourite(),
             // Set by the core, which keeps the closed direct chats.
             is_closed: false,
+            latest: reads.latest(room.room_id(), now_ms).map(Box::new),
         });
     }
 
@@ -317,6 +321,17 @@ pub(crate) fn counts_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> 
     )
 }
 
+/// Whether a room info update is about something the room list shows and no
+/// sync response tells of: the counts and the last message are worked out
+/// after it.
+pub(crate) fn list_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> bool {
+    counts_may_have_changed(reasons) || latest_may_have_changed(reasons)
+}
+
+fn latest_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> bool {
+    reasons.contains(RoomInfoNotableUpdateReasons::LATEST_EVENT)
+}
+
 /// Most recent first.
 async fn invites(client: &Client) -> Vec<InviteSummary> {
     let mut rooms = client.invited_rooms();
@@ -446,6 +461,34 @@ pub(crate) struct RoomReads {
     /// The other person of a direct chat and their local profile in it.
     dm_partners: HashMap<OwnedRoomId, (OwnedUserId, MemberProfile)>,
     space_children: HashMap<OwnedRoomId, Vec<RawChild>>,
+    latest: HashMap<OwnedRoomId, Latest>,
+}
+
+/// The last message of a room as it was read.
+#[derive(Clone, Default)]
+struct Latest {
+    message: Option<LatestMessage>,
+    /// The age at which the room's messages are hidden, as far as it is known.
+    hide_after: Option<u64>,
+}
+
+/// Reads the last message from what the SDK keeps of the room in memory, and
+/// its sender's name, where a row says it, from the store.
+async fn read_latest(room: &Room) -> Latest {
+    let Some((mut message, sender)) =
+        latest_message::read(&room.latest_event(), room.own_user_id())
+    else {
+        return Latest::default();
+    };
+    let is_direct = direct::is_direct_chat(dm_target(room).is_some(), room.active_members_count());
+    if !message.own && !is_direct {
+        let name = member_display_name(room, &sender).await;
+        message.sender_name = Some(name.unwrap_or_else(|| sender.localpart().to_owned()));
+    }
+    Latest {
+        message: Some(message),
+        hide_after: crate::service::known_hide_after(room).await,
+    }
 }
 
 /// How many rooms are read from the store at the same time.
@@ -484,6 +527,17 @@ impl RoomReads {
     async fn fetch_missing(&mut self, rooms: &[Room]) {
         let mut spaces = Vec::new();
         let mut partners = Vec::new();
+        let changed: Vec<Room> = rooms
+            .iter()
+            .filter(|room| !room.is_space() && !self.latest.contains_key(room.room_id()))
+            .cloned()
+            .collect();
+        let latest: Vec<_> = stream::iter(changed)
+            .map(|room| async move { (room.room_id().to_owned(), read_latest(&room).await) })
+            .buffer_unordered(CONCURRENT_READS)
+            .collect()
+            .await;
+        self.latest.extend(latest);
         for room in rooms {
             if room.is_space() {
                 if !self.space_children.contains_key(room.room_id()) {
@@ -522,6 +576,27 @@ impl RoomReads {
     pub(crate) fn forget(&mut self, room_id: &RoomId) {
         self.dm_partners.remove(room_id);
         self.space_children.remove(room_id);
+        self.latest.remove(room_id);
+    }
+
+    /// Takes in a room info update: what it may have changed is read again.
+    pub(crate) fn apply_info(&mut self, room_id: &RoomId, reasons: RoomInfoNotableUpdateReasons) {
+        if members_may_have_changed(reasons) {
+            self.forget(room_id);
+        } else if latest_may_have_changed(reasons) {
+            self.latest.remove(room_id);
+        }
+    }
+
+    /// The last message of a room, unless it is older than the room keeps
+    /// its messages.
+    fn latest(&self, room_id: &RoomId, now_ms: u64) -> Option<LatestMessage> {
+        let latest = self.latest.get(room_id)?;
+        let cutoff = retention::cutoff(now_ms, latest.hide_after);
+        latest
+            .message
+            .clone()
+            .filter(|message| !retention::is_expired(message.at_ms, cutoff))
     }
 
     /// Anything may have changed (updates were missed): everything is read
@@ -534,6 +609,7 @@ impl RoomReads {
     fn retain(&mut self, mut keep: impl FnMut(&RoomId) -> bool) {
         self.dm_partners.retain(|room_id, _| keep(room_id));
         self.space_children.retain(|room_id, _| keep(room_id));
+        self.latest.retain(|room_id, _| keep(room_id));
     }
 
     /// The profile of `user` in `room`, if it was read since the room
@@ -788,6 +864,54 @@ mod tests {
         ));
         assert!(members_may_have_changed(Reasons::NONE));
         assert!(members_may_have_changed(Reasons::empty()));
+    }
+
+    fn latest(text: &str, at_ms: u64, hide_after: Option<u64>) -> Latest {
+        Latest {
+            message: Some(LatestMessage {
+                own: false,
+                sender_name: None,
+                at_ms,
+                text: crate::PreviewText::Written(text.into()),
+                failed: false,
+            }),
+            hide_after,
+        }
+    }
+
+    #[test]
+    fn a_new_last_message_is_read_again_and_the_partner_is_not() {
+        use RoomInfoNotableUpdateReasons as Reasons;
+        let room = RoomId::parse("!dm:x.org").unwrap();
+        let mut reads = reads_of(&[("!dm:x.org", "@alice:x.org", Some("Alice"))]);
+        reads.latest.insert(room.clone(), latest("hi", 0, None));
+        reads.apply_info(&room, Reasons::READ_RECEIPT);
+        assert!(reads.latest.contains_key(&room));
+        reads.apply_info(&room, Reasons::LATEST_EVENT);
+        assert!(!reads.latest.contains_key(&room));
+        assert!(reads.dm_partners.contains_key(&room));
+        // Its sender may have another name.
+        reads.latest.insert(room.clone(), latest("hi", 0, None));
+        reads.apply_info(&room, Reasons::MEMBERSHIP);
+        assert!(!reads.latest.contains_key(&room));
+        assert!(!reads.dm_partners.contains_key(&room));
+
+        assert!(list_may_have_changed(Reasons::LATEST_EVENT));
+        assert!(list_may_have_changed(Reasons::READ_RECEIPT));
+        assert!(!list_may_have_changed(Reasons::RECENCY_STAMP));
+    }
+
+    #[test]
+    fn an_expired_last_message_is_not_shown() {
+        let room = RoomId::parse("!a:x.org").unwrap();
+        let mut reads = RoomReads::default();
+        reads
+            .latest
+            .insert(room.clone(), latest("hi", 1_000, Some(500)));
+        assert!(reads.latest(&room, 1_400).is_some());
+        assert!(reads.latest(&room, 1_600).is_none());
+        reads.latest.insert(room.clone(), latest("hi", 1_000, None));
+        assert!(reads.latest(&room, u64::MAX).is_some());
     }
 
     #[test]

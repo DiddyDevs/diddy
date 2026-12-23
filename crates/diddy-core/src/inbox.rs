@@ -478,7 +478,9 @@ fn state_event_text(event: &Value, own_user_id: Option<&str>) -> PreviewText {
         "m.room.power_levels" => C::Permissions,
         "m.room.pinned_events" => C::PinnedMessages,
         "m.room.tombstone" => C::Upgraded,
-        "m.call.invite" => return P::StartedCall,
+        "m.call.invite" | "m.rtc.notification" | "org.matrix.msc4075.rtc.notification" => {
+            return P::StartedCall;
+        }
         _ if event.get("state_key").is_some() => C::Settings,
         _ => return P::Unknown,
     };

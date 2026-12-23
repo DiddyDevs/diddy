@@ -37,6 +37,7 @@ pub mod jump_to_time;
 pub mod key_export;
 mod keychain;
 pub mod languages;
+pub mod latest_message;
 pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;
@@ -140,6 +141,7 @@ pub use inbox::{InboxNotification, NotificationFeed, PreviewText, Who};
 pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;
+pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
