@@ -52,3 +52,8 @@ docker build -f crates/diddy-web/Dockerfile -t homelab/diddy-web:<commit> .
 ```
 
 Runs as non-root on a distroless base; `diddy-web --health` is the health check.
+
+`.github/workflows/website.yml` builds it for every pull request that changes the website. On main it
+also publishes the image as `ghcr.io/diddydevs/diddy-web:main` (and `:<commit>`); the server pulls that
+tag every five minutes, so a merged change is on diddy.zip without further steps. To take one back,
+revert it on main.
