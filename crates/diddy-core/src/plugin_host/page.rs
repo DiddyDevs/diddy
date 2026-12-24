@@ -7,6 +7,7 @@
 //! other request is answered with 404. The page runs in a webview embedded in the call window
 //! or in the default browser. What it may load is fixed by a content security policy built from
 //! the manifest's `frame-hosts` ([`page_csp`]), so it reaches no site the plugin did not name.
+//! Every answer also forbids camera, microphone, position and screen capture.
 //!
 //! The page talks to the plugin through `diddy.js` (`page.js`), which speaks this protocol
 //! (JSON), all paths below `/<token>/`:
@@ -57,6 +58,10 @@ const PLACEHOLDER: &str = "<!doctype html><html><head><meta charset=\"utf-8\">\
     <meta http-equiv=\"refresh\" content=\"1\"><style>html{background:#0d0d0f}</style></head>\
     <body></body></html>";
 const PLACEHOLDER_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'";
+/// Neither the page nor a frame in it gets these. The webview refuses them too, but where the
+/// page runs in the browser only this does. What a video player needs (autoplay, fullscreen,
+/// encrypted media) is not listed and so stays as it is.
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), display-capture=()";
 const POLL_WAIT: Duration = Duration::from_secs(25);
 const MAX_QUEUE: usize = 512;
 const MAX_REPORT_BYTES: usize = 512 * 1024;
@@ -308,6 +313,10 @@ impl ServerState {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        headers.insert(
+            "permissions-policy",
+            HeaderValue::from_static(PERMISSIONS_POLICY),
+        );
         response
     }
 }
@@ -536,6 +545,41 @@ mod tests {
 
     async fn poll(url: String) -> Value {
         get(&url).await.json().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_answer_forbids_camera_microphone_position_and_screen() {
+        let (server, _reports) = PageServer::start(&Handle::current()).unwrap();
+        let base = server.url().to_owned();
+        let policy = |response: reqwest::Response| {
+            let value = response.headers().get("permissions-policy");
+            value
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let expected = "camera=(), microphone=(), geolocation=(), display-capture=()";
+        // The placeholder first, then the plugin's page and everything around it.
+        assert_eq!(policy(get(&base).await), expected);
+        server.set_document(Some(PageDocument {
+            html: "<!doctype html><p>plugin</p>".into(),
+            frame_hosts: Vec::new(),
+        }));
+        for url in [
+            base.clone(),
+            format!("{base}diddy.js"),
+            format!("{base}poll"),
+            format!("{}/wrong/", server.origin()),
+        ] {
+            assert_eq!(policy(get(&url).await), expected, "{url}");
+        }
+        let report = reqwest::Client::new()
+            .post(format!("{base}report"))
+            .body(r#"{"messages":[]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(policy(report), expected);
     }
 
     #[tokio::test]
