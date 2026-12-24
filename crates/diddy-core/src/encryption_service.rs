@@ -464,8 +464,17 @@ impl Core {
 
     /// Follows one request through its states and emits them.
     async fn run_flow(self, request: VerificationRequest) {
+        // Abort any child SAS/QR task even if `run_flow` itself is aborted.
+        struct ChildTask(Option<JoinHandle<()>>);
+        impl Drop for ChildTask {
+            fn drop(&mut self) {
+                if let Some(child) = self.0.take() {
+                    child.abort();
+                }
+            }
+        }
         let mut meta = FlowMeta::new(&request);
-        let mut child: Option<JoinHandle<()>> = None;
+        let mut child = ChildTask(None);
         let mut qr_tried = false;
         let mut changes = Box::pin(request.changes());
         // The stream may not replay the current state, so start from it.
@@ -479,15 +488,14 @@ impl Core {
                 },
             };
             if self
-                .handle_request_state(&request, &mut meta, state, &mut child, &mut qr_tried)
+                .handle_request_state(&request, &mut meta, state, &mut child.0, &mut qr_tried)
                 .await
             {
                 break;
             }
         }
-        if let Some(child) = child {
-            child.abort();
-        }
+        // Finished, cancelled or timed-out flows no longer need to be tracked.
+        self.encryption_runtime().flows().remove(request.flow_id());
     }
 
     /// Returns `true` once the flow is over.

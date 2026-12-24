@@ -62,6 +62,26 @@ use diddy_call::{
     session::{self, CallHandle, JoinOptions},
 };
 
+/// Handle to a room's call-watcher task. Closing `stop` asks it to close its
+/// `RtcRoom` cleanly instead of aborting and leaving the subscription attached
+/// to the shared `RtcClient`.
+#[cfg(feature = "livekit")]
+struct CallWatcher {
+    task: JoinHandle<()>,
+    stop: async_channel::Sender<()>,
+}
+
+#[cfg(feature = "livekit")]
+impl CallWatcher {
+    fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    fn stop(self) {
+        self.stop.close();
+    }
+}
+
 /// Call state owned by [`Core`].
 #[derive(Default)]
 pub(crate) struct Calls {
@@ -88,7 +108,7 @@ pub(crate) struct Calls {
     checked_access: StdMutex<HashMap<OwnedRoomId, JoinPlan>>,
     /// Each room's current-format observation, while one runs.
     #[cfg(feature = "livekit")]
-    call_watchers: StdMutex<HashMap<OwnedRoomId, JoinHandle<()>>>,
+    call_watchers: StdMutex<HashMap<OwnedRoomId, CallWatcher>>,
     /// The one MatrixRTC client every room's observation shares.
     #[cfg(feature = "livekit")]
     observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
@@ -585,7 +605,7 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(room_id)
         {
-            watcher.abort();
+            watcher.stop();
         }
         self.calls()
             .checked_access
@@ -666,7 +686,7 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain()
         {
-            watcher.abort();
+            watcher.stop();
         }
         *self
             .calls()
@@ -702,77 +722,110 @@ impl Core {
         let room_id = room.room_id().to_owned();
         let core = self.downgrade();
         let room = room.clone();
-        let handle = self.spawn(async move {
-            Core::watch_room_call(core, room, observer).await;
+        let (stop, stopped) = async_channel::bounded(1);
+        let task = self.spawn(async move {
+            Core::watch_room_call(core, room, observer, stopped).await;
         });
-        watchers.insert(room_id, handle);
+        watchers.insert(room_id, CallWatcher { task, stop });
     }
 
     /// Sends who joins and leaves `room`'s current-format call into the
     /// core's state, republishing the room every time.
     ///
-    /// The observation only starts once the room actually carries a
-    /// current-format membership (#594): observing every joined room made
-    /// each login read the state and the member list of all of them through
-    /// the MatrixRTC SDK, calls or not. The wait runs inside this task, so
-    /// leaving the room, rejoining or a new login ends it like the
-    /// observation itself.
+    /// The observation only runs while the room carries a current-format
+    /// membership (#594): observing idle rooms makes the MatrixRTC SDK fetch
+    /// the full room state and member list on every sync update. Once a call
+    /// ends and no live call memberships remain, the `RtcRoom` is closed and
+    /// this task goes back to waiting for the next membership.
     #[cfg(feature = "livekit")]
     async fn watch_room_call(
         core: crate::service::WeakCore,
         room: Room,
         observer: diddy_call::observe::CallObserver,
+        stop: async_channel::Receiver<()>,
     ) {
-        if Self::wait_for_call_membership(&room).await {
+        loop {
+            if !Self::wait_for_call_membership(&room, &stop).await {
+                break;
+            }
             // Boxed: every joined room has such a task, and few ever get here.
-            Box::pin(Self::forward_room_call(core, room, observer)).await;
+            if !Box::pin(Self::forward_room_call(&core, &room, &observer, &stop)).await {
+                break;
+            }
         }
     }
 
+    /// Observes an active call in `room` until it ends or `stop` resolves.
+    /// Returns `true` when the call ended and the watcher should return to
+    /// waiting for the next call, or `false` when the watcher itself stopped.
     #[cfg(feature = "livekit")]
     async fn forward_room_call(
-        core: crate::service::WeakCore,
-        room: Room,
-        observer: diddy_call::observe::CallObserver,
-    ) {
+        core: &crate::service::WeakCore,
+        room: &Room,
+        observer: &diddy_call::observe::CallObserver,
+        stop: &async_channel::Receiver<()>,
+    ) -> bool {
         let (sender, receiver) = async_channel::unbounded();
-        let watch = observer.observe(room.clone(), sender);
+        let (stop_observe, observe_stopped) = async_channel::bounded(1);
+        let sticky = room.sticky_events();
+        let mut sticky_updates = sticky.subscribe();
+        let watch = observer.observe_until(room.clone(), sender, observe_stopped);
         let forward = async {
-            while let Ok(members) = receiver.recv().await {
-                let Some(core) = core.upgrade() else {
-                    break;
-                };
-                core.set_current_members(&room, &members).await;
-            }
+            let mut members_empty = false;
+            let keep_waiting = loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.recv() => break false,
+                    received = receiver.recv() => match received {
+                        Ok(members) => {
+                            let Some(core) = core.upgrade() else {
+                                break false;
+                            };
+                            core.set_current_members(room, &members).await;
+                            members_empty = members.is_empty();
+                            if call_ended(members_empty, has_call_membership(room)) {
+                                break true;
+                            }
+                        }
+                        Err(_) => break false,
+                    },
+                    update = sticky_updates.recv() => match update {
+                        Ok(_) | Err(RecvError::Lagged(_)) => {
+                            if call_ended(members_empty, has_call_membership(room)) {
+                                break true;
+                            }
+                        }
+                        Err(RecvError::Closed) => break false,
+                    },
+                }
+            };
+            stop_observe.close();
+            keep_waiting
         };
-        let (watched, ()) = tokio::join!(watch, forward);
+        let (watched, keep_waiting) = tokio::join!(watch, forward);
         if let Err(err) = watched {
             tracing::warn!("watching the call in {} failed: {err:#}", room.room_id());
         }
+        keep_waiting
     }
 
     /// Waits until `room` carries a current-format call membership, the
     /// MSC4143 event as a sticky event (MSC4354), which is all
-    /// [`diddy_call::observe::CallObserver::observe`] reads to see a call.
+    /// [`diddy_call::observe::CallObserver::observe_until`] reads to see a call.
     ///
     /// Subscribes first and looks after, so a membership landing in between
     /// cannot be missed. A lagged receiver only means the map changed;
-    /// looking again reads its whole current state. `false` once the client
-    /// goes away and no membership can arrive any more.
+    /// looking again reads its whole current state. `false` once `stop` fires
+    /// or the client goes away and no membership can arrive any more.
     #[cfg(feature = "livekit")]
-    async fn wait_for_call_membership(room: &Room) -> bool {
+    async fn wait_for_call_membership(room: &Room, stop: &async_channel::Receiver<()>) -> bool {
         let sticky = room.sticky_events();
         let mut updates = sticky.subscribe();
-        wait_for_membership(
-            || {
-                sticky
-                    .live()
-                    .iter()
-                    .any(|event| is_call_membership(&event.key.event_type.to_string()))
-            },
-            &mut updates,
-        )
-        .await
+        tokio::select! {
+            biased;
+            _ = stop.recv() => false,
+            found = wait_for_membership(|| has_call_membership(room), &mut updates) => found,
+        }
     }
 
     #[cfg(feature = "livekit")]
@@ -902,6 +955,22 @@ const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.r
 #[cfg_attr(not(feature = "livekit"), allow(dead_code))]
 fn is_call_membership(event_type: &str) -> bool {
     MEMBERSHIP_EVENT_TYPES.contains(&event_type)
+}
+
+#[cfg(feature = "livekit")]
+fn has_call_membership(room: &Room) -> bool {
+    room.sticky_events()
+        .live()
+        .iter()
+        .any(|event| is_call_membership(&event.key.event_type.to_string()))
+}
+
+/// Whether the MatrixRTC observation of a room can close and go back to waiting
+/// for a new call membership: nobody is in the call and no live sticky
+/// membership remains.
+#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+fn call_ended(members_empty: bool, has_sticky_membership: bool) -> bool {
+    members_empty && !has_sticky_membership
 }
 
 /// Waits until `live()` says a call membership is there: once before the
@@ -1342,5 +1411,13 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::broadcast::channel::<()>(1);
         drop(sender);
         assert!(!wait_for_membership(|| false, &mut receiver).await);
+    }
+
+    #[test]
+    fn observation_ends_only_when_no_members_and_no_sticky_membership_remain() {
+        assert!(call_ended(true, false));
+        assert!(!call_ended(true, true));
+        assert!(!call_ended(false, false));
+        assert!(!call_ended(false, true));
     }
 }

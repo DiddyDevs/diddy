@@ -199,7 +199,28 @@ impl Core {
             let Some(ticket) = profiles.begin(&user_id, force) else {
                 return Ok(());
             };
+            // Release the in-flight slot even if the task is cancelled mid-await.
+            struct InflightGuard<'a> {
+                profiles: &'a Profiles,
+                user_id: String,
+                ticket: u64,
+                done: bool,
+            }
+            impl Drop for InflightGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.done {
+                        self.profiles.end(&self.user_id, self.ticket);
+                    }
+                }
+            }
+            let mut guard = InflightGuard {
+                profiles,
+                user_id: user_id.clone(),
+                ticket,
+                done: false,
+            };
             let result = core.load_profile(&user_id, ticket).await;
+            guard.done = true;
             if !profiles.end(&user_id, ticket) {
                 return Ok(());
             }

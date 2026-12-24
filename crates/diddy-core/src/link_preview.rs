@@ -826,6 +826,21 @@ impl Kept {
         self.order.push_back(key.clone());
         self.entries.insert(key, value);
     }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+    }
+}
+
+/// Drops cached link preview cards when nobody looks or on sign-out.
+pub(crate) fn clear_cache() {
+    kept()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }
 
 /// How long to remember that a homeserver does not support `/preview_url`.
