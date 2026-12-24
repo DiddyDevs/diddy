@@ -36,6 +36,15 @@ fn sync(cx: &mut App) {
     }
 }
 
+/// A button here switches the connected phone's microphone or camera.
+pub(crate) fn switch(microphone: Option<bool>, camera: Option<bool>, cx: &mut App) {
+    cx.default_global::<CompanionUi>()
+        .0
+        .pressed(microphone, camera);
+    let core = AppState::global(cx).read(cx).core();
+    core.switch_companion(microphone, camera);
+}
+
 fn run(action: Action, cx: &mut App) {
     let core = AppState::global(cx).read(cx).core().clone();
     let command = match action {

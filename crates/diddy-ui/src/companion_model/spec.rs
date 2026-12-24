@@ -1,11 +1,18 @@
 //! Which microphone is open while a phone comes and goes, in every order in
 //! which presses, the call's reports and the phone's reports can come. The
 //! call and the phone report on two paths, so one can overtake the other.
+//!
+//! [`Desk`] is the microphone with the deafen. [`Link`] is one part, camera or
+//! microphone, with the core between phone and UI, where an old report of the
+//! phone can undo a press for a moment.
 
 use std::collections::{HashSet, VecDeque};
 
+use diddy_core::companion::{Companion, LOST_AFTER, Request as Ask, parse_state};
 use diddy_core::{CallAudio, CallEvent, CallParticipant, CallStatus, SystemSoundState};
 use diddy_spec::{Model, Rule, check};
+use serde_json::json;
+use web_time::{Duration, Instant};
 
 use super::*;
 use crate::call_state::CallUiState;
@@ -112,6 +119,7 @@ impl State {
             if undeafen {
                 self.requests.push_back(Request::Deafened(false));
             }
+            self.follow.pressed(Some(on), None);
             self.switch_phone(on);
             self.intent = on;
             return;
@@ -285,4 +293,436 @@ impl Model for Desk {
 #[test]
 fn a_phone_comes_and_goes() {
     check(&Desk { clicks: 8 });
+}
+
+/// One part of the call, the phone and the core in between.
+struct Link {
+    part: Part,
+    /// How often somebody presses something or the phone comes or goes.
+    clicks: u8,
+    start: Instant,
+}
+
+/// A message from the phone.
+#[derive(Clone, Copy, Debug)]
+enum Report {
+    /// Whether the part is on. `switched_off`: somebody did that on the phone,
+    /// and nobody pressed here since.
+    State {
+        on: bool,
+        switched_off: bool,
+    },
+    Left,
+}
+
+#[derive(Clone, Debug)]
+struct Wire {
+    core: Companion,
+    /// What the core told the UI last, and what is still on its way there.
+    told: Option<CompanionView>,
+    views: VecDeque<Option<CompanionView>>,
+    ui: CallUiState,
+    follow: Follow,
+    clicks: u8,
+    requests: u8,
+    /// Ours is open, as the call has it.
+    own: bool,
+    to_call: VecDeque<bool>,
+    call_reports: VecDeque<bool>,
+    /// Whether the phone's is on, while it is there.
+    phone: Option<bool>,
+    to_phone: VecDeque<bool>,
+    from_phone: VecDeque<Report>,
+    /// What the button was last set to, here or (once heard of) on the phone.
+    button: bool,
+    /// Ours was open when the phone came, and nobody switched off since.
+    owed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Press,
+    /// "Ask My Phone", and the phone joins.
+    PhoneComes,
+    /// "Disconnect" here.
+    Disconnect,
+    SwitchOffOnPhone,
+    /// The phone says again how it is.
+    Heartbeat,
+    PhoneLeaves,
+    /// Closed or no network: the core gives up on it.
+    PhoneLost,
+    ToPhone,
+    FromPhone,
+    /// The UI takes in the next view, or all that wait at once.
+    View,
+    AllViews,
+    Call,
+    CallReport,
+    Redraw,
+}
+
+impl Wire {
+    fn heard(&self) -> bool {
+        self.core
+            .view()
+            .is_some_and(|view| view.phase == CompanionPhase::Connected)
+    }
+
+    fn shown(&self) -> bool {
+        connected(self.ui.companion.as_ref()).is_some()
+    }
+
+    /// `Core::update_companion` tells only changes.
+    fn tell(&mut self) {
+        if self.core.view() != self.told.as_ref() {
+            self.told = self.core.view().cloned();
+            self.views.push_back(self.told.clone());
+        }
+    }
+
+    fn take_view(&mut self) {
+        self.ui.companion = self.views.pop_front().unwrap();
+    }
+
+    fn gone(&mut self) {
+        self.phone = None;
+        self.to_phone.clear();
+    }
+}
+
+impl Link {
+    fn media(&self, on: bool) -> CompanionMedia {
+        let media = CompanionMedia::default();
+        if on { self.part.toggled(media) } else { media }
+    }
+
+    fn call(&self, own: bool) -> CallSessionView {
+        let camera = self.part == Part::Camera;
+        CallSessionView {
+            camera_on: camera && own,
+            ..session(CallAudio {
+                muted: !camera && !own,
+                deafened: false,
+            })
+        }
+    }
+
+    /// The phone's message, as the core reads it.
+    fn hear(&self, s: &mut Wire, joined: bool, on: bool, asks: bool) {
+        let media = self.media(on);
+        let state = parse_state(&json!({
+            "v": 1, "request_id": s.requests.to_string(), "device_id": "PHONE",
+            "joined": joined, "awaiting_confirm": asks, "background": false,
+            "camera": media.camera, "microphone": media.microphone,
+        }));
+        let _ = s.core.receive(state.unwrap(), self.start);
+        s.tell();
+    }
+
+    /// `views::call::set_camera` and `press_microphone`.
+    fn press(&self, s: &mut Wire) {
+        let phone = match self.part {
+            Part::Camera => s.ui.phone_camera(),
+            _ => s.ui.phone_microphone(),
+        };
+        let on = if let Some(on) = phone {
+            let on = match self.part {
+                Part::Camera => !on,
+                _ => press_phone_microphone(on, false).0,
+            };
+            let media = match self.part {
+                Part::Camera => (None, Some(on)),
+                _ => (Some(on), None),
+            };
+            s.follow.pressed(media.0, media.1);
+            // Nothing comes of it when the core has given the phone up.
+            if !s.core.switch(media.0, media.1).is_empty() && s.phone.is_some() {
+                s.to_phone.push_back(on);
+            }
+            s.tell();
+            on
+        } else {
+            let on = match self.part {
+                Part::Camera => !s.ui.session.as_ref().unwrap().camera_on,
+                _ => {
+                    let now = s.ui.live_audio().unwrap();
+                    !s.ui.press_microphone(now).muted
+                }
+            };
+            s.to_call.push_back(on);
+            on
+        };
+        s.button = on;
+        s.owed &= on;
+        // What the phone did before this press no longer counts.
+        for report in &mut s.from_phone {
+            if let Report::State { switched_off, .. } = report {
+                *switched_off = false;
+            }
+        }
+    }
+
+    /// `companion::sync`.
+    fn sync(&self, s: &mut Wire) {
+        let actions = s
+            .follow
+            .step(s.ui.companion.as_ref(), s.ui.session.as_ref(), false);
+        for action in actions {
+            match (self.part, action) {
+                (Part::Camera, super::Action::OwnCamera(on))
+                | (Part::Microphone, super::Action::OwnMicrophone(on)) => s.to_call.push_back(on),
+                (_, action) => unreachable!("{action:?}"),
+            }
+        }
+    }
+}
+
+impl Model for Link {
+    type State = Wire;
+    type Action = Step;
+
+    fn start(&self) -> Wire {
+        let mut ui = CallUiState::default();
+        ui.apply(CallEvent::Session(Some(self.call(true))));
+        Wire {
+            core: Companion::default(),
+            told: None,
+            views: VecDeque::new(),
+            ui,
+            follow: Follow::default(),
+            clicks: 0,
+            requests: 0,
+            own: true,
+            to_call: VecDeque::new(),
+            call_reports: VecDeque::new(),
+            phone: None,
+            to_phone: VecDeque::new(),
+            from_phone: VecDeque::new(),
+            button: true,
+            owed: false,
+        }
+    }
+
+    fn actions(&self, s: &Wire) -> Vec<Step> {
+        let mut actions = vec![Step::Redraw];
+        let caught_up = s.to_call.is_empty() && s.call_reports.is_empty();
+        let quiet =
+            caught_up && s.views.is_empty() && s.to_phone.is_empty() && s.from_phone.is_empty();
+        // A phone that just joined is on screen before anybody does anything.
+        let seen = s.shown() || !s.heard();
+        if s.clicks < self.clicks && seen {
+            if caught_up {
+                actions.push(Step::Press);
+            }
+            if quiet && s.phone.is_none() && !s.heard() {
+                actions.push(Step::PhoneComes);
+            }
+            if s.shown() && s.views.is_empty() {
+                actions.push(Step::Disconnect);
+            }
+            if let Some(on) = s.phone {
+                actions.push(Step::PhoneLeaves);
+                if s.heard() {
+                    actions.push(Step::PhoneLost);
+                }
+                // It has heard everything said here.
+                if on && s.to_phone.is_empty() {
+                    actions.push(Step::SwitchOffOnPhone);
+                }
+                if s.from_phone.is_empty() {
+                    actions.push(Step::Heartbeat);
+                }
+            }
+        }
+        for (waiting, action) in [
+            (!s.to_phone.is_empty(), Step::ToPhone),
+            (!s.from_phone.is_empty(), Step::FromPhone),
+            (!s.views.is_empty(), Step::View),
+            (s.views.len() > 1, Step::AllViews),
+            (!s.to_call.is_empty(), Step::Call),
+            (!s.call_reports.is_empty(), Step::CallReport),
+        ] {
+            if waiting {
+                actions.push(action);
+            }
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Step) -> bool {
+        matches!(
+            action,
+            Step::ToPhone
+                | Step::FromPhone
+                | Step::View
+                | Step::AllViews
+                | Step::Call
+                | Step::CallReport
+        )
+    }
+
+    fn apply(&self, s: &mut Wire, action: &Step) {
+        s.clicks += u8::from(!self.must_happen(action) && *action != Step::Redraw);
+        match action {
+            Step::Press => self.press(s),
+            Step::PhoneComes => {
+                s.requests += 1;
+                let ask = Ask {
+                    id: s.requests.to_string(),
+                    room_id: "!r".into(),
+                    room_name: String::new(),
+                    own_device: "PC".into(),
+                    wanted: self.media(true),
+                    devices: vec!["PHONE".into()],
+                };
+                let _ = s.core.ask(ask, 0, self.start);
+                s.tell();
+                self.hear(s, true, false, true);
+                s.phone = Some(true);
+                s.button = true;
+                s.owed = s.own;
+            }
+            Step::Disconnect => {
+                let _ = s.core.end();
+                s.tell();
+                s.gone();
+                s.from_phone.clear();
+            }
+            Step::SwitchOffOnPhone => {
+                s.phone = Some(false);
+                s.owed = false;
+                s.from_phone.push_back(Report::State {
+                    on: false,
+                    switched_off: true,
+                });
+            }
+            Step::Heartbeat => s.from_phone.push_back(Report::State {
+                on: s.phone.unwrap(),
+                switched_off: false,
+            }),
+            Step::PhoneLeaves => {
+                s.gone();
+                s.from_phone.push_back(Report::Left);
+            }
+            Step::PhoneLost => {
+                let _ = s
+                    .core
+                    .tick(self.start + LOST_AFTER + Duration::from_secs(1));
+                s.tell();
+                s.gone();
+                s.from_phone.clear();
+            }
+            Step::ToPhone => {
+                let on = s.to_phone.pop_front().unwrap();
+                if s.phone.is_some_and(|now| now != on) {
+                    s.phone = Some(on);
+                    s.from_phone.push_back(Report::State {
+                        on,
+                        switched_off: false,
+                    });
+                }
+            }
+            Step::FromPhone => match s.from_phone.pop_front().unwrap() {
+                Report::State { on, switched_off } => {
+                    if switched_off && s.heard() {
+                        s.button = false;
+                    }
+                    self.hear(s, true, on, false);
+                }
+                Report::Left => self.hear(s, false, false, false),
+            },
+            Step::View => {
+                s.take_view();
+                self.sync(s);
+            }
+            Step::AllViews => {
+                while !s.views.is_empty() {
+                    s.take_view();
+                }
+                self.sync(s);
+            }
+            Step::Call => {
+                s.own = s.to_call.pop_front().unwrap();
+                s.call_reports.push_back(s.own);
+            }
+            Step::CallReport => {
+                let own = s.call_reports.pop_front().unwrap();
+                s.ui.apply(CallEvent::Session(Some(self.call(own))));
+                self.sync(s);
+            }
+            Step::Redraw => self.sync(s),
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        let camera = self.part == Part::Camera;
+        let name =
+            |camera_name, microphone_name| if camera { camera_name } else { microphone_name };
+        vec![
+            Rule::settled(
+                name("never two open cameras", "never two open microphones"),
+                "◇□ ¬(own ∧ phone)",
+                |_, s: &Wire| !s.own || s.phone != Some(true),
+            ),
+            Rule::settled(
+                name(
+                    "switched off, no camera opens by itself",
+                    "switched off, no microphone opens by itself",
+                ),
+                "◇□ (own ⇒ button)",
+                |_, s: &Wire| !s.own || s.button,
+            ),
+            Rule::settled(
+                name(
+                    "the phone's camera does what the button was last set to",
+                    "the phone does what the button was last set to",
+                ),
+                "◇□ (connected ⇒ phone = button)",
+                |_, s: &Wire| !s.heard() || s.phone.is_none_or(|on| on == s.button),
+            ),
+            Rule::settled(
+                name(
+                    "our camera comes back when the phone is gone",
+                    "our microphone comes back when the phone is gone",
+                ),
+                "◇□ (¬connected ∧ owed ⇒ own)",
+                |_, s: &Wire| s.phone.is_some() || !s.owed || s.own,
+            ),
+            Rule::possible(
+                "the phone takes over",
+                "∃◇ (phone ∧ ¬own)",
+                |_, s: &Wire| s.phone == Some(true) && !s.own,
+            ),
+            Rule::possible(
+                "an old report says on after off was pressed",
+                "∃◇ (shown ∧ ¬button)",
+                |link, s: &Wire| {
+                    let shown = match link.part {
+                        Part::Camera => s.ui.phone_camera(),
+                        _ => s.ui.phone_microphone(),
+                    };
+                    shown == Some(true) && !s.button
+                },
+            ),
+        ]
+    }
+}
+
+fn link(part: Part) {
+    check(&Link {
+        part,
+        clicks: 6,
+        start: Instant::now(),
+    });
+}
+
+#[test]
+fn a_camera_and_a_phone_that_reports_late() {
+    link(Part::Camera);
+}
+
+#[test]
+fn a_microphone_and_a_phone_that_reports_late() {
+    link(Part::Microphone);
 }

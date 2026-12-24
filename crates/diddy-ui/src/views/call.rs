@@ -154,14 +154,13 @@ fn press_phone(state: &Entity<AppState>, on: bool, now: CallAudio, cx: &mut App)
     if undeafen {
         run_command(state, cx, |core| core.set_call_deafened(false));
     }
-    state.read(cx).core().switch_companion(Some(on), None);
+    crate::companion::switch(Some(on), None, cx);
 }
 
 /// The camera button of the call we are in.
 pub(super) fn set_camera(state: &Entity<AppState>, on: bool, cx: &mut App) {
-    let app = state.read(cx);
-    if app.calls.phone_camera().is_some() {
-        app.core().switch_companion(None, Some(on));
+    if state.read(cx).calls.phone_camera().is_some() {
+        crate::companion::switch(None, Some(on), cx);
     } else {
         run_command(state, cx, |core| core.set_call_camera(on));
     }
