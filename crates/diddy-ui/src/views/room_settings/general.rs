@@ -20,6 +20,7 @@ use super::addresses::AddressesState;
 use super::pages::{GeneralPart, RoomKind, general_parts};
 use super::{Partner, RoomSettingsDialog};
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
+use crate::native::FieldKind;
 use crate::theme::ActiveTheme as _;
 use crate::views::room_menu::mode_label;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
@@ -118,6 +119,7 @@ fn input(
 ) -> Entity<TextInput> {
     let input = cx.new(|cx| {
         TextInput::new(window, cx)
+            .kind(FieldKind::Prose)
             .placeholder(placeholder)
             .bare(true)
             .text_size(13.)

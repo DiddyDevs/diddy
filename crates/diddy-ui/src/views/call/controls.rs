@@ -473,7 +473,8 @@ impl CallView {
         let toasts = self.toasts(session, companion.as_ref(), width, cx);
 
         let card = if phone {
-            crate::views::phone::glass(h_flex(), &theme)
+            h_flex()
+                .bg(theme.menu)
                 .flex_none()
                 .gap(px(layout::BAR_GAP))
                 .p(px(layout::BAR_PADDING))
@@ -533,7 +534,8 @@ impl CallView {
             .gap(px(8.))
             .pt(px(4.))
             .px(px(16.))
-            .pb(px(16.))
+            // The home indicator brings enough space of its own.
+            .pb(crate::views::phone::home_indicator().max(px(16.)))
             .children(toasts)
             .child(card)
             .into_any_element()

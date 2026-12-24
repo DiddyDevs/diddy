@@ -28,7 +28,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     Some(
         v_flex()
             .absolute()
-            .top(px(12.))
+            .top(super::phone::insets().top + px(12.))
             .left_0()
             .right_0()
             .items_center()

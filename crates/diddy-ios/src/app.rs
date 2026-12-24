@@ -28,6 +28,9 @@ pub fn run() {
         .with_assets(diddy_ui::DiddyAssets)
         .run(move |cx| {
             cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
+            // Before the settings are read: some of them are the system's.
+            cx.set_global(system::native());
+            system::fill_credentials(cx);
             cx.set_global(diddy_ui::AskForScreen(system::ask_for_screen));
             cx.set_global(diddy_ui::PhotoLibrary(|| {
                 let picked = gpui_platform_ios::ios::pick_photos();

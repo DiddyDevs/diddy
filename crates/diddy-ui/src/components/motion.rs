@@ -65,26 +65,6 @@ where
     )
 }
 
-/// How far below its place a sheet starts: more than most are high, so that it comes from the
-/// edge of the screen.
-const SHEET_TRAVEL: f32 = 480.;
-
-/// Slides a sheet up from the bottom edge of a phone. Moves it like [`appear`].
-pub fn rise<E>(element: E, id: impl Into<ElementId>) -> AnimationElement<E>
-where
-    E: Styled + IntoElement + 'static,
-{
-    element.with_animation(
-        id,
-        Animation::new(crate::phone_model::SLIDE).with_easing(ease_out_quint()),
-        |element, progress| {
-            element
-                .relative()
-                .top(px(SHEET_TRAVEL * (1. - progress.clamp(0., 1.))))
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

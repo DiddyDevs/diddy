@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use crate::native::FieldKind;
 use crate::theme::img;
 use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
@@ -104,6 +105,7 @@ impl StickerPicker {
     pub fn loading(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search stickers"))
                 .bare(true)
         });
@@ -142,7 +144,7 @@ impl StickerPicker {
     /// Puts the search field in focus.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
-        self.search_input.focus_handle(cx).focus(window, cx);
+        crate::components::focus::offer(&self.search_input.focus_handle(cx), window, cx);
     }
 
     pub fn set_packs(&mut self, packs: Vec<StickerPack>, cx: &mut Context<Self>) {
@@ -494,7 +496,7 @@ impl Render for StickerPicker {
         // Without packs there is nothing to jump to or to name.
         let empty = !self.loading && self.packs.is_empty();
         let footer = self.footer(&grid, cx);
-        let board = v_flex()
+        let board = ui::board(&theme)
             .capture_action(cx.listener(|this, _: &InputLeft, _, cx| {
                 cx.stop_propagation();
                 this.step(Direction::Left, cx);
@@ -512,7 +514,6 @@ impl Render for StickerPicker {
                 this.step(Direction::Down, cx);
             }))
             .on_key_down(cx.listener(Self::handle_key))
-            .w(fs(ui::BOARD_WIDTH))
             .text_color(theme.foreground)
             .child(search)
             .when(!empty, |el| el.child(packs))

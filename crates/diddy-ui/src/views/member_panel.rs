@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::user_menu::{message_user, user_menu};
+use crate::components::bounce::bounce;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
     Tooltip, focus, h_flex, icon, skeleton, skeleton_circle, v_flex,
@@ -22,6 +23,7 @@ use crate::membership_model::{
     member_badge, member_result_label, member_rows_indexed, member_subtitle, member_tag,
     no_members_label,
 };
+use crate::native::FieldKind;
 use crate::phone_model::{drawer_width, is_phone};
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
@@ -141,6 +143,7 @@ impl MemberPanel {
 
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search members"))
                 .bare(true)
                 .text_size(font_size::BODY)
@@ -385,7 +388,7 @@ impl MemberPanel {
         let typing = self.typing.clone();
         let selected = self.selected.clone();
         let panel = cx.weak_entity();
-        uniform_list("member-list", list.rows.len(), move |range, _, cx| {
+        let rows = uniform_list("member-list", list.rows.len(), move |range, _, cx| {
             let theme = cx.theme().clone();
             range
                 .map(|ix| match &list.rows[ix] {
@@ -422,8 +425,8 @@ impl MemberPanel {
         })
         .track_scroll(&self.scroll)
         .flex_1()
-        .px(px(8.))
-        .into_any_element()
+        .px(px(8.));
+        bounce("member-list-ends", self.scroll.clone(), rows).into_any_element()
     }
 
     /// Joined members for the header count: the loaded list, or the room's
@@ -815,6 +818,7 @@ impl Render for MemberPanel {
         };
         let title_tooltip =
             SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
+        let phone = self.state.read(cx).phone;
         let search = self.render_search(&theme, cx);
         let filter_chip = self.render_filter_chip(&theme, cx);
 
@@ -831,40 +835,39 @@ impl Render for MemberPanel {
             })
             .bg(theme.side_panel)
             .child(
-                h_flex()
-                    .h(HEADER_HEIGHT)
-                    .flex_none()
-                    .pl(px(16.))
-                    .pr(px(12.))
-                    .gap(px(4.))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        h_flex()
-                            .id("member-title")
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .text_size(fs(font_size::CALLOUT))
-                            .line_height(fs(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
-                            .child(div().min_w_0().truncate().child(diddy_i18n::t!("Members")))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_color(theme.muted_foreground)
-                                    .child(compact_count(joined)),
-                            ),
-                    )
-                    .when(can_invite, |el| {
-                        el.child(
-                            IconButton::new(
-                                "member-invite",
-                                Icon::UserPlus,
-                                diddy_i18n::t!("Invite"),
-                            )
+                match crate::views::phone::back_button(cx) {
+                    Some(back) => crate::views::phone::bar(theme.side_panel, &theme).child(back),
+                    None => h_flex()
+                        .h(HEADER_HEIGHT)
+                        .flex_none()
+                        .pl(px(16.))
+                        .pr(px(12.))
+                        .border_b_1()
+                        .border_color(theme.border),
+                }
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .id("member-title")
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .text_size(fs(font_size::CALLOUT))
+                        .line_height(fs(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
+                        .child(div().min_w_0().truncate().child(diddy_i18n::t!("Members")))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.muted_foreground)
+                                .child(compact_count(joined)),
+                        ),
+                )
+                .when(can_invite, |el| {
+                    el.child(
+                        IconButton::new("member-invite", Icon::UserPlus, diddy_i18n::t!("Invite"))
                             .on_click({
                                 let view = cx.weak_entity();
                                 move |_, _, cx| {
@@ -872,9 +875,11 @@ impl Render for MemberPanel {
                                         .ok();
                                 }
                             }),
-                        )
-                    })
-                    .child(
+                    )
+                })
+                // The way back is at the start on a phone.
+                .when(!phone, |el| {
+                    el.child(
                         IconButton::new("member-close", Icon::Cross, diddy_i18n::t!("Close"))
                             .on_click({
                                 let view = cx.weak_entity();
@@ -883,7 +888,8 @@ impl Render for MemberPanel {
                                         .ok();
                                 }
                             }),
-                    ),
+                    )
+                }),
             )
             .child(search)
             .children(filter_chip)

@@ -47,6 +47,14 @@ fn tab_direction(keystroke: &Keystroke) -> Option<bool> {
     (keystroke.key == "tab" && !others).then_some(!modifiers.shift)
 }
 
+/// Puts the cursor into a field nobody asked for, because one usually types there next. Not on a
+/// phone: there it would bring the keyboard over half the screen.
+pub fn offer(field: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if !crate::state::on_phone(cx) {
+        window.focus(field, cx);
+    }
+}
+
 /// Whether the keyboard is in a dialog.
 pub fn in_dialog(window: &Window) -> bool {
     window

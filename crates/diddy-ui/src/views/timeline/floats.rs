@@ -4,6 +4,7 @@ use gpui::{
     div, px,
 };
 
+use crate::components::press::rounded_press_mark;
 use crate::components::{Tooltip, focus, h_flex, icon, motion};
 use crate::icons::Icon;
 use crate::theme::{Theme, font_size, fs};
@@ -149,4 +150,56 @@ pub fn float_chip(
         .child(icon(glyph, px(14.)))
         .child(label.into());
     motion::appear(h_flex().child(chip), id, motion::CALM, motion::From::Below).into_any_element()
+}
+
+/// Back to the newest message of a phone: a round button, with how many came since.
+pub fn latest_button(
+    new: usize,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> AnyElement {
+    const SIDE: f32 = 40.;
+    let button = div()
+        .id("jump-to-latest")
+        .relative()
+        .size(px(SIDE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme.menu)
+        .border_1()
+        .border_color(theme.rim)
+        .shadow(theme.shadow_1())
+        .occlude()
+        .on_click(on_click)
+        .child(icon(Icon::ChevronBottom, px(20.)))
+        .child(rounded_press_mark(px(SIDE / 2.), theme.ghost_active))
+        .children((new > 0).then(|| {
+            h_flex()
+                .absolute()
+                .top(px(-6.))
+                .right(px(-4.))
+                .h(px(18.))
+                .min_w(px(18.))
+                .px(px(5.))
+                .justify_center()
+                .rounded_full()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .child(if new > 99 {
+                    "99+".to_owned()
+                } else {
+                    new.to_string()
+                })
+        }));
+    motion::appear(
+        h_flex().child(button),
+        "jump-to-latest",
+        motion::CALM,
+        motion::From::Below,
+    )
+    .into_any_element()
 }

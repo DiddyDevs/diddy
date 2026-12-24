@@ -109,6 +109,49 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         .collect()
 }
 
+/// The same rows as a phone groups them: what one answers or changes, what is about the message,
+/// and what takes it away. Adding a reaction is over the message there.
+pub fn phone_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuItem>> {
+    use MenuItem::*;
+    let all: Vec<MenuItem> = menu_groups(available, has_reactions).concat();
+    [
+        &[Reply, ReplyInThread, CopySelection, CopyText, Edit, EndPoll][..],
+        &[
+            Pin,
+            Unpin,
+            CopyLink,
+            Save,
+            Unsave,
+            ReadReceipts,
+            ViewReactions,
+            ViewSource,
+        ],
+        &[Report, Delete],
+    ]
+    .into_iter()
+    .map(|group| {
+        let shown = group.iter().filter(|item| all.contains(item));
+        shown.copied().collect::<Vec<_>>()
+    })
+    .filter(|group| !group.is_empty())
+    .collect()
+}
+
+/// How many reactions a phone offers over the message.
+const PHONE_REACTIONS: usize = 6;
+
+/// The emojis used most, filled up with common ones.
+pub fn phone_reactions(ranked: &[String]) -> Vec<String> {
+    let common = ["👍", "❤️", "😂", "😮", "😢", "🔥"].map(str::to_owned);
+    let mut reactions: Vec<String> = Vec::new();
+    for emoji in ranked.iter().take(PHONE_REACTIONS).chain(&common) {
+        if reactions.len() < PHONE_REACTIONS && !reactions.contains(emoji) {
+            reactions.push(emoji.clone());
+        }
+    }
+    reactions
+}
+
 pub fn quick_reactions(ranked: &[String], can_react: bool) -> Vec<String> {
     if !can_react {
         return Vec::new();
@@ -145,6 +188,36 @@ pub fn event_permalink(room_id: &str, event_id: &str, via: &[String]) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_groups_the_same_rows_and_offers_six_reactions() {
+        let available = Available {
+            react: true,
+            reply: true,
+            thread: true,
+            copy: true,
+            link: true,
+            delete: true,
+            report: true,
+            ..Default::default()
+        };
+        let groups = phone_groups(available, true);
+        assert_eq!(
+            groups,
+            [
+                vec![MenuItem::Reply, MenuItem::ReplyInThread, MenuItem::CopyText],
+                vec![MenuItem::CopyLink, MenuItem::ViewReactions],
+                vec![MenuItem::Report, MenuItem::Delete]
+            ]
+        );
+        // Nothing is lost but adding a reaction, which has its own button.
+        let rows = menu_groups(available, true).concat().len();
+        assert_eq!(groups.concat().len() + 1, rows);
+
+        let own = ["😂".to_owned(), "🦀".to_owned()];
+        assert_eq!(phone_reactions(&own), ["😂", "🦀", "👍", "❤️", "😮", "😢"]);
+        assert_eq!(phone_reactions(&[]).len(), 6);
+    }
 
     fn everything() -> Available {
         Available {

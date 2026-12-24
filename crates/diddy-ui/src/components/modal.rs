@@ -10,6 +10,7 @@ use gpui::{
 
 use super::button::ClickHandler;
 use super::motion::{self, From};
+use super::sheet::{self, Pulled, SheetHandle, SheetParts};
 use super::{Button, ButtonVariant, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
@@ -290,7 +291,7 @@ fn scroll_body(
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
-) -> (Div, Vec<FocusHandle>) {
+) -> (Div, Vec<FocusHandle>, ScrollHandle) {
     let key = ElementId::NamedChild(Arc::new(id.clone()), "dialog-body".into());
     let state = window.use_keyed_state(key, cx, |_, _| BodyScroll::default());
     let count = content.len();
@@ -314,11 +315,12 @@ fn scroll_body(
             .children(pieces),
     );
     let (surface, line) = (theme.menu, theme.border);
+    let watched = scroll.clone();
     let edges = canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             // Painted after the body is laid out, so it is never a frame late.
-            let offset = f32::from(scroll.offset().y);
+            let offset = f32::from(watched.offset().y);
             let hairline = |top: Pixels| {
                 fill(
                     gpui::Bounds::new(point(bounds.left(), top), size(bounds.size.width, px(1.))),
@@ -328,7 +330,7 @@ fn scroll_body(
             if offset < -0.5 {
                 window.paint_quad(hairline(bounds.top()));
             }
-            if more_below(offset, f32::from(scroll.max_offset().y)) {
+            if more_below(offset, f32::from(watched.max_offset().y)) {
                 let end = bounds.bottom() - px(FADE);
                 window.paint_quad(fill(
                     gpui::Bounds::new(point(bounds.left(), end), size(bounds.size.width, px(FADE))),
@@ -352,7 +354,7 @@ fn scroll_body(
         .min_h_0()
         .child(body)
         .child(edges);
-    (wrapper, parts)
+    (wrapper, parts, scroll)
 }
 
 /// A sheet: a header with the title and a round close button, the body and a
@@ -474,8 +476,14 @@ impl RenderOnce for Modal {
             let confirm = modal_confirm_target(&pressable)
                 .filter(|_| !self.click_to_confirm)
                 .and_then(|ix| self.footer_keys[ix].1.clone());
-            (self.on_escape.or_else(|| self.on_close.clone()), confirm)
+            (
+                self.on_escape.clone().or_else(|| self.on_close.clone()),
+                confirm,
+            )
         };
+        if phone {
+            return self.on_phone(focus, cancel, confirm, window, cx);
+        }
         let header = h_flex()
             .flex_none()
             .min_h(px(52.))
@@ -497,20 +505,17 @@ impl RenderOnce for Modal {
             .children(self.on_close.map(|on_close| close_button(&theme, on_close)));
         let has_footer = !self.footer.is_empty();
         let footer = has_footer.then(|| {
-            // On a phone the buttons are as wide as the sheet, the main one on top.
-            let row = if phone {
-                v_flex().flex_col_reverse().items_stretch()
-            } else {
-                h_flex().flex_wrap().justify_end()
-            };
-            row.flex_none()
+            h_flex()
+                .flex_wrap()
+                .justify_end()
+                .flex_none()
                 .gap(px(8.))
                 .pt(px(16.))
                 .px(px(20.))
                 .pb(px(20.))
                 .children(self.footer)
         });
-        let (body, parts) = scroll_body(
+        let (body, parts, _) = scroll_body(
             &self.id,
             self.body,
             |body| {
@@ -525,34 +530,8 @@ impl RenderOnce for Modal {
             cx,
         );
         let card = surface(&theme);
-        if phone {
-            let grabber = div()
-                .flex_none()
-                .self_center()
-                .mt(px(5.))
-                .w(px(36.))
-                .h(px(5.))
-                .rounded_full()
-                .bg(theme.foreground.opacity(0.25));
-            let sheet = card
-                .w_full()
-                .rounded_b(px(0.))
-                .border_0()
-                .child(grabber)
-                .child(header)
-                .child(body)
-                .children(footer);
-            let backdrop = backdrop(self.id, &theme)
-                .items_end()
-                .p_0()
-                // Some of what is behind it stays in view, so one sees where one is.
-                .pt(px(44.))
-                .overflow_hidden();
-            return on_dialog_keys(backdrop, &focus, parts, cancel, confirm)
-                .child(motion::rise(sheet, "sheet-rises"));
-        }
-        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm).child(
-            motion::appear(
+        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm)
+            .child(motion::appear(
                 card.w(self.width)
                     .child(header)
                     .child(body)
@@ -560,8 +539,104 @@ impl RenderOnce for Modal {
                 "dialog-appears",
                 motion::CALM,
                 From::Below,
-            ),
-        )
+            ))
+            .into_any_element()
+    }
+}
+
+impl Modal {
+    /// The sheet of a phone: as wide as the screen, with a title that may take several lines and
+    /// the buttons one above the other, the main one on top.
+    fn on_phone(
+        self,
+        focus: FocusHandle,
+        cancel: Option<ClickHandler>,
+        confirm: Option<ClickHandler>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let handle = SheetHandle::new(&self.id, window, cx);
+        let close: Option<sheet::Close> = self.on_close.map(|on_close| {
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                on_close(&ClickEvent::default(), window, cx)
+            }) as _
+        });
+        let header = h_flex()
+            .flex_none()
+            .items_start()
+            .pt(px(12.))
+            .pb(px(10.))
+            .pl(px(20.))
+            .pr(px(14.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(px(2.))
+                    .line_clamp(3)
+                    .text_size(fs(20.))
+                    .line_height(fs(25.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.title),
+            )
+            .children(close.clone().map(|close| {
+                let handle = handle.clone();
+                close_button(
+                    &theme,
+                    Rc::new(move |_, _, cx| handle.close(close.clone(), cx)),
+                )
+            }));
+        let has_footer = !self.footer.is_empty();
+        let footer = has_footer.then(|| {
+            v_flex()
+                .flex_col_reverse()
+                .items_stretch()
+                .flex_none()
+                .gap(px(8.))
+                .pt(px(12.))
+                .px(px(20.))
+                .pb(px(12.))
+                .children(self.footer)
+                .into_any_element()
+        });
+        let (body, parts, scroll) = scroll_body(
+            &self.id,
+            self.body,
+            |body| {
+                body.gap(px(16.))
+                    .text_size(fs(font_size::BODY))
+                    .pt(px(4.))
+                    .px(px(20.))
+                    .pb(px(if has_footer { 8. } else { 20. }))
+            },
+            &theme,
+            window,
+            cx,
+        );
+        let children = [header.into_any_element(), body.into_any_element()]
+            .into_iter()
+            .chain(footer)
+            .collect();
+        let sheet = sheet::sheet(
+            div().id(self.id),
+            SheetParts {
+                handle,
+                pulled: Pulled::AtStart(scroll),
+                close,
+                // A stray tap must not take away what was typed.
+                outside: false,
+                full: false,
+                above: None,
+                background: theme.surface_variant,
+                grabber_on_top: false,
+                children,
+            },
+            window,
+            cx,
+        );
+        on_dialog_keys(sheet, &focus, parts, cancel, confirm).into_any_element()
     }
 }
 
@@ -674,7 +749,7 @@ impl RenderOnce for Alert {
                     .into_any_element()
             }))
             .collect();
-        let (body, parts) = scroll_body(
+        let (body, parts, _) = scroll_body(
             &self.id,
             content,
             |body| body.gap(px(12.)).px(px(20.)),
@@ -682,27 +757,30 @@ impl RenderOnce for Alert {
             window,
             cx,
         );
-        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm).child(
-            motion::appear(
-                surface(&theme)
-                    .w(ALERT_WIDTH)
-                    .pt(px(24.))
-                    .pb(px(20.))
-                    .text_center()
-                    .child(body)
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .gap(px(8.))
-                            .pt(px(20.))
-                            .px(px(20.))
-                            .children(self.buttons.into_iter().map(Button::in_sheet)),
-                    ),
-                "dialog-appears",
-                motion::CALM,
-                From::Below,
-            ),
-        )
+        // Clear of what the keyboard and the notch of a phone cover.
+        let covered = crate::views::phone::insets();
+        let backdrop = backdrop(self.id, &theme)
+            .pt(px(16.) + covered.top)
+            .pb(px(16.) + covered.bottom);
+        on_dialog_keys(backdrop, &focus, parts, cancel, confirm).child(motion::appear(
+            surface(&theme)
+                .w(ALERT_WIDTH)
+                .pt(px(24.))
+                .pb(px(20.))
+                .text_center()
+                .child(body)
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .pt(px(20.))
+                        .px(px(20.))
+                        .children(self.buttons.into_iter().map(Button::in_sheet)),
+                ),
+            "dialog-appears",
+            motion::CALM,
+            From::Below,
+        ))
     }
 }
 

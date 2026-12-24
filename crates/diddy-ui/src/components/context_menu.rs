@@ -7,14 +7,17 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use diddy_core::Presence;
 use gpui::{
-    AnchoredPositionMode, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement,
-    Keystroke, Length, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle, SharedString,
-    Styled, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
+    AnchoredPositionMode, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla,
+    IntoElement, Keystroke, Length, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle,
+    SharedString, Styled, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::motion::{self, From};
-use super::{h_flex, icon, kbd, v_flex};
+use super::press::press_mark;
+use super::sheet::{self, Pulled, SheetHandle, SheetParts};
+use super::{h_flex, icon, kbd, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 
@@ -54,8 +57,12 @@ struct Item {
     pressed: bool,
     /// Its icon is drawn filled (the star of a favourite).
     filled: bool,
+    /// The mark of a presence in place of the icon.
+    presence: Option<Presence>,
     /// A menu shown beside the row, to its right.
     submenu: Option<AnyElement>,
+    /// Belongs to the row above it.
+    nested: bool,
     handler: Handler,
 }
 
@@ -89,6 +96,7 @@ pub struct ContextMenu {
     max_height: Option<Pixels>,
     /// The row the keyboard starts on.
     start: Option<usize>,
+    over_sheet: Option<AnyElement>,
 }
 
 impl ContextMenu {
@@ -108,6 +116,7 @@ impl ContextMenu {
             align_end: false,
             max_height: None,
             start: None,
+            over_sheet: None,
         }
     }
 
@@ -155,7 +164,9 @@ impl ContextMenu {
             keeps_open: false,
             pressed: false,
             filled: false,
+            presence: None,
             submenu: None,
+            nested: false,
             handler: Rc::new(handler),
         }));
         self
@@ -177,9 +188,28 @@ impl ContextMenu {
             keeps_open: false,
             pressed: false,
             filled: false,
+            presence: None,
             submenu: None,
+            nested: false,
             handler: Rc::new(handler),
         }));
+        self
+    }
+
+    /// A row for a presence, with its mark where others have an icon.
+    pub fn item_with_status(
+        self,
+        label: impl Into<SharedString>,
+        presence: Presence,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.item(label, None, false, handler)
+            .with_last(|item| item.presence = Some(presence))
+    }
+
+    /// Puts something over the sheet a phone shows the menu as: what the menu is about.
+    pub fn above_sheet(mut self, content: impl IntoElement) -> Self {
+        self.over_sheet = Some(content.into_any_element());
         self
     }
 
@@ -213,6 +243,11 @@ impl ContextMenu {
     /// Draws the icon of the last row filled when `filled`.
     pub fn filled(self, filled: bool) -> Self {
         self.with_last(|item| item.filled = filled)
+    }
+
+    /// A choice of the row above it, set in on the sheet of a phone.
+    pub fn nested(self) -> Self {
+        self.with_last(|item| item.nested = true)
     }
 
     /// Shows `submenu` beside the last row, its top at the row's top and
@@ -515,12 +550,11 @@ fn render_item(
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::plugin_page::cover();
+        if crate::state::on_phone(cx) {
+            return self.on_phone(window, cx);
+        }
         let theme = cx.theme().clone();
-        let height: Length = if crate::state::on_phone(cx) {
-            px(crate::phone_model::TOUCH_TARGET).into()
-        } else {
-            ITEM_HEIGHT.into()
-        };
+        let height: Length = ITEM_HEIGHT.into();
         let dismiss = self.on_dismiss.clone();
         let start = self.start;
         let keys = window.use_keyed_state("context-menu-keys", cx, |window, cx| {
@@ -633,7 +667,166 @@ impl RenderOnce for ContextMenu {
                 )),
         )
         .with_priority(1)
+        .into_any_element()
     }
+}
+
+/// How high a row is in the sheet of a phone.
+const SHEET_ROW: f32 = 46.;
+
+impl ContextMenu {
+    /// A phone shows the menu as a sheet: where a finger is, there is no room for one, and a
+    /// menu of that size would cover what it is about. Nothing on it is greyed out, as there is
+    /// no pointer that could ask why.
+    fn on_phone(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = ElementId::from("menu-sheet");
+        let handle = SheetHandle::new(&id, window, cx);
+        let icons = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some() || item.presence.is_some()));
+        let entries: Vec<_> = self
+            .entries
+            .into_iter()
+            .filter(|entry| !matches!(entry, Entry::Item(item) if item.disabled))
+            .collect();
+        let separators: Vec<_> = entries
+            .iter()
+            .map(|entry| matches!(entry, Entry::Separator))
+            .collect();
+        let mut items: Vec<_> = entries
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Item(item) => Some(item),
+                Entry::Separator => None,
+            })
+            .collect();
+        let dismiss = self.on_dismiss;
+        let line = || div().h(px(1.)).flex_none().bg(theme.border);
+        let groups = groups(&separators)
+            .into_iter()
+            .enumerate()
+            .map(|(at, range)| {
+                let rows = range.filter_map(|ix| {
+                    let item = items[ix].take()?;
+                    let (handle, dismiss) = (handle.clone(), dismiss.clone());
+                    Some(sheet_item(ix, item, icons, handle, dismiss, &theme))
+                });
+                v_flex()
+                    .when(at > 0, |el| el.child(line()))
+                    .children(rows)
+                    .into_any_element()
+            });
+        let scroll = window
+            .use_keyed_state("menu-sheet-scroll", cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        let list = v_flex()
+            .id("menu-sheet-list")
+            .flex_shrink(1.)
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .pb(px(8.))
+            .children(
+                self.header
+                    .map(|header| div().px(px(14.)).pb(px(6.)).child(header)),
+            )
+            .children(groups);
+        let size = window.viewport_size();
+        let sheet = sheet::sheet(
+            div().id(id),
+            SheetParts {
+                handle,
+                pulled: Pulled::AtStart(scroll),
+                close: Some(dismiss),
+                outside: true,
+                full: false,
+                above: self.over_sheet,
+                background: theme.surface_variant,
+                grabber_on_top: false,
+                children: vec![list.into_any_element()],
+            },
+            window,
+            cx,
+        );
+        // Out of whatever the menu was opened in, which may be cut off or slide.
+        deferred(
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(div().w(size.width).h(size.height).relative().child(sheet)),
+        )
+        .with_priority(3)
+        .into_any_element()
+    }
+}
+
+/// A row of the sheet. What it does happens once the sheet is gone, as with the menus of the
+/// system: it may open the next one.
+fn sheet_item(
+    ix: usize,
+    item: Item,
+    icons: bool,
+    handle: SheetHandle,
+    dismiss: Dismiss,
+    theme: &Theme,
+) -> AnyElement {
+    let (color, _, active) = tone_colors(item.tone, theme);
+    let (handler, keeps_open) = (item.handler, item.keeps_open);
+    let glyph = item
+        .icon
+        .map(|glyph| {
+            icon(glyph, px(20.))
+                .filled(item.filled)
+                .color(color.opacity(0.75))
+                .into_any_element()
+        })
+        .or(item
+            .presence
+            .map(|presence| status_icon(presence, px(14.)).into_any_element()));
+    h_flex()
+        .id(("menu-sheet-item", ix))
+        .relative()
+        .min_h(px(SHEET_ROW))
+        .py(px(8.))
+        .flex_none()
+        .gap(px(14.))
+        .px(px(22.))
+        .when(item.nested, |el| el.pl(px(60.)).min_h(px(42.)))
+        .text_size(px(17.))
+        .line_height(px(22.))
+        .text_color(color)
+        .when(item.pressed, |el| el.bg(active))
+        .children(icons.then(|| {
+            h_flex()
+                .w(px(24.))
+                .flex_none()
+                .justify_center()
+                .children(glyph)
+        }))
+        .child(div().flex_1().min_w_0().child(item.label))
+        .children(
+            item.checked
+                .then(|| icon(Icon::Check, px(20.)).color(theme.primary)),
+        )
+        .children(item.submenu)
+        .child(press_mark(theme))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if keeps_open {
+                return handler(event, window, cx);
+            }
+            let (event, handler, dismiss) = (event.clone(), handler.clone(), dismiss.clone());
+            handle.close(
+                Rc::new(move |window, cx| {
+                    dismiss(window, cx);
+                    handler(&event, window, cx);
+                }),
+                cx,
+            );
+        })
+        .into_any_element()
 }
 
 #[cfg(test)]

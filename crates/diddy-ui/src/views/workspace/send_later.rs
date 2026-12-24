@@ -5,6 +5,7 @@ use gpui::{Entity, Focusable, Pixels, Point, Window};
 
 use super::{Workspace, autocomplete};
 use crate::components::ContextMenu;
+use crate::components::focus;
 use crate::emoji;
 use crate::icons::Icon;
 use crate::message_model::ComposerMode;
@@ -152,7 +153,7 @@ impl Workspace {
                 } => this.schedule_composer(dialog, *send_at_ms, *prefer_local, window, cx),
                 SendLaterEvent::Cancel => {
                     this.send_later.dialog = None;
-                    this.composer.focus_handle(cx).focus(window, cx);
+                    focus::offer(&this.composer.focus_handle(cx), window, cx);
                     cx.notify();
                 }
             },
@@ -224,7 +225,7 @@ impl Workspace {
                     this.composer
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     this.stop_typing(cx);
-                    this.composer.focus_handle(cx).focus(window, cx);
+                    focus::offer(&this.composer.focus_handle(cx), window, cx);
                     this.send_later.bar.update(cx, |bar, cx| bar.refresh(cx));
                     this.notice = fallback_notice(outcome.reason, None).map(Into::into);
                     cx.notify();

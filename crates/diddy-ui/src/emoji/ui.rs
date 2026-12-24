@@ -8,15 +8,28 @@ use gpui::{
     RenderImage, SharedString, Stateful, Window, div, px,
 };
 
-use crate::components::{FieldFrame, TextInput, Tooltip, focus, h_flex, icon};
+use crate::components::{FieldFrame, TextInput, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{Theme, font_size, fs, radius};
 
 /// Both boards are this wide at 100 % text: nine emoji and their margins.
 pub(super) const BOARD_WIDTH: f32 = 348.;
 
+/// As wide as the sheet it is on when that is on a phone.
+pub(super) fn board(theme: &Theme) -> Div {
+    let board = v_flex();
+    if theme.cell.is_some() {
+        board.w_full()
+    } else {
+        board.w(fs(BOARD_WIDTH))
+    }
+}
+
 /// The surface a board floats on when nothing else gives it one.
 pub(super) fn frame(board: Div, theme: &Theme) -> Div {
+    if theme.cell.is_some() {
+        return board;
+    }
     div()
         .rounded(radius::PANEL)
         .overflow_hidden()

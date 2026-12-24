@@ -69,6 +69,7 @@ mod myinstants_model;
 pub mod name_style_model;
 mod nameplate_video;
 mod nameplate_video_model;
+pub mod native;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 mod originals;
@@ -195,7 +196,7 @@ pub fn init(
     cx.on_action(|_: &views::PreviousUnreadRoom, cx| step_room(Step::PreviousUnread, cx));
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
-    timeline_model::set_24_hour_clock(settings::get(cx).hour24_clock);
+    timeline_model::set_24_hour_clock(settings::hour24(cx));
     timeline_model::set_date_format(&settings::get(cx).date_format);
     let mut language = settings::get(cx).language.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
@@ -203,7 +204,7 @@ pub fn init(
             language = store.read(cx).settings().language.clone();
             settings::apply_language(cx);
         }
-        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_24_hour_clock(settings::hour24(cx));
         timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
         // The cores of the account on screen and of those in the background.
@@ -335,9 +336,30 @@ fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
 /// Tells `apply` whether the theme is dark, now and whenever another one is chosen: for the parts
 /// of the screen that the system draws.
 pub fn follow_theme(cx: &mut App, apply: impl Fn(bool) + 'static) {
-    apply(cx.global::<theme::Theme>().dark);
-    cx.observe_global::<theme::Theme>(move |cx| apply(cx.global::<theme::Theme>().dark))
-        .detach();
+    let apply = std::rc::Rc::new(apply);
+    let look = move |cx: &mut App| {
+        // A picture over the whole screen is on black in every theme.
+        apply(cx.global::<theme::Theme>().dark || cx.global::<OnBlack>().0);
+    };
+    cx.set_global(OnBlack(false));
+    look(cx);
+    cx.observe_global::<theme::Theme>(look.clone()).detach();
+    cx.observe_global::<OnBlack>(look).detach();
+}
+
+/// The screen is black up to its edges, whatever the theme is. Only set where the system draws on
+/// it, see [`follow_theme`].
+struct OnBlack(bool);
+
+impl gpui::Global for OnBlack {}
+
+pub(crate) fn set_on_black(black: bool, cx: &mut App) {
+    if cx
+        .try_global::<OnBlack>()
+        .is_some_and(|on_black| on_black.0 != black)
+    {
+        cx.set_global(OnBlack(black));
+    }
 }
 
 pub fn show_main_window(cx: &mut App) {

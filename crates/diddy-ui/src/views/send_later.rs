@@ -200,7 +200,7 @@ impl SendLaterDialog {
 impl Render for SendLaterDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let hour24 = settings::get(cx).hour24_clock;
+        let hour24 = settings::hour24(cx);
         let opened = self.opened_at;
         let check = check_send_at(self.custom_ms, now_ms());
         let (day_label, time_label) = send_at_parts(self.custom_ms, opened, hour24, &Local);
@@ -550,7 +550,7 @@ impl Render for ScheduledBar {
             return div().into_any_element();
         };
         let theme = cx.theme().clone();
-        let hour24 = settings::get(cx).hour24_clock;
+        let hour24 = settings::hour24(cx);
         let now = now_ms();
         let this = cx.entity();
         // Failed messages come first, so the first one that is not is the next

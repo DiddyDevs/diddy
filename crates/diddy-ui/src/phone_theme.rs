@@ -1,5 +1,7 @@
-//! The colours of a phone: those the system's own apps have, in place of the two standard
-//! themes. A theme the user picked (Diddy, Butter, …) keeps its own.
+//! The colours of a phone. The two standard themes take those the first Diddy for iPhone had
+//! (`DiddyTheme` in `ios/Diddy/UI/DiddyTheme.swift` of the previous client): the messages lie
+//! deepest, the lists one step above them, cells and sheets one more. A theme the user picked
+//! (Diddy, Butter, …) keeps its own colours in the same roles.
 
 use diddy_core::settings::{THEME_DARK, THEME_LIGHT};
 use gpui::{Hsla, rgb};
@@ -10,79 +12,112 @@ fn hex(color: u32) -> Hsla {
     rgb(color).into()
 }
 
+/// How far cells stand out from the list they lie on, of the text's colour.
+const CELL: f32 = 0.07;
+
 /// `theme` as a phone shows it.
 pub fn on_phone(theme: Theme) -> Theme {
     if theme.monochrome || ![THEME_DARK, THEME_LIGHT].contains(&theme.id) {
-        return Theme {
-            cell: Some(theme.surface_variant),
-            ..theme
-        };
+        return in_roles(theme);
     }
     let dark = theme.dark;
     let pick = |light: u32, on_dark: u32| hex(if dark { on_dark } else { light });
-    // The names in the comments are those of `UIColor`.
-    let background = pick(0xffffff, 0x000000); // systemBackground
-    let grouped = pick(0xf2f2f7, 0x000000); // systemGroupedBackground
-    let cell = pick(0xffffff, 0x1c1c1e); // secondarySystemGroupedBackground
-    let raised = pick(0xffffff, 0x2c2c2e); // tertiarySystemBackground
-    let label = pick(0x000000, 0xffffff);
-    let secondary_label = pick(0x3c3c43, 0xebebf5).opacity(0.6);
-    let separator = pick(0x3c3c43, 0x545458).opacity(if dark { 0.6 } else { 0.29 });
-    let fill = pick(0x787880, 0x787880).opacity(if dark { 0.32 } else { 0.16 });
-    let fill_pressed = fill.opacity(fill.a * 1.5);
-    let tint = pick(0x007aff, 0x0a84ff); // systemBlue
-    let red = pick(0xff3b30, 0xff453a);
-    let green = pick(0x34c759, 0x30d158);
-    let white = hex(0xffffff);
-    Theme {
-        cell: Some(cell),
-        window: grouped,
-        window_bg: grouped,
-        background,
-        foreground: label,
-        muted_foreground: secondary_label,
-        border: separator,
-        popover: raised,
-        sidebar: background,
-        card: background,
-        side_panel: background,
-        sidebar_foreground: label,
-        sidebar_border: separator,
-        list_hover: fill.opacity(fill.a * 0.5),
-        list_active: fill,
-        surface_variant: pick(0xf2f2f7, 0x1c1c1e),
-        surface_variant_line: separator,
-        surface_variant_on: label,
+    // The names in the comments are those of `DiddyTheme`.
+    let chat = pick(0xffffff, 0x000000);
+    let sidebar = pick(0xf2f2f2, 0x111111);
+    let elevated = pick(0xf2f2f2, 0x1a1a1a);
+    let input = pick(0xe5e5e5, 0x1f1f1f);
+    let text = pick(0x000000, 0xf5f5f5);
+    let muted = pick(0x616161, 0xb0b0b0);
+    let green = pick(0x00844c, 0x23a55a);
+    let red = pick(0xc40e0e, 0xf23f43);
+    // An accent the user chose stays.
+    let standard = if dark {
+        Theme::dark(None)
+    } else {
+        Theme::light(None)
+    };
+    let tint = if theme.primary == standard.primary {
+        pick(0x1858d5, 0x346bf1)
+    } else {
+        theme.primary
+    };
+    let line = text.opacity(0.07);
+    let fill = text.opacity(0.1);
+    in_roles(Theme {
+        window: sidebar,
+        background: chat,
+        foreground: text,
+        muted_foreground: muted,
+        border: line,
+        card: chat,
+        sidebar_foreground: text,
+        sidebar_border: line,
+        surface_variant: elevated,
+        surface_variant_line: line,
+        surface_variant_on: text,
         secondary: fill,
         secondary_hover: fill,
-        secondary_active: fill_pressed,
+        secondary_active: text.opacity(0.16),
         secondary_line: gpui::transparent_black(),
-        card_line: separator,
+        card_line: line,
         link: tint,
         primary: tint,
         primary_hover: tint,
         primary_active: tint.opacity(0.7),
-        primary_foreground: white,
-        primary_container: tint.opacity(0.15),
+        primary_foreground: hex(0xffffff),
+        primary_container: tint.opacity(0.18),
         primary_on_container: tint,
-        ghost_hover: fill.opacity(fill.a * 0.5),
-        ghost_active: fill,
-        input_background: fill,
+        input_background: input,
         input_border: gpui::transparent_black(),
         ring: tint,
-        selection: tint.opacity(0.3),
+        selection: tint.opacity(0.34),
         danger: red,
-        danger_foreground: white,
+        danger_foreground: hex(0xffffff),
         success: green,
         critical_container: red.opacity(0.15),
         critical_on_container: red,
         success_container: green.opacity(0.15),
         success_on_container: green,
-        material: background,
-        rim: separator,
-        menu: raised,
+        ..theme
+    })
+}
+
+/// Lists, cells, sheets and pressed rows of a theme, whatever its colours are.
+fn in_roles(theme: Theme) -> Theme {
+    let text = theme.foreground;
+    let sidebar = theme.window;
+    let cell = if theme.dark {
+        sidebar.blend(text.opacity(CELL))
+    } else {
+        theme.background
+    };
+    Theme {
+        cell: Some(cell),
+        window_bg: sidebar,
+        sidebar,
+        side_panel: sidebar,
+        popover: cell,
+        menu: cell,
+        material: theme.background,
+        rim: text.opacity(0.08),
+        list_hover: text.opacity(0.06),
+        list_active: text.opacity(0.1),
+        ghost_hover: text.opacity(0.06),
+        ghost_active: text.opacity(0.1),
         ..theme
     }
+}
+
+/// The bar of the tabs: one step further from the messages than the lists.
+pub fn rail(theme: &Theme) -> Hsla {
+    let depth = if theme.dark { 0.4 } else { 0.05 };
+    theme.window.blend(gpui::black().opacity(depth))
+}
+
+/// Times, hints and whatever else is only read when looked for.
+pub fn faint(theme: &Theme) -> Hsla {
+    theme.foreground.opacity(0.45)
 }
 
 #[cfg(test)]
@@ -90,15 +125,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_standard_themes_take_the_colours_of_the_system() {
+    fn the_standard_themes_take_the_colours_of_the_first_app() {
         let dark = on_phone(Theme::dark(None));
         assert_eq!(dark.background, hex(0x000000));
-        assert_eq!(dark.primary, hex(0x0a84ff));
+        assert_eq!(dark.window, hex(0x111111));
+        assert_eq!(dark.primary, hex(0x346bf1));
         let light = on_phone(Theme::light(None));
-        assert_eq!(light.window, hex(0xf2f2f7));
+        assert_eq!(light.window, hex(0xf2f2f2));
         // Cells stand out from what they lie on in both.
         assert_ne!(Some(dark.window), dark.cell);
         assert_ne!(Some(light.window), light.cell);
+    }
+
+    #[test]
+    fn an_accent_the_user_chose_stays() {
+        let pink = hex(0xff4fa3);
+        assert_eq!(on_phone(Theme::dark(Some(pink))).primary, pink);
     }
 
     #[test]
@@ -107,6 +149,15 @@ mod tests {
         let shown = on_phone(picked.clone());
         assert_eq!(shown.primary, picked.primary);
         assert_eq!(shown.background, picked.background);
-        assert!(shown.cell.is_some());
+        assert_eq!(shown.window, picked.window);
+        assert_ne!(shown.cell, Some(picked.window));
+    }
+
+    #[test]
+    fn the_tab_bar_is_no_lighter_than_the_lists() {
+        for theme in [Theme::dark(None), Theme::light(None)] {
+            let theme = on_phone(theme);
+            assert!(rail(&theme).l <= theme.window.l);
+        }
     }
 }

@@ -17,6 +17,13 @@ rule = "what the user went to last is open"
 [[bug]]
 name = "nav-the-finger-outlives-the-room"
 file = "phone_model/nav.rs"
-find = "self.finger.take()"
-plant = "self.finger"
+find = "self.finger = None;"
+plant = ""
 rule = "no finger holds what is not there"
+
+[[bug]]
+name = "nav-what-was-under-it-stays-aside"
+file = "phone_model/nav.rs"
+find = "self.slide.put(1.);"
+plant = ""
+rule = "what is open covers what is under it, unless a finger holds it"

@@ -12,9 +12,10 @@ use gpui::{
 };
 
 use super::search::text_matches;
+use crate::components::press::rounded_press_mark;
 use crate::components::{
-    Button, ContextMenu, FieldFrame, IconButton, IconButtonSize, SegmentedControl, TextInput,
-    Toggle, focus, h_flex, icon, v_flex,
+    Button, ContextMenu, FieldFrame, IconButton, SegmentedControl, TextInput, Toggle, focus,
+    h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
@@ -168,7 +169,7 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
                     .top_0()
                     .left(inset)
                     .right_0()
-                    .h(px(if theme.cell.is_some() { 0.5 } else { 1. }))
+                    .h(px(1.))
                     .bg(theme.border),
             )
         }));
@@ -591,6 +592,93 @@ pub fn nav_group(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     card(cx, rows)
 }
 
+/// The bar of a phone's sheet: the way back, the title in the middle, and "Done".
+pub fn sheet_bar(
+    back: Option<IconButton>,
+    title: impl Into<SharedString>,
+    actions: Vec<AnyElement>,
+    theme: &Theme,
+) -> gpui::Div {
+    const SIDE: f32 = 84.;
+    h_flex()
+        .flex_none()
+        .w_full()
+        .h(px(46.))
+        .px(px(6.))
+        .bg(theme.window)
+        .child(h_flex().flex_none().w(px(SIDE)).children(back))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_center()
+                .text_size(px(17.))
+                .line_height(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .w(px(SIDE))
+                .justify_end()
+                .children(actions),
+        )
+}
+
+/// A button that is only a word, in the bar of a sheet.
+pub fn text_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .relative()
+        .h(px(TOUCH_TARGET))
+        .px(px(10.))
+        .text_size(px(17.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.primary)
+        .child(rounded_press_mark(px(22.), theme.ghost_active))
+        .child(label.into())
+}
+
+/// The white sign of a settings page on its coloured square.
+pub fn sign(glyph: Icon, color: u32) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .size(px(29.))
+        .justify_center()
+        .rounded(px(7.))
+        .bg(gpui::rgb(color))
+        .child(icon(glyph, px(18.)).filled(true).color(gpui::white()))
+}
+
+/// The rows of a phone's list on one round card, with hairlines from where the text starts.
+pub fn sign_card(theme: &Theme, rows: Vec<AnyElement>) -> AnyElement {
+    v_flex()
+        .w_full()
+        .rounded(px(16.))
+        .overflow_hidden()
+        .bg(card_fill(theme))
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div().relative().child(row).when(index > 0, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(57.))
+                        .right_0()
+                        .h(px(1.))
+                        .bg(theme.border),
+                )
+            })
+        }))
+        .into_any_element()
+}
+
 /// Height of a sheet's header.
 pub const HEADER_HEIGHT: f32 = 60.;
 
@@ -600,13 +688,9 @@ pub fn sheet_header(
     cx: &App,
     title: impl Into<SharedString>,
     actions: Vec<AnyElement>,
-    on_back: Option<ClickHandler>,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    if let Some(on_back) = on_back {
-        return phone_header(title.into(), actions, on_back);
-    }
     let title = h_flex()
         .py(px(8.))
         .gap(px(8.))
@@ -638,85 +722,6 @@ pub fn sheet_header(
         ))
         .into_any_element()
 }
-
-/// The title of a phone's first screens.
-pub fn large_title(title: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .flex_none()
-        .min_w_0()
-        .truncate()
-        .px(px(16.))
-        .py(px(13.))
-        .text_size(px(28.))
-        .line_height(px(34.))
-        .font_weight(FontWeight::BOLD)
-        .child(title.into())
-}
-
-/// The large title over the page list where that has the sheet for itself, and the way out.
-pub fn list_header(
-    title: impl Into<SharedString>,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    h_flex()
-        .flex_none()
-        .h(px(60.))
-        .pl(px(18.))
-        .pr(px(8.))
-        .child(large_title(title).flex_1().px_0())
-        .child(
-            IconButton::new("sheet-close", Icon::Cross, diddy_i18n::t!("Close")).on_click(on_close),
-        )
-        .into_any_element()
-}
-
-/// The bar over a page that was opened from the page list: back at its start, the title in the
-/// middle and the page's own actions below.
-fn phone_header(
-    title: SharedString,
-    actions: Vec<AnyElement>,
-    on_back: ClickHandler,
-) -> AnyElement {
-    let bar = h_flex()
-        .h(px(52.))
-        .px(px(4.))
-        .child(
-            IconButton::new("sheet-back", Icon::ChevronLeft, diddy_i18n::t!("Back"))
-                .size(IconButtonSize::Large)
-                .on_click(on_back),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_center()
-                .text_size(px(17.))
-                .line_height(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        // As wide as the button, so that the title is in the middle.
-        .child(div().flex_none().w(px(TOUCH_TARGET)));
-    v_flex()
-        .flex_none()
-        .w_full()
-        .child(bar)
-        .when(!actions.is_empty(), |el| {
-            el.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .px(px(16.))
-                    .pb(px(8.))
-                    .children(actions),
-            )
-        })
-        .into_any_element()
-}
-
-/// What a button of a sheet does.
-pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// An error next to what caused it.
 pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {

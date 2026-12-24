@@ -20,6 +20,7 @@ use crate::components::{
     InputUp, TextInput, Tooltip, h_flex, motion, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 const COLUMNS: usize = 9;
@@ -216,6 +217,7 @@ impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search emoji"))
                 .bare(true)
         });
@@ -258,7 +260,7 @@ impl EmojiPicker {
     /// Puts the search field in focus.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
-        self.search_input.focus_handle(cx).focus(window, cx);
+        crate::components::focus::offer(&self.search_input.focus_handle(cx), window, cx);
     }
 
     /// Shows the custom emoji of `packs`, a section each.
@@ -796,7 +798,7 @@ impl Render for EmojiPicker {
                 self.rows(grid.clone(), height, cx)
             };
         let footer = self.footer(&grid, cx);
-        let picker = v_flex()
+        let picker = ui::board(&theme)
             .key_context("EmojiPicker")
             // The arrows walk the grid, not the text of the search field.
             .capture_action(cx.listener(|this, _: &InputLeft, _, cx| {
@@ -816,7 +818,6 @@ impl Render for EmojiPicker {
                 this.step(Direction::Down, cx);
             }))
             .on_key_down(cx.listener(Self::handle_key))
-            .w(fs(ui::BOARD_WIDTH))
             .text_color(theme.foreground)
             .child(search)
             .child(categories)

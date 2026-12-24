@@ -17,6 +17,8 @@ use super::page_kit::{
     Tone, card, chip, error_state, page_body, page_column, page_header, pill, search_field,
     section_title,
 };
+use crate::components::bounce::bounce;
+use crate::components::focus;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
     h_flex, icon, kbd, skeleton, v_flex,
@@ -27,6 +29,7 @@ use crate::explore_model::{
     page_limit_label, results_title, room_type_label, typed_address,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::search_model::escape_clears;
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -133,6 +136,7 @@ impl ExploreView {
         .detach();
         let term = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search rooms or enter an address"))
                 .bare(true)
         });
@@ -188,7 +192,7 @@ impl ExploreView {
     fn show(&mut self, target: ExploreTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.target = target.clone();
         if matches!(target, ExploreTarget::Server(_)) {
-            self.term.focus_handle(cx).focus(window, cx);
+            focus::offer(&self.term.focus_handle(cx), window, cx);
         }
         self.start(target, cx);
     }
@@ -462,16 +466,19 @@ impl ExploreView {
                             ),
                     ),
             )
-            .child(
-                // Grows, so the buttons of a row of cards line up.
-                div()
-                    .flex_grow_1()
-                    .text_size(fs(font_size::CAPTION))
-                    .line_height(fs(line))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(data.topic.clone()),
-            )
+            // The cards of a phone are under each other and need no room for a missing topic.
+            .when(theme.cell.is_none() || !data.topic.is_empty(), |card| {
+                card.child(
+                    // Grows, so the buttons of a row of cards line up.
+                    div()
+                        .flex_grow_1()
+                        .text_size(fs(font_size::CAPTION))
+                        .line_height(fs(line))
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(data.topic.clone()),
+                )
+            })
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -805,11 +812,13 @@ impl Render for ExploreView {
             .min_w_0()
             .h_full()
             .child(header)
-            .child(
+            .child(bounce(
+                "explore-body-ends",
+                self.scroll.clone(),
                 page_body("explore-body")
                     .track_scroll(&self.scroll)
                     .child(column),
-            )
+            ))
             .children(self.render_limit_menu(cx))
     }
 }

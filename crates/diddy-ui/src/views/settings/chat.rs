@@ -270,30 +270,48 @@ impl SettingsView {
         } else {
             "Ctrl"
         };
-        let editor = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "enter-newline",
-                    diddy_i18n::t!("ENTER for Newline"),
-                    Some(&diddy_i18n::t!(
-                        "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
-                        newline_key = newline_key
-                    )),
-                    s.enter_for_newline,
-                    |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
-                ),
-                switch_row(
-                    cx,
-                    "markdown",
-                    diddy_i18n::t!("Markdown Formatting"),
-                    Some(diddy_i18n::t!(
-                        "Turns **bold**, lists and code you type into formatted text."
-                    )),
-                    s.markdown_formatting,
-                    |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
-                ),
+        let mut editor = vec![
+            switch_row(
+                cx,
+                "enter-newline",
+                diddy_i18n::t!("ENTER for Newline"),
+                Some(&diddy_i18n::t!(
+                    "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
+                    newline_key = newline_key
+                )),
+                s.enter_for_newline,
+                |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
+            ),
+            switch_row(
+                cx,
+                "markdown",
+                diddy_i18n::t!("Markdown Formatting"),
+                Some(diddy_i18n::t!(
+                    "Turns **bold**, lists and code you type into formatted text."
+                )),
+                s.markdown_formatting,
+                |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
+            ),
+            switch_row(
+                cx,
+                "hide-activity",
+                diddy_i18n::t!("Hide Typing & Read Receipts"),
+                Some(diddy_i18n::t!(
+                    "Turn off both typing status and read receipts to keep your activity private."
+                )),
+                hides_activity(s.send_typing_notifications, s.send_read_receipts),
+                |hide, _, cx| {
+                    prefs::edit(cx, |s| {
+                        s.send_typing_notifications = !hide;
+                        s.send_read_receipts = !hide;
+                    })
+                },
+            ),
+        ];
+        // The keyboard of a phone checks the spelling itself.
+        if crate::native::native(cx).is_none() {
+            editor.insert(
+                2,
                 switch_row(
                     cx,
                     "spell-check",
@@ -302,24 +320,9 @@ impl SettingsView {
                     s.spell_check,
                     |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
                 ),
-                switch_row(
-                    cx,
-                    "hide-activity",
-                    diddy_i18n::t!("Hide Typing & Read Receipts"),
-                    Some(diddy_i18n::t!(
-                        "Turn off both typing status and read receipts to keep your activity private."
-                    )),
-                    hides_activity(s.send_typing_notifications, s.send_read_receipts),
-                    |hide, _, cx| {
-                        prefs::edit(cx, |s| {
-                            s.send_typing_notifications = !hide;
-                            s.send_read_receipts = !hide;
-                        })
-                    },
-                ),
-            ],
-        );
-        let editor = section(diddy_i18n::t!("Editor"), vec![editor]);
+            );
+        }
+        let editor = section(diddy_i18n::t!("Editor"), vec![card(cx, editor)]);
 
         let media = card(
             cx,
@@ -441,20 +444,18 @@ impl SettingsView {
         } else {
             row(cx, diddy_i18n::t!("Date Format"), None, Some(date_select))
         };
-        let date_time = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "hour24",
-                    diddy_i18n::t!("24-Hour Time Format"),
-                    Some(diddy_i18n::t!("Shows 14:00 instead of 2:00 PM.")),
-                    s.hour24_clock,
-                    |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
-                ),
-                date_row,
-            ],
-        );
+        // A phone has a setting of its own for all its apps.
+        let clock = crate::native::native(cx).is_none().then(|| {
+            switch_row(
+                cx,
+                "hour24",
+                diddy_i18n::t!("24-Hour Time Format"),
+                Some(diddy_i18n::t!("Shows 14:00 instead of 2:00 PM.")),
+                s.hour24_clock,
+                |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
+            )
+        });
+        let date_time = card(cx, clock.into_iter().chain([date_row]).collect());
         let date_time = section(diddy_i18n::t!("Date & Time"), vec![date_time]);
         vec![messages, editor, media, timeline, date_time]
     }

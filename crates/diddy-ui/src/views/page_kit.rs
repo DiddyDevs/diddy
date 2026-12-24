@@ -27,16 +27,17 @@ pub fn page_header(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let back = super::phone::back_button(cx);
+    if crate::state::on_phone(cx) {
+        return super::phone::nav_bar(title, Vec::new(), theme.window, theme);
+    }
     h_flex()
         .h(px(HEADER_HEIGHT))
         .flex_none()
-        .pl(px(if back.is_some() { 4. } else { 16. }))
+        .pl(px(16.))
         .pr(px(8.))
         .gap(px(12.))
         .border_b_1()
         .border_color(theme.border)
-        .children(back)
         .child(
             div()
                 .size(px(36.))
@@ -79,7 +80,7 @@ pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .px(px(16.))
         .pt(px(16.))
-        .pb(px(48.))
+        .pb(px(48.) + super::phone::insets().bottom)
 }
 
 /// The column inside [`page_body`]: its full width, up to [`CONTENT_WIDTH`]

@@ -17,6 +17,7 @@ use super::kit::{
 };
 use crate::components::{InputEvent, TextInput, icon};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::img;
 
@@ -321,6 +322,7 @@ impl SettingsView {
                 if this.emojis.search.take().is_none() {
                     let input = cx.new(|cx| {
                         TextInput::new(window, cx)
+                            .kind(FieldKind::Search)
                             .placeholder(diddy_i18n::t!("Search rooms and spaces"))
                             .text_size(13.)
                     });

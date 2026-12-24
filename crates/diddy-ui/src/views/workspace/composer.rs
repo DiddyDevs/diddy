@@ -9,10 +9,11 @@ use gpui::{
 
 use super::header::record_bounds;
 use super::{Workspace, formatting, send_later};
+use crate::components::press::rounded_press_mark;
+use crate::components::sheet::PopoverSheet;
 use crate::components::{IconButton, Tooltip, focus, h_flex, icon, v_flex};
 use crate::emoji::BoardTab;
 use crate::icons::Icon;
-use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
 use crate::views::phone;
@@ -44,12 +45,6 @@ impl Workspace {
                 .selected_room()
                 .map_or("", |room| room.title()),
         );
-        // The title is right above it, and the field is short.
-        let text = if self.state.read(cx).phone {
-            diddy_i18n::t!("Message").to_owned()
-        } else {
-            text
-        };
         self.composer
             .update(cx, |input, cx| input.set_placeholder(text, cx));
     }
@@ -174,10 +169,22 @@ impl Workspace {
             .key_context(formatting::CONTEXT)
             .child(record_bounds(bounds.clone()))
             .child(self.attachments.clone())
-            .children(self.render_mode_bar(cx))
+            // Over the whole width on a phone, see below.
+            .children((!phone).then(|| self.render_mode_bar(cx)).flatten())
             .child(row)
             .children(self.toolbar_open.then(|| self.render_format_toolbar(cx)))
             .children(self.board.clone().map(|board| {
+                if phone {
+                    let this = cx.weak_entity();
+                    return PopoverSheet::new("emoji-board-sheet", board, move |_, cx| {
+                        this.update(cx, |this, cx| {
+                            this.board = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .into_any_element();
+                }
                 div()
                     .absolute()
                     .bottom(relative(1.))
@@ -195,19 +202,22 @@ impl Workspace {
                         }
                     }))
                     .child(board)
+                    .into_any_element()
             }));
         let card = self.format_actions(card, cx);
         v_flex()
             .flex_none()
-            // Right under the messages on a phone, where Messages has it.
-            .when(phone, |el| el.child(self.render_seen_by(cx)))
+            .when(phone, |el| {
+                el.child(self.render_seen_by(cx))
+                    .children(self.render_mode_bar(cx))
+            })
             .child(
                 v_flex()
                     .relative()
                     .w_full()
                     .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
-                    .px(px(if phone { 12. } else { 16. }))
+                    .px(px(if phone { 10. } else { 16. }))
                     .children(self.render_autocomplete(cx))
                     .child(self.send_later.bar.clone())
                     .child(card)
@@ -232,65 +242,75 @@ impl Workspace {
                     })),
             )
             .when(!phone, |el| el.child(self.render_seen_by(cx)))
-            .when(phone, |el| el.pb(px(8.)))
+            // Clear of the home indicator, or right on the keyboard.
+            .when(phone, |el| {
+                el.pt(px(6.)).pb(px(8.) + phone::insets().bottom)
+            })
     }
 
-    /// The row of a phone, as in Messages: a round button for everything one can add, and the
-    /// field with the microphone at its end or, once there is something to send, the arrow. The
-    /// keyboard has emoji; those of the room and the stickers are in the menu.
+    /// The row of a phone: one round field that holds everything, the ways to add something, the
+    /// text, the emoji, and at its end the microphone or, once there is something to send, the
+    /// arrow.
     fn phone_composer_row(&self, has_text: bool, recording: bool, cx: &mut Context<Self>) -> Div {
+        const HEIGHT: f32 = 42.;
         let theme = cx.theme().clone();
         let end = if has_text && !recording {
             self.send_button(true, cx).into_any_element()
         } else {
             self.voice.clone().into_any_element()
         };
-        let round = px(TOUCH_TARGET / 2.);
-        let field = phone::glass(h_flex(), &theme)
-            .flex_1()
-            .min_w_0()
-            .items_end()
-            .min_h(px(TOUCH_TARGET))
-            .rounded(round)
-            .when(!recording, |el| {
-                el.pl(px(16.))
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-            })
-            .when(recording, |el| el.justify_end())
-            .child(end);
-        let add = IconButton::new(
-            "attach",
-            Icon::Plus,
-            diddy_i18n::t!("Add attachment or poll"),
-        )
-        .quiet()
-        .active(self.add_menu.is_some())
-        .on_click({
-            let this = cx.weak_entity();
-            move |event: &ClickEvent, _, cx| {
-                let above = event.position() - point(px(0.), px(28.));
-                this.update(cx, |this, cx| {
-                    this.add_menu = match this.add_menu {
-                        Some(_) => None,
-                        None => Some(above),
-                    };
-                    cx.notify();
-                })
-                .ok();
-            }
-        });
+        let add = h_flex()
+            .id("attach")
+            .flex_none()
+            .w(px(40.))
+            .h(px(HEIGHT))
+            .justify_center()
+            .child(
+                h_flex()
+                    .relative()
+                    .size(px(30.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.1))
+                    .child(icon(Icon::Plus, px(18.)))
+                    .child(rounded_press_mark(px(15.), theme.ghost_active)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.add_menu = Some(Default::default());
+                cx.notify();
+            }));
+        let emoji = h_flex()
+            .id("emoji")
+            .relative()
+            .flex_none()
+            .w(px(36.))
+            .h(px(HEIGHT))
+            .justify_center()
+            .child(icon(Icon::Smile, px(22.)).color(theme.muted_foreground))
+            .child(rounded_press_mark(px(18.), theme.ghost_active))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_board(BoardTab::Emoji, window, cx)),
+            );
         h_flex()
+            .w_full()
             .items_end()
-            .gap(px(8.))
+            .min_h(px(HEIGHT))
+            .px(px(2.))
+            .rounded(px(HEIGHT / 2.))
+            .bg(theme.input_background)
             .when(!recording, |row| {
-                row.child(
-                    phone::glass(h_flex(), &theme)
-                        .flex_none()
-                        .rounded_full()
-                        .child(add),
-                )
+                row.child(add)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(4.))
+                            .child(self.composer.clone()),
+                    )
+                    .child(emoji)
             })
-            .child(field)
+            .when(recording, |row| row.justify_end())
+            .child(end)
     }
 
     fn board_button(
@@ -318,14 +338,14 @@ impl Workspace {
         let phone = self.state.read(cx).phone;
         let button = div()
             .id("send")
-            .size(px(if phone { 36. } else { 32. }))
+            .size(px(if phone { 30. } else { 32. }))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .map(|el| {
                 if phone {
-                    el.m(px(4.)).rounded_full()
+                    el.m(px(6.)).rounded_full()
                 } else {
                     el.rounded(radius::SMALL)
                 }
@@ -346,7 +366,7 @@ impl Workspace {
                 el.tooltip(|_, cx| Tooltip::text(diddy_i18n::text(send_later::SEND_TOOLTIP), cx))
             })
             .child(if phone {
-                icon(Icon::ArrowTop, px(22.))
+                icon(Icon::ArrowTop, px(18.))
             } else {
                 icon(Icon::Send, px(20.))
             });

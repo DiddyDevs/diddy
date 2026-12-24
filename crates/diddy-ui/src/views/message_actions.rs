@@ -18,6 +18,7 @@ use gpui::{
 };
 
 use super::timeline::sender;
+use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
 };
@@ -774,7 +775,15 @@ impl ReactionPicker {
     }
 
     /// `on_dismiss` runs on a click outside the picker.
-    pub fn render(&self, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    pub fn render(
+        &self,
+        on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        if crate::state::on_phone(cx) {
+            return PopoverSheet::new("reaction-picker-sheet", self.picker.clone(), on_dismiss)
+                .into_any_element();
+        }
         deferred(
             anchored()
                 .position(self.position)
@@ -812,6 +821,9 @@ pub fn composer_bar(
     theme: &Theme,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
+    if theme.cell.is_some() {
+        return phone_composer_bar(chip, on_cancel, theme);
+    }
     let line = || {
         h_flex()
             .min_w_0()
@@ -887,6 +899,59 @@ pub fn composer_bar(
                 .size(IconButtonSize::Small)
                 .on_click(move |_, window, cx| on_cancel(window, cx)),
             ),
+        )
+        .into_any_element()
+}
+
+/// One quiet line over the field of a phone: what the next message is about, and the way out.
+fn phone_composer_bar(
+    chip: ComposerChip,
+    on_cancel: impl Fn(&mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> AnyElement {
+    let muted = theme.muted_foreground;
+    let (glyph, text, name) = match chip {
+        ComposerChip::Reply {
+            name, in_thread, ..
+        } => (
+            Icon::ReplyArrow,
+            if in_thread {
+                diddy_i18n::t!("Replying in thread to")
+            } else {
+                diddy_i18n::t!("Replying to")
+            },
+            Some(name),
+        ),
+        ComposerChip::Edit => (Icon::Pencil, diddy_i18n::t!("Editing message"), None),
+    };
+    h_flex()
+        .w_full()
+        .pl(px(14.))
+        .pr(px(4.))
+        .gap(px(8.))
+        .bg(theme.surface_variant)
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(muted)
+        .child(icon(glyph, px(16.)).color(muted))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(4.))
+                .child(div().flex_none().child(text))
+                .children(name.map(|name| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(name)
+                })),
+        )
+        .child(
+            IconButton::new("composer-bar-cancel", Icon::Cross, diddy_i18n::t!("Cancel"))
+                .on_click(move |_, window, cx| on_cancel(window, cx)),
         )
         .into_any_element()
 }

@@ -18,6 +18,7 @@ use crate::components::{
     Button, IconButton, InputEvent, Spinner, TextInput, focus, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::register_form_model::{
     FormInput, Stage, browser_notice, email_sent_message, email_to_send, form_problem,
     registration_stages,
@@ -77,6 +78,7 @@ impl RegisterView {
         // The sign-in inputs sit in the grey rows of [`auth`].
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Address)
                 .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value(homeserver.to_owned())
                 .bare(true)
@@ -84,12 +86,14 @@ impl RegisterView {
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Username)
                 .placeholder(diddy_i18n::t!("Username"))
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::NewPassword)
                 .placeholder(diddy_i18n::t!("Password"))
                 .masked(true)
                 .bare(true)
@@ -97,6 +101,7 @@ impl RegisterView {
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::NewPassword)
                 .placeholder(diddy_i18n::t!("Password again"))
                 .masked(true)
                 .bare(true)
@@ -112,12 +117,13 @@ impl RegisterView {
 
         let email = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Email)
                 .placeholder(diddy_i18n::t!("Email"))
                 .bare(true)
                 .text_size(15.)
         });
 
-        window.focus(&username.focus_handle(cx), cx);
+        focus::offer(&username.focus_handle(cx), window, cx);
 
         for input in [&homeserver, &username, &password, &confirmation] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
@@ -468,6 +474,18 @@ impl RegisterView {
             self.problem = Some(problem);
         }
         cx.notify();
+    }
+
+    /// Back to the sign-in; `false` while the server is busy with the account.
+    pub(super) fn leave_page(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        if std::mem::take(&mut self.waiting_for_browser) {
+            oauth::cancel(cx);
+        }
+        self.leave_step(true, window, cx);
+        true
     }
 
     fn leave_step(&mut self, back_to_login: bool, window: &Window, cx: &mut Context<Self>) {

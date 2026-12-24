@@ -16,6 +16,7 @@ use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{IconButton, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys::rivals;
 use crate::soundboard_hotkeys_model::{Conflict, bindings, conflict_text, conflicts};
@@ -209,7 +210,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Name)
+                .bare(true)
+                .text_size(13.)
+        });
         input.update(cx, |input, cx| input.set_value(name, window, cx));
         cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -328,7 +334,8 @@ impl SettingsView {
         if let Some(error) = soundboard_sync::download_error(cx) {
             children.push(error_line(cx, error));
         }
-        if clips.as_ref().is_some_and(|clips| !clips.is_empty()) {
+        let keys = crate::native::native(cx).is_none();
+        if keys && clips.as_ref().is_some_and(|clips| !clips.is_empty()) {
             children.push(card(
                 cx,
                 vec![switch_row(

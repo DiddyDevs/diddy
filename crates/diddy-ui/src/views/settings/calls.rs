@@ -267,8 +267,12 @@ impl SettingsView {
                         cx,
                         diddy_i18n::t!("Volumes of people"),
                         Some(
-                            diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
-                                .into(),
+                            if crate::state::on_phone(cx) {
+                                diddy_i18n::t!("Hold a finger on a person in a call to set how loud they are for you. It lasts until you leave the call.")
+                            } else {
+                                diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
+                            }
+                            .into(),
                         ),
                         None,
                     ),
@@ -579,18 +583,21 @@ impl SettingsView {
             vec![card(cx, agent_rows)],
         );
 
-        vec![
-            devices,
-            push_to_talk,
+        // Both are about keys, which a phone does not have.
+        let keys = crate::native::native(cx).is_none();
+        let mut sections = vec![devices];
+        sections.extend(keys.then_some(push_to_talk));
+        sections.extend([
             calls,
             soundboard,
             volume,
             sounds_messages,
             sounds_calls,
             sounds_controls,
-            agent,
-            encryption,
-        ]
+        ]);
+        sections.extend(keys.then_some(agent));
+        sections.push(encryption);
+        sections
     }
 
     /// Takes the next key press as the hotkey being recorded. Returns whether

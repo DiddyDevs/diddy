@@ -15,6 +15,7 @@ use super::choice::label;
 use crate::components::{Avatar, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::create_model::{people_rows, people_targets, recent_people, typed_id};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::people_search_model::Search;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -58,7 +59,9 @@ impl PeoplePicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| {
-            TextInput::new(window, cx).placeholder(diddy_i18n::t!("Name or @username:server"))
+            TextInput::new(window, cx)
+                .kind(FieldKind::Search)
+                .placeholder(diddy_i18n::t!("Name or @username:server"))
         });
         cx.subscribe_in(
             &input,

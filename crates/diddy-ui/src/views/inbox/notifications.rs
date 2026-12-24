@@ -8,6 +8,7 @@ use diddy_core::InboxNotification;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, Entity, FontWeight, Point, ScrollHandle, Window, div, px};
 
+use crate::components::bounce::bounce;
 use crate::components::{Avatar, Button, EmptyState, SegmentedControl, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
@@ -339,7 +340,17 @@ impl Render for NotificationsView {
         if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
-        let column = page_column().child(self.render_list(&theme, cx));
+        let phone = crate::state::on_phone(cx);
+        // Beside the title there is no room for it on a phone.
+        let filter = phone.then(|| {
+            h_flex()
+                .justify_center()
+                .pb(px(16.))
+                .child(self.render_filter(cx))
+        });
+        let column = page_column()
+            .children(filter)
+            .child(self.render_list(&theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -351,12 +362,14 @@ impl Render for NotificationsView {
                     None,
                     cx,
                 )
-                .child(self.render_filter(cx)),
+                .when(!phone, |header| header.child(self.render_filter(cx))),
             )
-            .child(
+            .child(bounce(
+                "notifications-body-ends",
+                self.scroll.clone(),
                 page_body("notifications-body")
                     .track_scroll(&self.scroll)
                     .child(column),
-            )
+            ))
     }
 }

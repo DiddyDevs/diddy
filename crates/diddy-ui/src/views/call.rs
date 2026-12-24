@@ -44,7 +44,7 @@ mod widgets;
 mod words;
 
 pub use header::CallHeaderButton;
-pub use panel::call_panel;
+pub use panel::{call_panel, phone_call_bar};
 
 actions!(call, [ToggleMicrophone, ToggleSound]);
 

@@ -541,7 +541,9 @@ fn group_items(
             menu = match entry {
                 RoomEntry::Notifications => {
                     let menu = menu.keep_open().pressed(switcher_open);
-                    if switcher_open {
+                    if switcher_open && crate::state::on_phone(cx) {
+                        level_items(menu, view, room_id, facts.level)
+                    } else if switcher_open {
                         menu.submenu(notification_switcher(
                             view.clone(),
                             room_id.to_owned(),
@@ -561,6 +563,26 @@ fn group_items(
         }
     }
     menu
+}
+
+/// The modes as rows under "Notifications": a phone has no room beside a menu.
+fn level_items(
+    menu: ContextMenu,
+    view: &Entity<RoomMenu>,
+    room_id: &str,
+    current: NotificationLevel,
+) -> ContextMenu {
+    NotificationLevel::ALL
+        .into_iter()
+        .fold(menu, |menu, level| {
+            let (view, room_id) = (view.clone(), room_id.to_owned());
+            menu.item_with_icon(mode_label(level), mode_icon(level), move |_, _, cx| {
+                view.update(cx, |view, cx| view.set_level(room_id.clone(), level, cx));
+            })
+            .filled(level == current)
+            .checked(level == current)
+            .nested()
+        })
 }
 
 fn notification_switcher(

@@ -3,6 +3,7 @@ mod decor;
 
 use std::sync::Arc;
 
+use crate::native::FieldKind;
 use crate::theme::img;
 use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
 use diddy_core::profile_decor::{Decorations, fit_card_width, profile_effect, profile_frame};
@@ -149,6 +150,7 @@ fn input(
 ) -> Entity<TextInput> {
     let input = cx.new(|cx| {
         TextInput::new(window, cx)
+            .kind(FieldKind::Prose)
             .placeholder(placeholder)
             .bare(true)
             .text_size(13.)
@@ -322,6 +324,8 @@ fn heading_with(
         .w_full()
         .gap(px(12.))
         .items_start()
+        // A phone has no room for the action beside the text.
+        .when(theme.cell.is_some(), |el| el.flex_wrap())
         .child(
             div()
                 .flex_none()
@@ -338,7 +342,7 @@ fn heading_with(
             // card instead of running past its right edge.
             v_flex()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(if theme.cell.is_some() { 200. } else { 0. }))
                 .min_h(px(36.))
                 .justify_center()
                 .child(

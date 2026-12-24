@@ -16,12 +16,15 @@ use super::page_kit::{
     Tone, chip, error_state, field_label, list_card, list_row, note, page_body, page_column,
     page_header, pill, room_avatar, search_field, section_title, skeleton_rows,
 };
+use crate::components::bounce::bounce;
+use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
     h_flex, icon, kbd, v_flex,
 };
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
+use crate::native::FieldKind;
 use crate::search_model::{
     ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
     SearchStatus, base_label, escape_clears, match_ranges, no_results_text, order_label,
@@ -82,6 +85,7 @@ impl MessageSearchView {
         };
         let term = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search for keyword"))
                 .bare(true)
         });
@@ -262,6 +266,7 @@ impl MessageSearchView {
     ) {
         let filter = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Search"))
                 .bare(true)
         });
@@ -680,6 +685,7 @@ impl MessageSearchView {
             })
             .collect();
         let count = picker.selected.len();
+        let phone = theme.cell.is_some();
         let title = if wanted.is_empty() {
             diddy_i18n::t!("Rooms").to_owned()
         } else {
@@ -688,21 +694,26 @@ impl MessageSearchView {
         let body = v_flex()
             .id("search-picker")
             .occlude()
-            .w(px(300.))
-            .max_h(px(420.))
-            .p(px(8.))
             .gap(px(8.))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(theme.rim)
-            .bg(theme.popover)
             .text_color(theme.foreground)
             .text_size(fs(font_size::BODY))
-            .shadow(theme.shadow_3())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.picker = None;
-                cx.notify();
-            }))
+            .map(|el| {
+                if phone {
+                    return el.min_h_0().px(px(16.));
+                }
+                el.w(px(300.))
+                    .max_h(px(420.))
+                    .p(px(8.))
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(theme.rim)
+                    .bg(theme.popover)
+                    .shadow(theme.shadow_3())
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.picker = None;
+                        cx.notify();
+                    }))
+            })
             .child(search_field(&picker.filter, None, theme))
             .child(field_label(title, theme))
             .child(
@@ -710,7 +721,7 @@ impl MessageSearchView {
                     .id("search-picker-rooms")
                     .flex_1()
                     .min_h(px(0.))
-                    .max_h(px(240.))
+                    .max_h(px(if phone { 420. } else { 240. }))
                     .overflow_y_scroll()
                     .gap(px(2.))
                     .children(rows)
@@ -752,6 +763,19 @@ impl MessageSearchView {
                             })),
                     ),
             );
+        if phone {
+            let this = cx.weak_entity();
+            return Some(
+                PopoverSheet::new("search-picker-sheet", body, move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.picker = None;
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .into_any_element(),
+            );
+        }
         Some(
             deferred(
                 anchored()
@@ -811,11 +835,13 @@ impl Render for MessageSearchView {
             .min_w_0()
             .h_full()
             .child(header)
-            .child(
+            .child(bounce(
+                "message-search-body-ends",
+                self.scroll.clone(),
                 page_body("message-search-body")
                     .track_scroll(&self.scroll)
                     .child(column),
-            )
+            ))
             .children(self.render_order_menu(cx))
             .children(self.render_picker(&theme, cx))
     }

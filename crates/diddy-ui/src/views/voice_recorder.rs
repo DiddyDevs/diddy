@@ -273,7 +273,6 @@ impl Render for VoiceRecorderButton {
             Phase::Idle | Phase::Starting => {
                 let this = cx.weak_entity();
                 return IconButton::new("voice", Icon::Mic, diddy_i18n::t!("Record voice message"))
-                    .quiet()
                     .disabled(matches!(self.phase, Phase::Starting))
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.start(cx)).ok();

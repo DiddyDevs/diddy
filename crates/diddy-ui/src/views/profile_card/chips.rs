@@ -11,6 +11,7 @@ use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
 use diddy_core::member_moderation::menu_label;
 use diddy_core::profile_layout::MetaChips;
 
+use crate::components::sheet::{PopoverSheet, Pulled};
 use crate::components::{Avatar, ContextMenu, Glyph, Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::profile_card_model::{
@@ -78,6 +79,12 @@ fn menu_popover(
     body: impl IntoElement,
     theme: &Theme,
 ) -> AnyElement {
+    if theme.cell.is_some() {
+        let body = div().px(px(12.)).text_size(fs(font_size::BODY)).child(body);
+        return PopoverSheet::new(id, body, on_dismiss)
+            .pulled(Pulled::Anywhere)
+            .into_any_element();
+    }
     deferred(
         anchored()
             .position(position + MENU_OFFSET)

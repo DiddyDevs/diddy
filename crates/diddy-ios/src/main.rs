@@ -11,3 +11,8 @@ fn main() {
     #[cfg(not(target_os = "ios"))]
     eprintln!("diddy-ios is the app for iPhone and iPad; run diddy here.");
 }
+
+/// The rules of the patches to GPUI's platform, whose crate is not tested with this workspace.
+#[cfg(test)]
+#[path = "../../../vendor/gpui_platform_ios/src/ios/rules.rs"]
+mod platform_rules;

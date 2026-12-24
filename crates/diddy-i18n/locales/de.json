@@ -1336,10 +1336,6 @@
     "Profile card": "Profilkarte",
     "Chat": "Chat",
     "Chats": "Chats",
-    "{{count}} rooms": {
-      "one": "{{count}} Raum",
-      "other": "{{count}} Räume"
-    },
     "Your computer wants this phone for its call.": "Dein Computer möchte dieses Handy für seinen Anruf nutzen.",
     "Your computer wants this phone for its call in {{room}}.": "Dein Computer möchte dieses Handy für seinen Anruf in {{room}} nutzen.",
     "Camera & Microphone": "Kamera & Mikrofon",
@@ -3001,7 +2997,18 @@
     "Start a direct chat with somebody you know or with any Matrix ID.": "Starte einen Direktchat mit jemandem, den du kennst, oder mit einer beliebigen Matrix-ID.",
     "To": "An",
     "Use \"Reply in Thread\" on a message to start one.": "Beginne einen mit „Im Thread antworten“ bei einer Nachricht.",
-    "{{index}} of {{count}}": "{{index}} von {{count}}"
+    "{{index}} of {{count}}": "{{index}} von {{count}}",
+    "Icon shown on the home screen.": "Symbol auf dem Home-Bildschirm.",
+    "You": "Du",
+    "No spaces yet": "Noch keine Spaces",
+    "A space holds the rooms of a group. Join one, or make your own.": "Ein Space enthält die Räume einer Gruppe. Tritt einem bei oder erstelle einen eigenen.",
+    "Tap your picture to change your status or edit your profile.": "Tippe auf dein Bild, um deinen Status zu ändern oder dein Profil zu bearbeiten.",
+    "Saved Messages": "Gespeicherte Nachrichten",
+    "The icon could not be changed: {{error}}": "Das Symbol konnte nicht geändert werden: {{error}}",
+    "Hold a finger on a person in a call to set how loud they are for you. It lasts until you leave the call.": "Halte den Finger auf eine Person in einem Anruf, um ihre Lautstärke für dich einzurichten. Sie gilt, bis du den Anruf verlässt.",
+    "Messages, their sounds and call ringing on this device.": "Nachrichten, ihre Töne und das Klingeln bei Anrufen auf diesem Gerät.",
+    "Mentions and new messages that notify you show up here.": "Hier erscheinen Erwähnungen und neue Nachrichten, die dich benachrichtigen.",
+    "New": "Neu"
   },
   "contexts": {
     "button": {

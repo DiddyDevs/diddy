@@ -10,6 +10,7 @@ use gpui::{
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, row, row_between, row_with, section};
 use crate::components::{Avatar, InputEvent, TextInput, h_flex};
+use crate::native::FieldKind;
 use crate::state::AppState;
 
 /// The card a change was made in, where its error shows.
@@ -42,7 +43,12 @@ impl AccountState {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let name = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        let name = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Name)
+                .bare(true)
+                .text_size(13.)
+        });
         cx.subscribe_in(
             &name,
             window,

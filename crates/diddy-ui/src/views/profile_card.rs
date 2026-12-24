@@ -31,6 +31,7 @@ use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
 use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
+use crate::components::sheet::{self, Pulled, SheetHandle, SheetParts};
 use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
@@ -992,6 +993,7 @@ impl Render for ProfileCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let state = self.state.read(cx);
+        let phone = state.phone && !self.large;
         let id = self.user.id.clone();
         let own = state.own_user_id() == Some(id.as_str());
         let profile: Option<Arc<UserProfile>> = state.profiles.get(&id).cloned();
@@ -1040,8 +1042,12 @@ impl Render for ProfileCard {
             tab: self.tab,
             on_tab: Some(on_tab),
             on_avatar: (!self.large).then_some(on_avatar),
-            // Inside the card's border.
-            corner: Some(radius::PANEL - px(2.)),
+            // Inside the card's border, or at the round corners of the sheet.
+            corner: Some(if phone {
+                px(sheet::CORNER)
+            } else {
+                radius::PANEL - px(2.)
+            }),
         };
         let body = card_body(
             CardData {
@@ -1064,12 +1070,15 @@ impl Render for ProfileCard {
         let prefs = decor_prefs(cx);
         let frame = profile_frame(diddy).filter(|_| prefs.frames);
         let available = f32::from(viewport.width) - 2. * WINDOW_MARGIN;
-        let preferred = if self.large {
+        let preferred = if phone {
+            f32::from(viewport.width)
+        } else if self.large {
             LARGE_CARD_WIDTH
         } else {
             CARD_WIDTH
         };
         let width = match &frame {
+            None if phone => preferred,
             Some(frame) => fit_card_width(preferred, available, frame.geometry()),
             None => preferred.min(available),
         };
@@ -1089,15 +1098,21 @@ impl Render for ProfileCard {
             .w(px(width))
             .max_h(max_height)
             .overflow_y_scroll()
-            .rounded(radius::PANEL)
-            .map(|el| match accent {
-                Some(accent) => el.border_2().border_color(accent),
-                None => el.border_1().border_color(card_theme.border),
-            })
-            .bg(surface)
             .text_color(card_theme.foreground)
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
+            .bg(surface)
+            .map(|el| {
+                if phone && frame.is_none() {
+                    return el;
+                }
+                el.rounded(radius::PANEL).map(|el| match accent {
+                    Some(accent) => el.border_2().border_color(accent),
+                    None => el.border_1().border_color(card_theme.border),
+                })
+            })
+            .when(!phone, |el| {
+                el.shadow_lg()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
+            })
             .child(body);
         let effect = profile_effect(diddy).map(|effect| {
             let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
@@ -1115,7 +1130,50 @@ impl Render for ProfileCard {
             None => surface,
         };
 
-        let card = if self.large {
+        let card = if phone {
+            let id = gpui::ElementId::from("profile-sheet");
+            let handle = SheetHandle::new(&id, window, cx);
+            let this = cx.weak_entity();
+            let close: sheet::Close = Rc::new(move |_, cx| {
+                this.update(cx, |_, cx| cx.emit(ProfileCardEvent::Close))
+                    .ok();
+            });
+            let framed = frame.is_some();
+            let content = v_flex()
+                .flex_shrink(1.)
+                .min_h_0()
+                .items_center()
+                .when(framed, |el| {
+                    el.pt(px(room.top + 8.)).pb(px(room.bottom + 8.))
+                })
+                .child(surface);
+            let sheet = sheet::sheet(
+                div().id(id),
+                SheetParts {
+                    handle,
+                    pulled: Pulled::Anywhere,
+                    close: Some(close),
+                    outside: true,
+                    full: false,
+                    above: None,
+                    background: card_surface(&card_theme),
+                    grabber_on_top: !framed,
+                    children: vec![content.into_any_element()],
+                },
+                window,
+                cx,
+            );
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(sheet),
+                ),
+            )
+            .with_priority(1)
+        } else if self.large {
             // Centred over a dimmed window; a click on the dim closes it.
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(

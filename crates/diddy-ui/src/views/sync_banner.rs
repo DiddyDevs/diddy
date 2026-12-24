@@ -1,8 +1,9 @@
 use diddy_core::SyncState;
 use gpui::prelude::*;
-use gpui::{Action as _, App, Div, FontWeight, div, px};
+use gpui::{Action as _, AnyElement, App, Div, FontWeight, div, px};
 
 use super::connections::OpenConnectionsMenu;
+use crate::components::press::press_mark;
 use crate::components::{focus, h_flex, icon};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -103,6 +104,39 @@ pub(super) fn render(sync: &SyncState, expired: bool, cx: &App) -> Option<Div> {
             .child(banner.text)
             .children(connections),
     )
+}
+
+/// The same over the tabs of a phone: a bar above would push all screens down under the notch.
+pub(super) fn on_phone(sync: &SyncState, expired: bool, cx: &App) -> Option<AnyElement> {
+    let theme = cx.theme();
+    let (text, color, connections) = if expired {
+        let text = diddy_i18n::t!("Your session has expired. Sign out and sign in again.");
+        (text, theme.danger, false)
+    } else {
+        let banner = banner(sync, expired)?;
+        (banner.text, dot(banner.tone, theme), banner.connections)
+    };
+    let row = h_flex()
+        .id("sync-notice")
+        .relative()
+        .flex_none()
+        .justify_center()
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(10.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(theme.muted_foreground)
+        .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
+        .child(div().min_w_0().child(text));
+    Some(if connections {
+        row.child(icon(Icon::ChevronRight, px(14.)))
+            .child(press_mark(theme))
+            .on_click(|_, window, cx| window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx))
+            .into_any_element()
+    } else {
+        row.into_any_element()
+    })
 }
 
 #[cfg(test)]

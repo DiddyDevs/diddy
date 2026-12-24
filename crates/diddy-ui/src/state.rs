@@ -121,8 +121,10 @@ pub struct AppState {
     /// The window is as narrow as a phone and shows one column at a time, see
     /// [`crate::phone_model`].
     pub phone: bool,
-    /// The Spaces tab of a phone shows the list of them, not the rooms of the one in `rail`.
-    pub spaces_overview: bool,
+    /// The tab with the user's own profile is on screen, not the lists `rail` stands for.
+    pub you_tab: bool,
+    /// The space the Spaces tab of a phone showed last.
+    last_space: Option<String>,
     /// Counts the user's moves, see [`Self::user_moved`].
     moves: u64,
     /// What covers the room, if anything. Selecting a room or a rail entry
@@ -414,7 +416,8 @@ impl AppState {
             left_rooms: Vec::new(),
             show_members: false,
             phone: false,
-            spaces_overview: false,
+            you_tab: false,
+            last_space: None,
             moves: 0,
             page: None,
             explore: Default::default(),
@@ -1014,7 +1017,9 @@ impl AppState {
     pub fn select_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         // The Inbox lists no rooms: a room opened from there (a notification,
         // a member's direct chat) shows the list that has it.
+        // On a phone the way back leads to the tab it was opened from.
         if self.rail == RailSelection::Inbox
+            && !self.phone
             && let Some(room) = self.rooms.iter().find(|room| room.id == room_id)
         {
             self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
@@ -1078,7 +1083,7 @@ impl AppState {
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
-        self.spaces_overview = false;
+        self.you_tab = false;
         self.page = None;
         self.uncover_lists();
         self.user_moved(cx);
@@ -1088,7 +1093,7 @@ impl AppState {
     /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
     pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.remember_rail_view();
-        self.spaces_overview = false;
+        self.you_tab = false;
         // On a phone the room would cover the list the user asked for.
         let view = if self.phone {
             RailView::Welcome
@@ -1100,6 +1105,9 @@ impl AppState {
                 &self.spaces,
             )
         };
+        if let RailSelection::Space(space) = &selection {
+            self.last_space = Some(space.clone());
+        }
         self.rail = selection;
         match view {
             RailView::Welcome => {
@@ -1122,7 +1130,7 @@ impl AppState {
     pub fn open_inbox(&mut self, page: Page, cx: &mut Context<Self>) {
         self.remember_rail_view();
         self.rail = RailSelection::Inbox;
-        self.spaces_overview = false;
+        self.you_tab = false;
         self.selected_room = None;
         self.open_page(page, cx);
     }
@@ -1175,8 +1183,20 @@ impl AppState {
         }
     }
 
+    /// The Spaces tab of a phone: the space it showed last, or else the first.
     pub fn show_spaces(&mut self, cx: &mut Context<Self>) {
-        self.spaces_overview = true;
+        let known = rail::top_level_spaces(&self.spaces);
+        let space = known
+            .iter()
+            .find(|space| Some(&space.id) == self.last_space.as_ref())
+            .or(known.first())
+            .map(|space| space.id.clone());
+        // Without any the tab says how to get one.
+        self.open_rail(RailSelection::Space(space.unwrap_or_default()), cx);
+    }
+
+    pub fn show_you(&mut self, cx: &mut Context<Self>) {
+        self.you_tab = true;
         cx.notify();
     }
 

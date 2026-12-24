@@ -1,0 +1,351 @@
+//! The sheet of a phone: comes up from the bottom edge, follows a finger that pulls it down and
+//! slides out before its owner closes it.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Div, ElementId, Entity, ScrollEvent, ScrollHandle, Stateful, Window,
+    anchored, canvas, deferred, div, point, px,
+};
+use web_time::Instant;
+
+use super::shifted::Shifted;
+use super::v_flex;
+use crate::phone_model::pull::{Pull, Step};
+use crate::theme::{ActiveTheme as _, Theme};
+use crate::views::phone;
+
+/// The corners at the top.
+pub(crate) const CORNER: f32 = 24.;
+
+/// How high the grabber and the bar under it are.
+const BAR: f32 = 64.;
+
+/// How dark it is behind the sheet.
+const DIM_LIGHT: f32 = 0.35;
+const DIM_DARK: f32 = 0.55;
+
+pub(crate) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+thread_local! {
+    /// How many sheets are open.
+    static OPEN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many sheets wait for an answer.
+pub(crate) fn open() -> usize {
+    OPEN.get()
+}
+
+/// Kept as the sheet's element state, so it goes with it.
+struct SheetState {
+    pull: Pull,
+    /// What closing it by a button does, once it has slid out.
+    then: Option<Close>,
+    /// The finger began on the bar at the top.
+    on_bar: Rc<Cell<bool>>,
+}
+
+impl SheetState {
+    fn new(cx: &mut Context<Self>) -> Self {
+        OPEN.set(OPEN.get() + 1);
+        cx.on_release(|_, _| OPEN.set(OPEN.get().saturating_sub(1)))
+            .detach();
+        Self {
+            pull: Pull::default(),
+            then: None,
+            on_bar: Rc::default(),
+        }
+    }
+}
+
+/// Lets an open sheet slide out and runs something afterwards.
+#[derive(Clone)]
+pub(crate) struct SheetHandle(Entity<SheetState>);
+
+impl SheetHandle {
+    /// The sheet `id` of this window.
+    pub fn new(id: &ElementId, window: &mut Window, cx: &mut App) -> Self {
+        let key = ElementId::NamedChild(Arc::new(id.clone()), "sheet".into());
+        Self(window.use_keyed_state(key, cx, |_, cx| SheetState::new(cx)))
+    }
+
+    pub fn close(&self, then: Close, cx: &mut App) {
+        self.0.update(cx, |state, cx| {
+            // The first press counts.
+            if !state.pull.is_closing() {
+                state.then = Some(then);
+                state.pull.close();
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// Where a finger that goes down pulls the sheet and does not scroll. At its top it always does.
+#[derive(Clone)]
+pub(crate) enum Pulled {
+    /// Nothing on it scrolls.
+    Anywhere,
+    /// Wherever what scrolls is at its start.
+    AtStart(ScrollHandle),
+    /// Something on it scrolls by itself.
+    AtTheTop,
+}
+
+pub(crate) struct SheetParts {
+    pub handle: SheetHandle,
+    pub pulled: Pulled,
+    /// Closes it: a pull does, and with `outside` a tap beside it.
+    pub close: Option<Close>,
+    pub outside: bool,
+    /// As high as the screen allows, whatever is on it.
+    pub full: bool,
+    /// Lies over the dimmed window, above the sheet.
+    pub above: Option<AnyElement>,
+    pub background: gpui::Hsla,
+    /// The grabber lies on the content, such as a picture up to the sheet's edge.
+    pub grabber_on_top: bool,
+    pub children: Vec<AnyElement>,
+}
+
+/// The dimmed window with the sheet at its bottom edge, to fill the window with.
+pub(crate) fn sheet(
+    backdrop: Stateful<Div>,
+    parts: SheetParts,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let theme = cx.theme().clone();
+    let insets = phone::insets();
+    let still = cx.reduce_motion();
+    let SheetParts {
+        handle,
+        pulled,
+        close,
+        outside,
+        full,
+        above,
+        background,
+        grabber_on_top,
+        children,
+    } = parts;
+    let state = handle.0.clone();
+    let (down, moving, closed) = state.update(cx, |state, _| {
+        let (down, moving) = state.pull.frame(Instant::now(), still);
+        let closed = state
+            .pull
+            .take_closed()
+            .then(|| state.then.take().or_else(|| close.clone()));
+        (down, moving, closed.flatten())
+    });
+    if moving {
+        window.request_animation_frame();
+    }
+    if let Some(closed) = closed {
+        // Not while everything is being drawn.
+        window.defer(cx, move |window, cx| closed(window, cx));
+    }
+
+    let grabber = div()
+        .flex_none()
+        .self_center()
+        .my(px(8.))
+        .w(px(38.))
+        .h(px(5.))
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.2));
+    let card = v_flex()
+        .relative()
+        .w_full()
+        .max_h_full()
+        .when(full, |el| el.h_full())
+        .rounded_t(px(CORNER))
+        .bg(background)
+        .text_color(theme.foreground)
+        .occlude()
+        // Its colour goes on behind the round corners of the keyboard. What fills the screen
+        // scrolls on to its edge instead.
+        .when(!full || insets.keyboard, |el| el.pb(insets.bottom))
+        .map(|el| {
+            if grabber_on_top {
+                let above = div().absolute().top_0().left_0().w_full();
+                el.children(children)
+                    .child(above.flex().flex_col().child(grabber))
+            } else {
+                el.child(grabber).children(children)
+            }
+        })
+        .child(pulls(state, pulled, close.is_some()));
+    let on_outside = close.filter(|_| outside).map(|close| {
+        let handle = handle.clone();
+        move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            handle.close(close.clone(), cx);
+        }
+    });
+    backdrop
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .overflow_hidden()
+        .occlude()
+        .bg(dim(&theme, 1. - down))
+        .when_some(on_outside, |el, close| el.on_click(close))
+        // Some of what is behind it stays in view, so one sees where one is.
+        .pt(insets.top + px(10.))
+        .children(above.map(|above| {
+            let shown = 1. - down;
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .overflow_hidden()
+                .py(px(12.))
+                .opacity(shown)
+                .child(above)
+        }))
+        .child(
+            div()
+                .w_full()
+                .max_h_full()
+                .when(full, |el| el.h_full())
+                .flex()
+                .flex_col()
+                .child(Shifted::down(card, down)),
+        )
+}
+
+fn dim(theme: &Theme, share: f32) -> gpui::Hsla {
+    gpui::black().opacity(if theme.dark { DIM_DARK } else { DIM_LIGHT } * share)
+}
+
+/// Listens to fingers on the sheet, before what scrolls on it does.
+fn pulls(state: Entity<SheetState>, pulled: Pulled, closes: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let on_bar = state.read(cx).on_bar.clone();
+            state.update(cx, |state, _| {
+                state.pull.set_height(bounds.size.height.into())
+            });
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture
+                    || event.source != gpui::ScrollSource::Touch
+                {
+                    return;
+                }
+                // GPUI reports where the finger began, and the sheet moves away from there.
+                let started = event.touch_phase == gpui::TouchPhase::Started;
+                if started {
+                    // The bar at its top is never what scrolls.
+                    let bar = event.position.y < bounds.top() + px(BAR);
+                    on_bar.set(bar);
+                }
+                let ours = if started {
+                    bounds.contains(&event.position)
+                } else {
+                    state.read(cx).pull.is_touched()
+                };
+                if !ours {
+                    return;
+                }
+                let down = event.delta.pixel_delta(px(20.)).y;
+                let step = Step {
+                    phase: event.touch_phase,
+                    down: down.into(),
+                    at_start: on_bar.get()
+                        || match &pulled {
+                            Pulled::Anywhere => true,
+                            Pulled::AtStart(scroll) => scroll.offset().y >= px(-0.5),
+                            Pulled::AtTheTop => false,
+                        },
+                    closes,
+                };
+                let taken = state.update(cx, |state, cx| {
+                    let taken = state.pull.step(step, Instant::now());
+                    if taken {
+                        cx.notify();
+                    }
+                    taken
+                });
+                if taken {
+                    window.refresh();
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// What floats beside its button on a computer, as a sheet of its own on a phone.
+#[derive(IntoElement)]
+pub(crate) struct PopoverSheet {
+    id: ElementId,
+    close: Close,
+    pulled: Pulled,
+    content: AnyElement,
+}
+
+impl PopoverSheet {
+    pub fn new(
+        id: impl Into<ElementId>,
+        content: impl IntoElement,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            close: Rc::new(close),
+            pulled: Pulled::AtTheTop,
+            content: content.into_any_element(),
+        }
+    }
+
+    pub fn pulled(mut self, pulled: Pulled) -> Self {
+        self.pulled = pulled;
+        self
+    }
+}
+
+impl RenderOnce for PopoverSheet {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = SheetHandle::new(&self.id, window, cx);
+        let size = window.viewport_size();
+        let background = cx.theme().surface_variant;
+        let sheet = sheet(
+            div().id(self.id),
+            SheetParts {
+                handle,
+                pulled: self.pulled,
+                close: Some(self.close),
+                outside: true,
+                full: false,
+                above: None,
+                background,
+                grabber_on_top: false,
+                children: vec![self.content],
+            },
+            window,
+            cx,
+        );
+        // Out of whatever it was opened in, which may be cut off or slide.
+        deferred(
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(div().w(size.width).h(size.height).relative().child(sheet)),
+        )
+        .with_priority(3)
+    }
+}

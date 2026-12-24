@@ -6,8 +6,10 @@ use super::auth::{self, Field, Problem, problem_at};
 use super::login::{ServerMenu, ServerPicker};
 use super::oauth;
 use super::register::{BackToLogin, account_link};
+use crate::components::focus;
 use crate::components::{Button, IconButton, InputEvent, TextInput, icon, v_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
@@ -53,6 +55,7 @@ impl ResetPasswordView {
     pub fn new(homeserver: &str, email: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Address)
                 .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value(homeserver.to_owned())
                 .bare(true)
@@ -60,6 +63,7 @@ impl ResetPasswordView {
         });
         let email = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Email)
                 .placeholder(diddy_i18n::t!("Email"))
                 .default_value(email.to_owned())
                 .bare(true)
@@ -67,6 +71,7 @@ impl ResetPasswordView {
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::NewPassword)
                 .placeholder(diddy_i18n::t!("New Password"))
                 .masked(true)
                 .bare(true)
@@ -74,6 +79,7 @@ impl ResetPasswordView {
         });
         let confirmation = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::NewPassword)
                 .placeholder(diddy_i18n::t!("Password again"))
                 .masked(true)
                 .bare(true)
@@ -85,7 +91,7 @@ impl ResetPasswordView {
         } else {
             &password
         };
-        window.focus(&first.focus_handle(cx), cx);
+        focus::offer(&first.focus_handle(cx), window, cx);
 
         for input in [&homeserver, &email, &password, &confirmation] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
@@ -224,6 +230,15 @@ impl ResetPasswordView {
 
     /// Back to the form (to fix the address or the password) or to the
     /// login, dropping the reset in progress.
+    /// Back to the sign-in; `false` while the server is busy with the password.
+    pub(super) fn leave_page(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        self.leave(true, cx);
+        true
+    }
+
     fn leave(&mut self, back_to_login: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;

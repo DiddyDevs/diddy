@@ -3,6 +3,7 @@ use std::sync::Arc;
 use diddy_core::settings::APP_ICON_DEFAULT;
 use gpui::{App, RenderImage};
 
+use crate::native;
 use crate::settings as prefs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +67,10 @@ pub fn should_apply(icon: &AppIcon, at_startup: bool) -> bool {
 }
 
 /// The footer of the picker, with what is true on this system.
-pub fn footer(linux: bool) -> &'static str {
-    if linux {
+pub fn footer(linux: bool, phone: bool) -> &'static str {
+    if phone {
+        diddy_i18n::t!("Icon shown on the home screen.")
+    } else if linux {
         diddy_i18n::t!(
             "Icon shown in the Dock or taskbar. Some Linux desktops (Wayland) keep the installed icon in the taskbar; the window and the tray icon follow."
         )
@@ -76,9 +79,38 @@ pub fn footer(linux: bool) -> &'static str {
     }
 }
 
-/// The chosen icon.
+/// The chosen icon. A phone's home screen has the last word: it can refuse one, and keeps it when
+/// the settings are gone.
 pub fn current(cx: &App) -> &'static AppIcon {
-    find(&prefs::get(cx).app_icon)
+    match native::native(cx) {
+        Some(native) => find(&(native.app_icon)().unwrap_or_default()),
+        None => find(&prefs::get(cx).app_icon),
+    }
+}
+
+/// Chooses an icon. `done` hears why the system did not take it.
+pub fn choose(
+    icon: &'static AppIcon,
+    done: impl FnOnce(Result<(), String>, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let Some(native) = native::native(cx) else {
+        prefs::edit(cx, |s| s.app_icon = icon.id.to_owned());
+        return;
+    };
+    let app = cx.to_async();
+    let name = (!is_default(icon)).then_some(icon.id);
+    (native.set_app_icon)(
+        name,
+        Box::new(move |result| {
+            app.update(|cx| {
+                // What the system shows now, whether it took the choice or not.
+                let shown = current(cx).id;
+                prefs::edit(cx, |s| s.app_icon = shown.to_owned());
+                done(result, cx);
+            });
+        }),
+    );
 }
 
 /// Calls `apply` with the chosen icon now and whenever the choice changes.
@@ -150,6 +182,25 @@ mod tests {
     }
 
     #[test]
+    fn the_app_for_iphones_has_every_icon() {
+        let list = include_str!("../../../packaging/ios/Info.plist");
+        let icons = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/ios/icons/");
+        for icon in &ALL {
+            let phone = format!("<string>{}60x60</string>", icon.id);
+            assert_eq!(list.matches(&phone).count(), 2, "{}", icon.id);
+            let pad = format!("<string>{}76x76</string>", icon.id);
+            assert_eq!(list.matches(&pad).count(), 1, "{}", icon.id);
+            // The default is no alternate: without a name iOS shows it.
+            let name = format!("<key>{}</key>", icon.id);
+            assert_eq!(
+                list.matches(&name).count(),
+                if is_default(icon) { 0 } else { 2 }
+            );
+            assert!(std::path::Path::new(&format!("{icons}{}.png", icon.id)).exists());
+        }
+    }
+
+    #[test]
     fn the_installed_icon_is_only_replaced_when_the_choice_differs() {
         assert!(!should_apply(&ALL[0], true));
         assert!(should_apply(&ALL[0], false));
@@ -158,8 +209,8 @@ mod tests {
 
     #[test]
     fn the_footer_mentions_wayland_only_on_linux() {
-        assert_eq!(footer(false), "Icon shown in the Dock or taskbar.");
-        assert!(footer(true).starts_with("Icon shown in the Dock or taskbar."));
-        assert!(footer(true).contains("Wayland"));
+        assert_eq!(footer(false, false), "Icon shown in the Dock or taskbar.");
+        assert!(footer(true, false).starts_with("Icon shown in the Dock or taskbar."));
+        assert!(footer(true, false).contains("Wayland"));
     }
 }

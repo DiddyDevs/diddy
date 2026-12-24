@@ -12,6 +12,7 @@ use crate::components::{
 };
 use crate::explore_model::{ExploreTarget, server_input, server_list, with_server, without_server};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -60,6 +61,7 @@ impl ExploreNav {
     fn open_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Address)
                 .placeholder("matrix.org")
                 .bare(true)
         });
@@ -76,7 +78,7 @@ impl ExploreNav {
             },
         )
         .detach();
-        input.focus_handle(cx).focus(window, cx);
+        focus::offer(&input.focus_handle(cx), window, cx);
         self.dialog = Some(AddServer { input, error: None });
         cx.notify();
     }

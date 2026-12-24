@@ -152,6 +152,11 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The ways to another space, from the row of spaces of a phone.
+    pub(in crate::views) fn open_space_menu(&mut self, cx: &mut Context<Self>) {
+        self.open_menu(Point::default(), Menu::RailAdd, cx);
+    }
+
     /// The lobby header's ⋮, whose menu hangs below `button`. The lobby asks
     /// here because the entries are those of the space's menu.
     pub(in crate::views) fn open_lobby_menu(

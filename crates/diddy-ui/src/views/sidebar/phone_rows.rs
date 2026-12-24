@@ -1,24 +1,202 @@
-//! The chats of a phone, as Messages lists them: every room with its picture, the last message
-//! and when it came, a dot for what is new, and hairlines that start at the text.
+//! The lists of a phone: the chats with the last message of each, the channels of a space, and
+//! what stands over them. The sizes are those of the first Diddy for iPhone (`PhoneShell.swift`
+//! and `MainView.swift` of the previous client).
 
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
-use gpui::{Context, FontWeight, MouseButton, MouseDownEvent, Stateful, div, px};
+use gpui::{
+    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Point, SharedString, Stateful,
+    div, px,
+};
 
 use super::membership::Menu;
 use super::{Sidebar, live};
+use crate::components::press::{press_mark, rounded_press_mark};
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::rail::{self, Unread};
+use crate::list_menu;
+use crate::native::{Haptic, haptic};
+use crate::phone_theme::faint;
+use crate::rail::{self, RailSelection, Unread};
 use crate::room_preview::preview_line;
-use crate::theme::{ActiveTheme as _, fs};
+use crate::state::Page;
+use crate::theme::{ActiveTheme as _, Theme, fs};
+use crate::views::phone::{self, count_badge};
 
-const PICTURE: f32 = 52.;
-/// The column of the dot, before the picture.
-const DOT_COLUMN: f32 = 20.;
+const PICTURE: f32 = 48.;
+
+/// How much of a muted chat is left to see.
+const MUTED: f32 = 0.55;
+
+/// The mark for something new without a number.
+fn unread_dot(theme: &Theme) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .size(px(9.))
+        .rounded_full()
+        .bg(theme.foreground)
+}
+
+/// A round button beside a title.
+fn round_button(id: &'static str, glyph: Icon, theme: &Theme) -> Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .size(px(crate::phone_model::TOUCH_TARGET))
+        .justify_center()
+        .child(
+            h_flex()
+                .relative()
+                .size(px(36.))
+                .justify_center()
+                .rounded_full()
+                .bg(theme.cell.unwrap_or(theme.surface_variant))
+                .child(icon(glyph, px(18.)))
+                .child(rounded_press_mark(px(18.), theme.ghost_active)),
+        )
+}
 
 impl Sidebar {
+    /// The title of the tab with its buttons, in the Spaces tab under the row of spaces, and the
+    /// field that opens the search.
+    pub(super) fn render_phone_list_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let selection = state.rail.clone();
+        let title = |text: SharedString, size: f32| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(size))
+                .line_height(px(size + 7.))
+                .font_weight(FontWeight::BOLD)
+                .child(text)
+        };
+        let (rail, title, buttons) = match &selection {
+            RailSelection::Home => (
+                None,
+                title(diddy_i18n::t!("Chats").into(), 34.).into_any_element(),
+                vec![round_button("list-add", Icon::Pencil, &theme).on_click(
+                    cx.listener(|this, _, _, cx| this.open_menu(Point::default(), Menu::Add, cx)),
+                )],
+            ),
+            RailSelection::Inbox => (
+                None,
+                title(diddy_i18n::t!("Activity").into(), 34.).into_any_element(),
+                vec![
+                    round_button("list-notifications", Icon::BellRing, &theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.state
+                                .update(cx, |state, cx| state.open_page(Page::Notifications, cx))
+                        }),
+                    ),
+                ],
+            ),
+            RailSelection::Space(id) => {
+                let name = rail::title(&selection, &state.spaces).to_owned();
+                let menu = list_menu::list_menu(&selection).map(Menu::from_list);
+                let name = h_flex()
+                    .id("list-menu")
+                    .min_w_0()
+                    .h(px(crate::phone_model::TOUCH_TARGET))
+                    .gap(px(5.))
+                    .child(title(name.into(), 22.))
+                    .child(icon(Icon::ChevronBottom, px(18.)).color(theme.muted_foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(menu) = menu.clone() {
+                            this.open_menu(Point::default(), menu, cx);
+                        }
+                    }));
+                let lobby = id.clone();
+                let buttons =
+                    vec![
+                        round_button("space-lobby", Icon::Flag, &theme).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let page = Page::Lobby(lobby.clone());
+                                this.state.update(cx, |state, cx| state.open_page(page, cx))
+                            },
+                        )),
+                    ];
+                (
+                    Some(phone::server_rail(cx)),
+                    name.into_any_element(),
+                    buttons,
+                )
+            }
+        };
+        let searches = selection != RailSelection::Inbox;
+        let field = searches.then(|| {
+            h_flex()
+                .id("list-search")
+                .relative()
+                .mx(px(16.))
+                .mb(px(8.))
+                .h(px(36.))
+                .px(px(10.))
+                .gap(px(6.))
+                .rounded(px(11.))
+                .bg(theme.foreground.opacity(0.04))
+                .text_size(px(15.))
+                .text_color(faint(&theme))
+                .child(icon(Icon::Search, px(15.)))
+                .child(diddy_i18n::t!("Search"))
+                .on_click(|_, window, cx| phone::open_search(window, cx))
+        });
+        let large = rail.is_none();
+        v_flex()
+            .flex_none()
+            .pt(phone::insets().top)
+            .children(rail)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .gap(px(8.))
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .pt(px(if large { 6. } else { 0. }))
+                    .pb(px(if large { 8. } else { 4. }))
+                    .child(title)
+                    .child(h_flex().flex_none().children(buttons)),
+            )
+            .children(field)
+            .into_any_element()
+    }
+
     pub(super) fn render_phone_row(
+        &self,
+        room: &RoomSummary,
+        in_call: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let row = if matches!(self.state.read(cx).rail, RailSelection::Space(_)) && !room.is_direct
+        {
+            self.render_channel_row(room, in_call, cx)
+        } else {
+            self.render_chat_row(room, in_call, cx)
+        };
+        let room_id = room.id.clone();
+        let menu = Menu::Room {
+            room_id: room.id.clone(),
+            name: room.title().to_owned(),
+        };
+        row.child(press_mark(cx.theme()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let room_id = room_id.clone();
+                this.state
+                    .update(cx, |state, cx| state.select_room(room_id, cx));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    haptic(Haptic::Lift, cx);
+                    this.open_menu(event.position, menu.clone(), cx)
+                }),
+            )
+    }
+
+    /// Picture, name and time, and under them the newest message.
+    fn render_chat_row(
         &self,
         room: &RoomSummary,
         in_call: usize,
@@ -37,10 +215,13 @@ impl Sidebar {
         } else {
             room.avatar_url.clone()
         };
+        let presence = partner
+            .and_then(|user_id| state.presences.get(user_id))
+            .map(|presence| presence.state);
         let typing = state.typing_rooms.contains(&room.id);
         let unread = Unread::of(room);
         let muted = room.is_muted();
-        let grey = theme.muted_foreground;
+        let new = !unread.is_empty();
         let line = if typing {
             diddy_i18n::t!("typing…").to_owned()
         } else {
@@ -49,103 +230,169 @@ impl Sidebar {
                 None => room.topic.clone().unwrap_or_default(),
             }
         };
+        // Which space a channel is from, where that is not said already.
+        let line = match state
+            .spaces
+            .iter()
+            .find(|space| !room.is_direct && room.parent_space_ids.contains(&space.id))
+        {
+            Some(space) => format!("{} · {line}", space.name),
+            None => line,
+        };
         let time = room
             .latest
             .as_ref()
             .map(|latest| self.clock.label(latest.at_ms));
-        let avatar = Avatar::new(room.title().to_owned())
+        let mut avatar = Avatar::new(room.title().to_owned())
             .seed(partner.cloned().unwrap_or_else(|| room.id.clone()))
             .image(picture)
+            .presence_ring(theme.window)
             .size(px(PICTURE));
-        let dot = div()
-            .w(px(DOT_COLUMN))
-            .flex_none()
-            .flex()
-            .justify_center()
-            .children((!unread.is_empty()).then(|| {
-                div().size(px(10.)).rounded_full().bg(if muted {
-                    grey
-                } else if unread.highlights > 0 {
-                    theme.danger
-                } else {
-                    theme.primary
-                })
-            }));
+        if let Some(presence) = presence {
+            avatar = avatar.presence(presence);
+        }
+        let quiet = if new {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
         let first = h_flex()
-            .gap(px(4.))
+            .gap(px(8.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(fs(15.))
+                    .text_size(fs(16.))
                     .line_height(fs(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(if new {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .child(room.title().to_owned()),
             )
-            .children(muted.then(|| icon(Icon::BellMute, px(14.)).color(grey)))
             .children(time.map(|time| {
                 div()
                     .flex_none()
-                    .text_size(fs(13.))
-                    .text_color(grey)
+                    .text_size(fs(11.5))
+                    .text_color(if new { theme.foreground } else { faint(&theme) })
                     .child(time)
-            }))
-            .child(icon(Icon::ChevronRight, px(14.)).color(grey.opacity(0.5)));
+            }));
         let second = h_flex()
-            .items_start()
             .gap(px(6.))
-            // Two lines, also where there is only one, so that all rows are as high.
-            .h(fs(36.))
-            .pr(px(18.))
+            .h(fs(20.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_clamp(2)
-                    .text_size(fs(13.))
-                    .line_height(fs(18.))
-                    .text_color(grey)
+                    .truncate()
+                    .text_size(fs(14.))
+                    .line_height(fs(19.))
+                    .text_color(quiet)
                     .child(line),
             )
             .when(in_call > 0, |el| {
                 el.child(live::live_badge(in_call, &theme))
+            })
+            .when(muted, |el| {
+                el.child(icon(Icon::BellMute, px(13.)).color(faint(&theme)))
+            })
+            .map(|el| {
+                if unread.highlights > 0 {
+                    el.child(count_badge(
+                        unread.highlights as usize,
+                        theme.window,
+                        &theme,
+                    ))
+                } else if new && !muted {
+                    el.child(unread_dot(&theme))
+                } else {
+                    el
+                }
             });
-        let room_id = room.id.clone();
-        let menu = Menu::Room {
-            room_id: room.id.clone(),
-            name: room.title().to_owned(),
-        };
         h_flex()
             .id(gpui::ElementId::Name(room.id.clone().into()))
+            .relative()
             .w_full()
             .items_center()
-            .cursor_pointer()
-            .active(move |el| el.bg(theme.list_active))
-            .child(dot)
+            .gap(px(12.))
+            .pl(px(16.))
+            .pr(px(14.))
+            .py(px(8.))
+            .when(muted, |el| el.opacity(MUTED))
             .child(avatar)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .ml(px(12.))
-                    .pr(px(12.))
-                    .py(px(9.))
-                    .border_b(px(0.5))
-                    .border_color(theme.border)
+                    .gap(px(2.))
                     .child(first)
                     .child(second),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let room_id = room_id.clone();
-                this.state
-                    .update(cx, |state, cx| state.select_room(room_id, cx));
+    }
+
+    /// A channel of a space: its sign and name on one line.
+    fn render_channel_row(
+        &self,
+        room: &RoomSummary,
+        in_call: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let theme = cx.theme().clone();
+        let unread = Unread::of(room);
+        let muted = room.is_muted();
+        let new = !unread.is_empty() && !muted;
+        let glyph = if room.is_call_room {
+            Icon::VolumeHigh
+        } else {
+            Icon::Hash
+        };
+        h_flex()
+            .id(gpui::ElementId::Name(room.id.clone().into()))
+            .relative()
+            .w_full()
+            .min_h(px(44.))
+            .gap(px(10.))
+            .px(px(18.))
+            .child(icon(glyph, px(20.)).color(if in_call > 0 {
+                theme.success
+            } else {
+                faint(&theme)
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.open_menu(event.position, menu.clone(), cx)
-                }),
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(fs(16.))
+                    .line_height(fs(22.))
+                    .text_color(if new {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .when(new, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .child(room.title().to_owned()),
             )
+            .when(in_call > 0, |el| {
+                el.child(live::live_badge(in_call, &theme))
+            })
+            .when(muted, |el| {
+                el.child(icon(Icon::BellMute, px(13.)).color(faint(&theme)))
+            })
+            .map(|el| {
+                if unread.highlights > 0 {
+                    el.child(count_badge(
+                        unread.highlights as usize,
+                        theme.window,
+                        &theme,
+                    ))
+                } else if new {
+                    el.child(unread_dot(&theme))
+                } else {
+                    el
+                }
+            })
     }
 }

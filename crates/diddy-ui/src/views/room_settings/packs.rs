@@ -11,6 +11,7 @@ use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
 use super::RoomSettingsDialog;
 use crate::components::{EmptyState, TextInput, h_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::theme::img;
 use crate::views::settings::kit::{self, Tone, button, card, hint, row, row_between, section};
 
@@ -33,6 +34,7 @@ impl PacksState {
             busy: false,
             name: cx.new(|cx| {
                 TextInput::new(window, cx)
+                    .kind(FieldKind::Name)
                     .placeholder(diddy_i18n::t!("Pack name"))
                     .text_size(13.)
             }),

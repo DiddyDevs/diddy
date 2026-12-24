@@ -213,6 +213,16 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
+    /// The fill of a card in a dialog. On a phone that is a sheet as high above the page as a
+    /// card would be, so cards on it go one step further.
+    pub fn on_sheet(&self) -> Hsla {
+        if self.cell.is_some() {
+            self.foreground.opacity(0.06)
+        } else {
+            self.card
+        }
+    }
+
     pub fn light(accent: Option<Hsla>) -> Self {
         Self::from_def(def("light"), accent)
     }

@@ -9,6 +9,7 @@ use super::Workspace;
 use crate::assets::MONO_FONT;
 use crate::components::{Button, InputEvent, Modal, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::theme::{ActiveTheme as _, fs};
 use crate::views::message_actions::copy_text;
 use crate::views::message_dialogs::{
@@ -52,7 +53,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reason = cx.new(|cx| TextInput::new(window, cx));
+        let reason = cx.new(|cx| TextInput::new(window, cx).kind(FieldKind::Prose));
         cx.subscribe_in(
             &reason,
             window,

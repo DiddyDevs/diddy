@@ -8,6 +8,7 @@ use gpui::{
 
 use super::message_actions::reaction_key_element;
 use crate::avatar_motion_model::AvatarPlace;
+use crate::components::sheet::PopoverSheet;
 use crate::components::{Avatar, IconButton, close_on_escape, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::message_model::{reaction_viewer_title, viewer_people, viewer_selection};
@@ -127,6 +128,31 @@ pub fn render(
                 .child(avatar)
                 .child(div().min_w_0().truncate().text_size(fs(14.)).child(name))
         });
+
+    if theme.cell.is_some() {
+        let close = handlers.close.clone();
+        let content = v_flex()
+            .child(
+                sidebar
+                    .id("viewer-reactions")
+                    .flex_row()
+                    .overflow_x_scroll()
+                    .bg(gpui::transparent_black())
+                    .px(px(16.)),
+            )
+            .child(
+                v_flex()
+                    .id("reaction-viewer-people")
+                    .h(px(320.))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .children(people),
+            );
+        return PopoverSheet::new("reaction-viewer-sheet", content, move |window, cx| {
+            close(window, cx)
+        })
+        .into_any_element();
+    }
 
     let close = handlers.close.clone();
     let close_button = handlers.close.clone();

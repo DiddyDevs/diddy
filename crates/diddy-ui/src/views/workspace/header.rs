@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{Bounds, FontWeight, Pixels, canvas, div, px};
 
 use super::Workspace;
+use crate::components::press::rounded_press_mark;
 use crate::components::{
     Avatar, Button, IconButton, Modal, focus, h_flex, icon, kbd, status_icon, v_flex,
 };
@@ -14,7 +15,7 @@ use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
 use crate::profile_model::presence_label;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use crate::views::{phone, room_menu};
+use crate::views::{phone, room_menu, sync_banner};
 
 /// What the header remembers between frames.
 #[derive(Default)]
@@ -107,7 +108,7 @@ const CALL_CHAT_SPARE: f32 = 280.;
 
 /// A drawer that would squeeze the room below its minimum width floats
 /// above it instead. Reserve space for the outermost drawer first.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct RoomLayout {
     pub overlay_thread: bool,
     pub overlay_chat: bool,
@@ -313,11 +314,13 @@ impl Workspace {
         let count = count_label(room.is_direct, room.member_count, participants, presence);
         let members_open = state.show_members;
         let narrow = state.phone;
+        if narrow {
+            return self
+                .render_phone_header(room, picture, presence, count, cx)
+                .into_any_element();
+        }
         let tile =
             room_tile(room, picture.as_deref(), presence, cx.entity_id(), cx).into_any_element();
-        if narrow {
-            return self.render_phone_header(room, tile, cx).into_any_element();
-        }
         let topic_room = room.id.clone();
         let muted = theme.muted_foreground;
         let foreground = theme.foreground;
@@ -419,55 +422,80 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The bar over a room on a phone: back, the room in the middle, and what one does with it.
-    /// A tap on the room shows who is in it.
+    /// The bar over a room on a phone: back, who or what it is, and what one does with it. A tap
+    /// on the room shows who is in it.
     fn render_phone_header(
         &self,
         room: &RoomSummary,
-        tile: gpui::AnyElement,
+        picture: Option<String>,
+        presence: Option<Presence>,
+        detail: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        const PICTURE: f32 = 34.;
         let theme = cx.theme().clone();
-        let side = || h_flex().flex_none().w(px(2. * TOUCH_TARGET));
-        let middle = v_flex()
+        // Without a connection that is what matters, and there is no bar above that would say it.
+        let state = self.state.read(cx);
+        let detail = sync_banner::banner(&state.sync, state.session_expired)
+            .map(|banner| banner.text.to_owned())
+            .or(detail);
+        let tile = if room.is_direct || picture.is_some() {
+            let seed = dm_avatar_seed(room).unwrap_or(&room.id).to_owned();
+            let mut avatar = Avatar::new(room.title().to_owned())
+                .seed(seed)
+                .image(picture)
+                .presence_ring(theme.background)
+                .size(px(PICTURE));
+            if let Some(presence) = presence {
+                avatar = avatar.presence(presence);
+            }
+            avatar.into_any_element()
+        } else {
+            h_flex()
+                .size(px(PICTURE))
+                .flex_none()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.surface_variant)
+                .child(icon(header_glyph(room), px(18.)).color(theme.muted_foreground))
+                .into_any_element()
+        };
+        let who = h_flex()
             .id("phone-room")
+            .relative()
             .flex_1()
             .min_w_0()
-            .items_center()
-            .gap(px(3.))
-            .cursor_pointer()
+            .h(px(TOUCH_TARGET))
+            .gap(px(10.))
             .child(tile)
             .child(
-                h_flex()
-                    .max_w_full()
-                    .gap(px(1.))
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
-                            .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(16.))
+                            .text_size(px(17.))
+                            .line_height(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(room.title().to_owned()),
                     )
-                    .child(icon(Icon::ChevronRight, px(12.)).color(theme.muted_foreground)),
+                    .children(detail.map(|detail| {
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(15.))
+                            .text_color(theme.muted_foreground)
+                            .child(detail)
+                    })),
             )
+            .child(rounded_press_mark(px(10.), theme.ghost_active))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx)));
-        h_flex()
-            .flex_none()
-            .h(px(64.))
-            .px(px(4.))
-            .border_b(px(0.5))
-            .border_color(theme.border)
-            .bg(theme.material)
-            .child(side().children(phone::back_button(cx)))
-            .child(middle)
-            .child(
-                side()
-                    .justify_end()
-                    .child(self.call_button.clone())
-                    .child(self.render_room_menu_button(self.room_menu_open(), cx)),
-            )
+        phone::bar(theme.background, &theme)
+            .children(phone::back_button(cx))
+            .child(who)
+            .child(self.call_button.clone())
+            .child(self.render_room_menu_button(self.room_menu_open(), cx))
     }
 
     /// The field that opens the quick search, with its shortcut.
@@ -513,7 +541,7 @@ impl Workspace {
         let button = IconButton::new(
             "room-menu",
             if self.state.read(cx).phone {
-                Icon::HorizontalDots
+                Icon::Info
             } else {
                 Icon::VerticalDots
             },

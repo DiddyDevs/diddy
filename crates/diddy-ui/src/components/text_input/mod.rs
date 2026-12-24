@@ -14,10 +14,11 @@ use std::rc::Rc;
 use gpui::{
     Action, App, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, KeyBinding, LayoutId, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
-    Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
-    prelude::*, px, relative, size,
+    Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, Style, Subscription, TextInputAction, TextInputConfiguration, TextRun,
+    TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -25,6 +26,7 @@ use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
 use super::focus::{self, FocusNext, FocusPrev};
 use super::undo::{EditKind, UndoStack};
+use crate::native::{self, FieldKind};
 use crate::spelling;
 use crate::theme::{ActiveTheme, fs};
 use diddy_i18n::t;
@@ -232,8 +234,12 @@ pub struct TextInput {
     blink: Entity<BlinkCursor>,
     /// Open context menu, at this window position.
     context_menu: Option<Point<Pixels>>,
+    /// A finger rests on the text and takes the cursor along; lifted, it asks for the menu.
+    pressed: bool,
     /// Misspelled words get a wavy underline and suggestions on right-click.
     spell_check: bool,
+    /// What is typed here, for the keyboard of a phone.
+    kind: FieldKind,
     /// The last spell check, reused while text and word lists stay.
     spelling_cache: RefCell<Option<SpellingCache>>,
     /// The misspelled word the open context menu is for.
@@ -391,7 +397,9 @@ impl TextInput {
             typed_whitespace: false,
             blink,
             context_menu: None,
+            pressed: false,
             spell_check: false,
+            kind: FieldKind::default(),
             spelling_cache: RefCell::new(None),
             spelling_menu: None,
             spelling_menu_seq: 0,
@@ -432,6 +440,13 @@ impl TextInput {
 
     pub fn spell_check(mut self, spell_check: bool) -> Self {
         self.spell_check = spell_check;
+        self
+    }
+
+    /// What is typed here: which keyboard a phone shows, whether it corrects and capitalises,
+    /// and what its password manager offers.
+    pub fn kind(mut self, kind: FieldKind) -> Self {
+        self.kind = kind;
         self
     }
 
@@ -1190,6 +1205,162 @@ impl TextInput {
         self.is_selecting = false;
     }
 
+    /// A finger held on the text puts the cursor where it is, or keeps what it selected, and
+    /// moves the cursor along; once it is lifted the menu for the text opens.
+    fn on_long_press(
+        &mut self,
+        event: &LongPressEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let offset = self.index_for_position(event.position);
+        match event.phase {
+            TouchPhase::Started => {
+                self.pressed = true;
+                self.context_menu = None;
+                window.focus(&self.focus_handle, cx);
+                if !self.read_only {
+                    window.request_virtual_keyboard();
+                }
+                let selected = &self.selected_range;
+                if selected.is_empty() || !(selected.start..=selected.end).contains(&offset) {
+                    self.move_to(offset, window, cx);
+                }
+                native::haptic(native::Haptic::Selection, cx);
+            }
+            TouchPhase::Moved => {
+                // The finger covers the text it is on.
+                self.move_to(offset, window, cx)
+            }
+            TouchPhase::Ended => {
+                self.pressed = false;
+                self.open_edit_menu(event.position, cx);
+            }
+            TouchPhase::Cancelled => self.pressed = false,
+        }
+        cx.notify();
+    }
+
+    /// What one can do with the text now: cut, copy, paste, select a word, select everything.
+    fn edits(&self, cx: &App) -> [bool; 5] {
+        let can_paste = cfg!(target_family = "wasm")
+            || cx.read_from_clipboard().is_some_and(|item| {
+                item.text().is_some_and(|text| !text.is_empty())
+                    || (self.accepts_attachments && holds_attachments(&item))
+            });
+        let all = self.selected_range == (0..self.content.len());
+        [
+            !self.read_only && self.can_copy(),
+            self.can_copy(),
+            !self.read_only && can_paste,
+            !self.content.is_empty() && !self.masked && self.selected_range.is_empty(),
+            !self.content.is_empty() && !all,
+        ]
+    }
+
+    /// The menu over the text of a phone: the system's where there is one, or else a bar like it.
+    fn open_edit_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        match (native::native(cx), self.last_bounds) {
+            (Some(native), Some(field)) => {
+                (native.edit_menu)(native::EditMenu { at, field });
+            }
+            _ => self.context_menu = Some(at),
+        }
+        cx.notify();
+    }
+
+    fn select_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.word_end_after(self.word_start_before(self.cursor_offset()));
+        self.move_to(self.word_start_before(end), window, cx);
+        self.select_to(end, window, cx);
+    }
+
+    fn render_edit_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        type Run = fn(&mut TextInput, &mut Window, &mut Context<TextInput>);
+        let field = self.last_bounds?;
+        let theme = cx.theme().clone();
+        let edits: [(&'static str, Run, bool); 5] = [
+            (
+                t!("Cut"),
+                |this, window, cx| this.cut(&Cut, window, cx),
+                false,
+            ),
+            (
+                t!("Copy"),
+                |this, window, cx| this.copy(&Copy, window, cx),
+                false,
+            ),
+            (
+                t!("Paste"),
+                |this, window, cx| this.paste(&Paste, window, cx),
+                false,
+            ),
+            (t!("Select"), Self::select_word, true),
+            (
+                t!("Select all"),
+                |this, window, cx| this.select_all(&SelectAll, window, cx),
+                true,
+            ),
+        ];
+        let items: Vec<_> = edits
+            .into_iter()
+            .zip(self.edits(cx))
+            .filter(|(_, possible)| *possible)
+            .enumerate()
+            .map(|(ix, ((label, run, again), _))| {
+                super::h_flex()
+                    .id(("edit", ix))
+                    .relative()
+                    .h_full()
+                    .px(px(13.))
+                    .when(ix > 0, |el| el.border_l_1().border_color(theme.border))
+                    .child(label)
+                    .child(super::press::press_mark(&theme))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        run(this, window, cx);
+                        // What was selected just now can be cut or copied.
+                        if !again {
+                            this.context_menu = None;
+                        }
+                        cx.notify();
+                    }))
+            })
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let bar = super::h_flex()
+            .h(px(40.))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .occlude()
+            .bg(theme.menu)
+            .border_1()
+            .border_color(theme.rim)
+            .shadow(theme.shadow_2())
+            .text_size(px(14.))
+            .line_height(px(18.))
+            .text_color(theme.foreground)
+            .whitespace_nowrap()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.context_menu = None;
+                cx.notify();
+            }))
+            .children(items);
+        Some(
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .position(field.origin - point(px(0.), px(10.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(bar),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
+    }
+
     fn on_right_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -1453,8 +1624,28 @@ impl EntityInputHandler for TextInput {
     ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
+        self.goal_x = None;
+        self.undo.close_group();
         window.notify_text_selection_changed(&self.focus_handle);
+        // The cursor stays in view while the space bar moves it.
+        self.activity(window, cx);
         cx.notify();
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        !self.read_only
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        keyboard(self.kind, self.is_multiline(), self.masked)
+    }
+
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_item(Some(item), window, cx);
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -1481,6 +1672,14 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.read_only {
+            return;
+        }
+        if new_text == "\n" && !self.is_multiline() {
+            // The return key of an on-screen keyboard is no key press, only text.
+            cx.emit(InputEvent::PressEnter {
+                shift: false,
+                secondary: false,
+            });
             return;
         }
         let range = range_utf16
@@ -1608,12 +1807,21 @@ impl Render for TextInput {
         // (#594), not at start: a session that never types never parses
         // them. A restored draft counts as typed, and so does turning
         // "Spell Checking" on later.
-        if checks_spelling(self.spell_check, self.masked, &self.content) {
+        if checks_spelling(self.spell_check, self.masked, &self.content)
+            && native::native(cx).is_none()
+        {
             spelling::ensure_dictionaries(cx);
         }
-        let menu = self
-            .context_menu
-            .map(|position| self.render_context_menu(position, window, cx));
+        let menu = self.context_menu.and_then(|position| {
+            if crate::state::on_phone(cx) {
+                self.render_edit_bar(cx)
+            } else {
+                Some(
+                    self.render_context_menu(position, window, cx)
+                        .into_any_element(),
+                )
+            }
+        });
         let theme = cx.theme();
         let multiline = self.is_multiline();
         div()
@@ -1819,6 +2027,10 @@ impl TextInput {
     /// the cursor never re-tokenizes or re-queries the dictionaries, and
     /// offloads large uncached pastes onto a background thread.
     fn misspelled(&self, cx: &App) -> (Rc<Vec<Range<usize>>>, Option<PendingSpellCheck>) {
+        // The keyboard of a phone corrects and proposes itself.
+        if native::native(cx).is_some() {
+            return (Rc::default(), None);
+        }
         if !checks_spelling(self.spell_check, self.masked, &self.content) {
             return (Rc::default(), None);
         }
@@ -2245,6 +2457,16 @@ impl Element for TextElement {
             cx,
         );
 
+        let input = self.input.read(cx);
+        if let Some(native) = native::native(cx)
+            && focus_handle.is_focused(window)
+        {
+            (native.field)(input.kind, input.masked);
+        }
+        let kind = input.kind;
+        native::offer(kind, self.input.downgrade(), window.window_handle(), cx);
+        self.hear_long_presses(bounds, window);
+
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for pill in prepaint.pills.drain(..) {
@@ -2284,6 +2506,52 @@ impl Element for TextElement {
             input.last_layout = line;
             input.last_bounds = Some(bounds);
         });
+    }
+}
+
+impl TextElement {
+    fn hear_long_presses(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        // A finger seldom hits a single line exactly.
+        let reach = bounds.dilate(px(8.));
+        let reach = reach.intersect(&window.content_mask().bounds.dilate(px(8.)));
+        let input = self.input.clone();
+        // Before the menus and tooltips of what the field lies on.
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Capture {
+                return;
+            }
+            let mine = match event.phase {
+                TouchPhase::Started => reach.contains(&event.start_position),
+                _ => input.read(cx).pressed,
+            };
+            if mine {
+                window.prevent_default();
+                cx.stop_propagation();
+                input.update(cx, |input, cx| input.on_long_press(event, window, cx));
+            }
+        });
+    }
+}
+
+/// What the on-screen keyboard of a phone does for a field: only sentences are corrected, and
+/// the return key says what it does.
+fn keyboard(kind: FieldKind, multiline: bool, masked: bool) -> TextInputConfiguration {
+    let corrects = kind.corrects() && !masked;
+    TextInputConfiguration {
+        autocorrect: corrects,
+        suggestions: corrects,
+        autocapitalize: if masked {
+            gpui::Autocapitalize::None
+        } else {
+            kind.capitals()
+        },
+        input_action: match kind {
+            _ if multiline => TextInputAction::Unspecified,
+            FieldKind::Search => TextInputAction::Search,
+            FieldKind::Username | FieldKind::Email => TextInputAction::Next,
+            FieldKind::Password | FieldKind::Address => TextInputAction::Go,
+            _ => TextInputAction::Done,
+        },
     }
 }
 
@@ -2441,6 +2709,50 @@ mod tests {
         assert_eq!(word_end_after(text, 5), 10);
         assert_eq!(word_end_after(text, 12), 16);
         assert_eq!(word_end_after(text, 16), 16);
+    }
+
+    #[test]
+    fn only_messages_are_corrected_and_passwords_never() {
+        let message = keyboard(FieldKind::Prose, true, false);
+        assert!(message.autocorrect && message.suggestions);
+        assert_eq!(message.autocapitalize, gpui::Autocapitalize::Sentences);
+        // Return makes a new line there, as in Messages.
+        assert_eq!(message.input_action, TextInputAction::Unspecified);
+        for kind in [
+            FieldKind::Username,
+            FieldKind::Password,
+            FieldKind::Address,
+            FieldKind::Exact,
+            FieldKind::Search,
+        ] {
+            let field = keyboard(kind, false, kind == FieldKind::Password);
+            assert!(!field.autocorrect && !field.suggestions, "{kind:?}");
+            assert_eq!(field.autocapitalize, gpui::Autocapitalize::None);
+        }
+        assert!(!keyboard(FieldKind::Prose, false, true).autocorrect);
+        assert_eq!(
+            keyboard(FieldKind::Search, false, false).input_action,
+            TextInputAction::Search
+        );
+    }
+
+    #[test]
+    fn umlauts_and_emoji_do_not_shift_ranges() {
+        // What UIKit counts: "ü" is one, "👍🏽" four, a family eleven.
+        let text = "für 👍🏽 und 👨‍👩‍👧‍👦 da";
+        let word = |word: &str| {
+            let start = text.find(word).unwrap();
+            start..start + word.len()
+        };
+        for part in ["für", "👍🏽", "und", "👨‍👩‍👧‍👦", "da"] {
+            let bytes = word(part);
+            let units = utf8_to_utf16(text, bytes.start)..utf8_to_utf16(text, bytes.end);
+            let expected: Vec<u16> = part.encode_utf16().collect();
+            let all: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(all[units.clone()], expected, "{part}");
+            assert_eq!(utf16_to_utf8(text, units.start), bytes.start);
+            assert_eq!(utf16_to_utf8(text, units.end), bytes.end);
+        }
     }
 
     #[test]

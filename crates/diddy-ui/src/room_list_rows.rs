@@ -157,6 +157,24 @@ pub fn latest_first(rows: Vec<Row>) -> Vec<Row> {
     rest
 }
 
+/// The rows of a phone's Activity tab: the invites, then every room with something in it that is
+/// for the user, the latest first.
+pub fn activity(rooms: &[RoomSummary], invites: usize) -> Vec<Row> {
+    let invites = (invites > 0).then_some(Row::Invites(invites));
+    let rooms = rooms
+        .iter()
+        .filter(|room| {
+            !room.is_closed
+                && (room.unread_highlights > 0
+                    || (room.unread_notifications > 0 && !room.is_muted()))
+        })
+        .map(|room| Row::Room {
+            room: room.clone(),
+            active: false,
+        });
+    latest_first(invites.into_iter().chain(rooms).collect())
+}
+
 /// Sums what is unread below each folded header. Its unread rooms are still
 /// listed, so the rows up to the next header have them all.
 fn count_folded(rows: &mut [Row]) {
