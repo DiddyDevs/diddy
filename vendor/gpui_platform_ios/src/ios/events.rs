@@ -1,5 +1,6 @@
 //! Conversion from UIKit events to GPUI input events.
 
+use super::rules;
 use gpui::{
     BackGestureEvent, BackGesturePhase, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent,
     ScrollSource, TouchId, TouchPhase, px,
@@ -7,19 +8,14 @@ use gpui::{
 use objc2_core_foundation::CGPoint;
 use objc2_ui_kit::{
     UIGestureRecognizerState, UIKeyModifierFlags, UIPanGestureRecognizer, UIRectEdge,
-    UIScreenEdgePanGestureRecognizer, UITouch, UITouchPhase, UIView,
+    UIScreenEdgePanGestureRecognizer, UITouch, UIView,
 };
-
-/// A release faster than this, in points per second toward going back, commits
-/// a back gesture regardless of how far it travelled.
-const BACK_COMMIT_VELOCITY: f64 = 300.;
 
 /// Converts a step of the screen-edge back gesture, whose `Started` phase was
 /// already delivered when the recognizer asked to begin.
 ///
-/// Like `UINavigationController`, a release commits when the gesture is past
-/// halfway without flicking back, or when it flicks forward quickly. Returns
-/// `None` for states that carry no step.
+/// Diddy patch: whether a release commits is said by [`rules::goes_back`].
+/// Returns `None` for states that carry no step.
 pub fn back_event(
     recognizer: &UIScreenEdgePanGestureRecognizer,
     view: &UIView,
@@ -40,9 +36,7 @@ pub fn back_event(
         }
         UIGestureRecognizerState::Ended => {
             let velocity = recognizer.velocityInView(Some(view)).x * direction;
-            if velocity > BACK_COMMIT_VELOCITY
-                || (progress > 0.5 && velocity > -BACK_COMMIT_VELOCITY)
-            {
+            if rules::goes_back(progress, velocity) {
                 BackGesturePhase::Committed
             } else {
                 BackGesturePhase::Cancelled
@@ -63,15 +57,6 @@ pub fn back_event(
 pub fn touch_location_in_view(touch: &UITouch, view: &UIView) -> Point<Pixels> {
     let location = touch.locationInView(Some(view));
     Point::new(px(location.x as f32), px(location.y as f32))
-}
-
-pub fn touch_phase(touch: &UITouch) -> TouchPhase {
-    match touch.phase() {
-        UITouchPhase::Began => TouchPhase::Started,
-        UITouchPhase::Moved | UITouchPhase::Stationary => TouchPhase::Moved,
-        UITouchPhase::Ended => TouchPhase::Ended,
-        _ => TouchPhase::Cancelled,
-    }
 }
 
 pub fn touch_id(touch: &UITouch) -> TouchId {

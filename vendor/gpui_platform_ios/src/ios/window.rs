@@ -10,11 +10,12 @@
 //! whose view hosts a CAMetalLayer.
 
 use super::events::*;
+use super::rules;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
-    DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
+    DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, PinchEvent, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
     TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
@@ -39,8 +40,8 @@ use objc2_ui_kit::{
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
 };
 use objc2_ui_kit::{
-    UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
+    UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer, UIGestureRecognizerState,
+    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIPinchGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
     UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
@@ -53,6 +54,7 @@ use std::{
     ptr::NonNull,
     rc::{Rc, Weak},
     sync::Arc,
+    time::Instant,
 };
 
 const KEYBOARD_DISMISS_DISTANCE: Pixels = px(24.);
@@ -61,6 +63,14 @@ const KEYBOARD_DISMISS_DISTANCE: Pixels = px(24.);
 struct KeyboardDismissTouch {
     id: TouchId,
     start_position: Point<Pixels>,
+}
+
+/// Diddy patch: the keyboard on its way in or out.
+#[derive(Clone, Copy)]
+struct KeyboardSlide {
+    from: f32,
+    to: f32,
+    start: Instant,
 }
 
 /// Global storage for the current status bar style.
@@ -113,6 +123,11 @@ impl ViewController {
         let this = Self::alloc(main_thread).set_ivars(WindowReference::default());
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// Diddy patch: whether the text of the status bar is light, and so whether the app is dark.
+pub(super) fn is_dark() -> bool {
+    STATUS_BAR_STYLE.load(std::sync::atomic::Ordering::Relaxed) == 1
 }
 
 /// Set the iOS status bar content style (light or dark text/icons).
@@ -169,22 +184,22 @@ define_class!(
 
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
-            self.handle_touches(touches, event);
+            self.handle_touches(touches, event, TouchPhase::Started);
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
         fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
-            self.handle_touches(touches, event);
+            self.handle_touches(touches, event, TouchPhase::Moved);
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
         fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
-            self.handle_touches(touches, event);
+            self.handle_touches(touches, event, TouchPhase::Ended);
         }
 
         #[unsafe(method(touchesCancelled:withEvent:))]
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
-            self.handle_touches(touches, event);
+            self.handle_touches(touches, event, TouchPhase::Cancelled);
         }
 
         #[unsafe(method(handleScroll:))]
@@ -197,6 +212,12 @@ define_class!(
         fn handle_back_gesture(&self, recognizer: &UIScreenEdgePanGestureRecognizer) {
             self.ivars()
                 .with_window(|window| window.handle_back_gesture(recognizer));
+        }
+
+        #[unsafe(method(handlePinch:))]
+        fn handle_pinch(&self, recognizer: &UIPinchGestureRecognizer) {
+            self.ivars()
+                .with_window(|window| window.handle_pinch(recognizer));
         }
     }
 
@@ -217,10 +238,18 @@ impl MetalView {
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 
-    fn handle_touches(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+    /// Diddy patch: the phase is that of the message UIKit sent, not the one the touch object has
+    /// by now. Near the edges UIKit holds a touch back until its own gestures have decided, and a
+    /// quick tap on a back button may be over by the time its beginning arrives.
+    fn handle_touches(
+        &self,
+        touches: &NSSet<UITouch>,
+        event: Option<&UIEvent>,
+        phase: TouchPhase,
+    ) {
         for touch in touches {
             self.ivars()
-                .with_window(|window| window.handle_touch(&touch, event));
+                .with_window(|window| window.handle_touch(&touch, event, phase));
         }
     }
 }
@@ -284,6 +313,7 @@ pub(crate) struct IosWindowState {
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
     keyboard_height: Cell<f32>,
+    keyboard_slide: Cell<Option<KeyboardSlide>>,
     /// Current mouse position (from touch)
     mouse_position: Cell<Point<Pixels>>,
     /// Current modifiers
@@ -396,8 +426,25 @@ impl IosWindow {
                 UIRectEdge::Left
             },
         );
+        // Diddy patch: a tap at the edge arrives at once, whatever becomes of the swipe.
+        back_recognizer.setDelaysTouchesBegan(false);
+        back_recognizer.setDelaysTouchesEnded(false);
         back_recognizer.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         view.addGestureRecognizer(&back_recognizer);
+
+        // Diddy patch: two fingers that zoom, which GPUI's own recognizer does not know yet. It
+        // takes the touches over, so that a finger that was already scrolling lets go.
+        let pinch_target: &AnyObject = &view;
+        // SAFETY: `MetalView` implements `handlePinch:` and owns the recognizer.
+        let pinch_recognizer = unsafe {
+            UIPinchGestureRecognizer::initWithTarget_action(
+                UIPinchGestureRecognizer::alloc(main_thread),
+                Some(pinch_target),
+                Some(sel!(handlePinch:)),
+            )
+        };
+        pinch_recognizer.setDelaysTouchesEnded(false);
+        view.addGestureRecognizer(&pinch_recognizer);
 
         let view_controller = ViewController::new(main_thread);
         view_controller.setView(Some(&view));
@@ -444,6 +491,7 @@ impl IosWindow {
             keyboard_dismiss_touch: Cell::new(None),
             back_gesture_start: Cell::new(None),
             keyboard_height: Cell::new(0.),
+            keyboard_slide: Cell::new(None),
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
             renderer: Mutex::new(renderer),
@@ -494,14 +542,14 @@ impl IosWindowState {
                     };
                     let frame = frame_value.CGRectValue();
                     if let Some(window) = window.upgrade() {
-                        window.set_keyboard_height(frame.size.height as f32);
+                        window.slide_keyboard(window.covered_by_keyboard(frame));
                     }
                 });
 
             let window = Rc::downgrade(self);
             let hide_block = block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
                 if let Some(window) = window.upgrade() {
-                    window.set_keyboard_height(0.);
+                    window.slide_keyboard(0.);
                 }
             });
 
@@ -524,20 +572,20 @@ impl IosWindowState {
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
-    pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>) {
+    pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>, phase: TouchPhase) {
         // GPUI timestamps delivery itself. Replaying UIKit's historical coalesced
         // samples here would make them appear simultaneous and distort fling velocity.
         let id = touch_id(touch);
-        self.handle_touch_sample(touch, id);
+        self.handle_touch_sample(touch, id, phase);
     }
 
-    fn handle_touch_sample(&self, touch: &UITouch, id: TouchId) {
+    fn handle_touch_sample(&self, touch: &UITouch, id: TouchId, phase: TouchPhase) {
         let position = touch_location_in_view(touch, &self.view);
         self.mouse_position.set(position);
 
         let event = TouchEvent {
             id,
-            phase: touch_phase(touch),
+            phase,
             position,
             predicted_position: None,
             force: touch_force(touch),
@@ -596,6 +644,30 @@ impl IosWindowState {
             .with(|callback| callback(PlatformInput::BackGesture(event)));
     }
 
+    fn handle_pinch(&self, recognizer: &UIPinchGestureRecognizer) {
+        let phase = match recognizer.state() {
+            UIGestureRecognizerState::Began => TouchPhase::Started,
+            UIGestureRecognizerState::Changed => TouchPhase::Moved,
+            UIGestureRecognizerState::Ended => TouchPhase::Ended,
+            UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
+                TouchPhase::Cancelled
+            }
+            _ => return,
+        };
+        // Counted from the last event on, as GPUI wants it.
+        let delta = recognizer.scale() as f32 - 1.;
+        recognizer.setScale(1.);
+        let at = recognizer.locationInView(Some(&self.view));
+        self.input_callback.with(|callback| {
+            callback(PlatformInput::Pinch(PinchEvent {
+                position: Point::new(px(at.x as f32), px(at.y as f32)),
+                delta,
+                modifiers: self.modifiers.get(),
+                phase,
+            }))
+        });
+    }
+
     fn handle_keyboard_dismiss_touch(&self, event: &TouchEvent) {
         if self.keyboard_height.get() <= 0. {
             self.keyboard_dismiss_touch.set(None);
@@ -636,7 +708,53 @@ impl IosWindowState {
         }
     }
 
+    /// Diddy patch: how much of this window a keyboard with `frame` on the screen covers.
+    fn covered_by_keyboard(&self, frame: CGRect) -> f32 {
+        // In the coordinates of the window, which need not fill the screen of an iPad.
+        let frame = self.view.convertRect_fromView(frame, None);
+        rules::covered_by_keyboard(
+            self.view.bounds().size.height as f32,
+            frame.origin.y as f32,
+            frame.size.height as f32,
+        )
+    }
+
+    /// Diddy patch: UIKit says where the keyboard will be when it starts to move. The insets
+    /// follow it there frame by frame, so that no gap opens between it and the app.
+    fn slide_keyboard(&self, to: f32) {
+        let from = self.keyboard_height.get();
+        if self.visibility.get() != WindowVisibility::Visible {
+            // No frames come.
+            self.keyboard_slide.set(None);
+            self.set_keyboard_height(to);
+            return;
+        }
+        if self.keyboard_slide.get().map_or(from, |slide| slide.to) != to {
+            self.keyboard_slide.set(Some(KeyboardSlide {
+                from,
+                to,
+                start: Instant::now(),
+            }));
+        }
+    }
+
+    fn move_keyboard(&self) {
+        let Some(KeyboardSlide { from, to, start }) = self.keyboard_slide.get() else {
+            return;
+        };
+        let progress = rules::keyboard_progress(start.elapsed().as_secs_f32());
+        if progress >= 1. {
+            self.keyboard_slide.set(None);
+        }
+        self.set_keyboard_height(from + (to - from) * progress);
+    }
+
+    pub(super) fn text_input_view(&self) -> &TextInputView {
+        &self.text_input_view
+    }
+
     pub(super) fn request_frame(&self) {
+        self.move_keyboard();
         self.request_frame_callback.with(|callback| {
             let force_render = self.force_next_frame.replace(false);
             callback(RequestFrameOptions {

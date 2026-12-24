@@ -3,8 +3,10 @@
 mod application;
 mod display;
 mod events;
+mod feedback;
 mod files;
 mod platform;
+mod rules;
 mod text_input;
 mod window;
 
@@ -49,8 +51,10 @@ impl<T> CallbackSlot<T> {
 }
 
 pub(crate) use display::*;
+pub use feedback::{Haptic, haptic};
 pub use files::pick_photos;
 pub use platform::*;
+pub use text_input::{TextFieldKind, on_autofill, set_text_field, show_edit_menu};
 pub use window::set_status_bar_style;
 pub(crate) use window::*;
 

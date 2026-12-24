@@ -111,6 +111,7 @@ features = [
     "CAMetalLayer",
     "objc2-metal",
     "CADisplayLink",
+    "CAFrameRateRange",
 ]
 default-features = false
 
@@ -128,12 +129,22 @@ features = [
     "UICommand",
     "UICornerConfiguration",
     "UICornerRadius",
+    "UIControl",
+    "UIEditMenuInteraction",
     "UIEvent",
+    "UIFeedbackGenerator",
     "UIGeometry",
     "UIGestureRecognizer",
     "UIPanGestureRecognizer",
+    "UIPinchGestureRecognizer",
     "UIScreenEdgePanGestureRecognizer",
+    "UIImage",
+    "UIImpactFeedbackGenerator",
+    "UIInteraction",
     "UIInterface",
+    "UIMenu",
+    "UIMenuElement",
+    "UINotificationFeedbackGenerator",
     "UIOpenURLContext",
     "UIPasteboard",
     "UIResponder",
@@ -143,6 +154,8 @@ features = [
     "UISceneOptions",
     "UISceneSession",
     "UIScreen",
+    "UISelectionFeedbackGenerator",
+    "UITextField",
     "UITextInput",
     "UITextInputTraits",
     "UITouch",
@@ -192,7 +205,8 @@ priority = -1
 level = "allow"
 priority = 0
 
-# Diddy patch: the dialogs of src/ios/files.rs.
+# Diddy patch: the dialogs of src/ios/files.rs. Its other patches use more features of
+# objc2-ui-kit and objc2-quartz-core above.
 [target.'cfg(target_os = "ios")'.dependencies.objc2-photos-ui]
 version = "0.3.2"
 default-features = false

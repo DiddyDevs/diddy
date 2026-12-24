@@ -1,10 +1,11 @@
-use super::window::{IosWindowState, WindowReference};
+use super::rules;
+use super::window::{self, IosWindowState, WindowReference};
 use gpui::{
     Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
     TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -13,10 +14,58 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::*;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ops::Range,
     rc::Rc,
 };
+
+/// Diddy patch: what is typed into the focused field. GPUI's `TextInputConfiguration` says
+/// nothing of it, so the app does, each time it draws the field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextFieldKind {
+    /// Whatever `TextInputConfiguration` asks for.
+    #[default]
+    Text,
+    Search,
+    Username,
+    Password,
+    NewPassword,
+    Email,
+    Url,
+    OneTimeCode,
+    /// Letter by letter as typed: no quotes or dashes made pretty either.
+    Exact,
+}
+
+type Autofill = Box<dyn Fn(TextFieldKind, String)>;
+
+thread_local! {
+    static AUTOFILL: RefCell<Option<Autofill>> = const { RefCell::new(None) };
+}
+
+/// Diddy patch: hears what a password manager fills into the field that is not focused.
+pub fn on_autofill(filled: impl Fn(TextFieldKind, String) + 'static) {
+    AUTOFILL.set(Some(Box::new(filled)));
+}
+
+/// Diddy patch: the focused field takes `kind`, and shows bullets if it is `secret`.
+pub fn set_text_field(kind: TextFieldKind, secret: bool) {
+    if let Some(platform) = super::application::current_platform() {
+        platform
+            .application
+            .with_windows(|window| window.text_input_view().set_field(kind, secret));
+    }
+}
+
+/// Diddy patch: opens the system's menu for the text of the focused field, `field` in the
+/// window, over the place `at`.
+pub fn show_edit_menu(at: gpui::Point<gpui::Pixels>, field: gpui::Bounds<gpui::Pixels>) {
+    if let Some(platform) = super::application::current_platform() {
+        platform
+            .application
+            .with_windows(|window| window.text_input_view().show_edit_menu(at, field));
+    }
+}
 
 struct TextPositionIvars {
     offset: usize,
@@ -124,6 +173,18 @@ pub(super) struct TextInputIvars {
     selection_changed: Cell<bool>,
     content_changed: Cell<bool>,
     native_edit: Cell<bool>,
+    // Diddy patch: from here on.
+    kind: Cell<TextFieldKind>,
+    secret: Cell<bool>,
+    /// UIKit asks for it all the time and keeps none itself.
+    tokenizer: OnceCell<Retained<UITextInputStringTokenizer>>,
+    edit_menu: OnceCell<Retained<UIEditMenuInteraction>>,
+    /// The field the menu is for, which it does not cover.
+    menu_target: Cell<CGRect>,
+    /// Where the cursor and the finger were when the space bar became a trackpad.
+    floating: Cell<Option<(CGPoint, CGPoint)>>,
+    /// The other field of a sign-in, for password managers that fill both.
+    partner: OnceCell<Retained<UITextField>>,
 }
 
 define_class!(
@@ -134,6 +195,97 @@ define_class!(
     pub(super) struct TextInputView;
 
     unsafe impl NSObjectProtocol for TextInputView {}
+
+    // Diddy patch: what the menu over a text offers and does.
+    impl TextInputView {
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
+            let secret = self.ivars().secret.get();
+            let selected = || self.selection().is_some_and(|range| !range.is_empty());
+            let length = || self.document_range().map_or(0, |range| range.len());
+            if action == sel!(cut:) || action == sel!(copy:) {
+                !secret && selected()
+            } else if action == sel!(paste:) {
+                let pasteboard = UIPasteboard::generalPasteboard();
+                unsafe { pasteboard.hasStrings() || pasteboard.hasImages() }
+            } else if action == sel!(select:) {
+                !secret && !selected() && self.word_at_cursor().is_some()
+            } else if action == sel!(selectAll:) {
+                length() > 0 && self.selection().is_some_and(|range| range.len() < length())
+            } else {
+                unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
+            }
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy_text(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().secret.get() { return; }
+            let text = self.selection()
+                .and_then(|range| self.with_handler(|handler| read_text(handler, range)).flatten());
+            if let Some(text) = text {
+                unsafe { UIPasteboard::generalPasteboard().setString(Some(&text)) };
+            }
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut_text(&self, sender: Option<&AnyObject>) {
+            if let Some(range) = self.selection().filter(|range| !range.is_empty()) {
+                self.copy_text(sel!(copy:), sender);
+                self.with_handler(|handler| handler.replace_text_in_range(Some(range), ""));
+            }
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste_text(&self, _sender: Option<&AnyObject>) {
+            if let Some(item) = super::platform::read_pasteboard() {
+                self.with_handler(|handler| handler.paste(item));
+            }
+        }
+
+        #[unsafe(method(select:))]
+        fn select_word(&self, _sender: Option<&AnyObject>) {
+            if let Some(word) = self.word_at_cursor() {
+                self.with_handler(|handler| handler.set_selected_text_range(word));
+                self.reopen_edit_menu();
+            }
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            if let Some(all) = self.document_range() {
+                self.with_handler(|handler| handler.set_selected_text_range(all));
+                self.reopen_edit_menu();
+            }
+        }
+
+        #[unsafe(method(presentEditMenu))]
+        fn present_edit_menu_later(&self) { self.present_edit_menu(); }
+
+        #[unsafe(method(partnerChanged:))]
+        fn partner_changed(&self, field: &UITextField) {
+            let text = field.text().map(|text| text.to_string()).unwrap_or_default();
+            if text.is_empty() { return; }
+            field.setText(None);
+            let kind = match self.ivars().kind.get() {
+                TextFieldKind::Password => TextFieldKind::Username,
+                _ => TextFieldKind::Password,
+            };
+            AUTOFILL.with_borrow(|filled| {
+                if let Some(filled) = filled { filled(kind, text); }
+            });
+        }
+    }
+
+    unsafe impl UIEditMenuInteractionDelegate for TextInputView {
+        #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
+        fn edit_menu_target(
+            &self,
+            _interaction: &UIEditMenuInteraction,
+            _configuration: &UIEditMenuConfiguration,
+        ) -> CGRect {
+            self.ivars().menu_target.get()
+        }
+    }
 
     impl TextInputView {
         #[unsafe(method(canBecomeFirstResponder))]
@@ -200,10 +352,15 @@ define_class!(
         }
         #[unsafe(method(insertText:))]
         fn insert_text(&self, text: &NSString) {
-            self.edit(|handler| handler.replace_text_in_range(None, &text.to_string()));
+            let text = text.to_string();
+            let units = text.encode_utf16().count();
+            self.edit_expecting(Some((None, units)), |handler| handler.replace_text_in_range(None, &text));
         }
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
+            // Diddy patch: the app deletes a mention whole, which UIKit has to hear of.
+            let length = self.document_range().map(|range| range.len());
+            let deleted = Cell::new(0);
             self.edit(|handler| {
                 let Some(selection) = handler.selected_text_range(false) else { return; };
                 let mut range = selection.range;
@@ -215,15 +372,50 @@ define_class!(
                     range.start = start + character.start;
                 }
                 if allowed_range(handler, &range) {
+                    deleted.set(range.len());
                     handler.replace_text_in_range(Some(range), "");
                 }
             });
+            let left = self.document_range().map(|range| range.len());
+            if left != length.and_then(|length| length.checked_sub(deleted.get())) {
+                self.ivars().content_changed.set(true);
+                self.ivars().selection_changed.set(true);
+                self.refresh_keyboard();
+            }
         }
     }
 
     unsafe impl UITextInputTraits for TextInputView {
         #[unsafe(method(keyboardType))]
-        fn keyboard_type(&self) -> UIKeyboardType { UIKeyboardType::Default }
+        fn keyboard_type(&self) -> UIKeyboardType {
+            match self.ivars().kind.get() {
+                TextFieldKind::Email => UIKeyboardType::EmailAddress,
+                TextFieldKind::Url => UIKeyboardType::URL,
+                TextFieldKind::OneTimeCode => UIKeyboardType::ASCIICapable,
+                _ => UIKeyboardType::Default,
+            }
+        }
+        // Diddy patch: with the light or dark look of the app, which can differ from the system's.
+        #[unsafe(method(keyboardAppearance))]
+        fn keyboard_appearance(&self) -> UIKeyboardAppearance {
+            if window::is_dark() { UIKeyboardAppearance::Dark } else { UIKeyboardAppearance::Light }
+        }
+        // Diddy patch: bullets here also keep the text out of the keyboard's memory.
+        #[unsafe(method(isSecureTextEntry))]
+        fn is_secure_text_entry(&self) -> bool { self.ivars().secret.get() }
+        // Diddy patch: what a password manager offers to fill in.
+        #[unsafe(method_id(textContentType))]
+        fn text_content_type(&self) -> Option<Retained<UITextContentType>> {
+            content_type(self.ivars().kind.get()).map(|kind| kind.retain())
+        }
+        #[unsafe(method(smartQuotesType))]
+        fn smart_quotes_type(&self) -> UITextSmartQuotesType {
+            if self.types_prose() { UITextSmartQuotesType::Default } else { UITextSmartQuotesType::No }
+        }
+        #[unsafe(method(smartDashesType))]
+        fn smart_dashes_type(&self) -> UITextSmartDashesType {
+            if self.types_prose() { UITextSmartDashesType::Default } else { UITextSmartDashesType::No }
+        }
         #[unsafe(method(autocorrectionType))]
         fn autocorrection_type(&self) -> UITextAutocorrectionType {
             if self.ivars().configuration.borrow().autocorrect { UITextAutocorrectionType::Yes } else { UITextAutocorrectionType::No }
@@ -243,7 +435,9 @@ define_class!(
         }
         #[unsafe(method(inlinePredictionType))]
         fn inline_prediction_type(&self) -> UITextInlinePredictionType {
-            if self.ivars().configuration.borrow().suggestions { UITextInlinePredictionType::Yes } else { UITextInlinePredictionType::No }
+            // Diddy patch: UIKit puts the grey rest of a word into the text as if it was typed, and
+            // the app would send it. The bar over the keyboard has the same words.
+            UITextInlinePredictionType::No
         }
         #[unsafe(method(returnKeyType))]
         fn return_key_type(&self) -> UIReturnKeyType {
@@ -269,9 +463,11 @@ define_class!(
         #[unsafe(method(replaceRange:withText:))]
         fn replace_range(&self, range: &UITextRange, text: &NSString) {
             if let Some(range) = self.validated_range(range) {
-                self.edit(|handler| {
+                let text = text.to_string();
+                let expected = (Some(range.clone()), text.encode_utf16().count());
+                self.edit_expecting(Some(expected), |handler| {
                     if allowed_range(handler, &range) {
-                        handler.replace_text_in_range(Some(range), &text.to_string());
+                        handler.replace_text_in_range(Some(range), &text);
                     }
                 });
             }
@@ -381,8 +577,12 @@ define_class!(
         }
         #[unsafe(method_id(tokenizer))]
         fn input_tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
-            let tokenizer = unsafe { UITextInputStringTokenizer::initWithTextInput(UITextInputStringTokenizer::alloc(self.mtm()), self) };
-            ProtocolObject::from_retained(tokenizer)
+            // Diddy patch: one for the life of the view. The keyboard holds it only weakly, and lost
+            // the words of the text with it.
+            let tokenizer = self.ivars().tokenizer.get_or_init(|| unsafe {
+                UITextInputStringTokenizer::initWithTextInput(UITextInputStringTokenizer::alloc(self.mtm()), self)
+            });
+            ProtocolObject::from_retained(tokenizer.clone())
         }
         #[unsafe(method_id(positionWithinRange:farthestInDirection:))]
         fn farthest_position(&self, range: &UITextRange, direction: UITextLayoutDirection) -> Option<Retained<UITextPosition>> {
@@ -447,6 +647,8 @@ define_class!(
         #[unsafe(method_id(closestPositionToPoint:))]
         fn closest_position(&self, point: CGPoint) -> Option<Retained<UITextPosition>> {
             self.with_handler(|handler| {
+                // Diddy patch: UIKit also asks for points beside the text.
+                let point = on_field(handler, point);
                 let offset = handler.character_index_for_point(gpui::point(px(point.x as f32), px(point.y as f32)))?;
                 allowed_range(handler, &(offset..offset)).then_some(offset)
             }).flatten()
@@ -460,6 +662,36 @@ define_class!(
             Some(self.new_position(self.validated_offset(&position)?.clamp(range.start, range.end)))
             })()
         }
+        // Diddy patch: a finger that rests on the space bar moves the cursor.
+        #[unsafe(method(beginFloatingCursorAtPoint:))]
+        fn begin_floating_cursor(&self, point: CGPoint) {
+            let caret = self.selection()
+                .and_then(|range| self.bounds(range.end..range.end))
+                .map(|rect| CGPoint::new(rect.origin.x, rect.origin.y + rect.size.height / 2.));
+            self.ivars().floating.set(caret.map(|caret| (caret, point)));
+        }
+        #[unsafe(method(updateFloatingCursorAtPoint:))]
+        fn update_floating_cursor(&self, point: CGPoint) {
+            let Some((caret, from)) = self.ivars().floating.get() else { return; };
+            self.with_handler(|handler| {
+                let Some(field) = handler.element_bounds() else { return; };
+                let field = native_rect(field);
+                let (x, y) = rules::floating_cursor(
+                    (caret.x, caret.y),
+                    (from.x, from.y),
+                    (point.x, point.y),
+                    (field.origin.x, field.origin.y, field.size.width, field.size.height),
+                );
+                let at = gpui::point(px(x as f32), px(y as f32));
+                if let Some(offset) = handler.character_index_for_point(at)
+                    && allowed_range(handler, &(offset..offset))
+                {
+                    handler.set_selected_text_range(offset..offset);
+                }
+            });
+        }
+        #[unsafe(method(endFloatingCursor))]
+        fn end_floating_cursor(&self) { self.ivars().floating.set(None); }
         #[unsafe(method_id(characterRangeAtPoint:))]
         fn character_range_at_point(&self, point: CGPoint) -> Option<Retained<UITextRange>> {
             (|| {
@@ -494,6 +726,13 @@ impl TextInputView {
             selection_changed: Cell::new(false),
             content_changed: Cell::new(false),
             native_edit: Cell::new(false),
+            kind: Cell::default(),
+            secret: Cell::new(false),
+            tokenizer: OnceCell::new(),
+            edit_menu: OnceCell::new(),
+            menu_target: Cell::new(CGRect::ZERO),
+            floating: Cell::new(None),
+            partner: OnceCell::new(),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -535,7 +774,140 @@ impl TextInputView {
             .flatten()
     }
 
+    // Diddy patch: this and the functions down to `edit`.
+    fn types_prose(&self) -> bool {
+        self.ivars().configuration.borrow().autocorrect
+    }
+
+    fn selection(&self) -> Option<Range<usize>> {
+        self.with_handler(|handler| handler.selected_text_range(false))
+            .flatten()
+            .map(|selection| selection.range)
+    }
+
+    fn word_at_cursor(&self) -> Option<Range<usize>> {
+        let cursor = self.selection()?.end;
+        let (document, text) = self.document_text()?;
+        let word = rules::word_around(&text.to_string(), cursor.checked_sub(document.start)?)?;
+        Some(document.start + word.start..document.start + word.end)
+    }
+
+    pub(super) fn set_field(&self, kind: TextFieldKind, secret: bool) {
+        let changed = self.ivars().kind.replace(kind) != kind;
+        if self.ivars().secret.replace(secret) != secret || changed {
+            self.ivars().configuration_changed.set(true);
+            self.refresh_keyboard();
+            self.offer_partner(kind);
+        }
+    }
+
+    /// While a user name or password is typed, the other of the two is a field of UIKit out of
+    /// sight. Password managers look for one beside the focused field and fill both.
+    fn offer_partner(&self, kind: TextFieldKind) {
+        let signs_in = matches!(kind, TextFieldKind::Username | TextFieldKind::Password);
+        if !signs_in {
+            if let Some(partner) = self.ivars().partner.get() {
+                partner.removeFromSuperview();
+            }
+            return;
+        }
+        let partner = self.ivars().partner.get_or_init(|| {
+            let frame = CGRect::new(CGPoint::new(0., 2.), CGSize::new(1., 1.));
+            let field = UITextField::initWithFrame(UITextField::alloc(self.mtm()), frame);
+            field.setAlpha(0.01);
+            unsafe {
+                field.addTarget_action_forControlEvents(
+                    Some(self),
+                    sel!(partnerChanged:),
+                    UIControlEvents::EditingChanged,
+                );
+            }
+            field
+        });
+        let other = match kind {
+            TextFieldKind::Password => TextFieldKind::Username,
+            _ => TextFieldKind::Password,
+        };
+        partner.setSecureTextEntry(other == TextFieldKind::Password);
+        partner.setTextContentType(content_type(other));
+        if let Some(parent) = self.superview() {
+            parent.addSubview(partner);
+        }
+    }
+
+    fn edit_menu(&self) -> &UIEditMenuInteraction {
+        self.ivars().edit_menu.get_or_init(|| {
+            let menu = UIEditMenuInteraction::initWithDelegate(
+                UIEditMenuInteraction::alloc(self.mtm()),
+                Some(ProtocolObject::from_ref(self)),
+            );
+            self.addInteraction(ProtocolObject::from_ref(&*menu));
+            menu
+        })
+    }
+
+    pub(super) fn show_edit_menu(
+        &self,
+        at: gpui::Point<gpui::Pixels>,
+        field: gpui::Bounds<gpui::Pixels>,
+    ) {
+        // Both fields lie in the corner of the window, so its coordinates are theirs.
+        let line = gpui::Bounds::new(
+            gpui::point(at.x, field.top()),
+            gpui::size(px(1.), field.size.height),
+        );
+        self.ivars().menu_target.set(native_rect(line));
+        self.present_edit_menu();
+    }
+
+    fn present_edit_menu(&self) {
+        let target = self.ivars().menu_target.get();
+        let configuration = unsafe {
+            UIEditMenuConfiguration::configurationWithIdentifier_sourcePoint(
+                None,
+                target.origin,
+                self.mtm(),
+            )
+        };
+        self.edit_menu().presentEditMenuWithConfiguration(&configuration);
+    }
+
+    /// After selecting something the menu offers what one can do with it.
+    fn reopen_edit_menu(&self) {
+        unsafe {
+            self.performSelector_withObject_afterDelay(sel!(presentEditMenu), None, 0.25);
+        }
+    }
+
+    /// Diddy patch: UIKit knows what it asked for. It is told when the app did something else, or
+    /// something more, such as making an emoji of a shortcode.
     fn edit(&self, callback: impl FnOnce(&mut PlatformInputHandler)) {
+        self.edit_expecting(None, callback)
+    }
+
+    fn edit_expecting(
+        &self,
+        expected: Option<(Option<Range<usize>>, usize)>,
+        callback: impl FnOnce(&mut PlatformInputHandler),
+    ) {
+        let before = expected.and_then(|(replaced, inserted)| {
+            let replaced = replaced
+                .or_else(|| self.with_handler(PlatformInputHandler::marked_text_range).flatten())
+                .or_else(|| self.selection())?;
+            Some((self.document_range()?.len(), replaced, inserted))
+        });
+        self.edit_natively(callback);
+        if let Some((length, replaced, inserted)) = before
+            && let (Some(document), Some(cursor)) = (self.document_range(), self.selection())
+            && rules::changed_otherwise(length, replaced, inserted, document.len(), cursor)
+        {
+            self.ivars().content_changed.set(true);
+            self.ivars().selection_changed.set(true);
+            self.refresh_keyboard();
+        }
+    }
+
+    fn edit_natively(&self, callback: impl FnOnce(&mut PlatformInputHandler)) {
         let previous = self.ivars().native_edit.replace(true);
         self.with_handler(|handler| {
             let selected = handler.selected_text_range(false);
@@ -645,6 +1017,32 @@ impl TextInputView {
             }
         }
     }
+}
+
+/// Diddy patch.
+fn content_type(kind: TextFieldKind) -> Option<&'static UITextContentType> {
+    // SAFETY: constants of UIKit.
+    unsafe {
+        Some(match kind {
+            TextFieldKind::Username => UITextContentTypeUsername,
+            TextFieldKind::Password => UITextContentTypePassword,
+            TextFieldKind::NewPassword => UITextContentTypeNewPassword,
+            TextFieldKind::Email => UITextContentTypeEmailAddress,
+            TextFieldKind::Url => UITextContentTypeURL,
+            TextFieldKind::OneTimeCode => UITextContentTypeOneTimeCode,
+            TextFieldKind::Text | TextFieldKind::Search | TextFieldKind::Exact => return None,
+        })
+    }
+}
+
+/// Diddy patch: `point`, or the one next to it on the field.
+fn on_field(handler: &mut PlatformInputHandler, point: CGPoint) -> CGPoint {
+    let Some(field) = handler.element_bounds().map(native_rect) else {
+        return point;
+    };
+    let field = (field.origin.x, field.origin.y, field.size.width, field.size.height);
+    let (x, y) = rules::floating_cursor((point.x, point.y), (0., 0.), (0., 0.), field);
+    CGPoint::new(x, y)
 }
 
 fn native_rect(bounds: gpui::Bounds<gpui::Pixels>) -> CGRect {

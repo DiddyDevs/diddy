@@ -44,6 +44,18 @@ use std::{
     sync::Arc,
 };
 
+/// Diddy patch: also a picture, when there is no text.
+pub(super) fn read_pasteboard() -> Option<ClipboardItem> {
+    let pasteboard = UIPasteboard::generalPasteboard();
+    if let Some(text) = unsafe { pasteboard.string() } {
+        return Some(ClipboardItem::new_string(text.to_string()));
+    }
+    let image = unsafe { pasteboard.image() }?;
+    let png = image.png_representation()?;
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec());
+    Some(ClipboardItem::new_image(&image))
+}
+
 pub struct IosPlatform(Rc<IosPlatformState>);
 
 pub(crate) struct IosPlatformState {
@@ -421,10 +433,7 @@ impl Platform for IosPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        let pasteboard = UIPasteboard::generalPasteboard();
-        Some(ClipboardItem::new_string(
-            unsafe { pasteboard.string() }?.to_string(),
-        ))
+        read_pasteboard()
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
