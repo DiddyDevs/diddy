@@ -357,32 +357,22 @@ impl SettingsView {
             ))
         };
 
-        let by = if plugin.built_in {
-            diddy_i18n::t!("Ships with Diddy").to_owned()
-        } else {
-            diddy_i18n::t!("By {{author}}", author = plugin.author)
-        };
-        let description = if plugin.description.is_empty() {
-            by
-        } else {
-            diddy_i18n::t!(
-                "{{by}} · {{description}}",
-                by = by,
-                description = plugin.description
-            )
-        };
+        let description = row_description(plugin.built_in, &plugin.author, &plugin.description);
         let below = v_flex()
             .gap(px(8.))
-            .child(permission_list(
-                cx,
-                &plugin.permissions,
-                &[],
-                Sites {
-                    hosts: &plugin.hosts,
-                    frame_hosts: &plugin.frame_hosts,
-                    page_in_browser: !embedding_available(),
-                },
-            ))
+            // What a broken one may do is unknown, which is not "no permissions".
+            .children((!broken).then(|| {
+                permission_list(
+                    cx,
+                    &plugin.permissions,
+                    &[],
+                    Sites {
+                        hosts: &plugin.hosts,
+                        frame_hosts: &plugin.frame_hosts,
+                        page_in_browser: !embedding_available(),
+                    },
+                )
+            }))
             .children(plugin.commands.iter().map(|command| {
                 let usage = if command.usage.is_empty() {
                     String::new()
@@ -412,8 +402,8 @@ impl SettingsView {
             .into_any_element();
         row_with(
             cx,
-            format!("{} {}", plugin.name, plugin.version),
-            Some(description.into()),
+            row_title(&plugin.name, &plugin.version),
+            description.map(Into::into),
             // Nothing to switch on: it can only be removed or updated.
             (!broken).then_some(toggle),
             below,
@@ -423,24 +413,14 @@ impl SettingsView {
     /// What the user agrees to by installing.
     fn candidate_section(&self, candidate: &Candidate, cx: &mut Context<Self>) -> AnyElement {
         let manifest = &candidate.manifest;
-        let (title, confirm) = match &candidate.replaces {
-            Some(old) => (
-                diddy_i18n::t!(
-                    "Update {{name}} from {{old}} to {{new}}?",
-                    name = manifest.name,
-                    old = old.version,
-                    new = manifest.version
-                ),
-                diddy_i18n::t!("Update"),
-            ),
-            None => (
-                diddy_i18n::t!(
-                    "Install {{name}} {{version}}?",
-                    name = manifest.name,
-                    version = manifest.version
-                ),
-                diddy_i18n::t!("Install"),
-            ),
+        let title = candidate_title(
+            &manifest.name,
+            candidate.replaces.as_ref().map(|old| old.version.as_str()),
+            &manifest.version,
+        );
+        let confirm = match &candidate.replaces {
+            Some(_) => diddy_i18n::t!("Update"),
+            None => diddy_i18n::t!("Install"),
         };
         let added = candidate.added_permissions();
         let description = if manifest.description.is_empty() {
@@ -599,6 +579,45 @@ pub fn stepped(value: i64, delta: i64, min: i64, max: i64) -> i64 {
     value.saturating_add(delta).clamp(min, max)
 }
 
+/// The title of a plugin's row. A broken one may not say its version.
+fn row_title(name: &str, version: &str) -> String {
+    format!("{name} {version}").trim_end().to_owned()
+}
+
+/// Who a plugin is by and what it does, under its title. A broken one may say neither.
+fn row_description(built_in: bool, author: &str, description: &str) -> Option<String> {
+    let by = if built_in {
+        diddy_i18n::t!("Ships with Diddy").to_owned()
+    } else if author.is_empty() {
+        return (!description.is_empty()).then(|| description.to_owned());
+    } else {
+        diddy_i18n::t!("By {{author}}", author = author)
+    };
+    Some(if description.is_empty() {
+        by
+    } else {
+        diddy_i18n::t!(
+            "{{by}} · {{description}}",
+            by = by,
+            description = description
+        )
+    })
+}
+
+/// What the confirmation of an install asks. The installed version of a broken plugin may be
+/// unknown (empty), which leaves nothing to update "from".
+fn candidate_title(name: &str, old: Option<&str>, new: &str) -> String {
+    match old.filter(|old| !old.is_empty()) {
+        Some(old) => diddy_i18n::t!(
+            "Update {{name}} from {{old}} to {{new}}?",
+            name = name,
+            old = old,
+            new = new
+        ),
+        None => diddy_i18n::t!("Install {{name}} {{version}}?", name = name, version = new),
+    }
+}
+
 /// The sites a plugin names in its manifest.
 #[derive(Clone, Copy, Default)]
 pub struct Sites<'a> {
@@ -730,6 +749,33 @@ mod tests {
         assert_eq!(stepped(95, 10, 0, 100), 100);
         assert_eq!(stepped(5, -10, 0, 100), 0);
         assert_eq!(stepped(i64::MAX, 1, 0, 100), 100);
+    }
+
+    #[test]
+    fn what_a_broken_plugin_does_not_say_is_left_out() {
+        assert_eq!(row_title("Hello", "1.0.0"), "Hello 1.0.0");
+        assert_eq!(row_title("hello", ""), "hello");
+
+        let row = |author, description| row_description(false, author, description);
+        assert_eq!(row("Ada", "Waves").as_deref(), Some("By Ada · Waves"));
+        assert_eq!(row("Ada", "").as_deref(), Some("By Ada"));
+        assert_eq!(row("", "Waves").as_deref(), Some("Waves"));
+        assert_eq!(row("", ""), None);
+        assert_eq!(
+            row_description(true, "Ada", "").as_deref(),
+            Some("Ships with Diddy")
+        );
+
+        assert_eq!(
+            candidate_title("Hello", Some("1.0.0"), "1.1.0"),
+            "Update Hello from 1.0.0 to 1.1.0?"
+        );
+        for old in [None, Some("")] {
+            assert_eq!(
+                candidate_title("Hello", old, "1.1.0"),
+                "Install Hello 1.1.0?"
+            );
+        }
     }
 
     #[test]

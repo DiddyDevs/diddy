@@ -1,0 +1,6 @@
+# Upstream (ruma) formats with these; the stable ones only.
+edition = "2024"
+max_width = 100
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_small_heuristics = "Max"

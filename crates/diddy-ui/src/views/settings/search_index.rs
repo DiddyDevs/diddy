@@ -24,13 +24,15 @@ pub fn title_shown(title: &str, show_planned: bool) -> bool {
 pub const INDEX: [Entry; 12] = [
     Entry {
         page: Page::Chat,
-        keywords: "language editor messages media links privacy time date layout timeline preview",
+        keywords: "language editor messages media links privacy time date layout timeline preview encryption keys verified unverified verification cross-signing msc4153 trust",
         titles: &[
             t_mark!("Chat"),
             t_mark!("Messages"),
             t_mark!("Message Layout"),
             t_mark!("Message Spacing"),
             t_mark!("Legacy Username Color"),
+            t_mark!("Encryption"),
+            t_mark!("Only verified devices"),
             t_mark!("Timeline"),
             t_mark!("Hide Membership Change"),
             t_mark!("Hide Profile Change"),

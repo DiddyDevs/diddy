@@ -9,7 +9,7 @@ use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, hint, row, section, segmented, switch, switch_row};
 use crate::audio::Audio;
-use crate::components::{IconButton, h_flex};
+use crate::components::{IconButton, Toggle, h_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys_model::hotkey_from_press;
@@ -149,6 +149,18 @@ const CONTROLS: [SoundRow; 11] = [
 /// The switch for MSC4153's strict key exchange in calls.
 pub const VERIFIED_ONLY_TITLE: &str = diddy_i18n::t_mark!("Only verified devices");
 
+/// The description of the calls switch; `forced` by the same switch for
+/// messages, which also drops keys from unverified devices.
+pub fn calls_verified_description(on: bool, forced: bool) -> String {
+    if !forced {
+        return verified_only_description(on).to_owned();
+    }
+    diddy_i18n::t!(
+        "Always on while messages go only to verified devices (Settings → Chat). {{description}}",
+        description = verified_only_description(true)
+    )
+}
+
 /// What "Only verified devices" does, depending on whether it is `on`.
 pub fn verified_only_description(on: bool) -> &'static str {
     if on {
@@ -275,17 +287,24 @@ impl SettingsView {
                 ],
             )],
         );
+        let forced = self
+            .state
+            .read(cx)
+            .core()
+            .message_verified_devices_only_in_force();
+        let verified_only = s.call_verified_devices_only || forced;
+        let switch = Toggle::new("call-verified-devices-only", verified_only)
+            .disabled(forced)
+            .on_change(|v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v));
         let encryption = section(
             diddy_i18n::t!("Encryption"),
             vec![card(
                 cx,
-                vec![switch_row(
+                vec![row(
                     cx,
-                    "call-verified-devices-only",
                     diddy_i18n::text(VERIFIED_ONLY_TITLE),
-                    Some(verified_only_description(s.call_verified_devices_only)),
-                    s.call_verified_devices_only,
-                    |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
+                    Some(calls_verified_description(verified_only, forced).into()),
+                    Some(switch.into_any_element()),
                 )],
             )],
         );
@@ -908,6 +927,11 @@ mod tests {
         assert!(verified_only_description(true).contains("only with devices their owner verified"));
         assert!(verified_only_description(false).contains("verified or not"));
         assert!(verified_only_description(false).contains("identity changed"));
+        assert!(calls_verified_description(true, true).starts_with("Always on while"));
+        assert_eq!(
+            calls_verified_description(false, false),
+            verified_only_description(false)
+        );
         for on in [true, false] {
             assert!(verified_only_description(on).ends_with("Applies to the next call you join."));
         }

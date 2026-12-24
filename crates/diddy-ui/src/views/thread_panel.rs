@@ -23,11 +23,12 @@ use super::message_actions::{
 use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
-use super::message_menu::message_menu;
+use super::message_menu::{MenuSubject, message_menu};
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::{self, phone, sender};
+use super::trust_mark;
 use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::icons::Icon;
@@ -1073,10 +1074,10 @@ impl ThreadPanel {
             cx,
         );
         let failed = match &event.send_state {
-            SendState::Failed { error } => Some(error.clone()),
+            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
             _ => None,
         };
-        let failed = failed.map(|error| {
+        let failed = failed.map(|(error, verify)| {
             let retry = event.transaction_id.clone().map(|id| {
                 Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                     this.retry(id.clone(), cx)
@@ -1087,7 +1088,7 @@ impl ThreadPanel {
                     this.discard(id.clone(), cx)
                 })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
             });
-            actions::not_sent(ix, &error, retry, remove, &theme)
+            actions::not_sent(ix, &error, verify, retry, remove, &theme)
         });
         let pills_me = rich.as_ref().is_some_and(|rich| {
             let own = AppState::global(cx)
@@ -1103,6 +1104,19 @@ impl ThreadPanel {
             AppState::global(cx).read(cx).own_user_id(),
             pills_me,
         );
+        let mark = {
+            let trust = diddy_core::warning_at(&self.items, ix);
+            let event = event.clone();
+            trust_mark::mark(
+                ElementId::NamedInteger("thread-trust-mark".into(), ix as u64),
+                trust,
+                place.is_some(),
+                &theme,
+                cx.listener(move |this: &mut Self, click: &ClickEvent, _, cx| {
+                    this.open_menu(click.position(), event.clone(), cx);
+                }),
+            )
+        };
         if let Some(place) = place {
             let parts = phone::Parts {
                 body: content,
@@ -1112,6 +1126,7 @@ impl ThreadPanel {
                 chips,
                 thread: None,
                 not_sent: failed,
+                mark,
                 time: self.time_labels.clock_label(event.timestamp_ms).to_string(),
             };
             let context_event = event.clone();
@@ -1214,7 +1229,7 @@ impl ThreadPanel {
                         .flex_1()
                         .min_w_0()
                         .children(header)
-                        .child(content)
+                        .child(trust_mark::beside(content, mark))
                         .children(chips)
                         .children(failed),
                 ),
@@ -1297,7 +1312,10 @@ impl Render for ThreadPanel {
             message_menu(
                 position,
                 available,
-                !event.relations.reactions.is_empty(),
+                MenuSubject {
+                    has_reactions: !event.relations.reactions.is_empty(),
+                    trust: event.trust,
+                },
                 &self.menu_recents,
                 &handler,
                 &theme,

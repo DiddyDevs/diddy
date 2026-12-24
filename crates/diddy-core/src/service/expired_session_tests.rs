@@ -70,25 +70,42 @@ fn restore_expired_and_sign_out(server: &MockServer, paths: &AppPaths) {
         .position(|event| matches!(event, CoreEvent::SessionExpired));
     assert!(announced.is_some() && announced < expired, "{seen:?}");
 
-    assert_settles(server, &events, &mut seen);
+    assert_settles(server, &events, &mut seen, 0);
     // "Try again" asks once more, and that is all.
+    let before = seen.len();
     wait(core.retry_sync()).unwrap();
-    assert_settles(server, &events, &mut seen);
+    assert_settles(server, &events, &mut seen, before);
 
     wait(core.logout()).unwrap();
     assert!(!paths.session_file().exists());
 }
 
-/// After a moment the sync is left alone: no further state reaches the UI, the
-/// last one is not a failing sync's, and nobody asks for new tokens.
+/// The sync that was started (its states are those from `seen[from..]` on) is
+/// stopped and then left alone: no further state reaches the UI, the last one
+/// is not a failing sync's, and nobody asks for new tokens.
 fn assert_settles(
     server: &MockServer,
     events: &async_channel::Receiver<CoreEvent>,
     seen: &mut Vec<CoreEvent>,
+    from: usize,
 ) {
     let drain = || std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
-    std::thread::sleep(Duration::from_secs(2));
-    seen.extend(drain());
+    // A slow machine takes long to get there. A start always reports a state
+    // other than `Idle` first, so an `Idle` from before it does not count.
+    let settled = |states: &[CoreEvent]| {
+        let mut states = states.iter().filter_map(sync_of);
+        states.any(|state| *state != SyncState::Idle)
+            && states.next_back() == Some(&SyncState::Idle)
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !settled(&seen[from..]) {
+        assert!(
+            Instant::now() < deadline,
+            "the sync does not stop: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        seen.extend(drain());
+    }
     let attempts = server.refresh_attempts();
     // Longer than a `Running` is held back.
     std::thread::sleep(Duration::from_secs(4));
@@ -102,8 +119,6 @@ fn assert_settles(
         more <= 5,
         "the server was asked {more} more times for new tokens"
     );
-    let last = seen.iter().rev().find_map(sync_of);
-    assert_eq!(last, Some(&SyncState::Idle));
 }
 
 fn sync_of(event: &CoreEvent) -> Option<&SyncState> {

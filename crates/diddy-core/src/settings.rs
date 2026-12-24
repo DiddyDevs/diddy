@@ -442,6 +442,10 @@ pub struct Settings {
     /// and are taken from every device of the people in the call, as in
     /// Element Web and Element Call, so calls with an unverified device work.
     pub call_verified_devices_only: bool,
+    /// MSC4153 for messages: room keys go only to devices their owner
+    /// verified, and only messages from those are read. The client takes it
+    /// when it is built, so a change needs a restart.
+    pub message_verified_devices_only: bool,
     pub input_mode: InputMode,
     /// Push-to-talk key as `ctrl+shift+space`; empty while none is set.
     pub push_to_talk_key: String,
@@ -572,6 +576,7 @@ impl Default for Settings {
             automatic_mic_volume: true,
             share_system_sound: false,
             call_verified_devices_only: false,
+            message_verified_devices_only: false,
             input_mode: InputMode::default(),
             push_to_talk_key: String::new(),
             push_to_talk_release_ms: 250,
@@ -835,6 +840,10 @@ mod tests {
         assert!(!saved.call_verified_devices_only);
         let on: Settings = serde_json::from_str(r#"{"call_verified_devices_only":true}"#).unwrap();
         assert!(on.call_verified_devices_only);
+        assert!(!saved.message_verified_devices_only);
+        let on: Settings =
+            serde_json::from_str(r#"{"message_verified_devices_only":true}"#).unwrap();
+        assert!(on.message_verified_devices_only);
     }
 
     #[test]

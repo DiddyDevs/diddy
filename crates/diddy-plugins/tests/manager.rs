@@ -312,6 +312,29 @@ fn a_broken_plugin_file_is_reported_not_fatal() {
 }
 
 #[test]
+fn a_plugin_whose_manifest_stopped_being_valid_is_broken_and_can_be_removed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(&manager, &source(tmp.path(), r#""commands""#, &wasm));
+    assert!(manager.has_command("shrug"));
+
+    let installed = tmp.path().join("plugins").join("test");
+    fs::write(installed.join("plugin.json"), "not json").expect("write");
+    manager.refresh();
+    let summary = &manager.summaries()[0];
+    assert_eq!(summary.id, "test");
+    assert!(matches!(summary.status, PluginStatus::Broken { .. }));
+    assert!(!summary.enabled && summary.permissions.is_empty());
+    assert!(!manager.has_command("shrug"));
+    assert!(manager.set_enabled("test", true).is_err());
+
+    manager.uninstall("test").expect("uninstall");
+    assert!(manager.summaries().is_empty());
+    assert!(!installed.exists());
+}
+
+#[test]
 fn plugins_hear_when_the_people_of_the_call_or_the_language_change() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let wasm = component(INIT_EMPTY, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);

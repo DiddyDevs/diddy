@@ -1084,10 +1084,7 @@ impl Core {
                         audio,
                         voice,
                         share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
-                        verified_devices_only: self
-                            .calls()
-                            .verified_devices_only
-                            .load(Ordering::Relaxed),
+                        verified_devices_only: self.calls_verified_only(),
                     },
                     call_events,
                 )

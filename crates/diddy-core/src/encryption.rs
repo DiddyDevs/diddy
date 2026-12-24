@@ -11,6 +11,8 @@ use matrix_sdk::encryption::{
 };
 use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 
+use matrix_sdk_base::store::QueueWedgeError;
+
 /// What the client builder should enable, on login and on restore.
 ///
 /// Cross-signing is bootstrapped for brand-new accounts only (the SDK checks
@@ -22,6 +24,29 @@ pub fn encryption_settings() -> EncryptionSettings {
         auto_enable_cross_signing: true,
         auto_enable_backups: true,
         backup_download_strategy: BackupDownloadStrategy::OneShot,
+    }
+}
+
+/// Words for a send that "Only verified devices" refused, and whether
+/// verifying this session fixes it. `None` for every other failure.
+pub(crate) fn refused_send(error: &QueueWedgeError) -> Option<(String, bool)> {
+    match error {
+        QueueWedgeError::CrossVerificationRequired => Some((
+            t!("This session is not verified. Verify it, then retry.").to_owned(),
+            true,
+        )),
+        QueueWedgeError::IdentityViolations { users } => {
+            let users: Vec<&str> = users.iter().map(|user| user.as_str()).collect();
+            Some((
+                diddy_i18n::t!(
+                    "Identity changed since you verified: {{users}}. Verify again in another Matrix app, or turn off \"Only verified devices\".",
+                    users = users.join(", ")
+                ),
+                false,
+            ))
+        }
+        // `InsecureDevices` needs a strategy we never use.
+        _ => None,
     }
 }
 
@@ -522,6 +547,18 @@ pub fn recovery_input(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_send_is_explained() {
+        let (text, verify) = refused_send(&QueueWedgeError::CrossVerificationRequired).unwrap();
+        assert!(text.starts_with("This session is not verified."));
+        assert!(verify);
+        let users = vec![matrix_sdk::ruma::user_id!("@bob:example.org").to_owned()];
+        let (text, verify) = refused_send(&QueueWedgeError::IdentityViolations { users }).unwrap();
+        assert!(text.contains("@bob:example.org"));
+        assert!(!verify);
+        assert!(refused_send(&QueueWedgeError::MissingMediaContent).is_none());
+    }
 
     #[test]
     fn another_unsigned_device_needs_a_trusted_signer() {

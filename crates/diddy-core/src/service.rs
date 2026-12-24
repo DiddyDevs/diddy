@@ -62,6 +62,8 @@ mod create_space;
 mod expired_session_tests;
 #[cfg(test)]
 mod failing_sync_tests;
+#[cfg(test)]
+mod held_media_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
@@ -72,6 +74,7 @@ mod member_moderation;
 mod members;
 mod membership;
 mod message_actions;
+mod message_trust;
 mod oauth;
 mod options_rooms;
 mod room_intro;
@@ -131,12 +134,12 @@ impl WeakCore {
     }
 }
 
-/// The stack of every runtime thread (workers and blocking). The SDK sanitizes
-/// message HTML on them: ruma-html keeps only 100 levels but parses all of them
-/// into a tree that it drops by recursion, and a stack overflow aborts the
-/// process, again after every restart. 64 KiB of `<b>` (a full event) needs
-/// 5.7 MiB in an unoptimised build. Only address space: pages are used when the
-/// stack gets that deep.
+/// The stack of every runtime thread (workers and blocking). Message HTML is
+/// sanitized on them: ruma-html (vendor/ruma-html) bounds the tree it builds and
+/// frees it without recursion, and keeps only 100 levels for what recurses
+/// afterwards. The rest is margin for recursion over what a server sends: a
+/// stack overflow aborts the process, again after every restart. Only address
+/// space: pages are used when the stack gets that deep.
 #[cfg(not(target_family = "wasm"))]
 const RUNTIME_THREAD_STACK: usize = 16 << 20;
 
@@ -265,6 +268,7 @@ struct Inner {
     /// See [`Core::set_show_options_rooms`].
     show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
+    message_trust: message_trust::MessageTrust,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
     /// [`Core::load_space_children`].
@@ -467,6 +471,7 @@ impl Core {
                 update_watcher: std::sync::Mutex::new(update_watcher),
                 show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
+                message_trust: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
                 notification_rules: Default::default(),
@@ -979,7 +984,8 @@ impl Core {
             &stored.store_dir.to_string_lossy(),
             Some(&stored.store_passphrase),
         );
-        let client = builder
+        let client = self
+            .with_sender_trust(builder)
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -1021,7 +1027,8 @@ impl Core {
                 store_config(&store_dir, &passphrase),
                 None::<PathBuf>,
             );
-            let builder = builder
+            let builder = self
+                .with_sender_trust(builder)
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = homeserver::build(builder, homeserver).await?;
@@ -1715,14 +1722,24 @@ mod tests {
         use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 
         let runtime = SharedRuntime::new(Some(1)).unwrap();
-        // As the timeline does it. Too little stack aborts the test run.
-        let sanitize = runtime.spawn(async {
-            let mut body = FormattedBody::html("<b>".repeat((64 << 10) / 3));
-            body.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
-            body.body
-        });
-        let body = runtime.handle().block_on(sanitize).unwrap();
-        assert!(body.starts_with("<b><b>"));
+        // A full event, and far more than a server may send. Fewer `<ul>`: the
+        // parser takes quadratic time for them.
+        for (open, count) in [
+            ("<b>", (64 << 10) / 3),
+            ("<b>", (10 << 20) / 3),
+            ("<blockquote>", (10 << 20) / 12),
+            ("<ul>", 5_000),
+        ] {
+            // As the timeline does it. Too little stack aborts the test run.
+            let sanitize = runtime.spawn(async move {
+                let mut body = FormattedBody::html(open.repeat(count));
+                body.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
+                body.body
+            });
+            let body = runtime.handle().block_on(sanitize).unwrap();
+            assert!(body.starts_with(&open.repeat(2)), "{open}");
+            assert!(body.len() < 4 << 10, "{open}: {}", body.len());
+        }
     }
 
     #[test]

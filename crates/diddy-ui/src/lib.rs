@@ -362,6 +362,7 @@ pub(crate) fn apply_settings_to_core(
     core.set_call_voice_settings(settings.voice());
     core.set_call_share_system_sound(settings.share_system_sound);
     core.set_call_verified_devices_only(settings.call_verified_devices_only);
+    core.set_message_verified_devices_only(settings.message_verified_devices_only);
 }
 
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {

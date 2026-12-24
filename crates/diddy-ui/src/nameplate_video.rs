@@ -233,7 +233,11 @@ fn open(download: &MediaStream) -> Result<(VideoStream, Duration)> {
 /// Downloads and opens the video of an entry that was just added.
 fn start(mxc: &str, cx: &mut App) {
     let source = MediaSourceRef::Plain(mxc.to_owned());
-    let download = match AppState::global(cx).read(cx).core().stream_media(&source) {
+    let download = match AppState::global(cx)
+        .read(cx)
+        .core()
+        .stream_media(&source, None)
+    {
         Ok(download) => download,
         Err(error) => {
             fail(mxc, &error, cx);

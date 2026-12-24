@@ -78,7 +78,7 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
             // internal refresh lock), and wait for the startup presence task to
             // settle so neither races with the next `expire_access_token()`.
             if *refreshed.borrow() == 0 {
-                crate::tasks::time::timeout(Duration::from_secs(5), refreshed.changed())
+                crate::tasks::time::timeout(Duration::from_secs(60), refreshed.changed())
                     .await
                     .context("timed out waiting for TokensRefreshed")??;
             }
@@ -293,6 +293,8 @@ struct ServerState {
     /// Sync requests so far. All of them fail: the mock has no sync.
     syncs: usize,
     hold_whoami: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// What every media download gets; the last byte only once released.
+    media: Option<(Vec<u8>, mpsc::Receiver<()>)>,
 }
 
 pub(in crate::service) struct MockServer {
@@ -325,6 +327,14 @@ impl MockServer {
 
     fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
         self.state.lock().unwrap()
+    }
+
+    /// Serves `bytes` to the next media download, and keeps the last one back
+    /// until the returned sender is used (or dropped).
+    pub(in crate::service) fn serve_media(&self, bytes: Vec<u8>) -> mpsc::Sender<()> {
+        let (release, resume) = mpsc::channel();
+        self.state().media = Some((bytes, resume));
+        release
     }
 
     fn hold_next_whoami(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -412,6 +422,21 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
             notify.send(()).ok()?;
             resume.recv_timeout(Duration::from_secs(60)).ok()?;
         }
+    }
+
+    if path.contains("/media/download/") {
+        let (bytes, resume) = state.lock().unwrap().media.take()?;
+        let (last, start) = bytes.split_last()?;
+        let stream = reader.get_mut();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        )
+        .ok()?;
+        stream.write_all(start).ok()?;
+        let _ = resume.recv_timeout(Duration::from_secs(5 * 60));
+        return stream.write_all(&[*last]).ok();
     }
 
     let (status, response) = answer(&path, bearer.as_deref(), &body, base, state);

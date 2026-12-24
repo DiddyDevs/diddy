@@ -573,6 +573,14 @@ impl AppState {
         }
     }
 
+    /// Whether an account's running client was built with another value of
+    /// "Only verified devices" for messages than `setting`.
+    pub(crate) fn message_trust_pending(&self, setting: bool) -> bool {
+        std::iter::once(&self.core)
+            .chain(self.background.iter().map(|account| &account.core))
+            .any(|core| core.message_verified_devices_only_in_force() != setting)
+    }
+
     /// Opens the account `id` in place of the one on screen. The one on
     /// screen goes on syncing in the background while there is room there;
     /// an account already running there is shown at once.
