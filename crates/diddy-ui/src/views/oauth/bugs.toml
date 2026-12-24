@@ -1,0 +1,50 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "browser-wait-starts-twice"
+file = "views/oauth.rs"
+find = "self.is_waiting()"
+plant = "false"
+rule = "a second login does not replace one that waits"
+
+[[bug]]
+name = "browser-wait-opens-unnoticed-behind"
+file = "views/oauth.rs"
+find = "attempt.left = self.inactive"
+plant = "()"
+rule = "whoever left the open page and is back gets the question"
+
+[[bug]]
+name = "browser-wait-leaving-goes-unnoticed"
+file = "views/oauth.rs"
+find = "attempt.left |= !active"
+plant = "()"
+rule = "whoever left the open page and is back gets the question"
+
+[[bug]]
+name = "browser-wait-asks-before-the-page-is-open"
+file = "views/oauth.rs"
+find = "attempt.url.is_some()"
+plant = "true"
+rule = "the question only comes to somebody who left the open page and is back"
+
+[[bug]]
+name = "browser-wait-asks-while-away"
+file = "views/oauth.rs"
+find = "!self.inactive"
+plant = "true"
+rule = "the question only comes to somebody who left the open page and is back"
+
+[[bug]]
+name = "browser-wait-keeps-asking-after-reopening"
+file = "views/oauth.rs"
+find = "attempt.left = false"
+plant = "()"
+rule = "the question only comes to somebody who left the open page and is back"
+
+[[bug]]
+name = "browser-wait-outlives-the-login"
+file = "views/oauth.rs"
+find = "self.attempt = None"
+plant = "()"
+rule = "nothing waits once the login is over"
