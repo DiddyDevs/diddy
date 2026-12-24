@@ -1,8 +1,8 @@
 //! Asks the system whether Diddy may use the microphone, where it can tell:
-//! the privacy settings of Windows and macOS.
+//! the privacy settings of Windows, macOS and iOS.
 
 // AVFoundation is Objective-C, whose calls are `unsafe`.
-#![cfg_attr(target_os = "macos", allow(unsafe_code))]
+#![cfg_attr(any(target_os = "macos", target_os = "ios"), allow(unsafe_code))]
 
 use super::diagnosis::MicAccess;
 
@@ -28,7 +28,7 @@ pub(crate) fn current() -> MicAccess {
             read(CURRENT_USER, &format!(r"{MICROPHONE}\NonPackaged")),
         ])
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeAudio};
         // SAFETY: a constant of AVFoundation.
@@ -39,7 +39,7 @@ pub(crate) fn current() -> MicAccess {
         let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(audio) };
         mac_access(status.0)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
     {
         MicAccess::Open
     }
@@ -60,9 +60,9 @@ fn windows_access(switches: &[Option<String>]) -> MicAccess {
     }
 }
 
-/// `AVAuthorizationStatus`: not determined (0, macOS will ask), restricted
+/// `AVAuthorizationStatus`: not determined (0, the system will ask), restricted
 /// (1), denied (2) or authorized (3).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn mac_access(status: isize) -> MicAccess {
     match status {
         1 | 2 => MicAccess::Refused,

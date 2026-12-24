@@ -102,9 +102,11 @@ pulseaudio = { version = "0.3.2", optional = true }
 # The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
 libc = { version = "0.2", optional = true }
 objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSValue"], optional = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 # Whether the system lets us use the microphone. The version camera-rs uses.
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSValue"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # WASAPI process loopback, for sharing the system sound.

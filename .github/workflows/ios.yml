@@ -1,0 +1,53 @@
+name: iOS app
+
+# The app for iPhone and iPad as an unsigned .ipa: whoever installs it signs it with their own Apple
+# ID (packaging/ios/build-ipa.sh says how). Only by hand, as macOS runners are scarce.
+#   gh workflow run ios.yml --ref <branch>
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-app]
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  ipa:
+    name: .ipa
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-apple-ios
+      - name: System packages
+        run: brew install librsvg
+      - name: Build
+        env:
+          # Whole-program optimisation takes too long for a build to try.
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          xcodebuild -version
+          packaging/ios/build-ipa.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diddy-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

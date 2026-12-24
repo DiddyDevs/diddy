@@ -1,0 +1,38 @@
+[package]
+name = "diddy-ios"
+description = "Diddy on iPhone and iPad: the same app as on the desktop, started the way iOS wants it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# As in the workspace, but the calls of the system's Objective-C (src/system.rs) are `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[[bin]]
+name = "diddy-ios"
+path = "src/main.rs"
+
+# Empty on every other system, so that the workspace still builds there.
+[target.'cfg(target_os = "ios")'.dependencies]
+diddy-core.workspace = true
+diddy-ui.workspace = true
+gpui_platform.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+gpui.workspace = true
+objc2 = "0.6"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSError", "NSGeometry", "NSSet", "NSString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIApplication", "UIButton", "UIControl", "UIResponder", "UIScene", "UIView", "UIWindow", "UIWindowScene"] }

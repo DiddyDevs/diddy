@@ -231,7 +231,11 @@ pub use voice::{
 };
 
 /// Shown in the user's device list on the homeserver.
-pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
+pub const DEVICE_DISPLAY_NAME: &str = if cfg!(target_os = "ios") {
+    "Diddy iOS"
+} else {
+    "Diddy Desktop"
+};
 
 #[cfg(target_family = "wasm")]
 pub mod browser_storage;

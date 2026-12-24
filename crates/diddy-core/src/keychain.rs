@@ -11,6 +11,8 @@
 //! instead of the real store, which is not available on headless machines.
 
 use anyhow::{Context, Result};
+#[cfg(target_os = "ios")]
+use keyring_core as keyring;
 use serde::{Deserialize, Serialize};
 
 /// Service name of Diddy's entries in the credential store.
@@ -78,9 +80,24 @@ impl Keychain for OsKeychain {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).context("the OS keychain is not available")
+}
+
+/// Readable once the phone was unlocked after its start: tokens are refreshed during a call with
+/// the screen locked too. Never in a backup for another phone, where it would be the same device.
+#[cfg(target_os = "ios")]
+fn entry(account: &str) -> Result<keyring::Entry> {
+    use apple_native_keyring_store::protected::Store;
+    static STORE: std::sync::Once = std::sync::Once::new();
+    STORE.call_once(|| match Store::new() {
+        Ok(store) => keyring::set_default_store(store),
+        Err(err) => tracing::error!("no keychain: {err}"),
+    });
+    let access = [("access-policy", "after-first-unlock-this-device-only")].into();
+    keyring::Entry::new_with_modifiers(SERVICE, account, &access)
+        .context("the keychain is not available")
 }
 
 /// Where the app keeps the secrets of its session.

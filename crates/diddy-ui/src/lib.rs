@@ -355,7 +355,9 @@ pub(crate) fn apply_settings_to_core(
         settings.send_typing_notifications,
         settings.send_read_receipts,
     );
-    core.set_update_checks(foreground && settings.check_updates_at_start);
+    // An app on iOS cannot replace itself.
+    let updates = !cfg!(target_os = "ios");
+    core.set_update_checks(updates && foreground && settings.check_updates_at_start);
     core.set_update_channel(settings.update_channel);
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
@@ -369,6 +371,11 @@ fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) 
         audio.player.set_config(audio::config_for(settings));
     }
 }
+
+/// Asks the user to have the whole screen recorded, where only the system can start that (iOS). Set
+/// by the app; without it sharing the screen starts by itself.
+pub struct AskForScreen(pub fn());
+impl gpui::Global for AskForScreen {}
 
 /// Optional initial value for the editable server field.
 pub struct DefaultHomeserver(pub String);
