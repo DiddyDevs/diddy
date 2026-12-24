@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "pull-the-button-forgets-a-finger-on-the-sheet"
+file = "phone_model/pull.rs"
+find = "        self.pulled = None;\n        if !self.closing {"
+plant = "        if !self.closing {"
+rule = "what was pressed or pulled away is closed, and nothing else"
+
+[[bug]]
+name = "pull-its-owner-is-told-in-every-frame"
+file = "phone_model/pull.rs"
+find = "over && !std::mem::replace(&mut self.closed, true)"
+plant = "over"
+rule = "its owner closes it once"
+
+[[bug]]
+name = "pull-a-closing-sheet-can-be-moved-again"
+file = "phone_model/pull.rs"
+find = "        if self.closing {\n            return true;\n        }\n"
+plant = ""
+rule = "what was pressed or pulled away is closed, and nothing else"

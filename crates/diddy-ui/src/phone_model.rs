@@ -6,7 +6,11 @@ use std::time::Duration;
 
 use gpui::{Pixels, px};
 
+pub mod bounce;
+pub mod flick;
+pub mod glide;
 pub mod nav;
+pub mod pull;
 
 /// The narrowest window with the columns side by side.
 const COLUMNS_FROM: f32 = 700.;

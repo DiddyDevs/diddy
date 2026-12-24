@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "bounce-a-list-that-was-let-go-of-stays-out"
+file = "phone_model/bounce.rs"
+find = "self.slide.throw(self.slide.at(), 0., 0.);"
+plant = ""
+rule = "a list nobody touches is in its place"
+
+[[bug]]
+name = "bounce-both-ends-count-as-one"
+file = "phone_model/bounce.rs"
+find = "(down > 0. && room.up <= END) || (down < 0. && room.down <= END)"
+plant = "(down != 0. && room.up <= END) || (down < 0. && room.down <= END)"
+rule = "it only leaves its place at an end"

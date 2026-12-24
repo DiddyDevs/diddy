@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "flick-one-on-its-way-out-is-caught-again"
+file = "phone_model/flick.rs"
+find = "if !self.held || self.ends.is_some() || (x == 0. && y == 0.) {"
+plant = "if !self.held || (x == 0. && y == 0.) {"
+rule = "every picture that was flicked away makes room for the next, once"
+
+[[bug]]
+name = "flick-the-last-picture-goes-as-well"
+file = "phone_model/flick.rs"
+find = "if beside.next && on(-1.) {"
+plant = "if on(-1.) {"
+rule = "it never goes past the first or the last picture"
