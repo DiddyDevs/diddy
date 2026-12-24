@@ -131,6 +131,11 @@ impl Model for Sheet {
                 "□ (closed ≤ 1)",
                 |_, s: &State| s.closed <= 1,
             ),
+            Rule::always(
+                "it is closed when it is out of sight",
+                "□ (closed ⇒ down = all the way)",
+                |_, s: &State| s.closed == 0 || s.pull.slide.at() == 1.,
+            ),
             Rule::settled(
                 "one that stays is all the way up",
                 "◇□ (¬left ⇒ down = 0)",

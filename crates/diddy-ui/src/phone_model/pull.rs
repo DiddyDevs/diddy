@@ -95,7 +95,7 @@ impl Pull {
     }
 
     fn move_by(&mut self, step: Step, now: Instant) -> bool {
-        if self.closing {
+        if self.is_closing() {
             return true;
         }
         let pulled = match self.pulled {
