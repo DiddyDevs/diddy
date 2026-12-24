@@ -4,7 +4,7 @@
 //! without widening their visibility.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -27,16 +27,24 @@ use crate::timeline::{
     NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
 };
 
-/// Built timelines kept alive after the UI leaves a room, so coming back is
-/// instant and keeps the loaded history. Others are dropped. People go back
-/// and forth between more than a handful of rooms, and building one again
-/// reads its events and members from the store.
-const MAX_CACHED_TIMELINES: usize = 10;
+/// Built timelines kept alive: the open room and those left or prepared last.
+/// Others are dropped. A live timeline holds every message that was loaded,
+/// parsed and as the server sent it, and keeps the SDK from forgetting its
+/// copies. The UI shows the rooms that were left last as they were while one is
+/// built again, see [`Timelines::take_left`].
+const MAX_CACHED_TIMELINES: usize = 3;
+
+/// The most items of a dropped timeline that are loaded again from the store
+/// when its room is opened: as many as the UI keeps of a room it left.
+const MAX_RESTORED_ITEMS: usize = 600;
+/// How long the first snapshot of a room waits for them. What takes longer
+/// arrives like any other older messages.
+const RESTORE_WAIT: Duration = Duration::from_millis(300);
 
 /// How long after the session started the first rooms are prepared, and how
 /// many: together with what is open they fit [`MAX_CACHED_TIMELINES`].
 const PREPARE_AFTER: Duration = Duration::from_secs(2);
-const PREPARED_ROOMS: usize = 4;
+const PREPARED_ROOMS: usize = 2;
 
 /// Receipts are coalesced over this window; the latest event at the end wins.
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(800);
@@ -64,6 +72,21 @@ struct TimelineCache {
     latest_view: HashMap<OwnedRoomId, u64>,
     /// Held by whoever builds the timeline of a room.
     building: HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<()>>>,
+    /// How many items the timelines had that were dropped after their room was
+    /// open, see [`Timelines::take_left`].
+    left: HashMap<OwnedRoomId, usize>,
+}
+
+impl TimelineCache {
+    /// Drops the timeline of a room that is not open.
+    fn drop_timeline(&mut self, room_id: &RoomId) {
+        if let Some(entry) = self.entries.remove(room_id) {
+            let items = entry.items.load(Ordering::Relaxed);
+            if items > 0 {
+                self.left.insert(room_id.to_owned(), items);
+            }
+        }
+    }
 }
 
 struct Entry {
@@ -76,6 +99,9 @@ struct Entry {
     /// Forwarding tasks; non-empty while the UI has the room open.
     tasks: Vec<JoinHandle<()>>,
     reads: Arc<ReadQueue>,
+    /// Items of the live timeline when the UI last heard of it; 0 if the room
+    /// was only prepared.
+    items: Arc<AtomicUsize>,
 }
 
 /// One batch per room. Take the target *before* starting the request so a
@@ -176,6 +202,7 @@ impl Timelines {
                 last_used: clock,
                 tasks: Vec::new(),
                 reads: Arc::default(),
+                items: Arc::default(),
             })
             .timeline
             .clone();
@@ -193,7 +220,7 @@ impl Timelines {
             {
                 continue;
             }
-            cache.entries.remove(&id);
+            cache.drop_timeline(&id);
         }
         stored
     }
@@ -262,6 +289,46 @@ impl Timelines {
         )
     }
 
+    /// Drops the timelines of the rooms that are not open.
+    pub(super) fn drop_idle(&self) {
+        let mut cache = self.lock();
+        let idle: Vec<_> = cache
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.tasks.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in idle {
+            cache.drop_timeline(&id);
+        }
+    }
+
+    /// How many items to load again so that the room shows what it showed when
+    /// it was left; asked once per opening.
+    fn take_left(&self, room_id: &RoomId) -> usize {
+        self.lock()
+            .left
+            .remove(room_id)
+            .unwrap_or(0)
+            .min(MAX_RESTORED_ITEMS)
+    }
+
+    /// The counter of the room's items, if its timeline is cached.
+    fn item_counter(&self, room_id: &RoomId) -> Option<Arc<AtomicUsize>> {
+        Some(self.lock().entries.get(room_id)?.items.clone())
+    }
+
+    /// The rooms with a live timeline, and the items of all of them.
+    pub(super) fn size(&self) -> (usize, usize) {
+        let cache = self.lock();
+        let items = cache
+            .entries
+            .values()
+            .map(|entry| entry.items.load(Ordering::Relaxed))
+            .sum();
+        (cache.entries.len(), items)
+    }
+
     fn read_state(&self, room_id: &RoomId) -> Option<(Arc<Timeline>, Arc<ReadQueue>)> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id)?;
@@ -275,6 +342,7 @@ impl Timelines {
         }
         cache.entries.clear();
         cache.latest_view.clear();
+        cache.left.clear();
     }
 }
 
@@ -633,7 +701,26 @@ impl Core {
     }
 
     async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
+        // `None` for a timeline opened at an event: only the live one is restored.
+        let counter = self
+            .inner
+            .timelines
+            .read_state(&room_id)
+            .filter(|(live, _)| Arc::ptr_eq(live, &timeline))
+            .and_then(|_| self.inner.timelines.item_counter(&room_id));
+        if counter.is_some() {
+            let wanted = self.inner.timelines.take_left(&room_id);
+            let restore = self.spawn(restore_history(timeline.clone(), wanted));
+            // Too slow: it goes on, and what it finds arrives as older messages do.
+            let _ = tokio::time::timeout(RESTORE_WAIT, restore).await;
+        }
+        let count = |items: usize| {
+            if let Some(counter) = &counter {
+                counter.store(items, Ordering::Relaxed);
+            }
+        };
         let (mut items, stream) = timeline.subscribe().await;
+        count(items.len());
         let mut retention = self.watch_retention(room.clone()).await;
         let mut names = NameCache::new(room);
         let snapshot = names.map_items(items.iter()).await;
@@ -658,6 +745,7 @@ impl Core {
                     for diff in &diffs {
                         diff.clone().apply(&mut items);
                     }
+                    count(items.len());
                     let mut diffs = names.map_diffs(diffs).await;
                     diffs.extend(names.refresh_stable_polls(&items));
                     self.fetch_reply_details(&timeline, &mut names);
@@ -741,6 +829,27 @@ async fn mark_read_batch<'a, F: Future<Output = Result<()>>>(
         }
     }
     first_error.map_or(Ok(()), |(_, err)| Err(err))
+}
+
+/// Loads older messages until the timeline has `wanted` items: as many as it
+/// had when it was dropped, so they are in the store.
+async fn restore_history(timeline: Arc<Timeline>, wanted: usize) {
+    let mut items = timeline.items().await.len();
+    while items < wanted {
+        match timeline.paginate_backwards(PAGINATION_BATCH).await {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(err) => {
+                debug!("restoring the history of a room failed: {err:#}");
+                return;
+            }
+        }
+        let now = timeline.items().await.len();
+        if now <= items {
+            return;
+        }
+        items = now;
+    }
 }
 
 /// The room's main timeline as the room view shows it.
@@ -914,6 +1023,26 @@ mod tests {
         assert!(cache.is_latest_view(&room, reopened));
         cache.clear();
         assert!(!cache.is_latest_view(&room, reopened));
+    }
+
+    #[test]
+    fn prepared_rooms_fit_next_to_the_open_one() {
+        const { assert!(PREPARED_ROOMS < MAX_CACHED_TIMELINES) };
+    }
+
+    #[test]
+    fn a_left_room_is_restored_once_and_not_without_end() {
+        let timelines = Timelines::default();
+        let room = RoomId::parse("!long:example.org").unwrap();
+        assert_eq!(timelines.take_left(&room), 0);
+        timelines.lock().left.insert(room.clone(), 250);
+        assert_eq!(timelines.take_left(&room), 250);
+        assert_eq!(timelines.take_left(&room), 0);
+        timelines.lock().left.insert(room.clone(), 5000);
+        assert_eq!(timelines.take_left(&room), MAX_RESTORED_ITEMS);
+        timelines.lock().left.insert(room.clone(), 250);
+        timelines.clear();
+        assert_eq!(timelines.take_left(&room), 0);
     }
 
     #[test]

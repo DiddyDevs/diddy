@@ -74,6 +74,7 @@ fn main() -> Result<()> {
             })
             .detach();
         }
+        memory::trim_after_last_window(cx);
         diddy_ui::open_main_window(cx);
         desktop::init(cx);
         cx.activate(true);

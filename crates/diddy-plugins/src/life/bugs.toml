@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "plugin-life-ended-call-still-known"
+file = "life.rs"
+find = "self.told_call = false"
+plant = "()"
+rule = "the manager knows what the instance knows"
+
+[[bug]]
+name = "plugin-life-crashed-instance-knows-the-call"
+file = "life.rs"
+find = "*self = Self::default()"
+plant = "self.running = false"
+rule = "the manager knows what the instance knows"
+
+[[bug]]
+name = "plugin-life-unloaded-in-a-call"
+file = "life.rs"
+find = "self.running && !resident && !in_call"
+plant = "self.running && !resident"
+rule = "a call keeps its plugin"
+
+[[bug]]
+name = "plugin-life-commands-unloaded"
+file = "life.rs"
+find = "self.running && !resident && !in_call"
+plant = "self.running && !in_call"
+rule = "a plugin with commands stays"
+
+[[bug]]
+name = "plugin-life-never-unloaded"
+file = "life.rs"
+find = "self.running && !resident && !in_call"
+plant = "false"
+rule = "after the last call nothing stays loaded"

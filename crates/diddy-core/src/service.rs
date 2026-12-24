@@ -258,6 +258,17 @@ struct Inner {
     token_refreshes: tokio::sync::watch::Sender<usize>,
 }
 
+/// See [`Core::cache_sizes`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheSizes {
+    /// Rooms with a live timeline, and the items of those that were open.
+    pub timelines: usize,
+    pub timeline_items: usize,
+    /// Encoded files of Matrix media and link cards, shared by all accounts.
+    pub media_files: usize,
+    pub media_bytes: usize,
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(handle) = self
@@ -287,6 +298,11 @@ pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send
 /// buffers for the session. The SDK would allow one per CPU core.
 const STORE_CONNECTIONS: usize = 4;
 
+/// The same for an account that starts in the background, which only syncs:
+/// one connection to write and one to read, each with less cache.
+const BACKGROUND_STORE_CONNECTIONS: usize = 2;
+const BACKGROUND_STORE_CACHE: u32 = 100_000;
+
 /// The store configuration every client of this process opens (#594): the
 /// SDK's low-memory defaults with an even smaller connection pool — a
 /// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
@@ -303,7 +319,7 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
 /// hashing that take a few hundred milliseconds of computing; the builder
 /// opens them in one task, where one waits for the other, and nothing shows
 /// until the last one is open.
-async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
+async fn open_stores(path: &Path, passphrase: &str, on_screen: bool) -> Result<StoreConfig> {
     /// Runs `open` on a thread of its own: the key takes too long for the
     /// threads that serve everything else.
     async fn elsewhere<S: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
@@ -314,7 +330,16 @@ async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
             .await?
             .map_err(Into::into)
     }
-    let config = || store_config(path, passphrase);
+    let config = || {
+        let config = store_config(path, passphrase);
+        if on_screen {
+            config
+        } else {
+            config
+                .pool_max_size(BACKGROUND_STORE_CONNECTIONS)
+                .cache_size(BACKGROUND_STORE_CACHE)
+        }
+    };
     let (state, crypto, events, media) = (config(), config(), config(), config());
     let (state, crypto, events, media) = tokio::try_join!(
         elsewhere(async move { SqliteStateStore::open_with_config(&state).await }),
@@ -657,6 +682,26 @@ impl Core {
         self.inner.on_screen.load(Ordering::Relaxed)
     }
 
+    /// Drops what this core only keeps to show things faster, for when nobody
+    /// looks at the app: the window is closed or the user went away. The open
+    /// room stays.
+    pub fn release_memory(&self) {
+        self.inner.timelines.drop_idle();
+        crate::media::clear_cache();
+    }
+
+    /// How much the caches of this core hold.
+    pub fn cache_sizes(&self) -> CacheSizes {
+        let (timelines, timeline_items) = self.inner.timelines.size();
+        let (media_files, media_bytes) = crate::media::cache_size();
+        CacheSizes {
+            timelines,
+            timeline_items,
+            media_files,
+            media_bytes,
+        }
+    }
+
     /// Marks this core's account as the one on screen or as one in the
     /// background, and tells the server: the account on screen shows its
     /// status again (online, or the manual Do Not Disturb or Invisible), an
@@ -873,7 +918,14 @@ impl Core {
 
         let client = Client::builder()
             .homeserver_url(&stored.homeserver)
-            .store_config(open_stores(&stored.store_dir, &stored.store_passphrase).await?)
+            .store_config(
+                open_stores(
+                    &stored.store_dir,
+                    &stored.store_passphrase,
+                    self.is_on_screen(),
+                )
+                .await?,
+            )
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -1581,8 +1633,8 @@ mod tests {
             .build()
             .await
             .unwrap();
-        assert!(open_stores(dir.path(), "right").await.is_ok());
-        assert!(open_stores(dir.path(), "wrong").await.is_err());
+        assert!(open_stores(dir.path(), "right", true).await.is_ok());
+        assert!(open_stores(dir.path(), "wrong", true).await.is_err());
     }
 
     #[test]

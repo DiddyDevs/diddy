@@ -240,7 +240,13 @@ fn settings_are_checked_kept_and_told() {
             )
             .is_err()
     );
+    // Nobody to tell yet: the plugin reads its settings when a call starts it.
+    let early = manager
+        .set_setting("watch-together", "muted", SettingValue::Toggle(true))
+        .expect("set");
+    assert!(early.replies.is_empty() && !manager.engine_started());
     // The plugin hears of a change (and reads its settings without failing).
+    manager.set_call(Some(call()));
     let changed = manager
         .set_setting("watch-together", "volume", SettingValue::Number(400))
         .expect("set");
@@ -261,7 +267,7 @@ fn settings_are_checked_kept_and_told() {
     // In a call the plugin keeps working with the new values.
     again.set_call(Some(call()));
     let muted = again
-        .set_setting("watch-together", "muted", SettingValue::Toggle(true))
+        .set_setting("watch-together", "muted", SettingValue::Toggle(false))
         .expect("set");
     assert_eq!(muted.replies[0].1, Ok(()));
 }
