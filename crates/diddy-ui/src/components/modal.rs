@@ -14,6 +14,7 @@ use super::sheet::{self, Pulled, SheetHandle, SheetParts};
 use super::{Button, ButtonVariant, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
+use crate::views::phone;
 
 /// Width of an [`Alert`].
 const ALERT_WIDTH: Pixels = px(320.);
@@ -796,8 +797,13 @@ fn backdrop(id: ElementId, theme: &Theme) -> Stateful<Div> {
         .justify_center()
         // Keeps the card off the window's edges when it is as tall as the window.
         .p(px(16.))
-        .bg(hsla(0., 0., 0., if theme.dark { 0.55 } else { 0.3 }))
         .occlude()
+        .child(phone::dim(hsla(
+            0.,
+            0.,
+            0.,
+            if theme.dark { 0.55 } else { 0.3 },
+        )))
 }
 
 /// The rounded card of a sheet or alert. Opaque like the menus: the previous

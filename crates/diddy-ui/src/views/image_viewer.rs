@@ -585,12 +585,11 @@ impl Render for ImageViewer {
             .top_0()
             .left_0()
             .size_full()
-            .overflow_hidden()
-            .bg(if phone {
+            .child(phone::dim(if phone {
                 gpui::black().opacity(1. - (place.down * 1.5).clamp(0., 0.8))
             } else {
                 STAGE
-            })
+            }))
             .text_color(ON_DARK)
             .occlude()
             .when(phone, |el| el.child(self.fingers(size, area, cx)))

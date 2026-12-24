@@ -772,11 +772,15 @@ impl Render for SettingsView {
             .id("settings")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(if theme.dark { 0.6 } else { 0.4 }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .child(phone::dim(gpui::black().opacity(if theme.dark {
+                0.6
+            } else {
+                0.4
+            })))
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))

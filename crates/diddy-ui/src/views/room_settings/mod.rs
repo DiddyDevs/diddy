@@ -557,6 +557,10 @@ impl RoomSettingsDialog {
 impl Render for RoomSettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        let viewing = self.media.viewer.is_some();
+        if std::mem::replace(&mut self.media.viewing, viewing) != viewing {
+            super::phone::layers_changed();
+        }
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
@@ -683,12 +687,16 @@ impl Render for RoomSettingsDialog {
             .id("room-settings")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(if theme.dark { 0.6 } else { 0.4 }))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .child(phone::dim(gpui::black().opacity(if theme.dark {
+                0.6
+            } else {
+                0.4
+            })))
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))

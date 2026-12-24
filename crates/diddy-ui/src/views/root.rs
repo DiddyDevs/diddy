@@ -4,7 +4,7 @@ use web_time::{Duration, Instant};
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{DismissEvent, Entity, FocusHandle, Focusable as _, Task, Window, div, px};
+use gpui::{DismissEvent, Edges, Entity, FocusHandle, Focusable as _, Task, Window, div, px};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
@@ -274,7 +274,9 @@ impl DiddyRoot {
         if page.is_some() && !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
             return;
         }
-        self.settings_open = true;
+        if !std::mem::replace(&mut self.settings_open, true) {
+            phone::layers_changed();
+        }
         self.settings_drop = None;
         crate::components::cover_tooltips(window);
         self.workspace
@@ -297,7 +299,9 @@ impl DiddyRoot {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        if std::mem::replace(&mut self.settings_open, false) {
+            phone::layers_changed();
+        }
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.stop_recording(cx));
             self.drop_settings_later(cx);
@@ -527,7 +531,12 @@ impl Render for DiddyRoot {
         } else {
             (Insets::default(), covered.top, covered.bottom)
         };
-        phone::set_insets(insets, narrow, window);
+        let outside = Edges {
+            top,
+            bottom,
+            ..covered
+        };
+        phone::set_insets(insets, outside, narrow, window);
         let app = div()
             .relative()
             .size_full()
@@ -581,6 +590,8 @@ impl Render for DiddyRoot {
             .child(press::follow_touches())
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            // Before everything that scrolls.
+            .when(narrow, |app| app.child(phone::follow_pans()))
             .child(self.backdrop.clone())
             .child(content)
             .children(drag_strip)

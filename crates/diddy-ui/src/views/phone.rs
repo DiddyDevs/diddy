@@ -14,11 +14,13 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackGestureEvent, BoxShadow, ClickEvent, Context, DispatchPhase, Div, Edges,
     FontWeight, Hsla, LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    PlatformInput, SharedString, TouchPhase, Window, canvas, div, point, px, relative,
+    PlatformInput, ScrollEvent, ScrollSource, SharedString, TouchPhase, Window, canvas, div, point,
+    px, relative,
 };
 
 use crate::components::{IconButton, IconButtonSize, h_flex, v_flex};
 use crate::icons::Icon;
+use crate::phone_model::pan::Pan;
 use crate::theme::Theme;
 use crate::views::DiddyRoot;
 
@@ -45,6 +47,23 @@ pub fn insets() -> Insets {
     INSETS.get()
 }
 
+thread_local! {
+    static OUTSIDE: Cell<Edges<Pixels>> = Cell::default();
+}
+
+/// Dims all of the window, the first child of what covers the app: the edges that the window keeps
+/// clear of on a tablet as well.
+pub fn dim(color: Hsla) -> Div {
+    let outside = OUTSIDE.get();
+    div()
+        .absolute()
+        .top(-outside.top)
+        .right(-outside.right)
+        .bottom(-outside.bottom)
+        .left(-outside.left)
+        .bg(color)
+}
+
 /// What the home indicator covers of something that ends above the keyboard anyway.
 pub fn home_indicator() -> Pixels {
     let insets = insets();
@@ -53,6 +72,43 @@ pub fn home_indicator() -> Pixels {
     } else {
         insets.bottom
     }
+}
+
+thread_local! {
+    static LAYERS: Cell<u64> = const { Cell::new(0) };
+    static PAN: Cell<Pan> = Cell::default();
+}
+
+/// Grows whenever something is laid over the screen or goes away, see [`Pan`].
+pub fn layers() -> u64 {
+    LAYERS.get()
+}
+
+pub(crate) fn layers_changed() {
+    LAYERS.set(LAYERS.get() + 1);
+}
+
+/// Keeps what is left of a pan from what shows up under it. Has to be drawn before everything
+/// that listens to scrolling: capture listeners run in the order they were painted.
+pub fn follow_pans() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, _, window, _| {
+            window.on_mouse_event(|event: &ScrollEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || event.source != ScrollSource::Touch {
+                    return;
+                }
+                let mut pan = PAN.get();
+                let goes_on = pan.step(event.touch_phase, layers());
+                PAN.set(pan);
+                if !goes_on {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 thread_local! {
@@ -65,12 +121,13 @@ pub fn in_message(width: f32) -> f32 {
     MESSAGE_WIDTH.get().map_or(width, |most| width.min(most))
 }
 
-/// What the screens keep clear of from this frame on.
-pub(super) fn set_insets(insets: Insets, phone: bool, window: &mut Window) {
+/// What the screens keep clear of from this frame on, and what the window does so for all of them.
+pub(super) fn set_insets(insets: Insets, outside: Edges<Pixels>, phone: bool, window: &mut Window) {
     // The avatar with the space around it, and the margin at the other edge.
     let most = phone.then(|| f32::from(window.viewport_size().width) - 76. - 16.);
     let moved = MESSAGE_WIDTH.replace(most) != most;
-    if INSETS.replace(insets) != insets || moved {
+    let grown = OUTSIDE.replace(outside) != outside;
+    if INSETS.replace(insets) != insets || moved || grown {
         // Views that are kept from the last frame would not notice.
         window.refresh();
     }

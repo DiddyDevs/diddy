@@ -98,6 +98,8 @@ pub struct Workspace {
     poll_dialog: Entity<PollDialog>,
     /// The full-size picture overlay, open while the user looks at one.
     viewer: Option<Entity<ImageViewer>>,
+    /// Which of the full-screen viewers the last frame had.
+    full_screen: [bool; 3],
     /// A plugin's slash command is running; Enter waits for it.
     command_running: bool,
     /// The text file overlay of "Open File".
@@ -461,6 +463,7 @@ impl Workspace {
             add_menu: None,
             poll_dialog: cx.new(PollDialog::new),
             viewer: None,
+            full_screen: [false; 3],
             command_running: false,
             text_viewer: None,
             pdf_viewer: None,
@@ -913,6 +916,15 @@ impl Render for Workspace {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let black = self.viewer.is_some() || self.pdf_viewer.is_some();
+        // Seen here, wherever one was opened or closed, and before a frame without it takes input.
+        let full_screen = [
+            self.viewer.is_some(),
+            self.text_viewer.is_some(),
+            self.pdf_viewer.is_some(),
+        ];
+        if std::mem::replace(&mut self.full_screen, full_screen) != full_screen {
+            super::phone::layers_changed();
+        }
         cx.defer(move |cx| crate::set_on_black(black, cx));
         self.sync_plugin_page(cx);
         if self.state.read(cx).calls.active_room().is_none() {

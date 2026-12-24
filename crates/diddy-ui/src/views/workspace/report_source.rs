@@ -311,8 +311,13 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .p(px(16.))
-                .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
                 .occlude()
+                .child(crate::views::phone::dim(hsla(
+                    0.,
+                    0.,
+                    0.,
+                    if theme.dark { 0.6 } else { 0.4 },
+                )))
                 .child(
                     v_flex()
                         .w_full()

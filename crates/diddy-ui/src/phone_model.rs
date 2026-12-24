@@ -8,6 +8,7 @@ pub mod bounce;
 pub mod flick;
 pub mod glide;
 pub mod nav;
+pub mod pan;
 pub mod pull;
 
 /// The narrowest window with the columns side by side.

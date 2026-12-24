@@ -275,7 +275,7 @@ impl Render for TextViewer {
             .left_0()
             .size_full()
             .items_center()
-            .bg(STAGE)
+            .child(phone::dim(STAGE))
             .occlude()
             // A click on the dark area around the text closes the viewer.
             .on_mouse_down(

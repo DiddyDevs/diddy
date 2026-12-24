@@ -61,6 +61,7 @@ impl Workspace {
                 self.leave_fields(window, cx);
             }
             self.nav_depth = depth;
+            phone::layers_changed();
         }
         let moves = self.state.read(cx).moves();
         if std::mem::replace(&mut self.nav_moves, moves) != moves {

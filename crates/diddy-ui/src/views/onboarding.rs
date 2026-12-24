@@ -789,7 +789,12 @@ impl OnboardingGuide {
                 }
                 el.items_center()
                     .justify_center()
-                    .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
+                    .child(super::phone::dim(hsla(
+                        0.,
+                        0.,
+                        0.,
+                        if theme.dark { 0.6 } else { 0.4 },
+                    )))
                     .child(
                         // As wide as [`sheet_width`] says, and only as tall as its
                         // content (at most 92 % of the window), so no blank area

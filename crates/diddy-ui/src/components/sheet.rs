@@ -52,8 +52,12 @@ struct SheetState {
 impl SheetState {
     fn new(cx: &mut Context<Self>) -> Self {
         OPEN.set(OPEN.get() + 1);
-        cx.on_release(|_, _| OPEN.set(OPEN.get().saturating_sub(1)))
-            .detach();
+        phone::layers_changed();
+        cx.on_release(|_, _| {
+            OPEN.set(OPEN.get().saturating_sub(1));
+            phone::layers_changed();
+        })
+        .detach();
         Self {
             pull: Pull::default(),
             then: None,

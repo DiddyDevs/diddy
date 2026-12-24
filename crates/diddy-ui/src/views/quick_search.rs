@@ -443,8 +443,13 @@ impl Render for QuickSearch {
             .items_center()
             .pt(top)
             .px(px(16.))
-            .bg(hsla(0., 0., 0., if theme.dark { 0.55 } else { 0.35 }))
             .occlude()
+            .child(phone::dim(hsla(
+                0.,
+                0.,
+                0.,
+                if theme.dark { 0.55 } else { 0.35 },
+            )))
             .child(
                 v_flex()
                     .w(px(600.))

@@ -610,7 +610,7 @@ impl Render for PdfViewer {
             .top_0()
             .left_0()
             .size_full()
-            .bg(STAGE)
+            .child(phone::dim(STAGE))
             .text_color(ON_DARK)
             .occlude()
             // A click on the dark area around the page closes the viewer.
