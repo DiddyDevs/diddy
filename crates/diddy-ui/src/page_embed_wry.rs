@@ -8,9 +8,20 @@
 
 use gpui::Window;
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::{NewWindowResponse, Rect, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PermissionKind, PermissionResponse, Rect, WebView, WebViewBuilder};
 
 use crate::plugin_page_model::LogicalRect;
+
+/// What a plugin's page gets when it asks for a permission: nothing the user would have to
+/// agree to. Without a handler wry grants camera and microphone on macOS without a question, on
+/// the access Diddy itself has for calls.
+fn permission_answer(kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        // Windows asks about autoplay too, and the video player needs it.
+        PermissionKind::Autoplay => PermissionResponse::Default,
+        _ => PermissionResponse::Deny,
+    }
+}
 
 #[derive(Default)]
 pub struct Embedded {
@@ -42,6 +53,7 @@ impl Embedded {
                 .with_url(url)
                 .with_bounds(wry_rect(rect))
                 .with_autoplay(true)
+                .with_permission_handler(permission_answer)
                 .with_background_color((0, 0, 0, 255))
                 // Links of the page (a player's "Watch on YouTube", ...) do not open windows of
                 // their own; the plugin's panel can have a link for the browser.
@@ -87,5 +99,28 @@ impl Embedded {
     /// Ends the page (and the video) for good.
     pub fn destroy(&mut self) {
         *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_page_gets_autoplay_and_nothing_else() {
+        for kind in [
+            PermissionKind::Microphone,
+            PermissionKind::Camera,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Geolocation,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Other,
+        ] {
+            assert_eq!(permission_answer(kind), PermissionResponse::Deny, "{kind}");
+        }
+        assert_eq!(
+            permission_answer(PermissionKind::Autoplay),
+            PermissionResponse::Default
+        );
     }
 }
