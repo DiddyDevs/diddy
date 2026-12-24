@@ -94,7 +94,7 @@ pub enum PluginStatus {
         reason: String,
         disabled: bool,
     },
-    /// Its manifest is no longer accepted: it does not run until an update fixes it.
+    /// Its manifest cannot be used: it does not run until an update fixes it.
     Broken {
         reason: String,
     },
@@ -416,7 +416,10 @@ impl PluginManager {
                 match entries.get(&plugin.manifest.id) {
                     Some(entry) => {
                         let mut info = entry.info();
-                        if info.plugin.manifest != plugin.manifest {
+                        // A stand-in may equal the manifest it replaces.
+                        if info.plugin.manifest != plugin.manifest
+                            || info.plugin.broken != plugin.broken
+                        {
                             // Updated on disk: start from a clean slate.
                             info.reset();
                             updated.push(entry.clone());
