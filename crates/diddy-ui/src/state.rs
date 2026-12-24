@@ -898,6 +898,14 @@ impl AppState {
         &self.core
     }
 
+    /// See [`Core::release_memory`]; also for the accounts in the background.
+    pub(crate) fn release_memory(&self) {
+        self.core.release_memory();
+        for account in &self.background {
+            account.core.release_memory();
+        }
+    }
+
     /// The signed-in user.
     pub fn own_user_id(&self) -> Option<&str> {
         match &self.session {
@@ -1309,6 +1317,9 @@ impl AppState {
             matches!(self.session, SessionState::LoggedIn { .. }) && !self.session_expired;
         if let Some(idle) = self.idle.report(now, signed_in) {
             tracing::info!("automatic idle: {}", if idle { "away" } else { "back" });
+            if idle {
+                cx.defer(crate::unwatched::release);
+            }
             // Every core is told, so that an account that is brought on screen
             // later knows; only the one on screen shows it, the accounts in the
             // background are offline (see `Core::set_idle`).

@@ -107,6 +107,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod unseen_model;
+mod unwatched;
 mod verification_model;
 mod verification_prompt_model;
 mod video_model;
@@ -202,6 +203,7 @@ pub fn init(
     plugins::init(plugin_dir, cx);
     desktop::init(cx);
     idle::init(cx);
+    unwatched::init(cx);
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
     companion::init(cx);
