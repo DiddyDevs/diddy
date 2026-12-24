@@ -2231,6 +2231,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-browser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "diddy-i18n",
+ "diddy-spec",
+ "diddy-spell",
+ "futures-util",
+ "gpui",
+ "gpui_platform",
+ "js-sys",
+ "matrix-sdk 0.20.0",
+ "matrix-sdk-base",
+ "matrix-sdk-ui 0.20.0",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "unicode-segmentation",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "diddy-browser-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brotli 9.1.5",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "diddy-call"
 version = "0.1.0"
 dependencies = [
@@ -5000,10 +5043,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -6207,6 +6252,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "gloo-utils",
+ "growable-bloom-filter",
  "hkdf",
  "itertools 0.15.0",
  "js-sys",

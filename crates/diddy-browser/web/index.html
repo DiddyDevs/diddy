@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Diddy</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="boot" role="status">
+    <img src="icon.svg" alt="" width="72" height="72">
+    <p id="boot-text">Loading Diddy …</p>
+    <p id="boot-detail" hidden></p>
+    <button id="boot-reload" type="button" hidden>Try again</button>
+    <noscript><p>Diddy needs JavaScript and WebAssembly.</p></noscript>
+  </div>
+  <script type="module" src="start.js"></script>
+</body>
+</html>

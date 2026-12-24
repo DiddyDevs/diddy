@@ -1,0 +1,12 @@
+# Only what the build needs; `assets` because the client compiles files from there in.
+# rust-toolchain.toml stays out so the image's own Rust is used instead of rustup downloading
+# the components listed there.
+*
+!.cargo
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!assets
+!crates
+!vendor
+**/target
