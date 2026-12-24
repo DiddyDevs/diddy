@@ -15,15 +15,12 @@ impl Pan {
     /// Whether the event goes on to what is on the screen. `layers` grows whenever something is
     /// laid over the screen or goes away.
     pub fn step(&mut self, phase: TouchPhase, layers: u64) -> bool {
-        match phase {
-            TouchPhase::Started => {
-                self.began = Some(layers);
-                true
-            }
-            TouchPhase::Moved => self.began == Some(layers),
-            // Whoever followed the finger must hear that it is over; it hardly moves any more.
-            TouchPhase::Ended | TouchPhase::Cancelled => true,
+        if phase == TouchPhase::Started {
+            self.began = Some(layers);
         }
+        // Whoever followed the finger must hear that it is over; it hardly moves any more.
+        let over = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        over || self.began == Some(layers)
     }
 }
 

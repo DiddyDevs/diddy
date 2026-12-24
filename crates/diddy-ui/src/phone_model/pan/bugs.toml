@@ -3,20 +3,20 @@
 [[bug]]
 name = "pan-momentum-reaches-what-shows-up-under-it"
 file = "phone_model/pan.rs"
-find = "self.began == Some(layers)"
-plant = "self.began.is_some()"
+find = "over || self.began == Some(layers)"
+plant = "over || self.began.is_some()"
 rule = "what a finger moves is what it touched"
 
 [[bug]]
 name = "pan-forgotten-at-the-lift"
 file = "phone_model/pan.rs"
-find = "TouchPhase::Ended | TouchPhase::Cancelled => true,"
-plant = "TouchPhase::Ended | TouchPhase::Cancelled => {\n                self.began = None;\n                true\n            }"
+find = "over || self.began == Some(layers)"
+plant = "(over && self.began.take().is_none_or(|_| true)) || self.began == Some(layers)"
 rule = "a pan nobody interferes with arrives whole"
 
 [[bug]]
 name = "pan-the-end-is-kept-back-too"
 file = "phone_model/pan.rs"
-find = "TouchPhase::Ended | TouchPhase::Cancelled => true,"
-plant = "TouchPhase::Ended | TouchPhase::Cancelled => self.began == Some(layers),"
+find = "over || self.began == Some(layers)"
+plant = "self.began == Some(layers)"
 rule = "the end is always heard"
