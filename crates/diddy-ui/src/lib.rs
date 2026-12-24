@@ -74,6 +74,8 @@ mod options_rooms_upkeep;
 mod originals;
 mod pdf_model;
 mod pdf_render;
+mod phone_model;
+mod phone_theme;
 mod planned_ui;
 mod plugin_calls;
 mod plugin_page;

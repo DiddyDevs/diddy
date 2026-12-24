@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use diddy_core::companion::CompanionView;
+use diddy_core::companion_phone::PhoneRoleView;
 use diddy_core::{
     CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallSessionView,
     CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
@@ -78,6 +79,8 @@ pub struct CallUiState {
     mic_before_deafen: bool,
     /// The phone that is camera and microphone of our call (#90).
     pub companion: Option<CompanionView>,
+    /// This device as the camera and microphone of the user's computer.
+    pub phone_role: PhoneRoleView,
     /// Calls on offer, oldest first, at most one per room.
     incoming: Vec<IncomingCall>,
 }

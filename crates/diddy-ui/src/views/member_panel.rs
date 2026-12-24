@@ -22,6 +22,7 @@ use crate::membership_model::{
     member_badge, member_result_label, member_rows_indexed, member_subtitle, member_tag,
     no_members_label,
 };
+use crate::phone_model::{drawer_width, is_phone};
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
@@ -54,13 +55,10 @@ enum Menu {
 /// The panel as a cached view: typing in the composer redraws the workspace
 /// but reuses the members until the panel notifies (#559). It notifies on
 /// every app state change, which holds presence and profiles.
-pub fn cached(panel: &Entity<MemberPanel>) -> impl IntoElement {
-    panel.clone().cached(
-        StyleRefinement::default()
-            .w(PANEL_WIDTH)
-            .h_full()
-            .flex_none(),
-    )
+pub fn cached(panel: &Entity<MemberPanel>, width: Pixels) -> impl IntoElement {
+    panel
+        .clone()
+        .cached(StyleRefinement::default().w(width).h_full().flex_none())
 }
 
 pub struct MemberPanel {
@@ -793,7 +791,7 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 }
 
 impl Render for MemberPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let can_invite = self.members.as_ref().is_some_and(|list| list.can_invite);
@@ -821,11 +819,16 @@ impl Render for MemberPanel {
         let filter_chip = self.render_filter_chip(&theme, cx);
 
         v_flex()
-            .w(PANEL_WIDTH)
+            .w(drawer_width(
+                window.viewport_size().width.into(),
+                PANEL_WIDTH,
+            ))
             .h_full()
             .flex_none()
             // Rightmost child of the card: its fill must follow the card's corner.
-            .rounded_r(radius::CARD_INNER)
+            .when(!is_phone(window.viewport_size().width.into()), |el| {
+                el.rounded_r(radius::CARD_INNER)
+            })
             .bg(theme.side_panel)
             .child(
                 h_flex()

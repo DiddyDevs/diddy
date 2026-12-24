@@ -160,6 +160,8 @@ pub enum CoreEvent {
     /// The phone that is camera and microphone of our call (#90), or `None`
     /// when there is none (any more).
     Companion(Option<CompanionView>),
+    /// This device as camera and microphone of the user's computer.
+    PhoneRole(crate::companion_phone::PhoneRoleView),
     /// End-to-end encryption state of this session changed.
     Encryption(EncryptionStatus),
     /// A verification flow started or advanced; replaces the flow with the same id.

@@ -6,6 +6,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
 use super::Workspace;
 use crate::components::ContextMenu;
+use crate::icons::Icon;
 use crate::membership_model::drawer_room;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::profile_card::ProfileCard;
@@ -166,7 +167,57 @@ impl Workspace {
             })
             .ok();
         };
-        let menu = ContextMenu::new(position, dismiss.clone()).align_end();
+        let mut menu = ContextMenu::new(position, dismiss.clone()).align_end();
+        // What the narrow header has no room for.
+        if self.state.read(cx).phone {
+            let (search, members) = (cx.weak_entity(), cx.weak_entity());
+            let (threads, pins) = (cx.weak_entity(), cx.weak_entity());
+            menu = menu
+                .item_with_icon(
+                    diddy_i18n::t!("Search"),
+                    Icon::Search,
+                    move |_, window, cx| {
+                        search
+                            .update(cx, |this, cx| {
+                                this.membership_close_menu(cx);
+                                this.toggle_quick_search(window, cx);
+                            })
+                            .ok();
+                    },
+                )
+                .item_with_icon(diddy_i18n::t!("Members"), Icon::User, move |_, _, cx| {
+                    members
+                        .update(cx, |this, cx| {
+                            this.membership_close_menu(cx);
+                            this.toggle_members(cx);
+                        })
+                        .ok();
+                })
+                .item_with_icon(
+                    diddy_i18n::t!("Threads"),
+                    Icon::Message,
+                    move |_, window, cx| {
+                        threads
+                            .update(cx, |this, cx| {
+                                this.membership_close_menu(cx);
+                                this.toggle_thread_list(window, cx);
+                            })
+                            .ok();
+                    },
+                )
+                .item_with_icon(
+                    diddy_i18n::t!("Pinned Messages"),
+                    Icon::Pin,
+                    move |_, _, cx| {
+                        pins.update(cx, |this, cx| {
+                            this.membership_close_menu(cx);
+                            this.open_pins(cx);
+                        })
+                        .ok();
+                    },
+                )
+                .separator();
+        }
         Some(room_menu::header_items(
             menu,
             &self.room_menu,
@@ -180,11 +231,11 @@ impl Workspace {
         ))
     }
 
-    pub(super) fn member_panel(&self) -> Option<AnyElement> {
+    pub(super) fn member_panel(&self, width: Pixels) -> Option<AnyElement> {
         self.membership
             .panel
             .as_ref()
-            .map(|panel| crate::views::member_panel::cached(panel).into_any_element())
+            .map(|panel| crate::views::member_panel::cached(panel, width).into_any_element())
     }
 
     /// Opens a room someone mentioned: one we are in is shown, any other (or an

@@ -7,8 +7,13 @@ use gpui::{
 };
 
 const DEFAULT_SIZE: (f32, f32) = (1200., 800.);
-/// Leaves 452 px for the room beside the rail, room list and card edge.
-pub(crate) const MIN_SIZE: (i32, i32) = (800, 540);
+/// The width the columns are laid out for: leaves 452 px for the room beside the rail, room list
+/// and card edge. Drawers float above the room in narrower windows.
+pub(crate) const COLUMNS_WIDTH: f32 = 800.;
+/// Below [`COLUMNS_WIDTH`] the layout is that of a phone, see [`crate::phone_model`].
+const MIN_SIZE: (i32, i32) = (360, 540);
+/// Whether the app decides on the size of its window. A page and a phone app fill what they get.
+const OWN_SIZE: bool = !cfg!(any(target_family = "wasm", target_os = "ios"));
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct StateFile(PathBuf);
@@ -87,6 +92,7 @@ pub(crate) fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
     cx.observe_window_bounds(window, move |_, window, cx| {
         let target = resize_target(window.window_bounds());
         if let Some(size) = target
+            && OWN_SIZE
             && !correcting
         {
             window.resize(size);
@@ -163,7 +169,7 @@ mod tests {
 
     #[test]
     fn only_undersized_windowed_bounds_are_corrected() {
-        let small = Bounds::new(point(px(0.), px(0.)), size(px(420.), px(300.)));
+        let small = Bounds::new(point(px(0.), px(0.)), size(px(320.), px(300.)));
         assert_eq!(
             resize_target(WindowBounds::Windowed(small)),
             Some(min_size())
@@ -172,14 +178,14 @@ mod tests {
         assert_eq!(resize_target(WindowBounds::Fullscreen(small)), None);
         let windowed = |w, h| WindowBounds::Windowed(Bounds::new(small.origin, size(px(w), px(h))));
         assert_eq!(
-            resize_target(windowed(700., 600.)),
-            Some(size(px(800.), px(600.)))
+            resize_target(windowed(300., 600.)),
+            Some(size(px(360.), px(600.)))
         );
         assert_eq!(
             resize_target(windowed(1000., 500.)),
             Some(size(px(1000.), px(540.)))
         );
-        assert_eq!(resize_target(windowed(800., 540.)), None);
+        assert_eq!(resize_target(windowed(360., 540.)), None);
         assert_eq!(resize_target(windowed(1200., 800.)), None);
         assert_eq!(resize_target(windowed(0., 0.)), None);
     }

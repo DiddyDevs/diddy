@@ -290,7 +290,11 @@ pub(super) fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
 
 /// Asks for the next picture of a stream, in the size it is drawn at. Only what
 /// is on the screen is painted, so a tile that is scrolled away asks for none.
-fn asks_for_pictures(slot: FrameSlot, zoom: f32, fills: bool) -> impl IntoElement {
+pub(in crate::views) fn asks_for_pictures(
+    slot: FrameSlot,
+    zoom: f32,
+    fills: bool,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let shown = bounds.intersect(&window.content_mask().bounds);

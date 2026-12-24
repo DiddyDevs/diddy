@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnchoredPositionMode, AnyElement, App, ClickEvent, Context, Entity, Hsla, IntoElement,
-    Keystroke, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle, SharedString, Styled,
-    Subscription, Window, anchored, deferred, div, point, prelude::*, px,
+    Keystroke, Length, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle, SharedString,
+    Styled, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::motion::{self, From};
@@ -447,6 +447,7 @@ fn render_item(
     current: bool,
     icons: bool,
     dismiss: Dismiss,
+    height: Length,
     theme: &Theme,
 ) -> AnyElement {
     let (color, hover, active) = tone_colors(item.tone, theme);
@@ -455,7 +456,7 @@ fn render_item(
     h_flex()
         .id(("context-menu-item", ix))
         .relative()
-        .h(ITEM_HEIGHT)
+        .h(height)
         .flex_none()
         .gap(px(10.))
         .px(px(8.))
@@ -515,6 +516,11 @@ impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::plugin_page::cover();
         let theme = cx.theme().clone();
+        let height: Length = if crate::state::on_phone(cx) {
+            px(crate::phone_model::TOUCH_TARGET).into()
+        } else {
+            ITEM_HEIGHT.into()
+        };
         let dismiss = self.on_dismiss.clone();
         let start = self.start;
         let keys = window.use_keyed_state("context-menu-keys", cx, |window, cx| {
@@ -578,6 +584,7 @@ impl RenderOnce for ContextMenu {
                     is_current,
                     icons,
                     self.on_dismiss.clone(),
+                    height,
                     &theme,
                 ))
             });

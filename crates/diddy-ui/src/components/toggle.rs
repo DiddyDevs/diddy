@@ -41,25 +41,57 @@ impl Toggle {
 }
 
 /// The switch: a track with a knob that slides to the side it stands on.
-const TRACK: (f32, f32) = (40., 24.);
-const KNOB: f32 = 18.;
+#[derive(Clone, Copy)]
+struct Shape {
+    track: (f32, f32),
+    knob: f32,
+}
 
-/// How far the knob is from the left edge of the track.
-fn knob_left(checked: bool) -> f32 {
-    let margin = (TRACK.1 - KNOB) / 2.;
-    if checked {
-        TRACK.0 - KNOB - margin
-    } else {
-        margin
+const DESKTOP: Shape = Shape {
+    track: (40., 24.),
+    knob: 18.,
+};
+/// The size of the switch of iOS.
+const PHONE: Shape = Shape {
+    track: (51., 31.),
+    knob: 27.,
+};
+
+impl Shape {
+    fn margin(self) -> f32 {
+        (self.track.1 - self.knob) / 2.
+    }
+
+    /// How far the knob is from the left edge of the track.
+    fn knob_left(self, checked: bool) -> f32 {
+        if checked {
+            self.track.0 - self.knob - self.margin()
+        } else {
+            self.margin()
+        }
     }
 }
 
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let phone = crate::state::on_phone(cx);
+        let shape = if phone { PHONE } else { DESKTOP };
         let theme = cx.theme();
         let checked = self.checked;
         let (track, track_hover, knob) = if checked {
-            (theme.primary, theme.primary_hover, theme.primary_foreground)
+            (
+                if phone { theme.success } else { theme.primary },
+                if phone {
+                    theme.success
+                } else {
+                    theme.primary_hover
+                },
+                if phone {
+                    gpui::white()
+                } else {
+                    theme.primary_foreground
+                },
+            )
         } else {
             (
                 theme.foreground.opacity(0.22),
@@ -75,15 +107,15 @@ impl RenderOnce for Toggle {
             .id(self.id)
             .relative()
             .flex_none()
-            .w(px(TRACK.0))
-            .h(px(TRACK.1))
+            .w(px(shape.track.0))
+            .h(px(shape.track.1))
             .rounded_full()
             .bg(track)
             .child(
                 div()
                     .absolute()
-                    .top(px((TRACK.1 - KNOB) / 2.))
-                    .size(px(KNOB))
+                    .top(px(shape.margin()))
+                    .size(px(shape.knob))
                     .rounded_full()
                     .bg(knob)
                     .shadow(vec![gpui::BoxShadow {
@@ -95,7 +127,7 @@ impl RenderOnce for Toggle {
                     }])
                     .with_spring(
                         "knob",
-                        SpringAnimation::new(motion::SNAP).to(px(knob_left(checked))),
+                        SpringAnimation::new(motion::SNAP).to(px(shape.knob_left(checked))),
                         |el, left| el.left(left),
                     ),
             );
@@ -120,8 +152,10 @@ mod tests {
 
     #[test]
     fn the_knob_keeps_the_same_margin_on_both_sides() {
-        let right = TRACK.0 - knob_left(true) - KNOB;
-        assert_eq!(knob_left(false), right);
-        assert!(knob_left(true) > knob_left(false));
+        for shape in [DESKTOP, PHONE] {
+            let right = shape.track.0 - shape.knob_left(true) - shape.knob;
+            assert_eq!(shape.knob_left(false), right);
+            assert!(shape.knob_left(true) > shape.knob_left(false));
+        }
     }
 }

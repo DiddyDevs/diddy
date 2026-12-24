@@ -59,6 +59,7 @@ use crate::timeline_model::{
 
 mod cover;
 mod left_rooms;
+mod phone;
 mod retention;
 mod state_rows;
 mod typing;
@@ -972,8 +973,10 @@ impl TimelineView {
         cx: &Context<Self>,
     ) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
         let view = cx.weak_entity();
-        move |over, _, cx| {
-            let over = *over;
+        move |over, window, cx| {
+            // A finger points at nothing once it is lifted; a long press opens the menu.
+            let touch = window.last_input_was_touch() || crate::state::on_phone(cx);
+            let over = *over && !touch;
             view.update(cx, |this, cx| {
                 if this.hover.on(ix, part, over) {
                     cx.notify();
@@ -1562,6 +1565,29 @@ impl TimelineView {
         }
     }
 
+    /// Where a message stands on a phone; `None` on wider screens.
+    fn phone_place(
+        &self,
+        ix: usize,
+        event: &EventItem,
+        first: bool,
+        cx: &App,
+    ) -> Option<phone::Place> {
+        let state = self.state.read(cx);
+        if !state.phone {
+            return None;
+        }
+        let next = (ix + 1..self.items.len()).find(
+            |&next| !matches!(&self.items[next].kind, ItemKind::Event(e) if !self.filter.shows(e)),
+        );
+        Some(phone::Place {
+            own: state.own_user_id() == Some(event.sender.id.as_str()),
+            first,
+            last: next.is_none_or(|next| is_group_start(&self.items, next, &self.filter)),
+            names: !state.selected_room().is_some_and(|room| room.is_direct),
+        })
+    }
+
     fn render_event(
         &mut self,
         ix: usize,
@@ -1575,6 +1601,12 @@ impl TimelineView {
             let content = content.clone();
             return self.render_state_event(ix, event, &content, cx);
         }
+        let place = self.phone_place(ix, &event, group_start, cx);
+        // The colours of the text: those of the user's own bubble are others.
+        let ink = match place {
+            Some(place) if place.own => phone::own_colours(&theme),
+            _ => theme.clone(),
+        };
 
         let sending = event.send_state == SendState::Sending;
         let mut shape = model::row_layout(self.layout, group_start);
@@ -1739,6 +1771,9 @@ impl TimelineView {
         };
         let quote = quoted.map(|(reply, kind)| {
             let reply = reply.without_expired(self.filter.expired_before_ms);
+            if place.is_some() {
+                return phone::quote(ix, &reply, kind, &handler, &theme);
+            }
             let indent = px(model::body_indent(self.layout, columns));
             let avatar = if shape.avatar_column {
                 px(columns.avatar)
@@ -1761,7 +1796,7 @@ impl TimelineView {
             &event.relations.reactions,
             &handler,
             available.react,
-            Some(hovered),
+            (place.is_none()).then_some(hovered),
             &theme,
             Some(cx.entity_id()),
             cx,
@@ -1786,15 +1821,75 @@ impl TimelineView {
         let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
         let bar = (available.any() && self.shows_bar(ix, &event))
             .then(|| self.render_action_bar(ix, &event, available, group_start, cx));
-        let (above, below) = model::row_padding(group_start, for_me);
+        let editing = editor.is_some();
+        let content = match (editor, &event.card, &event.content) {
+            (Some(editor), _, _) => editor,
+            (None, Some(card), _) => message_cards::render(
+                &card_key(ix, &event),
+                card,
+                self.room_id.as_deref(),
+                IMAGE_MAX.0,
+                Some(cx.entity_id()),
+                cx,
+            ),
+            (None, None, EventContent::Poll(poll)) => PollCard {
+                id: ElementId::named_usize("poll", ix),
+                poll,
+                me: self.state.read(cx).own_user_id(),
+                can_vote: available.react,
+                failed: event
+                    .event_id
+                    .as_ref()
+                    .is_some_and(|id| self.failed_votes.contains(id)),
+            }
+            .render(&theme, handler.clone()),
+            (None, _, _) => render_content(&event, rich.zip(mentions), &ink, cx),
+        };
+        let (above, below) = if place.is_some() {
+            (1., 1.)
+        } else {
+            model::row_padding(group_start, for_me)
+        };
 
+        let inner = match place {
+            Some(place) => {
+                let parts = phone::Parts {
+                    body: content,
+                    bubble: model::in_bubble(&event) && !editing,
+                    link_cards,
+                    quote,
+                    chips,
+                    thread,
+                    not_sent,
+                    time: self.time_labels.clock_label(event.timestamp_ms).to_string(),
+                };
+                phone::message(ix, &event, place, parts, &theme, cx)
+            }
+            None => v_flex()
+                .w_full()
+                // A reply's quote sits above the avatar row, joined to the avatar.
+                .children(quote)
+                .child(
+                    h_flex().items_start().w_full().child(gutter).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .children(header)
+                            .child(bubble(shape, &theme, content, link_cards))
+                            .children(chips)
+                            .children(thread)
+                            .children(not_sent),
+                    ),
+                )
+                .into_any_element(),
+        };
         let row = v_flex()
             .id(ElementId::named_usize("event", ix))
             .relative()
             .w_full()
             .flex_none()
-            .pl(px(12.))
-            .pr(px(8.))
+            .pl(px(if place.is_some() { 4. } else { 12. }))
+            .pr(px(if place.is_some() { 4. } else { 8. }))
             .pt(px(above))
             .pb(px(below))
             .rounded(radius::ROW)
@@ -1803,7 +1898,7 @@ impl TimelineView {
             .on_hover(self.hover_listener(ix, Part::Row, cx))
             .when(hovered, |row| row.bg(theme.list_hover))
             // Mentions of me and replies to me.
-            .when(for_me, |row| {
+            .when(for_me && place.is_none(), |row| {
                 row.bg(theme.primary.opacity(if hovered { 0.15 } else { 0.10 }))
                     .child(
                         div()
@@ -1827,47 +1922,7 @@ impl TimelineView {
                     }),
                 )
             })
-            // A reply's quote sits above the avatar row, joined to the avatar.
-            .children(quote)
-            .child(
-                h_flex().items_start().w_full().child(gutter).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .children(header)
-                        .child(bubble(
-                            shape,
-                            &theme,
-                            match (editor, &event.card, &event.content) {
-                                (Some(editor), _, _) => editor,
-                                (None, Some(card), _) => message_cards::render(
-                                    &card_key(ix, &event),
-                                    card,
-                                    self.room_id.as_deref(),
-                                    IMAGE_MAX.0,
-                                    Some(cx.entity_id()),
-                                    cx,
-                                ),
-                                (None, None, EventContent::Poll(poll)) => PollCard {
-                                    id: ElementId::named_usize("poll", ix),
-                                    poll,
-                                    me: self.state.read(cx).own_user_id(),
-                                    can_vote: available.react,
-                                    failed: event
-                                        .event_id
-                                        .as_ref()
-                                        .is_some_and(|id| self.failed_votes.contains(id)),
-                                }
-                                .render(&theme, handler.clone()),
-                                (None, _, _) => render_content(&event, rich.zip(mentions), cx),
-                            },
-                            link_cards,
-                        ))
-                        .children(chips)
-                        .children(thread)
-                        .children(not_sent),
-                ),
-            )
+            .child(inner)
             .children(bar);
         div()
             .w_full()
@@ -1926,24 +1981,24 @@ fn bubble(
 fn render_content(
     event: &EventItem,
     text: Option<(Rc<RichText>, MentionContext)>,
+    theme: &crate::theme::Theme,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
-    let theme = cx.theme().clone();
     let muted = theme.muted_foreground;
     match &event.content {
         EventContent::Message { body, .. } => match text {
-            Some((rich, mentions)) => message_body(event, &rich, mentions, &theme, cx),
+            Some((rich, mentions)) => message_body(event, &rich, mentions, theme, cx),
             None => body.clone().into_any_element(),
         },
         EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
-        EventContent::Location { geo_uri, .. } => location_content(geo_uri, &theme),
+        EventContent::Location { geo_uri, .. } => location_content(geo_uri, theme),
         content @ (EventContent::Redacted { .. }
         | EventContent::UnableToDecrypt { .. }
         | EventContent::Unsupported) => {
-            fallback_line(content, &theme).unwrap_or_else(|| div().into_any_element())
+            fallback_line(content, theme).unwrap_or_else(|| div().into_any_element())
         }
         EventContent::State(content) => italic_line(content.to_plain(), muted),
     }

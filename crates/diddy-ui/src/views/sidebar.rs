@@ -5,6 +5,7 @@ mod header;
 mod keyboard;
 mod live;
 mod membership;
+mod phone_rows;
 mod rail_folders;
 mod resize;
 mod rows;
@@ -189,7 +190,13 @@ impl Sidebar {
         let selection = state.rail.clone();
         let rooms = state.rooms.as_slice();
         let spaces = state.spaces.as_slice();
-        let toggled = state.toggled_categories(cx);
+        // Home has no categories on a phone, so none of them can be folded.
+        let one_list = state.phone && selection == RailSelection::Home;
+        let toggled = if one_list {
+            Default::default()
+        } else {
+            state.toggled_categories(cx)
+        };
         let call_room = state.calls.active_room().map(str::to_owned);
         let has_left_rooms = !state.left_rooms.is_empty();
 
@@ -353,7 +360,11 @@ impl Sidebar {
             left_rooms: selection == RailSelection::Home && has_left_rooms,
             selected,
         };
-        self.sync_list(room_list_rows::rows(parts), &selection);
+        let mut rows = room_list_rows::rows(parts);
+        if one_list {
+            rows = room_list_rows::latest_first(rows);
+        }
+        self.sync_list(rows, &selection);
         self.list_empty = empty_state;
     }
 
@@ -392,10 +403,12 @@ impl Sidebar {
         if std::mem::take(&mut self.list_stale) {
             self.build_list(cx);
         }
+        let phone = self.state.read(cx).phone;
         let settings = crate::settings::get(cx);
         self.clock = RowClock::now(settings.hour24_clock);
         // The rows out of view keep the height they were measured with.
-        if std::mem::replace(&mut self.list_scale, settings.font_scale) != settings.font_scale {
+        let scale = crate::theme::text_scale(cx);
+        if std::mem::replace(&mut self.list_scale, scale) != scale {
             self.list.remeasure();
         }
         let body = match self.list_empty {
@@ -413,7 +426,14 @@ impl Sidebar {
                     cx.processor(|this, index, window, cx| this.render_list_row(index, window, cx)),
                 )
                 .size_full()
-                .p(px(8.));
+                .map(|rows| {
+                    if phone {
+                        // Room to scroll the last row out from under the tab bar.
+                        rows.pb(px(crate::views::phone::TAB_BAR_ROOM))
+                    } else {
+                        rows.p(px(8.))
+                    }
+                });
                 self.with_keyboard(div().id("room-list"), cx)
                     .flex_1()
                     .min_h_0()
@@ -502,12 +522,14 @@ impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let (phone, in_call) = (state.phone, state.calls.active_room().is_some());
         v_flex()
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             // Leftmost child of the card: its fill must follow the card's corner.
-            .rounded_l(radius::CARD_INNER)
+            .when(!phone, |el| el.rounded_l(radius::CARD_INNER))
             .bg(theme.side_panel)
             .text_color(theme.sidebar_foreground)
             .child(if self.state.read(cx).page == Some(Page::Explore) {
@@ -515,7 +537,10 @@ impl Render for Sidebar {
             } else {
                 self.render_list(cx).into_any_element()
             })
-            .child(self.render_account_panel(cx))
+            // A phone has the tab bar instead, and this only during a call.
+            .when(!phone || in_call, |el| {
+                el.child(self.render_account_panel(cx))
+            })
             .children(self.render_menu(cx))
     }
 }

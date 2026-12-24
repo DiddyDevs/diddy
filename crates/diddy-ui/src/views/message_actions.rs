@@ -654,7 +654,7 @@ pub fn reply_quote(
         crate::state::AppState::global(cx).read(cx).profile(&who_id),
         cx,
     );
-    let scale = f32::from(crate::settings::get(cx).font_scale) / 100.;
+    let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
     let geometry = quote_geometry(f32::from(indent), f32::from(avatar), QUOTE_HEIGHT * scale);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))

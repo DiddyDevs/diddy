@@ -21,9 +21,9 @@ mod soundboard;
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, KeyDownEvent, MouseButton, Point, ScrollHandle, StyledText, Window, actions,
-    div, point, px,
+    AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, Point,
+    ScrollHandle, StyledText, Window, actions, div, point, px,
 };
 
 use self::kit::fs;
@@ -148,6 +148,8 @@ pub struct SettingsView {
     pub(super) security: Entity<SecurityCenter>,
     focus: FocusHandle,
     page: Page,
+    /// On a phone, where the page list and the page do not fit side by side: the list shows.
+    list_shown: bool,
     /// Settings opened from the sign-in screen have no account to query.
     appearance_only: bool,
     search: Entity<TextInput>,
@@ -237,6 +239,7 @@ impl SettingsView {
             security,
             focus: cx.focus_handle(),
             page: Page::Appearance,
+            list_shown: true,
             search,
             scroll: ScrollHandle::new(),
             jump: false,
@@ -262,6 +265,7 @@ impl SettingsView {
     /// the data of the pages up to date.
     pub fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Appearance;
+        self.list_shown = true;
         self.scroll.set_offset(Point::default());
         self.jump = false;
         self.set_recording(None, cx);
@@ -317,6 +321,7 @@ impl SettingsView {
                 .update(cx, |security, cx| security.leave_inline_recovery(cx));
         }
         self.page = page;
+        self.list_shown = false;
         self.scroll.set_offset(Point::default());
         self.jump = false;
         if page == Page::Profile {
@@ -343,6 +348,15 @@ impl SettingsView {
             .flat_map(|group| group.pages.iter().copied())
             .filter(|page| search::page_matches(*page, query))
             .collect()
+    }
+
+    /// Back from a page to the page list, on a phone.
+    fn show_list(&mut self, cx: &mut Context<Self>) {
+        self.security
+            .update(cx, |security, cx| security.leave_inline_recovery(cx));
+        self.set_recording(None, cx);
+        self.list_shown = true;
+        cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -415,7 +429,9 @@ impl SettingsView {
         let query = self.search.read(cx).value().to_owned();
 
         let end = if query.is_empty() {
-            kbd("/", &theme).into_any_element()
+            div()
+                .when(!self.state.read(cx).phone, |el| el.child(kbd("/", &theme)))
+                .into_any_element()
         } else {
             IconButton::new("settings-search-clear", Icon::Cross, t!("Clear"))
                 .size(IconButtonSize::Small)
@@ -459,7 +475,13 @@ impl SettingsView {
                             .text_color(theme.muted_foreground)
                             .child(diddy_i18n::text(label))
                     }))
-                    .children(pages.into_iter().map(|page| self.nav_row(page, &query, cx))),
+                    .child({
+                        let rows = pages
+                            .into_iter()
+                            .map(|page| self.nav_row(page, &query, cx))
+                            .collect();
+                        kit::nav_group(cx, rows)
+                    }),
             );
         }
         if !any {
@@ -503,13 +525,22 @@ impl SettingsView {
                 .update(cx, |security, cx| security.request_logout(cx));
         }));
 
+        let phone = self.state.read(cx).phone;
         v_flex()
-            .w(px(SIDEBAR_WIDTH))
+            .map(|el| {
+                if phone {
+                    el.w_full()
+                } else {
+                    el.w(px(SIDEBAR_WIDTH))
+                }
+            })
             .h_full()
             .flex_none()
             .bg(theme.window)
-            .border_r_1()
-            .border_color(theme.border)
+            .children(phone.then(|| {
+                kit::list_header(t!("Settings"), cx.listener(|this, _, _, cx| this.close(cx)))
+            }))
+            .when(!phone, |el| el.border_r_1().border_color(theme.border))
             .child(div().flex_none().px(px(8.)).py(px(12.)).child(search_field))
             .child(
                 div()
@@ -523,8 +554,7 @@ impl SettingsView {
                 div()
                     .flex_none()
                     .p(px(8.))
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .when(!phone, |el| el.border_t_1().border_color(theme.border))
                     .child(log_out),
             )
             .into_any_element()
@@ -547,7 +577,7 @@ impl SettingsView {
             ("settings-nav-row", page as usize),
             page.icon(),
             selected,
-            &theme,
+            cx,
         )
         .child(
             v_flex()
@@ -636,6 +666,7 @@ impl Render for SettingsView {
             self.jump_to_match(window, cx);
         }
 
+        let phone = self.state.read(cx).phone;
         let page = if self.page == Page::Profile {
             div()
                 .id(("settings-page", self.page as usize))
@@ -657,23 +688,32 @@ impl Render for SettingsView {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .child(kit::centered(column))
+                // Nothing beside the column on a phone: the header has the room for its button.
+                .child(kit::centered(column).when(phone, |el| el.pr_0()))
         };
 
+        let list = !self.appearance_only && (!phone || self.list_shown);
+        let page_shown = !phone || !list;
+        let on_back: Option<kit::ClickHandler> = (phone && !self.appearance_only)
+            .then(|| Box::new(cx.listener(|this, _, _, cx| this.show_list(cx))) as _);
         let header = kit::sheet_header(
             cx,
             self.page.name(),
             actions,
+            on_back,
             cx.listener(|this, _, _, cx| this.close(cx)),
         );
         let panel = h_flex()
             .size_full()
             .items_start()
             .overflow_hidden()
-            .rounded(radius::SHEET)
-            .border_1()
+            .when(!phone, |el| el.rounded(radius::SHEET).border_1())
             .border_color(theme.card_line)
-            .bg(theme.background)
+            .bg(if phone {
+                theme.window
+            } else {
+                theme.background
+            })
             .text_color(theme.foreground)
             .shadow(theme.shadow_3())
             .occlude()
@@ -681,27 +721,40 @@ impl Render for SettingsView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!self.appearance_only, |el| el.child(self.sidebar(cx)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(header)
-                    .child(page),
-            );
+            .when(list, |el| el.child(self.sidebar(cx)))
+            .when(page_shown, |el| {
+                el.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(header)
+                        .child(page),
+                )
+            })
+            .when(phone, |el| {
+                el.on_back_gesture(cx.listener(|this, event: &BackGestureEvent, _, cx| {
+                    if event.phase != BackGesturePhase::Committed {
+                    } else if this.list_shown || this.appearance_only {
+                        this.close(cx);
+                    } else {
+                        this.show_list(cx);
+                    }
+                }))
+            });
         // While a key is recorded, Tab is a key like any other.
         let panel = if self.recording.is_none() {
             focus::trap(panel, &self.focus)
         } else {
             panel
         };
+        let inset = if phone { 0. } else { SHEET_INSET };
         let sheet = div()
             .absolute()
-            .top(px(titlebar::top_below_row(SHEET_INSET)))
-            .left(px(SHEET_INSET))
-            .right(px(SHEET_INSET))
-            .bottom(px(SHEET_INSET))
+            .top(px(titlebar::top_below_row(inset)))
+            .left(px(inset))
+            .right(px(inset))
+            .bottom(px(inset))
             .child(motion::appear(
                 panel,
                 "settings-appears",

@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "nav-any-slide-closes"
+file = "phone_model/nav.rs"
+find = "self.leaving == Some(leaving)"
+plant = "leaving.0 > 0"
+rule = "what the user went to last is open"
+
+[[bug]]
+name = "nav-a-tap-does-not-stop-the-way-back"
+file = "phone_model/nav.rs"
+find = "self.leaving.take().is_some()"
+plant = "self.leaving.is_some()"
+rule = "what the user went to last is open"
+
+[[bug]]
+name = "nav-the-finger-outlives-the-room"
+file = "phone_model/nav.rs"
+find = "self.finger.take()"
+plant = "self.finger"
+rule = "no finger holds what is not there"

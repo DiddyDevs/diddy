@@ -12,8 +12,9 @@ use gpui::{
 
 use super::Sidebar;
 use crate::settings as prefs;
+use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
-use crate::window_bounds::MIN_SIZE;
+use crate::window_bounds::COLUMNS_WIDTH;
 
 /// How far from the edge it can be grabbed.
 const GRIP: f32 = 7.;
@@ -41,7 +42,7 @@ impl Resize {
 /// next to it keeps what it has in the smallest window.
 fn fit_width(wanted: f32, window: f32) -> f32 {
     let default = f32::from(ROOM_LIST_WIDTH_DEFAULT);
-    let most = default + (window - MIN_SIZE.0 as f32).max(0.);
+    let most = default + (window - COLUMNS_WIDTH).max(0.);
     wanted.min(most).max(ROOM_LIST_WIDTH_MIN.into())
 }
 
@@ -72,6 +73,14 @@ struct Column(Entity<Sidebar>);
 impl RenderOnce for Column {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let sidebar = self.0;
+        // A phone's list takes what the rail leaves, so there is no edge to drag.
+        if AppState::global(cx).read(cx).phone {
+            return div().flex_1().min_w_0().h_full().child(
+                sidebar
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            );
+        }
         let width = list_width(&sidebar, window, cx);
         let dragged = sidebar.read(cx).resize.is_some();
         let line = cx.theme().primary;

@@ -27,14 +27,16 @@ pub fn page_header(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    let back = super::phone::back_button(cx);
     h_flex()
         .h(px(HEADER_HEIGHT))
         .flex_none()
-        .pl(px(16.))
+        .pl(px(if back.is_some() { 4. } else { 16. }))
         .pr(px(8.))
         .gap(px(12.))
         .border_b_1()
         .border_color(theme.border)
+        .children(back)
         .child(
             div()
                 .size(px(36.))
