@@ -41,6 +41,9 @@ pub struct Track {
     hint: String,
     /// The length the message says, while the sound is not decoded yet.
     length: Option<Duration>,
+    /// The file's size as the message says, see `Core::stream_media`. Not part
+    /// of the key: it does not tell one track from another.
+    size: Option<u64>,
 }
 
 impl Track {
@@ -50,6 +53,7 @@ impl Track {
             key: TrackKey::Media(media.source.clone()),
             hint: decode_hint(&media.filename, media.mimetype.as_deref()),
             length: media.duration_ms.map(Duration::from_millis),
+            size: media.size,
         }
     }
 
@@ -59,6 +63,7 @@ impl Track {
             key: TrackKey::Preview(url.to_owned()),
             hint: preview_extension(url).to_owned(),
             length: None,
+            size: None,
         }
     }
 }
@@ -71,14 +76,22 @@ struct Current {
     feed: PcmFeed,
     /// The length the message says.
     length: Option<Duration>,
-    /// Keeps the download of a message's file going.
-    _download: Option<diddy_core::media_stream::MediaStream>,
+    /// Keeps the download of a message's file going, and says whether the
+    /// file turned out to be tampered with.
+    download: Option<diddy_core::media_stream::MediaStream>,
 }
 
 impl Current {
     fn duration(&self) -> Duration {
         track_length(self.length, self.feed.length(), self.feed.duration())
     }
+}
+
+/// Why the file of `download` must not be played any more: it is not what
+/// was sent. A download that merely broke off plays what it has.
+fn tampered(download: Option<&diddy_core::media_stream::MediaStream>) -> Option<String> {
+    let progress = download?.progress();
+    progress.error.filter(|_| progress.wrong_hash)
 }
 
 struct TrackUi {
@@ -294,7 +307,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
     // A message's file plays while it downloads; a preview from the web is
     // short and comes whole.
     let opened: anyhow::Result<(Option<_>, Option<_>)> = match &source {
-        TrackKey::Media(media) => core.stream_media(media).map(|download| {
+        TrackKey::Media(media) => core.stream_media(media, track.size).map(|download| {
             let feed = PcmFeed::decode(download.reader(), None, &hint);
             (Some(download), Some(feed))
         }),
@@ -330,6 +343,9 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
             // Until enough is decoded to start (or decoding failed).
             let mut prepared = false;
             loop {
+                if let Some(error) = tampered(download.as_ref()) {
+                    anyhow::bail!(error);
+                }
                 // Starting far into a long track: the decoder goes there instead of decoding all
                 // that comes before, which for a track of an hour would take minutes.
                 let known = known_length(length, feed.length());
@@ -364,7 +380,9 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                 Ok((feed, start)) => play(source, feed, start, length, download, cx),
                 Err(error) => {
                     tracing::warn!("playing audio failed: {error:#}");
-                    ui.failed.insert(source, format!("{error:#}"));
+                    // A wrong hash says more than what the decoder made of it.
+                    let error = tampered(download.as_ref()).unwrap_or_else(|| format!("{error:#}"));
+                    ui.failed.insert(source, error);
                     cx.refresh_windows();
                 }
             }
@@ -399,7 +417,7 @@ fn play(
         handle,
         feed,
         length,
-        _download: download,
+        download,
     });
     ensure_ticker(cx);
     cx.refresh_windows();
@@ -416,14 +434,33 @@ fn ensure_ticker(cx: &mut App) {
             cx.background_executor().timer(TICK).await;
             let keep_going = cx.update(|cx| {
                 let ui = cx.default_global::<TrackUi>();
+                if let Some(error) = ui
+                    .current
+                    .as_ref()
+                    .and_then(|current| tampered(current.download.as_ref()))
+                    && let Some(current) = ui.current.take()
+                {
+                    tracing::warn!("playing audio failed: {error}");
+                    current.handle.stop();
+                    ui.failed.insert(current.source, error);
+                    ui.ticking = false;
+                    cx.refresh_windows();
+                    return false;
+                }
                 match ui.current.as_ref() {
                     Some(current) if !current.handle.finished() => {
-                        if current.handle.paused() {
+                        let checked = current
+                            .download
+                            .as_ref()
+                            .is_none_or(|download| download.progress().done);
+                        if current.handle.paused() && checked {
                             // Stop polling while paused; resuming restarts the ticker.
                             ui.ticking = false;
                             return false;
                         }
-                        watchers::redraw(Watched::Track, cx);
+                        if !current.handle.paused() {
+                            watchers::redraw(Watched::Track, cx);
+                        }
                         true
                     }
                     Some(_) => {

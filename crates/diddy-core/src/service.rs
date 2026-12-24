@@ -62,6 +62,8 @@ mod create_space;
 mod expired_session_tests;
 #[cfg(test)]
 mod failing_sync_tests;
+#[cfg(test)]
+mod held_media_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};

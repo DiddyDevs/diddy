@@ -392,7 +392,10 @@ fn open(
 /// Downloads, opens and starts the video at `start`.
 fn start(media: &MediaContent, start: Duration, cx: &mut App) {
     let source = media.source.clone();
-    let download = AppState::global(cx).read(cx).core().stream_media(&source);
+    let download = AppState::global(cx)
+        .read(cx)
+        .core()
+        .stream_media(&source, media.size);
     let requested = Instant::now();
     let ui = cx.default_global::<VideoUi>();
     ui.failed.remove(&source);
@@ -436,7 +439,13 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
                 Ok(opened) => play(source, download, opened, start, size, requested, cx),
                 Err(error) => {
                     tracing::warn!("playing a video failed: {error:#}");
-                    ui.failed.insert(source, format!("{error:#}"));
+                    // Why the download failed says more than what the parser
+                    // made of it.
+                    let error = download
+                        .progress()
+                        .error
+                        .unwrap_or_else(|| format!("{error:#}"));
+                    ui.failed.insert(source, error);
                     cx.refresh_windows();
                 }
             }
@@ -618,7 +627,14 @@ fn ensure_ticker(cx: &mut App) {
                     && ui
                         .current
                         .as_ref()
-                        .is_some_and(|c| c.paused && !c.pending_seek && c.image.is_some());
+                        // Until the file is checked, its hash may still
+                        // turn out wrong.
+                        .is_some_and(|c| {
+                            c.paused
+                                && !c.pending_seek
+                                && c.image.is_some()
+                                && c.download.progress().done
+                        });
                 let keep = playing && !paused_idle;
                 if !keep {
                     ui.ticking = false;

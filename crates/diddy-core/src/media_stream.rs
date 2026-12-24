@@ -3,9 +3,13 @@
 //! The file goes to disk as it arrives and [`MediaReader`]s block until the
 //! bytes they ask for are there, so a player can start long before the end
 //! has arrived. Encrypted media stays encrypted on disk and is decrypted
-//! while reading (AES-CTR can start at any byte); its SHA-256 is checked
-//! once the download is complete. Finished files stay in a size-bounded
-//! cache on disk, so playing them again starts at once.
+//! while reading (AES-CTR can start at any byte); its SHA-256 can only be
+//! checked once the download is complete. Until then the server can have
+//! changed any byte, so encrypted files up to [`STREAM_UNCHECKED_ABOVE`] are
+//! held back from readers until the hash matched (#878); only bigger ones
+//! play while they download, and fail all readers if the hash turns out
+//! wrong. Finished files stay in a size-bounded cache on disk, so playing
+//! them again starts at once.
 //!
 //! Synapse does not answer range requests, so the file always arrives from
 //! its first byte to its last.
@@ -34,6 +38,18 @@ const CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
 /// Unfinished downloads older than this are left over from a crash.
 const STALE_PART: Duration = Duration::from_secs(24 * 60 * 60);
 const PART: &str = "part";
+/// An encrypted file bigger than this plays before its hash is checked:
+/// waiting for the whole of it would take too long.
+const STREAM_UNCHECKED_ABOVE: u64 = 32 * 1024 * 1024;
+const WRONG_HASH: &str = "the file was changed on the server (its hash does not match)";
+
+/// Whether readers must wait for the hash check before they get any byte.
+/// `stated_size` is what the sender wrote into the (encrypted) event, which
+/// the server cannot change; the `Content-Length` of the download must not
+/// decide this, the server chooses it. Plain files have no hash to wait for.
+fn held_until_checked(encrypted: bool, stated_size: Option<u64>) -> bool {
+    encrypted && stated_size.is_none_or(|size| size <= STREAM_UNCHECKED_ABOVE)
+}
 
 /// What has arrived so far.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +60,11 @@ struct State {
     total: Option<u64>,
     done: bool,
     error: Option<String>,
+    /// Readers get nothing before `done`, see [`held_until_checked`].
+    held: bool,
+    /// The bytes are not the ones the sender encrypted: none may be used any
+    /// more, unlike after a download that merely broke off.
+    wrong_hash: bool,
     /// Where the file is: the partial file, then its place in the cache.
     path: PathBuf,
 }
@@ -59,7 +80,8 @@ enum Available {
 
 impl State {
     fn available(&self, pos: u64, want: usize) -> Available {
-        if pos < self.written {
+        let readable = !self.wrong_hash && (self.done || !self.held);
+        if readable && pos < self.written {
             let left = self.written - pos;
             return Available::Bytes(usize::try_from(left).unwrap_or(usize::MAX).min(want));
         }
@@ -113,6 +135,14 @@ impl Shared {
             if !state.done {
                 state.error.get_or_insert(error);
             }
+        });
+    }
+
+    /// The hash does not match: what has arrived is not to be used either.
+    fn reject(&self) {
+        self.update(|state| {
+            state.wrong_hash = true;
+            state.error = Some(WRONG_HASH.to_owned());
         });
     }
 
@@ -231,11 +261,14 @@ pub struct StreamProgress {
     pub total: Option<u64>,
     pub done: bool,
     pub error: Option<String>,
+    /// The error is that the file does not match its hash: stop using what
+    /// was read of it.
+    pub wrong_hash: bool,
 }
 
 impl MediaStream {
     /// A reader from the start of the file; reads block until their bytes
-    /// have arrived.
+    /// have arrived (and, for a small encrypted file, were checked).
     pub fn reader(&self) -> MediaReader {
         MediaReader {
             shared: self.download.shared.clone(),
@@ -258,6 +291,7 @@ impl MediaStream {
             },
             done: state.done,
             error: state.error.clone(),
+            wrong_hash: state.wrong_hash,
         }
     }
 
@@ -330,6 +364,10 @@ impl Read for MediaReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
+        }
+        // Also for what is already in the window.
+        if self.shared.lock().wrong_hash {
+            return Err(io::Error::other(WRONG_HASH));
         }
         let inside = |reader: &Self| {
             reader.pos >= reader.window_start
@@ -567,8 +605,15 @@ fn prepare_stream(dir: &Path, name: &str) -> Result<PreparedStream> {
 impl Core {
     /// Starts downloading `source` into the disk cache, or opens it there.
     /// Returns at once without touching the filesystem on the calling thread;
-    /// read the file with [`MediaStream::reader`].
-    pub fn stream_media(&self, source: &MediaSourceRef) -> Result<MediaStream> {
+    /// read the file with [`MediaStream::reader`]. `stated_size` is the size
+    /// the sender put into the event ([`crate::MediaContent::size`]), `None`
+    /// if there is none: it decides whether an encrypted file may be read
+    /// before its hash was checked.
+    pub fn stream_media(
+        &self,
+        source: &MediaSourceRef,
+        stated_size: Option<u64>,
+    ) -> Result<MediaStream> {
         let sdk_source = source.to_sdk()?;
         let (uri, cipher, hash) = match &sdk_source {
             MediaSource::Plain(uri) => (uri.to_string(), None, None),
@@ -579,7 +624,10 @@ impl Core {
         };
         let name = cache_name(&sdk_source)?;
         let dir = self.media_cache_dir();
-        let shared = Shared::new(State::default());
+        let shared = Shared::new(State {
+            held: held_until_checked(hash.is_some(), stated_size),
+            ..State::default()
+        });
         let download = Arc::new(Download {
             shared: shared.clone(),
             task: Mutex::new(None),
@@ -679,7 +727,8 @@ impl Core {
     /// not downloaded again. Written under another name first, so a
     /// half-written file is never taken for a finished one.
     pub fn save_media(&self, source: &MediaSourceRef, path: PathBuf) -> crate::CoreFuture<()> {
-        let stream = self.stream_media(source);
+        // Nothing is shown before the end, so nothing needs to be read early.
+        let stream = self.stream_media(source, None);
         self.run(async move {
             let stream = stream?;
             crate::tasks::task::spawn_blocking(move || copy_to(&stream, &path))
@@ -781,7 +830,8 @@ async fn download_into(
     if let Some(expected) = hash
         && digest.as_slice() != expected.as_slice()
     {
-        bail!("the file was changed on the server (its hash does not match)");
+        shared.reject();
+        bail!(WRONG_HASH);
     }
     Ok(())
 }
@@ -856,6 +906,86 @@ mod tests {
         // What is on disk can still be read.
         assert_eq!(failed.available(0, 64), Available::Bytes(10));
         assert_eq!(failed.available(10, 64), Available::Failed("gone".into()));
+    }
+
+    #[test]
+    fn only_big_or_plain_files_are_read_before_their_hash_is_checked() {
+        let limit = STREAM_UNCHECKED_ABOVE;
+        for size in [None, Some(0), Some(limit), Some(limit + 1)] {
+            assert!(!held_until_checked(false, size), "plain, {size:?}");
+        }
+        assert!(held_until_checked(true, None));
+        assert!(held_until_checked(true, Some(1)));
+        assert!(held_until_checked(true, Some(limit)));
+        assert!(!held_until_checked(true, Some(limit + 1)));
+    }
+
+    #[test]
+    fn a_held_file_is_read_only_once_it_was_checked() {
+        let mut held = state(100, false);
+        held.held = true;
+        assert_eq!(held.available(0, 64), Available::Wait);
+        held.done = true;
+        assert_eq!(held.available(0, 64), Available::Bytes(64));
+        assert_eq!(held.available(100, 64), Available::End);
+        // Broken off: it was never checked, so nothing of it is handed out.
+        held.done = false;
+        held.error = Some("gone".into());
+        assert_eq!(held.available(0, 64), Available::Failed("gone".into()));
+    }
+
+    #[test]
+    fn a_wrong_hash_takes_back_what_has_arrived() {
+        for held in [false, true] {
+            let shared = Shared::new(State {
+                held,
+                ..state(100, false)
+            });
+            shared.reject();
+            let state = shared.lock();
+            for pos in [0, 99, 100] {
+                assert_eq!(
+                    state.available(pos, 64),
+                    Available::Failed(WRONG_HASH.into()),
+                    "held {held}, at {pos}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_of_a_held_file_waits_for_the_check() {
+        for passes in [true, false] {
+            let mut reader = reader_over(b"hello", None, 5, false);
+            reader.shared.update(|state| state.held = true);
+            let shared = reader.shared.clone();
+            let waiting = std::thread::spawn(move || {
+                let mut all = Vec::new();
+                reader
+                    .read_to_end(&mut all)
+                    .map(|_| all.clone())
+                    .map_err(|_| all)
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.is_finished());
+            if passes {
+                shared.update(|state| state.done = true);
+                assert_eq!(waiting.join().unwrap(), Ok(b"hello".to_vec()));
+            } else {
+                shared.reject();
+                assert_eq!(waiting.join().unwrap(), Err(Vec::new()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrong_hash_also_fails_what_a_reader_holds_already() {
+        let mut reader = reader_over(b"hello", None, 5, false);
+        let mut one = [0; 1];
+        reader.read_exact(&mut one).unwrap();
+        reader.shared.reject();
+        // The next byte is in the reader's window.
+        assert!(reader.read(&mut one).is_err());
     }
 
     #[test]
@@ -1039,6 +1169,7 @@ mod tests {
                     done: error.is_none(),
                     error,
                     path: source.clone(),
+                    ..State::default()
                 }),
                 task: Mutex::new(None),
                 runtime: None,
