@@ -2197,6 +2197,7 @@ dependencies = [
  "diddy-ui",
  "gpui",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "ksni",
  "libc",
  "objc2 0.6.5",

@@ -52,6 +52,10 @@ zbus = { version = "5", default-features = false, features = ["async-io"] }
 # `_NET_WM_ICON` of the window when the app icon changes.
 x11rb = "0.13.1"
 
+# For tests/graphics_adapter.rs; GPUI's renderer, patched in the workspace Cargo.toml.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_renderer_wgpu = "0.3.0"
+
 # `malloc_trim`, see src/memory.rs.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
