@@ -3,9 +3,8 @@
 //! what is new.
 
 use std::collections::VecDeque;
-use std::rc::Rc;
 
-use diddy_core::{EventItem, ItemKind, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
+use diddy_core::{ItemKind, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
 use gpui::{Context, ListOffset};
 
 use super::TimelineView;
@@ -14,14 +13,16 @@ use crate::views::message_body::Bodies;
 /// Rooms kept. Going back and forth between a few is what has to be instant.
 const MAX_LEFT_ROOMS: usize = 8;
 
-/// The most messages kept of a room: one whose history was scrolled back far
-/// is loaded again instead of keeping all of it twice.
-const MAX_KEPT_ITEMS: usize = 600;
+/// The messages kept of a room: some screens of its newest ones. It opens at
+/// the bottom, and the core has the rest a moment later.
+const KEPT_ROWS: usize = 80;
+/// The most items kept to find that many: updates that the settings hide take
+/// no space on the screen.
+const MAX_KEPT_ITEMS: usize = 400;
 
 /// What the timeline shows of a room.
 pub(super) struct LeftRoom {
     pub items: Vec<TimelineItem>,
-    pub event_rcs: Vec<Option<Rc<EventItem>>>,
     pub rich: Bodies,
     pub senders: RoomSenders,
     pub permissions: RoomPermissions,
@@ -74,6 +75,19 @@ impl<T> LeftRooms<T> {
     }
 }
 
+/// The first of the items to keep, `shown` telling which take up space.
+fn first_kept(len: usize, shown: impl Fn(usize) -> bool) -> usize {
+    let mut rows = 0;
+    let earliest = len.saturating_sub(MAX_KEPT_ITEMS);
+    for ix in (earliest..len).rev() {
+        rows += usize::from(shown(ix));
+        if rows == KEPT_ROWS {
+            return ix;
+        }
+    }
+    earliest
+}
+
 fn event_id(item: &TimelineItem) -> Option<&str> {
     match &item.kind {
         ItemKind::Event(event) => event.event_id.as_deref(),
@@ -99,20 +113,26 @@ impl TimelineView {
     /// Keeps what is shown of the open room, which is about to be left. Only
     /// the live timeline: one opened at an event is no place to come back to.
     pub(super) fn keep_left_room(&mut self, room_id: String) {
-        if !self.loaded || self.focused || self.items.len() > MAX_KEPT_ITEMS {
+        if !self.loaded || self.focused {
             return;
         }
+        let first = first_kept(self.items.len(), |ix| {
+            crate::timeline_model::is_shown(&self.items, ix, &self.filter)
+        });
+        // Copied, so that the space of a long history is not kept with it.
+        let items = self.items.split_off(first);
+        let mut rich = std::mem::take(&mut self.rich);
+        rich.leave(&items.iter().map(|item| item.id.as_str()).collect());
         self.left_rooms.keep(
             room_id,
             LeftRoom {
-                items: std::mem::take(&mut self.items),
-                event_rcs: std::mem::take(&mut self.event_rcs),
-                rich: std::mem::take(&mut self.rich),
+                items,
+                rich,
                 senders: std::mem::take(&mut self.senders),
                 permissions: self.permissions,
                 pinned: std::mem::take(&mut self.pinned),
                 intro: self.intro.take(),
-                reached_start: self.reached_start,
+                reached_start: self.reached_start && first == 0,
                 hide_after: self.hide_after,
             },
         );
@@ -125,10 +145,7 @@ impl TimelineView {
             return;
         };
         self.items = room.items;
-        self.event_rcs = room.event_rcs;
-        if self.event_rcs.len() != self.items.len() {
-            self.event_rcs.resize(self.items.len(), None);
-        }
+        self.event_rcs = vec![None; self.items.len()];
         self.index.rebuild(&self.items);
         self.invalidate_readers();
         self.rich = room.rich;
@@ -176,7 +193,7 @@ impl TimelineView {
 
 #[cfg(test)]
 mod tests {
-    use diddy_core::{EventContent, MessageRelations, MessageStyle, SendState, UserRef};
+    use diddy_core::{EventContent, EventItem, MessageRelations, MessageStyle, SendState, UserRef};
 
     use super::*;
 
@@ -258,6 +275,16 @@ mod tests {
         let mut left = rooms(&ids.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(left.take("!0"), None);
         assert_eq!(left.take("!1"), Some(1));
+    }
+
+    #[test]
+    fn some_screens_of_the_newest_messages_are_kept() {
+        assert_eq!(first_kept(10, |_| true), 0);
+        assert_eq!(first_kept(1000, |_| true), 1000 - KEPT_ROWS);
+        // Every other item is hidden.
+        assert_eq!(first_kept(1000, |ix| ix % 2 == 1), 1001 - 2 * KEPT_ROWS);
+        assert_eq!(first_kept(1000, |_| false), 1000 - MAX_KEPT_ITEMS);
+        assert_eq!(first_kept(0, |_| true), 0);
     }
 
     #[test]

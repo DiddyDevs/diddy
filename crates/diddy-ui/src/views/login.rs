@@ -9,15 +9,14 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, FontWeight, Image,
-    MouseButton, Pixels, Point, SharedString, Task, Window, canvas, div, point, px,
+    App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
+    Pixels, Point, RenderImage, SharedString, Task, Window, canvas, div, point, px,
 };
 
 use super::auth::{self, Field, Problem, problem_at};
 use super::intro::IntroOpen;
 use super::oauth;
 use super::oauth::{BrowserButton, BrowserLogin};
-use crate::images::encoded_image;
 
 use crate::components::{Button, ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
@@ -212,6 +211,9 @@ fn shows_server_field(expanded: bool, problem: bool, server: &str) -> bool {
     expanded || problem || server.is_empty()
 }
 
+/// The longest side of a provider's logo, for a button on a 2× screen.
+const ICON_SIDE: u32 = 64;
+
 pub struct LoginView {
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
@@ -228,7 +230,7 @@ pub struct LoginView {
     waiting_for_browser: bool,
     /// Identity provider logos by URL; `None` while loading or if the
     /// server did not serve one, which leaves the button without a picture.
-    provider_icons: HashMap<String, Option<Arc<Image>>>,
+    provider_icons: HashMap<String, Option<Arc<RenderImage>>>,
     /// The homeserver picker's list.
     server_menu: ServerMenu,
 }
@@ -375,9 +377,11 @@ impl LoginView {
             cx.spawn(async move |this, cx| {
                 let image = match request.await {
                     Ok(bytes) => cx
-                        .background_spawn(async move { encoded_image(bytes) })
+                        .background_spawn(async move {
+                            crate::preview_shrink::decode(&bytes, ICON_SIDE)
+                        })
                         .await
-                        .map(Arc::new),
+                        .map(|frame| Arc::new(RenderImage::new(vec![frame]))),
                     Err(err) => {
                         tracing::debug!("loading the provider logo {url} failed: {err:#}");
                         None

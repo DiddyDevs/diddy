@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, Image, IntoElement, ParentElement, RenderOnce,
+    App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement, RenderImage, RenderOnce,
     SharedString, Styled, Window, img, prelude::*, px,
 };
 
@@ -53,7 +53,7 @@ pub struct Button {
     sheet: bool,
     before: Option<Glyph>,
     /// A picture before the label, such as a sign-in provider's logo.
-    before_image: Option<Arc<Image>>,
+    before_image: Option<Arc<RenderImage>>,
     after: Option<Glyph>,
     on_click: Option<ClickHandler>,
 }
@@ -133,7 +133,7 @@ impl Button {
     }
 
     /// A picture before the label, 18 px square.
-    pub fn before_image(mut self, image: Arc<Image>) -> Self {
+    pub fn before_image(mut self, image: Arc<RenderImage>) -> Self {
         self.before_image = Some(image);
         self
     }

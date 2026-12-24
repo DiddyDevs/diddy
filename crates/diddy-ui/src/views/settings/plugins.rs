@@ -33,6 +33,10 @@ pub struct PluginsState {
 }
 
 impl PluginsState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// Clears what was left over from the last visit.
     pub(super) fn reset(&mut self) {
         self.candidate = None;

@@ -2,7 +2,7 @@
 //! emotes with the sender's name, the "(edited)" note, emoji-only messages,
 //! and mentions labelled with names and opening a profile or room on click.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use diddy_core::{EventContent, EventItem, MessageStyle, UserRef};
@@ -30,20 +30,80 @@ pub struct CachedBody {
     pub card_urls: Rc<[String]>,
 }
 
+/// Texts kept besides the ones on screen, for scrolling back and forth. One
+/// that was scrolled away longer ago is parsed again.
+const KEPT_OFF_SCREEN: usize = 150;
+
+struct Body {
+    source: BodySource,
+    cached: CachedBody,
+    /// The frame that drew it last.
+    drawn: u64,
+}
+
 /// Parsed message texts by timeline item id. Keeps revealed spoilers and the
 /// state of code blocks across frames; a changed text is parsed again.
 #[derive(Default)]
-pub struct Bodies(HashMap<String, (BodySource, CachedBody)>);
+pub struct Bodies {
+    bodies: HashMap<String, Body>,
+    frame: u64,
+}
 
 impl Bodies {
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.bodies.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Call when the view that draws the texts renders. A text that the last
+    /// frame did not draw any more gives up its shaped glyphs, which GPUI
+    /// keeps for as long as somebody holds them.
+    pub fn begin_frame(&mut self) {
+        let last = self.frame;
+        for body in self.bodies.values() {
+            if body.drawn + 1 == last {
+                body.cached.rich.selection().scrolled_away();
+            }
+        }
+        self.frame += 1;
+        self.trim(last);
+    }
+
+    /// Forgets the texts drawn longest ago, but none the reader did something
+    /// to: a spoiler clicked open would be closed again.
+    fn trim(&mut self, last: u64) {
+        let mut away: Vec<(u64, String)> = self
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.drawn < last && !body.cached.rich.touched())
+            .map(|(id, body)| (body.drawn, id.clone()))
+            .collect();
+        // Not one by one on every frame of a scroll.
+        if away.len() <= KEPT_OFF_SCREEN * 2 {
+            return;
+        }
+        away.sort_unstable_by_key(|(drawn, _)| std::cmp::Reverse(*drawn));
+        for (_, id) in away.drain(KEPT_OFF_SCREEN..) {
+            self.bodies.remove(&id);
+        }
+    }
+
+    /// The room is left: only the texts of `kept` stay, without their glyphs.
+    pub fn leave(&mut self, kept: &HashSet<&str>) {
+        self.bodies.retain(|id, _| kept.contains(id.as_str()));
+        for body in self.bodies.values() {
+            body.cached.rich.selection().scrolled_away();
+        }
     }
 
     /// Whether one of the texts mentions `user_id`.
     pub fn mention(&self, user_id: &str) -> bool {
-        self.0.values().any(|(_, cached)| {
-            cached
+        self.bodies.values().any(|body| {
+            body.cached
                 .rich
                 .mentions()
                 .iter()
@@ -55,10 +115,11 @@ impl Bodies {
     /// no text message.
     pub fn get_cached(&mut self, id: &str, event: &EventItem) -> Option<CachedBody> {
         let note = diddy_i18n::text(EDITED_NOTE);
-        if let Some((source, cached)) = self.0.get(id)
-            && source.is_of(event, note)
+        if let Some(body) = self.bodies.get_mut(id)
+            && body.source.is_of(event, note)
         {
-            return Some(cached.clone());
+            body.drawn = self.frame;
+            return Some(body.cached.clone());
         }
         let EventContent::Message {
             style,
@@ -84,7 +145,12 @@ impl Bodies {
             card_urls: Rc::from(card_urls(&event.content)),
         };
         if let Some(source) = BodySource::of(event, note) {
-            self.0.insert(id.to_owned(), (source, cached.clone()));
+            let body = Body {
+                source,
+                cached: cached.clone(),
+                drawn: self.frame,
+            };
+            self.bodies.insert(id.to_owned(), body);
         }
         Some(cached)
     }
@@ -202,4 +268,45 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         .when(*style == MessageStyle::Emote, |el| el.italic())
         .child(rich_text_element_in(rich, theme, mentions, on_mention))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use diddy_core::ItemKind;
+
+    use super::*;
+    use crate::message_model::tests::event;
+
+    fn draw(bodies: &mut Bodies, ids: std::ops::Range<usize>) {
+        bodies.begin_frame();
+        for id in ids {
+            let item = event(&id.to_string(), false, false);
+            let ItemKind::Event(event) = &item.kind else {
+                panic!("no message");
+            };
+            bodies.get(&item.id, event).expect("a text");
+        }
+    }
+
+    #[test]
+    fn a_long_scroll_keeps_the_texts_near_the_screen() {
+        let mut bodies = Bodies::default();
+        for top in 0..2000 {
+            draw(&mut bodies, top..top + 20);
+        }
+        assert!(bodies.len() <= 2 * KEPT_OFF_SCREEN + 40, "{}", bodies.len());
+        for near in 2000 - KEPT_OFF_SCREEN / 2..2019 {
+            assert!(bodies.bodies.contains_key(&near.to_string()), "{near}");
+        }
+    }
+
+    #[test]
+    fn a_left_room_keeps_only_the_texts_it_shows_again() {
+        let mut bodies = Bodies::default();
+        draw(&mut bodies, 0..10);
+        bodies.leave(&HashSet::from(["3", "4", "77"]));
+        let mut left: Vec<_> = bodies.bodies.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["3", "4"]);
+    }
 }

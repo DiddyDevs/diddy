@@ -473,7 +473,7 @@ fn post_media(
     cx: &mut App,
 ) -> AnyElement {
     let (shown, target, video) = crate::link_card_model::post_media_sources(media);
-    let state = video.as_ref().map(|m| video_message::shown(m, cx));
+    let state = video.as_ref().map(|m| video_message::shown(m, view, cx));
     let picture = shown
         .as_ref()
         .and_then(|image| link_cache::picture(image, view, cx));

@@ -92,6 +92,18 @@ struct State {
     /// The pointer moved over text since the press: a drag, not a click.
     moved: bool,
     focus: Option<FocusHandle>,
+    /// The message is not drawn any more; its units stay only for the
+    /// selection.
+    away: bool,
+}
+
+impl State {
+    fn drop_unused_units(&mut self) {
+        let selected = self.selection.is_some_and(|s| !s.is_empty());
+        if self.away && !selected && self.press.is_none() {
+            self.units = Vec::new();
+        }
+    }
 }
 
 /// The selection of one message. Cloning shares it.
@@ -162,6 +174,7 @@ impl SelectionHandle {
         text: UnitText,
     ) {
         let mut state = self.0.borrow_mut();
+        state.away = false;
         if state.units.len() <= unit {
             state.units.resize_with(unit + 1, || None);
         }
@@ -193,6 +206,14 @@ impl SelectionHandle {
         (!text.is_empty()).then_some(text)
     }
 
+    /// The message is not drawn any more: its layouts go, unless some of the
+    /// text is selected, which can still be copied and dragged on.
+    pub fn scrolled_away(&self) {
+        let mut state = self.0.borrow_mut();
+        state.away = true;
+        state.drop_unused_units();
+    }
+
     pub fn has_selection(&self) -> bool {
         self.0
             .borrow()
@@ -209,7 +230,9 @@ impl SelectionHandle {
     pub fn clear(&self) -> bool {
         let mut state = self.0.borrow_mut();
         state.press = None;
-        state.selection.take().is_some_and(|s| !s.is_empty())
+        let selected = state.selection.take().is_some_and(|s| !s.is_empty());
+        state.drop_unused_units();
+        selected
     }
 
     /// The handle that takes the keyboard focus while text is selected, so

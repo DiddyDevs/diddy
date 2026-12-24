@@ -86,6 +86,10 @@ fn clear_cache_label(clearing: bool) -> &'static str {
 }
 
 impl AboutState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.update_check == UpdateCheck::Checking
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let repository = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
         cx.subscribe_in(

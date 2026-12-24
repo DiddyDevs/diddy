@@ -2,7 +2,6 @@
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
 mod agent_voice;
-mod animation_model;
 mod animations;
 mod apng;
 pub mod app_icon;
@@ -25,6 +24,8 @@ mod download_mark;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;
+mod film_model;
+mod hidden_window;
 pub mod home_model;
 pub mod icons;
 mod idle;
@@ -41,7 +42,7 @@ mod linux_notifications;
 pub mod list_menu;
 mod load_more_model;
 pub mod lobby_model;
-mod media_budget;
+pub mod media_budget;
 mod media_cache;
 #[cfg(not(target_family = "wasm"))]
 mod media_decoder;

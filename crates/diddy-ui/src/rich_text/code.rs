@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use syntect::highlighting::{
     Color, HighlightIterator, HighlightState, Highlighter, ScopeSelectors, StyleModifier, Theme,
@@ -99,7 +99,23 @@ impl Token {
     }
 }
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+/// How long the grammars stay after a block was highlighted.
+pub const KEEP_GRAMMARS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The grammars, as long as somebody holds them ([`grammars`]): with their
+/// compiled patterns they take several megabytes, and the result is kept with
+/// the message.
+static SYNTAXES: Mutex<Weak<SyntaxSet>> = Mutex::new(Weak::new());
+
+/// The grammars, read now if nobody holds them: call it off the UI thread.
+pub fn grammars() -> Arc<SyntaxSet> {
+    let mut loaded = SYNTAXES.lock().unwrap_or_else(PoisonError::into_inner);
+    loaded.upgrade().unwrap_or_else(|| {
+        let syntaxes = Arc::new(SyntaxSet::load_defaults_newlines());
+        *loaded = Arc::downgrade(&syntaxes);
+        syntaxes
+    })
+}
 
 /// A theme whose "colours" are [`Token`] codes in the red channel.
 static TOKENS: LazyLock<Theme> = LazyLock::new(|| Theme {
@@ -128,7 +144,7 @@ static TOKENS: LazyLock<Theme> = LazyLock::new(|| Theme {
 });
 
 /// The grammar for the language a sender named, by name or file extension.
-fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
+fn syntax_for<'a>(syntaxes: &'a SyntaxSet, language: &str) -> Option<&'a SyntaxReference> {
     let lower = language.trim().to_ascii_lowercase();
     let name = match lower.as_str() {
         // There is no TypeScript grammar among the defaults; JavaScript's is close.
@@ -143,7 +159,6 @@ fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
         "c#" | "csharp" => "cs",
         other => other,
     };
-    let syntaxes = &*SYNTAXES;
     syntaxes
         .find_syntax_by_token(name)
         .or_else(|| syntaxes.find_syntax_by_name(language.trim()))
@@ -164,7 +179,8 @@ pub fn highlight(text: &str, language: Option<&str>) -> Tokens {
     if !highlights(text, language) {
         return Vec::new();
     }
-    let Some(syntax) = language.and_then(syntax_for) else {
+    let syntaxes = grammars();
+    let Some(syntax) = language.and_then(|language| syntax_for(&syntaxes, language)) else {
         return Vec::new();
     };
     let highlighter = Highlighter::new(&TOKENS);
@@ -173,7 +189,7 @@ pub fn highlight(text: &str, language: Option<&str>) -> Tokens {
     let mut tokens: Tokens = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let Ok(ops) = parse.parse_line(line, &SYNTAXES) else {
+        let Ok(ops) = parse.parse_line(line, &syntaxes) else {
             // A grammar that fails on this text: what was found so far stays.
             break;
         };

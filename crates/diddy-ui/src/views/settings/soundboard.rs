@@ -47,6 +47,10 @@ pub struct SoundboardState {
 }
 
 impl SoundboardState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<SettingsView>) {
         *self = Self::default();
         load(cx);

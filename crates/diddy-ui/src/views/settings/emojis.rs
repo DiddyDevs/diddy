@@ -44,6 +44,10 @@ pub struct EmojisState {
 }
 
 impl EmojisState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn refresh(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
         self.favorites = None;
         let request = state.read(cx).core().global_pack_rooms();

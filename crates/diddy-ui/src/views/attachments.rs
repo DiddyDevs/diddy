@@ -337,13 +337,15 @@ impl Attachments {
     fn load_preview_from_path(&self, id: u64, path: PathBuf, cx: &mut Context<Self>) {
         let decoded = cx.background_spawn(async move {
             let bytes = std::fs::read(path).ok()?;
-            crate::preview_shrink::decode(&bytes)
+            crate::preview_shrink::decode(&bytes, crate::preview_shrink::side())
         });
         self.finish_preview(id, decoded, cx);
     }
 
     fn load_preview_from_bytes(&self, id: u64, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let decoded = cx.background_spawn(async move { crate::preview_shrink::decode(&bytes) });
+        let decoded = cx.background_spawn(async move {
+            crate::preview_shrink::decode(&bytes, crate::preview_shrink::side())
+        });
         self.finish_preview(id, decoded, cx);
     }
 

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::theme::img;
 use diddy_core::{EventContent, ItemKind, MediaContent, MediaKind, TimelineFilter, TimelineItem};
 use gpui::prelude::*;
@@ -11,6 +9,7 @@ use gpui::{
 
 use super::media_message::play_failure;
 use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
+use crate::animations::{self, Moving, Reel};
 use crate::audio_model::audio_time;
 use crate::components::{Button, Spinner, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -18,7 +17,7 @@ use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
-use crate::originals;
+use crate::originals::{self, Original};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::{is_shown, local_header_time_label};
 use crate::video_model::{play_label, skip_fraction};
@@ -206,27 +205,24 @@ pub(super) fn save_status(state: &Option<SaveState>, theme: &Theme) -> Option<(S
 }
 
 /// The original of a picture as far as it is there, and the task that brings
-/// the rest. A video's file is not a picture: its poster stands in.
-#[allow(clippy::type_complexity)]
+/// the rest. A video's file is not a picture: its poster stands in. One that
+/// may move is played ([`animations`]) instead of decoded as a whole.
 fn load_original(
     media: &MediaContent,
+    side: u32,
     cx: &mut Context<ImageViewer>,
-) -> (
-    Option<Result<Arc<gpui::RenderImage>, ()>>,
-    Option<gpui::Task<()>>,
-) {
-    if media.kind == MediaKind::Video {
+) -> (Option<Result<Original, ()>>, Option<gpui::Task<()>>) {
+    if media.kind == MediaKind::Video || media.animated {
         return (None, None);
     }
-    let loading = originals::load(&media.source, cx);
+    let loading = originals::load(&media.source, side, cx);
     // Already there when the pointer rested on the picture.
     let original = originals::finished(&loading).map(|image| image.ok_or(()));
     let task = original.is_none().then(|| {
         cx.spawn(async move |this, cx| {
             let image = loading.await;
             let _ = this.update(cx, |this, cx| {
-                this.original = Some(image.ok_or(()));
-                cx.notify();
+                this.show(image.ok_or(()), cx);
             });
         })
     });
@@ -236,7 +232,9 @@ fn load_original(
 pub struct ImageViewer {
     media: MediaContent,
     /// Decoded; belongs to this overlay, not the session cache.
-    original: Option<Result<Arc<gpui::RenderImage>, ()>>,
+    original: Option<Result<Original, ()>>,
+    /// Zooming in asked for every pixel of the original.
+    sharpened: bool,
     /// Closing the viewer drops it: nothing is decoded for a closed one.
     _loading: Option<gpui::Task<()>>,
     focus: FocusHandle,
@@ -263,16 +261,17 @@ impl ImageViewer {
     pub fn new(media: MediaContent, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let (original, task) = load_original(&media, cx);
+        let (original, task) = load_original(&media, originals::side_in(window), cx);
         cx.on_release(|this, cx| {
-            if let Some(Ok(image)) = this.original.take() {
-                cx.drop_image(image, None);
+            if let Some(Ok(original)) = this.original.take() {
+                cx.drop_image(original.image, None);
             }
         })
         .detach();
         Self {
             media,
             original,
+            sharpened: false,
             _loading: task,
             focus,
             zoom: 1.,
@@ -310,18 +309,45 @@ impl ImageViewer {
         self
     }
 
+    /// Shows `original`, which arrived. One with more pixels that cannot be
+    /// loaded leaves the one before.
+    fn show(&mut self, original: Result<Original, ()>, cx: &mut Context<Self>) {
+        if original.is_err() && matches!(self.original, Some(Ok(_))) {
+            return;
+        }
+        if let Some(Ok(old)) = self.original.replace(original) {
+            cx.drop_image(old.image, None);
+        }
+        cx.notify();
+    }
+
+    /// Loads the original with all its pixels once it is drawn `width`
+    /// physical pixels wide and has more than were decoded.
+    fn sharpen(&mut self, width: f32, cx: &mut Context<Self>) {
+        let coarse = matches!(&self.original, Some(Ok(original)) if original.too_small_for(width));
+        if !coarse || std::mem::replace(&mut self.sharpened, true) {
+            return;
+        }
+        let loading = originals::load(&self.media.source, u32::MAX, cx);
+        self._loading = Some(cx.spawn(async move |this, cx| {
+            let image = loading.await;
+            let _ = this.update(cx, |this, cx| this.show(image.ok_or(()), cx));
+        }));
+    }
+
     /// Shows the next or the previous picture.
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn step(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(entry) = self.gallery.step(forward) else {
             return;
         };
-        if let Some(Ok(image)) = self.original.take() {
-            cx.drop_image(image, None);
+        if let Some(Ok(original)) = self.original.take() {
+            cx.drop_image(original.image, None);
         }
-        let (original, task) = load_original(&entry.media, cx);
+        let (original, task) = load_original(&entry.media, originals::side_in(window), cx);
         self.media = entry.media;
         self.credit = Some(entry.credit);
         self.original = original;
+        self.sharpened = false;
         self._loading = task;
         self.zoom = 1.;
         self.pan = (0., 0.);
@@ -356,7 +382,7 @@ impl ImageViewer {
                 "space" | "k" => video_player::toggle(&self.media, cx),
                 "m" => video_player::toggle_mute(cx),
                 key @ ("left" | "right") => {
-                    let state = video_message::shown(&self.media, cx);
+                    let state = video_message::shown(&self.media, Some(cx.entity_id()), cx);
                     if state.active {
                         let fraction =
                             skip_fraction(state.position, state.duration, key == "right");
@@ -373,8 +399,8 @@ impl ImageViewer {
             "0" => self.set_zoom(1., cx),
             "+" | "=" => self.set_zoom(step_zoom(self.zoom, 1), cx),
             "-" => self.set_zoom(step_zoom(self.zoom, -1), cx),
-            "left" => self.step(false, cx),
-            "right" => self.step(true, cx),
+            "left" => self.step(false, window, cx),
+            "right" => self.step(true, window, cx),
             _ => {}
         }
     }
@@ -446,13 +472,21 @@ impl Render for ImageViewer {
         let view = Some(cx.entity_id());
         let video = self
             .is_video()
-            .then(|| video_message::shown(&self.media, cx));
+            .then(|| video_message::shown(&self.media, Some(cx.entity_id()), cx));
         // A video's file is not a picture: its poster stands in until it plays.
-        let full = self
+        let original = self
             .original
             .as_ref()
-            .and_then(|image| image.as_ref().ok())
-            .cloned();
+            .and_then(|original| original.as_ref().ok());
+        let natural = original.map(|original| original.natural);
+        let film = (self.media.animated && video.is_none()).then(|| {
+            let reel = Reel::Viewer(self.media.source.clone());
+            animations::moving(&reel, u32::MAX, view, cx)
+        });
+        let full = match &film {
+            Some(Moving::Ready(frame)) => Some(frame.clone()),
+            _ => original.map(|original| original.image.clone()),
+        };
         // Until the original arrives, the inline preview is better than nothing.
         let preview = full
             .is_none()
@@ -461,7 +495,7 @@ impl Render for ImageViewer {
                 media_cache::preview(preview, view, cx)
             })
             .flatten();
-        let failed = matches!(self.original, Some(Err(())));
+        let failed = matches!(self.original, Some(Err(()))) || matches!(film, Some(Moving::Failed));
         let loading = video
             .as_ref()
             .map_or(full.is_none() && !failed, |v| v.loading);
@@ -477,9 +511,9 @@ impl Render for ImageViewer {
             (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
             _ => None,
         };
-        let pixels = full
-            .as_deref()
-            .map(pixels_of)
+        let pixels = natural
+            .map(|(width, height)| (width as f32, height as f32))
+            .or_else(|| full.as_deref().map(pixels_of))
             .or(declared)
             .or_else(|| preview.as_deref().map(pixels_of));
         let scale = window.scale_factor();
@@ -491,6 +525,7 @@ impl Render for ImageViewer {
         );
         let fitted = natural.map_or(area, |natural| fit_within(natural, area));
         let size = (fitted.0 * self.zoom, fitted.1 * self.zoom);
+        self.sharpen(size.0 * scale, cx);
         let (left, top) = picture_origin((SIDE, TOP), area, size, self.pan);
         let fitted_zoom = is_fitted(self.zoom);
 
@@ -510,8 +545,6 @@ impl Render for ImageViewer {
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .rounded(px(6.))
-                    // GPUI only animates a GIF or WebP that has an id.
-                    .id("viewer-picture")
             });
 
         let root = v_flex()
@@ -677,7 +710,9 @@ impl Render for ImageViewer {
                                 diddy_i18n::t!("Previous"),
                                 &theme,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.step(false, window, cx)),
+                            ),
                         ))
                     })
                     .when(self.gallery.can_step(true), |el| {
@@ -689,7 +724,9 @@ impl Render for ImageViewer {
                                 diddy_i18n::t!("Next"),
                                 &theme,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.step(true, window, cx)),
+                            ),
                         ))
                     })
                 },

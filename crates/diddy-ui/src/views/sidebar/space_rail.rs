@@ -376,6 +376,7 @@ pub fn cached_rail(rail: &Entity<SpaceRail>) -> impl IntoElement {
 
 impl Render for SpaceRail {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.render_rail(cx))
     }

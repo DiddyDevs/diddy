@@ -22,9 +22,10 @@ use crate::track::{
 };
 use crate::window::{Job, Look, Window};
 
-/// How much of a file whose header says how long it is is kept: about 3 minutes of 48 kHz
-/// stereo, 32 MB. A file of which the header does not say is kept up to [`MAX_TRACK_SAMPLES`].
-const WINDOW_SAMPLES: usize = 16 * 1024 * 1024;
+/// How much of a file whose header says how long it is is kept: about 40 seconds of 48 kHz
+/// stereo, 8 MB, three quarters of it ahead of the playing. A jump out of it is decoded from the
+/// file, which is on disk. A file of which the header does not say is kept up to [`MAX_TRACK_SAMPLES`].
+const WINDOW_SAMPLES: usize = 4 * 1024 * 1024;
 /// A position this much ahead of what is decoded is reached by decoding on rather than by
 /// jumping there.
 const NEAR: Duration = Duration::from_secs(10);

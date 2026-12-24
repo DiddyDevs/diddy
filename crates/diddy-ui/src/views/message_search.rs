@@ -767,6 +767,7 @@ impl MessageSearchView {
 
 impl Render for MessageSearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         // Near the end of the results the next page is asked for.
         let status = self.list.status();

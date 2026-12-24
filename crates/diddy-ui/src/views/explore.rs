@@ -782,6 +782,7 @@ impl ExploreView {
 
 impl Render for ExploreView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         self.text_scale = f32::from(window.rem_size()) / 16.;
         let theme = cx.theme().clone();
         let (header, body) = match self.target.clone() {

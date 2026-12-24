@@ -21,9 +21,10 @@ use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, Hsla,
-    Image, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, SharedString, Task, Window,
-    anchored, deferred, div, linear_color_stop, linear_gradient, point, px,
+    AnyElement, App, ClipboardItem, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
+    FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, RenderImage,
+    SharedString, Task, Window, anchored, deferred, div, linear_color_stop, linear_gradient, point,
+    px,
 };
 
 use self::dialogs::CardDialog;
@@ -71,8 +72,8 @@ pub struct CardData<'a> {
     pub presence: Option<Presence>,
     pub status_message: Option<&'a str>,
     /// Pictures that are picked but not uploaded yet.
-    pub avatar_preview: Option<Arc<Image>>,
-    pub banner_preview: Option<Arc<Image>>,
+    pub avatar_preview: Option<Arc<RenderImage>>,
+    pub banner_preview: Option<Arc<RenderImage>>,
 }
 
 /// Runs on a click on the card's avatar.
@@ -123,7 +124,7 @@ pub fn card_surface(theme: &Theme) -> Hsla {
 }
 
 /// The card without the surface around it.
-pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
+pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App) -> AnyElement {
     let theme = card_theme(data.profile, cx);
     let diddy = data.profile.and_then(|p| p.diddy.as_ref());
     let settings = card_layout(diddy);
@@ -174,6 +175,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         color,
         banner_height,
         corner,
+        view,
         cx,
     );
     let badges: Vec<AnyElement> = data
@@ -181,7 +183,7 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
         .iter()
         .flat_map(|p| &p.badges)
         .enumerate()
-        .map(|(ix, badge)| badge_chip(ix, badge, &theme, cx))
+        .map(|(ix, badge)| badge_chip(ix, badge, &theme, view, cx))
         .collect();
     let small = |text: String| {
         div()
@@ -296,17 +298,18 @@ pub fn card_body(data: CardData, parts: CardParts, cx: &mut App) -> AnyElement {
 /// colour.
 fn banner(
     profile: Option<&UserProfile>,
-    preview: Option<Arc<Image>>,
+    preview: Option<Arc<RenderImage>>,
     name: Hsla,
     height: f32,
     corner: Pixels,
+    view: EntityId,
     cx: &mut App,
 ) -> AnyElement {
     let diddy = profile.and_then(|p| p.diddy.as_ref());
     let picture = preview.or_else(|| {
         diddy
             .and_then(|d| d.banner_mxc())
-            .and_then(|uri| images::banner(uri, None, cx))
+            .and_then(|uri| images::banner(uri, Some(view), cx))
     });
     if let Some(picture) = picture {
         return img(ImageSource::from(picture))
@@ -345,7 +348,7 @@ fn banner(
 }
 
 /// A badge as a pill with its picture or emoji; the tooltip says who gave it.
-fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyElement {
+fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, view: EntityId, cx: &mut App) -> AnyElement {
     let border = badge
         .color
         .as_deref()
@@ -354,7 +357,7 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, cx: &mut App) -> AnyEleme
     let picture = badge
         .image_mxc
         .as_deref()
-        .and_then(|uri| images::thumbnail(uri, 16, None, cx));
+        .and_then(|uri| images::thumbnail(uri, 16, Some(view), cx));
     let emoji = badge.emoji.clone().filter(|_| picture.is_none());
     let tooltip: SharedString = match &badge.given_by {
         Some(giver) => diddy_i18n::t!(
@@ -987,6 +990,7 @@ fn round(
 
 impl Render for ProfileCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let state = self.state.read(cx);
         let id = self.user.id.clone();
         let own = state.own_user_id() == Some(id.as_str());
@@ -1051,6 +1055,7 @@ impl Render for ProfileCard {
                 banner_preview: None,
             },
             parts,
+            cx.entity_id(),
             cx,
         );
         let viewport = window.viewport_size();
@@ -1096,7 +1101,7 @@ impl Render for ProfileCard {
             .child(body);
         let effect = profile_effect(diddy).map(|effect| {
             let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
-            effect_overlay(&effect, width, elapsed, cx)
+            effect_overlay(&effect, width, elapsed, cx.entity_id(), cx)
         });
         self.schedule_effect(effect.as_ref().and_then(|e| e.next_change_in), cx);
         let surface = div()
@@ -1106,7 +1111,7 @@ impl Render for ProfileCard {
             .children(effect.map(|effect| effect.element))
             .into_any_element();
         let surface = match &frame {
-            Some(frame) => framed(surface, frame, width, cx),
+            Some(frame) => framed(surface, frame, width, cx.entity_id(), cx),
             None => surface,
         };
 

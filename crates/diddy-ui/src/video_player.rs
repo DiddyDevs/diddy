@@ -16,11 +16,12 @@ use diddy_audio::{AudioPlayer, PcmFeed, TrackHandle};
 use diddy_core::media_stream::MediaStream;
 use diddy_core::{MediaContent, MediaSourceRef};
 use diddy_video::{FrameQueue, PlaybackClock, Readiness, VideoFile, VideoFrame, VideoStream};
-use gpui::{App, Global, RenderImage, Window};
+use gpui::{App, Global, RenderImage, Task, Window};
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::audio_model::{at_fraction, decode_hint};
+use crate::media_budget::{self, Key};
 use crate::state::AppState;
 use crate::video_model::{
     FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, sound_until,
@@ -90,10 +91,14 @@ struct VideoUi {
     /// Painted frames that were replaced; the next paint takes them out of
     /// the window.
     stale: Vec<Arc<RenderImage>>,
+    /// Where a paused video was that nobody showed any more: its decoder is
+    /// gone, and it goes on from here.
+    put_away: Option<(MediaSourceRef, Duration)>,
     /// Sizes the players of the current video were painted at since the
     /// last tick.
     wanted: Option<(u32, u32)>,
     ticking: bool,
+    putting_away: Option<Task<()>>,
 }
 
 impl Global for VideoUi {}
@@ -238,6 +243,8 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
         current.apply_halt(now);
         if resumed {
             ensure_ticker(cx);
+        } else {
+            put_away_later(cx);
         }
         cx.refresh_windows();
         return;
@@ -245,7 +252,49 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
     if ui.loading.contains(&media.source) {
         return;
     }
-    start(media, Duration::ZERO, cx);
+    let position = ui
+        .put_away
+        .take_if(|(source, _)| *source == media.source)
+        .map_or(Duration::ZERO, |(_, position)| position);
+    start(media, position, cx);
+}
+
+/// How long a paused video that no view shows keeps its decoder, some 30 MB.
+const KEEP_PAUSED: Duration = Duration::from_secs(60);
+
+/// Puts the paused video away once nobody shows it any more. Starting it again
+/// or pausing another one replaces the wait.
+fn put_away_later(cx: &mut App) {
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(KEEP_PAUSED).await;
+            let done = cx.update(|cx| {
+                let current = &cx.default_global::<VideoUi>().current;
+                let Some(source) = current.as_ref().filter(|c| c.paused).map(|c| &c.source) else {
+                    return true;
+                };
+                let key = Key::Video(source.clone());
+                if media_budget::is_shown(&key, cx) {
+                    return false;
+                }
+                let ui = cx.default_global::<VideoUi>();
+                let position = ui.current.as_ref().map(|c| c.position(Instant::now()));
+                if let (Key::Video(source), Some(position)) = (key, position) {
+                    ui.put_away = Some((source, position));
+                }
+                ui.stop_current();
+                // No player is painted that would take the last frame out.
+                for image in std::mem::take(&mut ui.stale) {
+                    cx.drop_image(image, None);
+                }
+                true
+            });
+            if done {
+                break;
+            }
+        }
+    });
+    cx.default_global::<VideoUi>().putting_away = Some(task);
 }
 
 /// Jumps to `fraction` of the video, starting it if it is not playing.

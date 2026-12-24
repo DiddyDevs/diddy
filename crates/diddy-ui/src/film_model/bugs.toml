@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "film-asks-for-a-frame-that-is-on-its-way"
+file = "film_model.rs"
+find = "self.next.is_none() && !self.asked"
+plant = "self.next.is_none()"
+rule = "one frame is decoded at a time and at most one waits"
+
+[[bug]]
+name = "film-hurries-after-a-stop"
+file = "film_model.rs"
+find = "late < u64::from(next.1)"
+plant = "true || late < u64::from(next.1)"
+rule = "no frame is hurried through"
+
+[[bug]]
+name = "film-stops-asking"
+file = "film_model.rs"
+find = "self.due_ms().saturating_sub(now_ms)"
+plant = "0"
+rule = "a film that was drawn goes on"

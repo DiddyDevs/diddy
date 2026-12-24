@@ -8,7 +8,7 @@ use std::time::Duration;
 use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, ElementId, EventEmitter, Hsla, ImageSource,
+    AnyElement, App, Context, DispatchPhase, ElementId, EntityId, EventEmitter, Hsla, ImageSource,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas,
     div, hsla, px,
 };
@@ -19,6 +19,7 @@ use super::media_message::{
 use crate::audio_model::{at_fraction, audio_time, progress, seek_fraction};
 use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::media_budget;
 use crate::media_cache::{self, PlayState};
 use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
 use crate::theme::{ActiveTheme as _, fs, img};
@@ -42,7 +43,8 @@ pub(crate) struct Shown {
     pub fraction: f32,
 }
 
-pub(crate) fn shown(media: &MediaContent, cx: &mut App) -> Shown {
+pub(crate) fn shown(media: &MediaContent, view: Option<EntityId>, cx: &mut App) -> Shown {
+    media_budget::draw(&media_budget::Key::Video(media.source.clone()), view, cx);
     let known = Duration::from_millis(media.duration_ms.unwrap_or(0));
     let mut shown = Shown {
         active: false,
@@ -94,7 +96,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
     let held = held_back(key, media, cx);
     let uploading = media.upload.is_some();
-    let state = shown(media, cx);
+    let state = shown(media, Some(cx.entity_id()), cx);
     let poster = media
         .preview
         .as_ref()

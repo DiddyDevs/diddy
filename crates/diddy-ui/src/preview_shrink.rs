@@ -4,22 +4,45 @@
 //! come whole. GPUI decodes, keeps and uploads every picture at its full
 //! size, so one such photo costs about 46 MB and 50 ms of decoding. This
 //! scales a too-big still picture down once, off the UI thread, to what the
-//! timeline can show.
+//! timeline can show on this screen ([`side`]).
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use image::{Frame, RgbaImage};
 
-/// The biggest inline box (400 logical pixels) on a 2× screen.
-const PREVIEW_MAX_SIDE: u32 = 800;
+/// The longest side of an inline picture on the sharpest screen a window was
+/// on, in its pixels. Until a window says so, for a 2× screen.
+static SIDE: AtomicU32 = AtomicU32::new(0);
+
+/// The longest side to decode an inline picture to.
+pub fn side() -> u32 {
+    match SIDE.load(Ordering::Relaxed) {
+        0 => side_at(2.),
+        side => side,
+    }
+}
+
+/// The biggest inline box (400 logical pixels) in physical pixels.
+fn side_at(scale_factor: f32) -> u32 {
+    (crate::media_model::IMAGE_MAX.0 * scale_factor.clamp(1., 2.)).ceil() as u32
+}
+
+/// A window is drawn at `scale_factor`. Whether pictures decoded before are
+/// too small for it.
+pub fn drawn_at(scale_factor: f32) -> bool {
+    let before = SIDE.fetch_max(side_at(scale_factor), Ordering::Relaxed);
+    before != 0 && before < side_at(scale_factor)
+}
 
 /// Decode once, including orientation, and hand GPUI the final BGRA
 /// pixels. Animated media has a separate player. If that player declined
 /// a large animation, only its first frame belongs in the still cache.
 /// A picture too big to decode at all ([`diddy_core::image_limits`]) is
-/// `None`, like one that is broken.
-pub fn decode(bytes: &[u8]) -> Option<Frame> {
+/// `None`, like one that is broken. At most `side` pixels long.
+pub fn decode(bytes: &[u8], side: u32) -> Option<Frame> {
     let (_, mut picture) = diddy_core::image_limits::decode(bytes)?;
-    if picture.width().max(picture.height()) > PREVIEW_MAX_SIDE {
-        picture = picture.thumbnail(PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE);
+    if picture.width().max(picture.height()) > side {
+        picture = picture.thumbnail(side, side);
     }
     Some(bgra(picture.into_rgba8()))
 }
@@ -63,26 +86,33 @@ mod tests {
     #[test]
     fn large_photos_fit_the_box_and_small_ones_keep_their_size() {
         for (size, expected) in [((2000, 1500), (800, 600)), ((640, 480), (640, 480))] {
-            let frame = decode(&jpeg(size.0, size.1)).expect("photo");
+            let frame = decode(&jpeg(size.0, size.1), 800).expect("photo");
             assert_eq!(frame.buffer().dimensions(), expected);
         }
     }
 
     #[test]
+    fn pictures_get_the_pixels_of_the_screen() {
+        assert_eq!(side_at(1.), 400);
+        assert_eq!(side_at(1.25), 500);
+        assert_eq!(side_at(3.), 800);
+    }
+
+    #[test]
     fn transparent_pixels_are_bgra() {
-        let frame = decode(&png_with_alpha(50, 40)).expect("png");
+        let frame = decode(&png_with_alpha(50, 40), 800).expect("png");
         assert_eq!(frame.buffer().get_pixel(7, 0).0, [30, 20, 10, 7]);
     }
 
     #[test]
     fn heic_photos_are_shown_upright_like_other_pictures() {
         let heic = include_bytes!("../../diddy-core/src/fixtures/heif/rotated.heic");
-        let frame = decode(heic).expect("heic");
+        let frame = decode(heic, 800).expect("heic");
         assert_eq!(frame.buffer().dimensions(), (112, 160));
         // Turned a quarter, so the blue quarter is at the top left; BGRA.
         let [b, g, r, a] = frame.buffer().get_pixel(28, 40).0;
         assert!(b > 180 && g < 90 && r < 60 && a == 255, "{b} {g} {r} {a}");
-        assert!(decode(&heic[..heic.len() / 2]).is_none());
+        assert!(decode(&heic[..heic.len() / 2], 800).is_none());
     }
 
     #[test]
@@ -95,8 +125,8 @@ mod tests {
                 encoder.encode_frame(Frame::new(pixels)).expect("gif");
             }
         }
-        let frame = decode(&bytes).expect("still");
+        let frame = decode(&bytes, 800).expect("still");
         assert_eq!(frame.buffer().get_pixel(0, 0).0, [0, 0, 255, 255]);
-        assert!(decode(b"not a picture").is_none());
+        assert!(decode(b"not a picture", 800).is_none());
     }
 }

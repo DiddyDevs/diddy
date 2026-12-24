@@ -2071,6 +2071,7 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
         let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)));
         if columns != self.columns {

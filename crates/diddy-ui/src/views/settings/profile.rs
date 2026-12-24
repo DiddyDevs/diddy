@@ -13,8 +13,8 @@ use diddy_core::profile_layout::{
 use diddy_core::{ImageUpload, Presence, PresenceSettings, UserProfile};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, Image, ImageSource, ObjectFit,
-    PathPromptOptions, SharedString, Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, FontWeight, Hsla, ImageSource, ObjectFit,
+    PathPromptOptions, RenderImage, SharedString, Window, div, px,
 };
 
 use super::kit::{self, Tone, button, disabled_button, fs};
@@ -51,7 +51,7 @@ const SAVE_BAR_ROOM: f32 = 80.;
 /// A picture the user chose, not uploaded yet.
 struct Picked {
     upload: ImageUpload,
-    preview: Arc<Image>,
+    preview: Arc<RenderImage>,
 }
 
 #[derive(Default)]
@@ -71,7 +71,7 @@ impl Picture {
         }
     }
 
-    fn preview(&self) -> Option<Arc<Image>> {
+    fn preview(&self) -> Option<Arc<RenderImage>> {
         match self {
             Self::Replace(picked) => Some(picked.preview.clone()),
             _ => None,
@@ -173,6 +173,10 @@ fn input(
 }
 
 impl ProfileState {
+    pub(super) fn is_unfinished(&self, cx: &App) -> bool {
+        self.saving || self.creating || self.importing.is_some() || self.is_dirty(cx)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let room_name = input(OPTIONS_ROOM_NAME, window, cx);
         room_name.update(cx, |input, cx| {
@@ -1792,7 +1796,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let current = stored.diddy.as_ref().and_then(|d| d.banner_mxc());
         let picture = match &self.profile.banner {
-            Picture::Keep => current.and_then(|uri| images::banner(uri, None, cx)),
+            Picture::Keep => current.and_then(|uri| images::banner(uri, Some(cx.entity_id()), cx)),
             Picture::Remove => None,
             Picture::Replace(picked) => Some(picked.preview.clone()),
         };
@@ -2171,6 +2175,7 @@ impl SettingsView {
                 large,
                 ..CardParts::default()
             },
+            cx.entity_id(),
             cx,
         );
         let labels: Vec<&str> = PreviewTarget::ALL.iter().map(|t| t.label()).collect();
@@ -2222,7 +2227,7 @@ impl SettingsView {
         let elapsed = self.profile.preview_opened.elapsed().as_secs_f64() * 1000.;
         let overlay = effect
             .as_ref()
-            .map(|effect| effect_overlay(effect, width, elapsed, cx));
+            .map(|effect| effect_overlay(effect, width, elapsed, cx.entity_id(), cx));
         let next_change = overlay.as_ref().and_then(|overlay| overlay.next_change_in);
         let mut shown = div()
             .relative()
@@ -2233,7 +2238,7 @@ impl SettingsView {
             .children(overlay.map(|overlay| overlay.element))
             .into_any_element();
         if let Some(frame) = &frame {
-            shown = framed(shown, frame, width, cx);
+            shown = framed(shown, frame, width, cx.entity_id(), cx);
         }
         let stage = h_flex()
             .w_full()
@@ -2558,9 +2563,10 @@ impl SettingsView {
 }
 
 fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
-    let format = images::decodable_format(&upload.data)
+    // As big as the server sends a banner back.
+    let frame = crate::preview_shrink::decode(&upload.data, 800)
         .ok_or_else(|| diddy_i18n::t!("This picture cannot be shown.").to_owned())?;
-    let preview = Arc::new(Image::from_bytes(format, upload.data.clone()));
+    let preview = Arc::new(RenderImage::new(vec![frame]));
     Ok(Picked { upload, preview })
 }
 

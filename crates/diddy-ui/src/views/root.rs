@@ -1,8 +1,8 @@
-use web_time::Instant;
+use web_time::{Duration, Instant};
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{DismissEvent, Entity, Window, div, px};
+use gpui::{DismissEvent, Entity, Task, Window, div, px};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
@@ -25,15 +25,19 @@ use crate::startup_stats;
 use crate::state::AppState;
 use crate::theme::{self, ActiveTheme as _};
 
+/// How long the closed settings stay for when they are opened again.
+const KEEP_SETTINGS: Duration = Duration::from_secs(20);
+
 pub struct DiddyRoot {
     state: Entity<AppState>,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
     reset_password: Option<Entity<ResetPasswordView>>,
     workspace: Entity<Workspace>,
-    /// Constructed lazily on first open so startup does not build dozens of
-    /// settings inputs, enumerate all system fonts, or decode app-icon previews.
+    /// Built when it opens and dropped some time after it closed: it takes
+    /// dozens of inputs and the pictures of its pages.
     settings: Option<Entity<SettingsView>>,
+    settings_drop: Option<Task<()>>,
     settings_open: bool,
     intro: Option<Entity<Intro>>,
     /// The account menu or the "Your connections" dialog.
@@ -76,6 +80,7 @@ impl DiddyRoot {
             cx.notify();
         })
         .detach();
+        crate::hidden_window::follow(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.state.update(cx, |state, _| {
                 state.set_window_focused(window.is_window_active());
@@ -107,6 +112,7 @@ impl DiddyRoot {
             reset_password: None,
             workspace,
             settings: None,
+            settings_drop: None,
             settings_open: false,
             intro,
             connections: None,
@@ -118,6 +124,10 @@ impl DiddyRoot {
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
         }
+    }
+
+    pub fn backdrop(&self) -> Entity<BackdropView> {
+        self.backdrop.clone()
     }
 
     /// Starts the wait for the first sync afresh, and draws the connection
@@ -189,6 +199,7 @@ impl DiddyRoot {
             return;
         }
         self.settings_open = true;
+        self.settings_drop = None;
         crate::components::cover_tooltips(window);
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(true, cx));
@@ -213,10 +224,33 @@ impl DiddyRoot {
         self.settings_open = false;
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.stop_recording(cx));
+            self.drop_settings_later(cx);
         }
         self.workspace
             .update(cx, |workspace, cx| workspace.set_settings_open(false, cx));
         cx.notify();
+    }
+
+    /// Lets the closed settings go once nothing on them is unfinished.
+    fn drop_settings_later(&mut self, cx: &mut Context<Self>) {
+        self.settings_drop = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(KEEP_SETTINGS).await;
+                let gone = this.update(cx, |this, cx| {
+                    let unfinished = this
+                        .settings
+                        .as_ref()
+                        .is_some_and(|settings| settings.read(cx).is_unfinished(cx));
+                    if !unfinished {
+                        this.settings = None;
+                    }
+                    !unfinished
+                });
+                if gone.unwrap_or(true) {
+                    break;
+                }
+            }
+        }));
     }
 
     fn new_login(window: &mut Window, cx: &mut Context<Self>) -> Entity<LoginView> {
@@ -371,6 +405,9 @@ impl DiddyRoot {
 impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if crate::preview_shrink::drawn_at(window.scale_factor()) {
+            cx.defer(crate::media_budget::decode_again);
+        }
         window.set_rem_size(theme::rem_size(prefs::get(cx).font_scale));
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;

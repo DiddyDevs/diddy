@@ -95,6 +95,14 @@ impl RichText {
         &self.selection
     }
 
+    /// Whether the reader changed how the text shows: opened a spoiler or a
+    /// long code block, or selected something.
+    pub fn touched(&self) -> bool {
+        !self.revealed_spoilers.borrow().is_empty()
+            || !self.code.borrow().expanded.is_empty()
+            || self.selection.has_selection()
+    }
+
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
     }
@@ -388,11 +396,12 @@ fn highlight_later(
         state.blocks.get(&key).map(|block| block.text.clone())
     };
     let Some(text) = text else { return };
-    let tokens = cx
-        .background_executor()
-        .spawn(async move { code::highlight(&text, language.as_deref()) });
+    let tokens = cx.background_executor().spawn(async move {
+        let grammars = code::grammars();
+        (code::highlight(&text, language.as_deref()), grammars)
+    });
     cx.spawn(async move |cx| {
-        let tokens = tokens.await;
+        let (tokens, grammars) = tokens.await;
         {
             let mut state = state.borrow_mut();
             state.highlighting.remove(&key);
@@ -401,6 +410,9 @@ fn highlight_later(
             }
         }
         cx.update(|cx| cx.notify(view));
+        // For the next block that scrolls in.
+        cx.background_executor().timer(code::KEEP_GRAMMARS).await;
+        drop(grammars);
     })
     .detach();
 }
@@ -712,7 +724,7 @@ impl RenderOnce for InlinePicture {
             width: side,
             height: side,
         };
-        match media_cache::image(&source, format, Some(window.current_view()), cx) {
+        match media_cache::text_picture(source, format, Some(window.current_view()), cx) {
             Some(picture) => div()
                 .w(px(width))
                 .when_some(height, |el, height| el.h(px(height)))

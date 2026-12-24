@@ -582,7 +582,7 @@ pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> b
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use diddy_core::{MessageRelations, SendState, ThreadSummary, UserRef};
 
@@ -618,7 +618,7 @@ mod tests {
         );
     }
 
-    fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
+    pub(crate) fn event(id: &str, own: bool, editable: bool) -> TimelineItem {
         TimelineItem {
             id: id.into(),
             kind: ItemKind::Event(EventItem {

@@ -2,6 +2,7 @@
 //! profile card. The rules (what is drawn, sizes, timing, particles) are in
 //! `diddy_core::profile_decor`; this only draws them.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::theme::img;
@@ -15,10 +16,11 @@ use diddy_core::{FetchFormat, MediaSourceRef, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, EntityId, Hsla,
-    ImageSource, ObjectFit, Pixels, Rgba, SharedString, div, ease_in_out, linear_color_stop,
+    ObjectFit, Pixels, RenderImage, Rgba, SharedString, div, ease_in_out, linear_color_stop,
     linear_gradient, px, relative, rgb, rgba,
 };
 
+use crate::animations::{self, Moving, Reel};
 use crate::assets::{VINE_CORNER, VINE_CORNER_FLIPPED};
 use crate::components::h_flex;
 use crate::images;
@@ -52,22 +54,24 @@ pub fn nameplate_of(profile: Option<&UserProfile>, cx: &App) -> Option<Nameplate
     resolve_nameplate(&plate, decor_prefs(cx).animate_nameplates)
 }
 
-fn picture(mxc: &str, animate: bool, view: EntityId, cx: &mut App) -> Option<ImageSource> {
+/// The longest side of a nameplate's picture; it can be zoomed in on.
+const PLATE_SIDE: u32 = 800;
+
+fn picture(mxc: &str, animate: bool, view: EntityId, cx: &mut App) -> Option<Arc<RenderImage>> {
     if animate {
         // The whole file: a server's thumbnail of a GIF stands still, and
         // an animated PNG needs its frames split out to move.
         let source = MediaSourceRef::Plain(mxc.to_owned());
-        media_cache::moving_image(&source, Some(view), cx)
-            .map(ImageSource::Render)
-            .or_else(|| {
-                // Too big to play, or not a picture we decode ourselves: the
-                // server's still thumbnail beats an empty row.
-                media_cache::moving_failed(&source, cx)
-                    .then(|| images::banner(mxc, Some(view), cx).map(ImageSource::from))
-                    .flatten()
-            })
+        let reel = Reel::Media((source, FetchFormat::File));
+        match animations::moving(&reel, PLATE_SIDE, Some(view), cx) {
+            Moving::Ready(frame) => Some(frame),
+            Moving::Loading => None,
+            // Not a picture we decode ourselves: the server's still thumbnail
+            // beats an empty row.
+            Moving::Failed => images::banner(mxc, Some(view), cx),
+        }
     } else {
-        images::banner(mxc, Some(view), cx).map(ImageSource::from)
+        images::banner(mxc, Some(view), cx)
     }
 }
 
@@ -227,13 +231,13 @@ pub fn nameplate_backdrop(
         .as_deref()
         .and_then(|mxc| nameplate_video::frame(mxc, cx));
     let media = match playing {
-        Some(frame) => Some(ImageSource::Render(frame)),
+        Some(frame) => Some(frame),
         None => layers
             .image
             .as_deref()
             .and_then(|mxc| picture(mxc, decor_prefs(cx).animate_nameplates, view, cx)),
     }
-    .map(|source| positioned_image(source, layers.image_pos, rounding));
+    .map(|picture| positioned_image(picture, layers.image_pos, rounding));
     let watch = layers.video.as_deref().map(nameplate_video::watch);
     let (fade, veil) = match layers.fit {
         // In from the right: the name keeps the plain row colour.
@@ -416,13 +420,8 @@ fn preset_layers(
 }
 
 /// An uploaded frame picture over the card and its overhangs.
-fn frame_layer(ix: usize, layer: &FrameLayer, cx: &mut App) -> Option<AnyElement> {
-    let source = media_cache::image(
-        &MediaSourceRef::Plain(layer.mxc.clone()),
-        FetchFormat::File,
-        None,
-        cx,
-    )?;
+fn frame_layer(ix: usize, layer: &FrameLayer, view: EntityId, cx: &mut App) -> Option<AnyElement> {
+    let source = media_cache::layer(&MediaSourceRef::Plain(layer.mxc.clone()), Some(view), cx)?;
     // The id lets an animated layer step through its frames.
     let picture = img(source)
         .id(ElementId::named_usize("frame-picture", ix))
@@ -446,7 +445,13 @@ fn frame_layer(ix: usize, layer: &FrameLayer, cx: &mut App) -> Option<AnyElement
 
 /// The card with its frame around it: the frame sticks out over the card's
 /// edges, so this box is larger than the card by the overhangs.
-pub fn framed(card: AnyElement, frame: &ProfileFrame, width: f32, cx: &mut App) -> AnyElement {
+pub fn framed(
+    card: AnyElement,
+    frame: &ProfileFrame,
+    width: f32,
+    view: EntityId,
+    cx: &mut App,
+) -> AnyElement {
     let pixels = frame_pixels(frame.geometry(), width);
     let (back, front) = match frame {
         ProfileFrame::Preset(preset) => preset_layers(*preset, pixels, width),
@@ -454,7 +459,7 @@ pub fn framed(card: AnyElement, frame: &ProfileFrame, width: f32, cx: &mut App) 
             let mut back = Vec::new();
             let mut front = Vec::new();
             for (ix, layer) in layers.iter().enumerate() {
-                if let Some(element) = frame_layer(ix, layer, cx) {
+                if let Some(element) = frame_layer(ix, layer, view, cx) {
                     match layer.order {
                         FrameOrder::Back => back.push(element),
                         FrameOrder::Front => front.push(element),
@@ -658,6 +663,7 @@ pub fn effect_overlay(
     effect: &ProfileEffect,
     width: f32,
     elapsed_ms: f64,
+    view: EntityId,
     cx: &mut App,
 ) -> EffectOverlay {
     let animate = decor_prefs(cx).effects;
@@ -684,7 +690,7 @@ pub fn effect_overlay(
                 // layers as they are.
                 let still = still_mxc
                     .as_deref()
-                    .and_then(|mxc| images::banner(mxc, None, cx))
+                    .and_then(|mxc| images::banner(mxc, Some(view), cx))
                     .map(|still| {
                         img(still)
                             .absolute()
@@ -700,7 +706,7 @@ pub fn effect_overlay(
                         layers
                             .iter()
                             .enumerate()
-                            .filter_map(|(ix, layer)| effect_layer(ix, 0, layer, width, cx)),
+                            .filter_map(|(ix, layer)| effect_layer(ix, 0, layer, width, view, cx)),
                     ),
                 };
                 return EffectOverlay {
@@ -716,7 +722,7 @@ pub fn effect_overlay(
                     next = Some(next.map_or(change, |n| n.min(change)));
                 }
                 if state.visible
-                    && let Some(element) = effect_layer(ix, state.cycle, layer, width, cx)
+                    && let Some(element) = effect_layer(ix, state.cycle, layer, width, view, cx)
                 {
                     shown.push(element);
                 }
@@ -735,14 +741,10 @@ fn effect_layer(
     cycle: u64,
     layer: &EffectLayer,
     width: f32,
+    view: EntityId,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let source = media_cache::image(
-        &MediaSourceRef::Plain(layer.mxc.clone()),
-        FetchFormat::File,
-        None,
-        cx,
-    )?;
+    let source = media_cache::layer(&MediaSourceRef::Plain(layer.mxc.clone()), Some(view), cx)?;
     let [x, y, w, h] = effect_layer_rect(layer, width);
     Some(
         div()
