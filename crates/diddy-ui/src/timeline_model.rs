@@ -936,11 +936,18 @@ pub struct TimeLabelCache<S> {
     days: HashMap<u64, S>,
 }
 
+/// Upper bound per timestamp map so scrolling thousands of messages does not
+/// grow label caches without bound.
+const MAX_TIME_LABELS: usize = 1024;
+
 impl<S: Clone + From<String>> TimeLabelCache<S> {
     pub fn clear(&mut self) {
         self.headers.clear();
+        self.headers.shrink_to_fit();
         self.clocks.clear();
+        self.clocks.shrink_to_fit();
         self.days.clear();
+        self.days.shrink_to_fit();
     }
 
     /// Snapshots today's date and the clock, date and language settings once for a frame,
@@ -956,6 +963,9 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
         if let Some(label) = self.headers.get(&timestamp_ms) {
             return label.clone();
         }
+        if self.headers.len() >= MAX_TIME_LABELS {
+            self.headers.clear();
+        }
         let context = self.context.get_or_insert_with(TimeContext::now);
         let label = S::from(context.header_time_label(timestamp_ms));
         self.headers.insert(timestamp_ms, label.clone());
@@ -967,6 +977,9 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
         if let Some(label) = self.clocks.get(&timestamp_ms) {
             return label.clone();
         }
+        if self.clocks.len() >= MAX_TIME_LABELS {
+            self.clocks.clear();
+        }
         let context = self.context.get_or_insert_with(TimeContext::now);
         let label = S::from(context.clock_label(timestamp_ms));
         self.clocks.insert(timestamp_ms, label.clone());
@@ -976,6 +989,9 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
     pub fn day_label(&mut self, timestamp_ms: u64) -> S {
         if let Some(label) = self.days.get(&timestamp_ms) {
             return label.clone();
+        }
+        if self.days.len() >= MAX_TIME_LABELS {
+            self.days.clear();
         }
         let context = self.context.get_or_insert_with(TimeContext::now);
         let label = S::from(context.day_label(timestamp_ms));
@@ -2133,5 +2149,19 @@ mod tests {
                 assert_eq!(label.is_empty(), !known, "{ms}");
             }
         }
+    }
+
+    #[test]
+    fn time_label_cache_stays_bounded_across_long_history() {
+        let mut cache = TimeLabelCache::<String>::default();
+        for i in 0..(MAX_TIME_LABELS as u64 + 250) {
+            let ms = 1_700_000_000_000 + i * 1000;
+            let _ = cache.header_label(ms);
+            let _ = cache.clock_label(ms);
+            let _ = cache.day_label(ms);
+        }
+        assert!(cache.headers.len() <= MAX_TIME_LABELS);
+        assert!(cache.clocks.len() <= MAX_TIME_LABELS);
+        assert!(cache.days.len() <= MAX_TIME_LABELS);
     }
 }

@@ -56,6 +56,8 @@ fn log_pictures(when: &str, cx: &mut gpui::App) {
 fn rest(root: &gpui::WeakEntity<DiddyRoot>, window: &mut Window, cx: &mut gpui::App) {
     theme::rest(true);
     media_budget::set_hidden(true, cx);
+    crate::originals::clear(cx);
+    crate::nameplate_video::release(cx);
     // GPUI keeps the textures of the last frame, and draws no frame by itself
     // while the window is hidden.
     window.refresh();
@@ -66,5 +68,8 @@ fn rest(root: &gpui::WeakEntity<DiddyRoot>, window: &mut Window, cx: &mut gpui::
         root.read(cx)
             .backdrop()
             .update(cx, |backdrop, cx| backdrop.free_textures(window, cx));
+        root.read(cx)
+            .workspace()
+            .update(cx, |workspace, cx| workspace.release_hidden_frames(cx));
     }
 }

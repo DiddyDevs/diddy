@@ -59,13 +59,16 @@ impl CallObserver {
     }
 
     /// Sends who is in `room`'s call now and after every change, until the
-    /// receiver is dropped. Sends nothing to the room.
+    /// receiver is dropped or `stop` resolves. Sends nothing to the room.
     ///
-    /// Dropping the future ends the subscription.
-    pub async fn observe(
+    /// Closing `stop` (or sending on it) ends the observation and closes the
+    /// `RtcRoom` cleanly so the shared `RtcClient` does not retain its
+    /// subscription.
+    pub async fn observe_until(
         &self,
         room: matrix_sdk::Room,
         members: async_channel::Sender<Vec<CallMember>>,
+        stop: async_channel::Receiver<()>,
     ) -> Result<()> {
         let options = RoomOptions {
             format: MembershipFormat::Msc,
@@ -75,23 +78,55 @@ impl CallObserver {
             .room(room.room_id().to_string(), options)
             .await
             .map_err(|err| anyhow!("could not read the room's call state: {err}"))?;
-        rtc_room.seeded().await;
-        let mut snapshots = rtc_room.observe(SLOT_ID).await;
-        loop {
-            let current = snapshots
-                .borrow_and_update()
-                .iter()
-                .map(|member| CallMember {
-                    user_id: member.sender.clone(),
-                    device_id: member.origin.sender_device_id().map(str::to_owned),
-                })
-                .collect();
-            if members.send(current).await.is_err() || snapshots.changed().await.is_err() {
-                break;
+        let seeded = tokio::select! {
+            biased;
+            _ = stop.recv() => false,
+            () = rtc_room.seeded() => true,
+        };
+        if seeded {
+            let mut snapshots = rtc_room.observe(SLOT_ID).await;
+            loop {
+                let current = snapshots
+                    .borrow_and_update()
+                    .iter()
+                    .map(|member| CallMember {
+                        user_id: member.sender.clone(),
+                        device_id: member.origin.sender_device_id().map(str::to_owned),
+                    })
+                    .collect();
+                let sent = tokio::select! {
+                    biased;
+                    _ = stop.recv() => false,
+                    res = members.send(current) => res.is_ok(),
+                };
+                if !sent {
+                    break;
+                }
+                let changed = tokio::select! {
+                    biased;
+                    _ = stop.recv() => false,
+                    res = snapshots.changed() => res.is_ok(),
+                };
+                if !changed {
+                    break;
+                }
             }
         }
         rtc_room.close().await;
         Ok(())
+    }
+
+    /// Sends who is in `room`'s call now and after every change, until the
+    /// receiver is dropped. Sends nothing to the room.
+    ///
+    /// Dropping the future ends the subscription.
+    pub async fn observe(
+        &self,
+        room: matrix_sdk::Room,
+        members: async_channel::Sender<Vec<CallMember>>,
+    ) -> Result<()> {
+        let (_keep, stop) = async_channel::bounded(1);
+        self.observe_until(room, members, stop).await
     }
 }
 

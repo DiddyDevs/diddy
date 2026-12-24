@@ -317,6 +317,11 @@ pub(crate) fn validate_encrypted_url(uri: &str) -> Result<()> {
     Ok(())
 }
 
+/// Largest file the SDK's on-disk SQLite media cache accepts (matched by
+/// `MediaRetentionPolicy::with_max_file_size` in `service.rs`). Larger files
+/// are skipped before cloning `bytes`, avoiding a 2× memory peak.
+pub(crate) const MAX_STORED_MEDIA_BYTES: usize = 20 * 1024 * 1024;
+
 /// The bytes of `request` in the account's media store, or what `fetch` gets,
 /// which is then stored there.
 pub(crate) async fn stored(
@@ -331,7 +336,9 @@ pub(crate) async fn stored(
         return Ok(bytes);
     }
     let bytes = fetch.await?;
-    if let Some(client) = client {
+    if let Some(client) = client
+        && bytes.len() <= MAX_STORED_MEDIA_BYTES
+    {
         let stored = async {
             let store = client
                 .media_store()

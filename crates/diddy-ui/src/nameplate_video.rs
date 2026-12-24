@@ -289,6 +289,27 @@ fn start(mxc: &str, cx: &mut App) {
     .detach();
 }
 
+/// Closes every open nameplate video decoder and frees its frame (e.g. when
+/// the window is hidden or closed to the tray). Rows reopen them on demand once
+/// visible again.
+pub(crate) fn release(cx: &mut App) {
+    if !cx.has_global::<Nameplates>() {
+        return;
+    }
+    let stale = {
+        let ui = cx.global_mut::<Nameplates>();
+        let mut stale = std::mem::take(&mut ui.stale);
+        for (_, entry) in ui.entries.drain() {
+            stale.extend(entry.frame);
+        }
+        ui.ticking = false;
+        stale
+    };
+    for image in stale {
+        cx.drop_image(image, None);
+    }
+}
+
 /// One look at all videos: lets go of those nobody looks at, gives the
 /// decoders to those on screen, takes the frames that are due and asks the
 /// views of the rows to paint. Returns when to look again, `None` once
@@ -301,6 +322,10 @@ fn step(cx: &mut App) -> Option<Duration> {
     let motion = motion_allowed(cx.reduce_motion(), cx.active_window().is_some());
     let now = Instant::now();
     let ui = cx.default_global::<Nameplates>();
+    // Prune expired failure markers so broken video nameplates do not accumulate
+    // indefinitely across long sessions.
+    ui.entries
+        .retain(|_, entry| !matches!(entry.phase, Phase::Failed(at) if retry_due(now - at)));
 
     let open: Vec<(String, Duration)> = ui
         .entries

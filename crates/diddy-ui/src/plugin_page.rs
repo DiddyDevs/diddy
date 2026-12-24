@@ -185,6 +185,20 @@ pub(crate) fn init(cx: &mut App) {
     plugins_changed(cx);
 }
 
+/// Destroys embedded child webviews when the last GPUI window closes to the
+/// tray so WebView2 / WKWebView processes do not stay alive hidden (and do not
+/// remain attached to a destroyed parent window on reopen).
+pub(crate) fn destroy_embeds(cx: &mut App) {
+    if !cx.has_global::<PluginPages>() {
+        return;
+    }
+    cx.update_global::<PluginPages, _>(|state, _| {
+        for page in state.pages.values_mut() {
+            page.embed.destroy();
+        }
+    });
+}
+
 pub(crate) fn call_changed(call: Option<&CallInfo>, cx: &mut App) {
     let call = call.map(|call| {
         (

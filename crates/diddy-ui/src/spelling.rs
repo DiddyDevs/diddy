@@ -168,6 +168,18 @@ pub(crate) fn drop_dictionaries(cx: &mut App) {
     }
 }
 
+/// The generation currently loaded when spell checking is on, without bumping
+/// the idle timer so cached underlines on unchanged drafts do not keep the
+/// dictionaries alive forever.
+pub(crate) fn current_generation(cx: &App) -> Option<u64> {
+    let store = cx.try_global::<settings::GlobalSettings>()?;
+    if !store.0.read(cx).settings().spell_check {
+        return None;
+    }
+    let spelling = cx.try_global::<Spelling>()?;
+    spelling.speller.is_some().then_some(spelling.generation)
+}
+
 /// The generation whose answers still hold while the dictionaries load again.
 pub(crate) fn reloading(cx: &App) -> Option<u64> {
     let store = cx.try_global::<settings::GlobalSettings>()?;

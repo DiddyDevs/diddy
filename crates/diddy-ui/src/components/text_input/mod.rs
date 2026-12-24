@@ -1607,8 +1607,14 @@ impl Render for TextInput {
         // The dictionaries load with the first text that asks for them
         // (#594), not at start: a session that never types never parses
         // them. A restored draft counts as typed, and so does turning
-        // "Spell Checking" on later.
-        if checks_spelling(self.spell_check, self.masked, &self.content) {
+        // "Spell Checking" on later. An unchanged draft whose underlines are
+        // already cached does not force unloaded dictionaries back into RAM.
+        let cached = self.spelling_cache.borrow().as_ref().is_some_and(|cache| {
+            cache.content_version == Some(self.content_version)
+                && (spelling::current_generation(cx) == Some(cache.generation)
+                    || spelling::reloading(cx) == Some(cache.generation))
+        });
+        if !cached && checks_spelling(self.spell_check, self.masked, &self.content) {
             spelling::ensure_dictionaries(cx);
         }
         let menu = self
@@ -1820,29 +1826,27 @@ impl TextInput {
     /// offloads large uncached pastes onto a background thread.
     fn misspelled(&self, cx: &App) -> (Rc<Vec<Range<usize>>>, Option<PendingSpellCheck>) {
         if !checks_spelling(self.spell_check, self.masked, &self.content) {
+            if self.content.is_empty() {
+                // Drop cached word results once a draft is cleared/sent.
+                self.spelling_cache.borrow_mut().take();
+            }
             return (Rc::default(), None);
         }
         let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
         let mut slot = self.spelling_cache.borrow_mut();
-        let Some(checker) = spelling::checker(cx) else {
-            // The lines stay while the dictionaries load again.
-            let known = slot.as_ref().filter(|cache| {
-                cache.content_version == Some(self.content_version)
-                    && spelling::reloading(cx) == Some(cache.generation)
-            });
-            return (
-                known.map_or_else(Rc::default, |cache| {
-                    filter_cursor_word(&cache.all_misspelled, cursor)
-                }),
-                None,
-            );
-        };
+        // Serve unchanged drafts from cache without bumping `spelling::used`,
+        // so cursor blinks and unrelated redraws do not prevent idle
+        // dictionaries from unloading after 5 minutes.
         if let Some(cache) = slot.as_ref()
             && cache.content_version == Some(self.content_version)
-            && cache.generation == checker.generation
+            && (spelling::current_generation(cx) == Some(cache.generation)
+                || spelling::reloading(cx) == Some(cache.generation))
         {
             return (filter_cursor_word(&cache.all_misspelled, cursor), None);
         }
+        let Some(checker) = spelling::checker(cx) else {
+            return (Rc::default(), None);
+        };
         // The answers carry over unless the dictionaries or the user's own
         // words changed since.
         let (mut memo, was_pending) = match slot.take() {

@@ -73,6 +73,27 @@ impl Workspace {
         }
         self.sync_message_search(page.as_ref(), window, cx);
         self.sync_inbox(page.as_ref(), cx);
+        if page.is_some() {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.covered(cx));
+        }
+        // Clear `media_budget` visible keys for cached pages that are no longer
+        // on screen so their thumbnails do not stay pinned indefinitely.
+        if page != Some(Page::Explore)
+            && let Some(explore) = &self.pages.explore
+        {
+            explore.update(cx, |_, cx| crate::media_budget::leave_room(cx));
+        }
+        if !matches!(page, Some(Page::Lobby(_)))
+            && let Some(lobby) = &self.pages.lobby
+        {
+            lobby.update(cx, |_, cx| crate::media_budget::leave_room(cx));
+        }
+        if !matches!(page, Some(Page::MessageSearch(_)))
+            && let Some(search) = &self.pages.message_search
+        {
+            search.update(cx, |_, cx| crate::media_budget::leave_room(cx));
+        }
         self.drop_hidden_pages_later(page.is_some(), cx);
     }
 

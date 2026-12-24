@@ -24,8 +24,12 @@ use crate::window::{Job, Look, Window};
 
 /// How much of a file whose header says how long it is is kept: about 40 seconds of 48 kHz
 /// stereo, 8 MB, three quarters of it ahead of the playing. A jump out of it is decoded from the
-/// file, which is on disk. A file of which the header does not say is kept up to [`MAX_TRACK_SAMPLES`].
+/// file, which is on disk.
 const WINDOW_SAMPLES: usize = 4 * 1024 * 1024;
+/// How much of a file whose header does not state its length (e.g. Ogg Opus) is kept: 16 MB
+/// (~87 s of 48 kHz stereo or ~2m 54s mono), so normal voice messages decode whole while long
+/// streams still roll instead of pinning 128 MB of PCM.
+const UNKNOWN_WINDOW_SAMPLES: usize = 8 * 1024 * 1024;
 /// A position this much ahead of what is decoded is reached by decoding on rather than by
 /// jumping there.
 const NEAR: Duration = Duration::from_secs(10);
@@ -57,7 +61,7 @@ impl Limits {
 
 const LIMITS: Limits = Limits {
     known: WINDOW_SAMPLES,
-    unknown: MAX_TRACK_SAMPLES,
+    unknown: UNKNOWN_WINDOW_SAMPLES,
     near: NEAR,
 };
 
@@ -1452,6 +1456,15 @@ mod tests {
         assert_eq!(
             feed.length(),
             Some(SoundLength::Exact(Duration::from_secs(6)))
+        );
+    }
+
+    #[test]
+    fn unknown_length_streams_are_bounded_well_below_128_mib() {
+        assert_eq!(LIMITS.unknown, UNKNOWN_WINDOW_SAMPLES);
+        assert!(
+            LIMITS.unknown * std::mem::size_of::<i16>() <= 16 * 1024 * 1024,
+            "unknown-length PCM window must stay bounded"
         );
     }
 }

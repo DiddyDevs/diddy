@@ -153,16 +153,30 @@ impl Plugins {
 
     /// Picks up changes to the plugins, e.g. one that crashed.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
-        self.release = self.manager.has_idle().then(|| {
+        if !self.manager.has_idle() {
+            self.release = None;
+        } else if self.release.is_none() {
+            // Do not cancel and restart a running release timer on every
+            // unrelated message event, or idle call plugins would never unload.
             let manager = self.manager.clone();
-            cx.background_spawn({
-                let wait = cx.background_executor().timer(RELEASE_AFTER);
-                async move {
-                    wait.await;
-                    manager.release_idle();
-                }
-            })
-        });
+            let this = cx.weak_entity();
+            self.release = Some(cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(RELEASE_AFTER).await;
+                let released = cx
+                    .background_spawn(async move {
+                        manager.release_idle();
+                        manager.has_idle()
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.release = None;
+                    if released {
+                        this.reload(cx);
+                    }
+                })
+                .ok();
+            }));
+        }
         let summaries = self.manager.summaries();
         if summaries != self.summaries {
             self.summaries = summaries;

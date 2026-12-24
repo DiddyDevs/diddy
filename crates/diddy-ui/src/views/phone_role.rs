@@ -44,6 +44,12 @@ impl PhoneRoleSheet {
             }
         })
         .detach();
+        cx.on_release(|this, cx| {
+            if let Some(picture) = this.picture.take() {
+                cx.drop_image(picture, None);
+            }
+        })
+        .detach();
         Self {
             state,
             choice: None,
@@ -363,6 +369,11 @@ impl PhoneRoleSheet {
 impl Render for PhoneRoleSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let role = self.state.read(cx).calls.phone_role.clone();
+        if role.work.is_none()
+            && let Some(old) = self.picture.take()
+        {
+            let _ = window.drop_image(old);
+        }
         let work = role.work.map(|work| self.work(&work, window, cx));
         let question = role.question.map(|question| self.question(&question, cx));
         let shown = work.is_some() || question.is_some();

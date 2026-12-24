@@ -221,6 +221,9 @@ impl BackdropView {
             if let Some(pictures) = this.pictures.take() {
                 pictures.release(cx);
             }
+            if let Some(frame) = this.video.take().and_then(|video| video.into_frame()) {
+                cx.drop_image(frame, None);
+            }
             this.drop_wallpaper(cx);
         })
         .detach();
@@ -235,7 +238,10 @@ impl BackdropView {
     }
 
     /// Frees the textures of what is drawn behind the app; it is not on screen.
-    pub fn free_textures(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Also releases the background video decoder and audio feed while the
+    /// window is hidden so OpenH264 and PCM buffers are not held off screen;
+    /// it reopens seamlessly on the next active frame.
+    pub fn free_textures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pictures = self.pictures.iter().flat_map(|pictures| {
             let shapes = pictures.shapes.clone();
             [Some(pictures.glows.clone()), shapes]
@@ -245,6 +251,9 @@ impl BackdropView {
             .filter_map(|image| image.get_render_image(window, cx))
             .collect();
         drawn.extend(self.wallpaper.as_ref().and_then(|shown| shown.image()));
+        if let Some(frame) = self.video.take().and_then(|video| video.into_frame()) {
+            drawn.push(frame);
+        }
         for image in drawn {
             cx.drop_image(image, Some(&mut *window));
         }
