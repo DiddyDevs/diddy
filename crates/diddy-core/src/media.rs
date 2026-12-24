@@ -2,12 +2,14 @@
 use crate::service::{Core, CoreFuture};
 use anyhow::{Result, bail};
 use matrix_sdk::{
+    Client,
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
         OwnedMxcUri, UInt, api::client::media::get_content_thumbnail::v3::Method,
         events::room::MediaSource,
     },
 };
+use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use std::{
     collections::HashMap,
     sync::{
@@ -276,6 +278,18 @@ pub fn rounded_thumbnail_size(size: u32) -> u32 {
         .find(|bucket| size <= *bucket)
         .unwrap_or(256)
 }
+/// Server names of the URIs Diddy makes up to keep files of its own in the
+/// SDK's media store. One from outside is refused: it could read or fill such
+/// a file.
+pub(crate) const WEB_PICTURE_SERVER: &str = "web-picture.invalid";
+pub(crate) const ENCRYPTED_MEDIA_SERVER: &str = "encrypted-media.invalid";
+/// The SDK's server name for attachments that are not uploaded yet.
+const LOCAL_SERVER: &str = "send-queue.localhost";
+
+fn server_of(uri: &str) -> Option<&str> {
+    uri.strip_prefix("mxc://")?.split('/').next()
+}
+
 pub(crate) fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
     if !uri.starts_with("mxc://")
         || uri[6..].split('/').count() != 2
@@ -283,7 +297,82 @@ pub(crate) fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
     {
         bail!("invalid MXC URI");
     }
+    if matches!(
+        server_of(uri),
+        Some(WEB_PICTURE_SERVER | ENCRYPTED_MEDIA_SERVER)
+    ) {
+        bail!("reserved MXC URI");
+    }
     Ok(OwnedMxcUri::from(uri))
+}
+
+/// [`validate_mxc`] for the file of an encrypted source.
+pub(crate) fn validate_encrypted_url(uri: &str) -> Result<()> {
+    validate_mxc(uri)?;
+    // The SDK reads a local URI from its store without decrypting or checking
+    // the hash. Our own unsent attachments are never encrypted sources.
+    if server_of(uri) == Some(LOCAL_SERVER) {
+        bail!("invalid MXC URI of an encrypted file");
+    }
+    Ok(())
+}
+
+/// The bytes of `request` in the account's media store, or what `fetch` gets,
+/// which is then stored there.
+pub(crate) async fn stored(
+    client: Option<&Client>,
+    request: &MediaRequestParameters,
+    fetch: impl Future<Output = Result<Vec<u8>>>,
+) -> Result<Vec<u8>> {
+    if let Some(client) = client
+        && let Ok(store) = client.media_store().lock().await
+        && let Ok(Some(bytes)) = store.get_media_content(request).await
+    {
+        return Ok(bytes);
+    }
+    let bytes = fetch.await?;
+    if let Some(client) = client {
+        let stored = async {
+            let store = client
+                .media_store()
+                .lock()
+                .await
+                .map_err(crate::tasks::error)?;
+            store
+                .add_media_content(request, bytes.clone(), IgnoreMediaRetentionPolicy::No)
+                .await
+                .map_err(crate::tasks::error)?;
+            anyhow::Ok(())
+        };
+        if let Err(err) = stored.await {
+            tracing::debug!("a file could not be stored: {err:#}");
+        }
+    }
+    Ok(bytes)
+}
+
+/// Downloads `request` through the SDK's media store.
+///
+/// That store knows a file by its URL alone and answers before the file is
+/// decrypted and its hash checked. So an encrypted file never goes in or comes
+/// out under its URL, where a plain message could have put anything: it is
+/// kept under a name that covers its key, IV and hash.
+async fn media_content(client: &Client, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+    let download = |use_store| async move {
+        client
+            .media()
+            .get_media_content(request, use_store)
+            .await
+            .map_err(crate::tasks::error)
+    };
+    if matches!(request.source, MediaSource::Plain(_)) {
+        return download(true).await;
+    }
+    let own = MediaRequestParameters {
+        source: MediaSource::Plain(crate::media_stream::source_name(&request.source)?.into()),
+        format: MediaFormat::File,
+    };
+    stored(Some(client), &own, download(false)).await
 }
 
 impl Core {
@@ -430,12 +519,7 @@ impl Core {
 
         let request = MediaRequestParameters { source, format };
         let fetched = match self.client().await {
-            Ok(client) => client
-                .media()
-                .get_media_content(&request, true)
-                .await
-                .map(Arc::new)
-                .map_err(crate::tasks::error),
+            Ok(client) => media_content(&client, &request).await.map(Arc::new),
             Err(err) => Err(err),
         };
 
@@ -533,6 +617,104 @@ mod tests {
     fn mxc_validation_rejects_non_mxc() {
         assert!(validate_mxc("https://example.org/a").is_err());
     }
+    #[test]
+    fn names_of_our_own_cannot_come_from_outside() {
+        for server in [WEB_PICTURE_SERVER, ENCRYPTED_MEDIA_SERVER] {
+            let uri = format!("mxc://{server}/abc");
+            assert!(validate_mxc(&uri).is_err());
+            assert!(validate_encrypted_url(&uri).is_err());
+        }
+        assert!(validate_mxc("mxc://example.org/abc").is_ok());
+        assert!(validate_encrypted_url("mxc://example.org/abc").is_ok());
+        // Our own echo of an attachment that is not uploaded yet is plain.
+        let local = "mxc://send-queue.localhost/abc";
+        assert!(validate_mxc(local).is_ok());
+        assert!(validate_encrypted_url(local).is_err());
+    }
+
+    /// The server plants its own picture under the URL of an encrypted one,
+    /// with a plain message, before the encrypted one is shown.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn the_store_does_not_answer_for_an_encrypted_file() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use sha2::{Digest as _, Sha256};
+
+        let url = "mxc://example.org/secret";
+        let (key, iv) = (
+            "aWF6-32KGYaC3A_FEUCk1Bt0JA37zP0wrStgmdCaW-0",
+            "w+sE15fzSc0AAAAAAAAAAA",
+        );
+        let source = |hash: &str| -> MediaSource {
+            serde_json::from_value(serde_json::json!({ "file": {
+                "url": url,
+                "key": { "kty": "oct", "key_ops": ["encrypt", "decrypt"],
+                         "alg": "A256CTR", "k": key, "ext": true },
+                "iv": iv,
+                "hashes": { "sha256": hash },
+                "v": "v2"
+            }}))
+            .expect("valid encrypted source")
+        };
+        // CTR: the same step encrypts and decrypts, whatever the hash.
+        let any = "fdSLu/YkRx3Wyh3KQabP3rd6+SFiKg5lsJZQHtkSAYA";
+        let MediaSource::Encrypted(file) = source(any) else {
+            unreachable!()
+        };
+        let mut ciphertext = b"Alice's picture".to_vec();
+        crate::media_stream::Cipher::of(&file)
+            .unwrap()
+            .0
+            .apply(0, &mut ciphertext);
+        let hash =
+            matrix_sdk::ruma::serde::Base64::<matrix_sdk::ruma::serde::base64::Standard>::new(
+                Sha256::digest(&ciphertext).to_vec(),
+            )
+            .encode();
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        client
+            .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
+            .await;
+        server
+            .mock_authed_media_download()
+            .ok_bytes(ciphertext)
+            .expect(1)
+            .mount()
+            .await;
+
+        let plain = MediaRequestParameters {
+            source: MediaSource::Plain(url.into()),
+            format: MediaFormat::File,
+        };
+        client
+            .media_store()
+            .lock()
+            .await
+            .unwrap()
+            .add_media_content(
+                &plain,
+                b"the server's".to_vec(),
+                IgnoreMediaRetentionPolicy::No,
+            )
+            .await
+            .unwrap();
+
+        let encrypted = MediaRequestParameters {
+            source: source(&hash),
+            format: MediaFormat::File,
+        };
+        // Downloaded once, then read from our own place in the store.
+        for _ in 0..2 {
+            let bytes = media_content(&client, &encrypted).await.unwrap();
+            assert_eq!(bytes, b"Alice's picture");
+        }
+        // And what it decrypted to is not what the plain URL gives.
+        let bytes = media_content(&client, &plain).await.unwrap();
+        assert_eq!(bytes, b"the server's");
+    }
+
     #[test]
     fn thumbnail_sizes_round_up_to_buckets() {
         assert_eq!(rounded_thumbnail_size(33), 64);

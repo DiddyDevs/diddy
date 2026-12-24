@@ -76,6 +76,12 @@ impl MediaSourceRef {
         matches!(self, Self::Encrypted { .. })
     }
 
+    /// A name for a copy of the file on disk, see
+    /// [`crate::media_stream::cache_name`].
+    pub fn cache_name(&self) -> Result<String> {
+        crate::media_stream::cache_name(&self.to_sdk()?)
+    }
+
     fn from_sdk(source: &MediaSource) -> Self {
         match source {
             MediaSource::Plain(uri) => Self::Plain(uri.to_string()),
@@ -91,7 +97,12 @@ impl MediaSourceRef {
             Self::XVideo(_) => bail!("a post video is not a Matrix attachment"),
             Self::Plain(url) => crate::media::validate_mxc(url).map(MediaSource::Plain),
             Self::Encrypted { json, .. } => {
-                serde_json::from_str(json).context("invalid encryption info of the file")
+                let source =
+                    serde_json::from_str(json).context("invalid encryption info of the file")?;
+                if let MediaSource::Encrypted(file) = &source {
+                    crate::media::validate_encrypted_url(file.url.as_str())?;
+                }
+                Ok(source)
             }
         }
     }
@@ -1383,6 +1394,8 @@ mod tests {
         assert!(plain("https://evil/x").to_sdk().is_err());
         // The SDK's stand-in URI for a file that is still uploading.
         assert!(plain("mxc://send-queue.localhost/abc123").to_sdk().is_ok());
+        // Names Diddy keeps files of its own under.
+        assert!(plain("mxc://web-picture.invalid/abc").to_sdk().is_err());
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -1507,5 +1520,22 @@ mod tests {
             panic!("the key material must survive");
         };
         assert_eq!(file.url.as_str(), "mxc://example.org/secret");
+
+        // A copy on disk is not the one of a plain message with the same URL.
+        assert_ne!(
+            reference.cache_name().unwrap(),
+            plain("mxc://example.org/secret").cache_name().unwrap()
+        );
+        // An encrypted file never has a local or made-up URI.
+        for other in ["send-queue.localhost", "encrypted-media.invalid"] {
+            let MediaSourceRef::Encrypted { url, json } = reference.clone() else {
+                unreachable!()
+            };
+            let changed = MediaSourceRef::Encrypted {
+                url,
+                json: json.replace("example.org", other),
+            };
+            assert!(changed.to_sdk().is_err(), "{other}");
+        }
     }
 }

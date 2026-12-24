@@ -19,8 +19,7 @@ use crate::animations::Reel;
 use crate::download_mark::mark_from_internet;
 use crate::media_budget::{self, Key, Source};
 use crate::media_model::{
-    VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, playback_tag, safe_file_name,
-    video_container,
+    VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
@@ -485,12 +484,14 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
     }
     ui.plays.insert(source.clone(), PlayState::Opening);
     cx.refresh_windows();
-    let tag = playback_tag(source.uri());
     let core = AppState::global(cx).read(cx).core().clone();
     let playback_dir = video_playback_dir(&core.data_dir());
     cx.spawn(async move |cx| {
         let result: anyhow::Result<Option<PathBuf>> = async {
             prepare_playback_dir(&playback_dir)?;
+            // Not named after the URL alone: a plain message with the URL of
+            // an encrypted video must not choose what is opened for that one.
+            let tag = source.cache_name()?;
             if let Some(path) = ready_video(&playback_dir, &tag) {
                 return Ok(Some(path));
             }
@@ -544,7 +545,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let dir = video_playback_dir(data.path());
         prepare_playback_dir(&dir).unwrap();
-        let tag = playback_tag("mxc://x/a");
+        let tag = "0123456789abcdef".to_owned();
         assert_eq!(ready_video(&dir, &tag), None);
         let part = dir.join(format!("{tag}.part"));
         std::fs::write(&part, MP4).unwrap();
@@ -562,7 +563,7 @@ mod tests {
     #[test]
     fn a_download_that_is_no_video_is_refused_and_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let tag = playback_tag("mxc://x/a");
+        let tag = "0123456789abcdef".to_owned();
         let part = dir.path().join(format!("{tag}.part"));
         for content in [&b"@echo off"[..], b"MZ\x90\0", b"#!/bin/sh\n", b""] {
             std::fs::write(&part, content).unwrap();
@@ -574,7 +575,7 @@ mod tests {
     #[test]
     fn leftovers_that_are_not_what_their_name_says_are_not_opened() {
         let dir = tempfile::tempdir().unwrap();
-        let tag = playback_tag("mxc://x/a");
+        let tag = "0123456789abcdef".to_owned();
         // What an older Diddy wrote: the sender's name behind the tag.
         for name in [format!("{tag}-holiday.bat"), format!("{tag}-holiday.mp4")] {
             std::fs::write(dir.path().join(name), MP4).unwrap();

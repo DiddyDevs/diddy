@@ -365,10 +365,36 @@ impl Seek for MediaReader {
     }
 }
 
-/// The file name of `uri` in the cache: anything else in the name could be
+/// What tells one file from another in the caches. A plain one is its URI: the
+/// server chooses what is there anyway. An encrypted one also depends on what
+/// it is read with, so what was kept for another reference to the same URI is
+/// never taken for it.
+pub(crate) fn source_name(source: &MediaSource) -> Result<String> {
+    Ok(match source {
+        MediaSource::Plain(uri) => uri.to_string(),
+        MediaSource::Encrypted(file) => {
+            let (cipher, hash) = Cipher::of(file)?;
+            // The URI last, after parts of fixed length: none can shift into
+            // another.
+            let digest = Sha256::new()
+                .chain_update(cipher.key)
+                .chain_update(cipher.iv)
+                .chain_update(hash)
+                .chain_update(file.url.as_bytes())
+                .finalize();
+            format!(
+                "mxc://{}/{}",
+                crate::media::ENCRYPTED_MEDIA_SERVER,
+                hex::encode(digest)
+            )
+        }
+    })
+}
+
+/// The file name of `source` in the cache: anything else in the name could be
 /// chosen by the server.
-fn cache_name(uri: &str) -> String {
-    hex::encode(Sha256::digest(uri.as_bytes()))
+pub(crate) fn cache_name(source: &MediaSource) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(source_name(source)?)))
 }
 
 /// A file of the cache: its name, size and last use.
@@ -511,10 +537,10 @@ enum PreparedStream {
     },
 }
 
-fn prepare_stream(dir: &Path, uri: &str) -> Result<PreparedStream> {
+fn prepare_stream(dir: &Path, name: &str) -> Result<PreparedStream> {
     fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     sweep_parts(dir);
-    let cached = dir.join(cache_name(uri));
+    let cached = dir.join(name);
     if let Ok(meta) = fs::metadata(&cached)
         && meta.is_file()
     {
@@ -530,8 +556,7 @@ fn prepare_stream(dir: &Path, uri: &str) -> Result<PreparedStream> {
     // Each download writes its own partial file, so two players of the
     // same file do not step on each other.
     let part = dir.join(format!(
-        "{}.{}.{PART}",
-        cache_name(uri),
+        "{name}.{}.{PART}",
         crate::session::random_string(8)
     ));
     let file = crate::private_file::create(&part)
@@ -552,6 +577,7 @@ impl Core {
                 (file.url.to_string(), Some(cipher), Some(hash))
             }
         };
+        let name = cache_name(&sdk_source)?;
         let dir = self.media_cache_dir();
         let shared = Shared::new(State::default());
         let download = Arc::new(Download {
@@ -563,11 +589,9 @@ impl Core {
         let core = self.clone();
         let task = self.spawn(async move {
             let dir_for_prep = dir.clone();
-            let uri_for_prep = uri.clone();
-            let prepared = crate::tasks::task::spawn_blocking(move || {
-                prepare_stream(&dir_for_prep, &uri_for_prep)
-            })
-            .await;
+            let prepared =
+                crate::tasks::task::spawn_blocking(move || prepare_stream(&dir_for_prep, &name))
+                    .await;
             let (part, cached, file) = match prepared {
                 Ok(Ok(PreparedStream::Cached { path, len })) => {
                     shared.update(|state| {
@@ -766,6 +790,51 @@ async fn download_into(
 mod tests {
     use super::*;
 
+    fn reference(url: &str, key: u8, iv: u8, hash: u8) -> MediaSource {
+        use matrix_sdk::ruma::serde::Base64;
+        serde_json::from_value(serde_json::json!({
+            "file": {
+                "url": url,
+                "key": {
+                    "kty": "oct",
+                    "key_ops": ["encrypt", "decrypt"],
+                    "alg": "A256CTR",
+                    "k": Base64::<matrix_sdk::ruma::serde::base64::UrlSafe>::new(vec![key; 32]),
+                    "ext": true
+                },
+                "iv": Base64::<matrix_sdk::ruma::serde::base64::Standard>::new(vec![iv; 16]),
+                "hashes": {
+                    "sha256": Base64::<matrix_sdk::ruma::serde::base64::Standard>::new(vec![hash; 32])
+                },
+                "v": "v2"
+            }
+        }))
+        .expect("valid encrypted source")
+    }
+
+    #[test]
+    fn a_cached_file_belongs_to_one_reference() {
+        let url = "mxc://x.org/a";
+        let plain = MediaSource::Plain(url.into());
+        let name = |source: &MediaSource| cache_name(source).unwrap();
+        // Plain files keep the name they had.
+        assert_eq!(name(&plain), hex::encode(Sha256::digest(url)));
+        let file = reference(url, 1, 2, 3);
+        assert_eq!(name(&file), name(&reference(url, 1, 2, 3)));
+        for other in [
+            plain,
+            reference("mxc://x.org/b", 1, 2, 3),
+            reference(url, 9, 2, 3),
+            reference(url, 1, 9, 3),
+            reference(url, 1, 2, 9),
+        ] {
+            assert_ne!(name(&file), name(&other));
+        }
+        // The name in the SDK's store is one no message can ask for.
+        let stored = source_name(&file).unwrap();
+        assert!(crate::media::validate_mxc(&stored).is_err(), "{stored}");
+    }
+
     fn state(written: u64, done: bool) -> State {
         State {
             written,
@@ -807,7 +876,7 @@ mod tests {
 
     #[test]
     fn cache_names_do_not_come_from_the_server() {
-        let name = cache_name("mxc://example.org/../../etc");
+        let name = cache_name(&MediaSource::Plain("mxc://example.org/../../etc".into())).unwrap();
         assert_eq!(name.len(), 64);
         assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
     }
