@@ -168,10 +168,8 @@ impl RenderOnce for Avatar {
         let radius = self.radius;
         let size = self.size;
         let rounding = picture_rounding(radius);
-        // Decoded on GPUI's asset task (the same one `img` uses). Until that
-        // is done the initials stay, instead of an empty circle.
-        let decoded = image.and_then(|image| image.use_render_image(window, cx));
-        let image_missing = decoded.is_none();
+        // Until it is there the initials stay, instead of an empty circle.
+        let image_missing = image.is_none();
         let theme = cx.theme();
         let ring = self.presence_ring.unwrap_or(theme.sidebar);
         let seed = self.seed.as_ref().unwrap_or(&self.name);
@@ -190,13 +188,11 @@ impl RenderOnce for Avatar {
             Some(radius) => el.rounded(radius),
             None => el.rounded_full(),
         };
-        let picture: Option<AnyElement> = decoded.map(|decoded| {
-            let source = ImageSource::Render(decoded);
+        let picture: Option<AnyElement> = image.map(|image| {
             if animate {
-                // Paints the frames at their own pace: an `img` without an id
-                // keeps GPUI on the first frame.
-                return positioned_image(source, None, rounding).into_any_element();
+                return positioned_image(image, None, rounding).into_any_element();
             }
+            let source = ImageSource::Render(image);
             match radius {
                 Some(radius) => img(source).size(size).rounded(radius).into_any_element(),
                 None => img(source).size(size).rounded_full().into_any_element(),

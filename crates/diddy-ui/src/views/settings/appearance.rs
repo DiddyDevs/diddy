@@ -11,8 +11,8 @@ use diddy_core::settings::{
 use diddy_i18n::t;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Image, ImageSource, ObjectFit, PathPromptOptions,
-    SharedString, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, ImageSource, ObjectFit, PathPromptOptions,
+    RenderImage, SharedString, Window, div, px,
 };
 use std::sync::Arc;
 
@@ -90,7 +90,7 @@ pub struct AppearanceState {
     /// The colour emoji font drawn with, asked from the text system once.
     emoji_font: Option<&'static str>,
     /// The pictures of the app icon picker.
-    icon_previews: Vec<Arc<Image>>,
+    icon_previews: Vec<Arc<RenderImage>>,
     /// The last error of a language file button.
     pub(super) error: Option<SharedString>,
     /// Why the background file dialog could not open.

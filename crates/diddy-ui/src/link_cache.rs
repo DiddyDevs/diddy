@@ -150,7 +150,7 @@ pub fn card(
 /// `view` registers the picture with [`media_budget`] so visible cards never
 /// evict each other and are trimmed once scrolled out of view.
 pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Option<Picture> {
-    media_budget::draw(Key::LinkPicture(image.clone()), view, cx);
+    media_budget::draw(&Key::LinkPicture(image.clone()), view, cx);
     let ui = cx.default_global::<LinkUi>();
     match ui.pictures.get(image) {
         Some(Slot::Ready(picture)) => return Some(picture.clone()),
@@ -183,20 +183,16 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
         }
         let decoded = match result {
             Ok(bytes) => cx
-                .background_spawn(async move { preview_shrink::decode(&bytes) })
+                .background_spawn(
+                    async move { preview_shrink::decode(&bytes, preview_shrink::side()) },
+                )
                 .await
                 .map(|frame| {
                     let size = frame.buffer().dimensions();
-                    let decoded_bytes = (size.0 as usize)
-                        .saturating_mul(size.1 as usize)
-                        .saturating_mul(4);
-                    (
-                        Picture {
-                            image: Arc::new(RenderImage::new(vec![frame])),
-                            size,
-                        },
-                        decoded_bytes,
-                    )
+                    Picture {
+                        image: Arc::new(RenderImage::new(vec![frame])),
+                        size,
+                    }
                 }),
             Err(err) => {
                 tracing::debug!("loading a card picture failed: {err:#}");
@@ -206,15 +202,12 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
         cx.update(|cx| {
             let redraw = cx.default_global::<LinkUi>().pictures_waiting.arrived(&key);
             match decoded {
-                Some((picture, bytes)) => {
-                    let replaced = cx
-                        .default_global::<LinkUi>()
+                Some(picture) => {
+                    let image = picture.image.clone();
+                    cx.default_global::<LinkUi>()
                         .pictures
                         .insert(key.clone(), Slot::Ready(picture));
-                    if let Some(Slot::Ready(old)) = replaced {
-                        cx.drop_image(old.image, None);
-                    }
-                    media_budget::ready(Key::LinkPicture(key), bytes, cx);
+                    media_budget::ready(Key::LinkPicture(key), vec![image], 0, cx);
                 }
                 None => {
                     cx.default_global::<LinkUi>().record_failed_picture(key);
@@ -228,10 +221,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
 }
 
 pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
-    let removed = cx.default_global::<LinkUi>().pictures.remove(key);
-    if let Some(Slot::Ready(picture)) = removed {
-        cx.drop_image(picture.image, None);
-    }
+    cx.default_global::<LinkUi>().pictures.remove(key);
 }
 
 #[cfg(test)]

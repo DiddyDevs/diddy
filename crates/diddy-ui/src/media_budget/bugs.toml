@@ -1,0 +1,43 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "budget-counts-avatars-with-the-photos"
+file = "media_budget.rs"
+find = "entry.small() == small"
+plant = "small || entry.bytes > 0"
+rule = "photos never push out the avatars"
+
+[[bug]]
+name = "budget-forgets-what-is-on-screen"
+file = "media_budget.rs"
+find = "self.shown(&key)"
+plant = "false"
+rule = "the picture of the open room stays"
+
+[[bug]]
+name = "budget-drops-pixels-with-the-texture"
+file = "media_budget.rs"
+find = "idle >= KEEP_PIXELS"
+plant = "idle >= KEEP_TEXTURE"
+rule = "a room left a moment ago shows its picture at once"
+
+[[bug]]
+name = "budget-stops-ageing-without-a-texture"
+file = "media_budget.rs"
+find = "(entry.seen + keep).saturating_sub(now)"
+plant = "if entry.texture { (entry.seen + keep).saturating_sub(now) } else { Duration::MAX }"
+rule = "what nobody has seen for long is gone"
+
+[[bug]]
+name = "budget-hidden-window-keeps-everything"
+file = "media_budget.rs"
+find = "self.hidden || too_old"
+plant = "too_old"
+rule = "a hidden window keeps no other room's picture"
+
+[[bug]]
+name = "budget-counts-the-time-on-screen-as-unseen"
+file = "media_budget.rs"
+find = "self.entries.get_mut(&shown)"
+plant = "self.entries.get_mut(&shown).filter(|_| false)"
+rule = "a room left a moment ago shows its picture at once"

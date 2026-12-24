@@ -882,6 +882,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         self.sync_plugin_page(cx);
         if self.state.read(cx).calls.active_room().is_none() {

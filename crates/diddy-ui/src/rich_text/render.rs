@@ -724,7 +724,7 @@ impl RenderOnce for InlinePicture {
             width: side,
             height: side,
         };
-        match media_cache::image(&source, format, Some(window.current_view()), cx) {
+        match media_cache::text_picture(source, format, Some(window.current_view()), cx) {
             Some(picture) => div()
                 .w(px(width))
                 .when_some(height, |el, height| el.h(px(height)))

@@ -375,7 +375,7 @@ impl Element for InlineFlow {
                 };
                 let (source, format) = emoticon_source(image);
                 let Some(picture) =
-                    media_cache::image(&source, format, Some(window.current_view()), cx)
+                    media_cache::text_picture(source, format, Some(window.current_view()), cx)
                 else {
                     continue;
                 };

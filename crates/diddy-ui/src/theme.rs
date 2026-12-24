@@ -553,8 +553,27 @@ pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
 /// Whether [`img`] draws in grey; follows the global [`Theme`].
 static MONOCHROME_PICTURES: AtomicBool = AtomicBool::new(false);
 
+/// Whether pictures leave their place empty, see [`rest`].
+static PICTURES_REST: AtomicBool = AtomicBool::new(false);
+
+/// While no window shows anything, pictures are not drawn, so that their
+/// textures can go (`crate::hidden_window`). Everything else stays in place.
+pub fn rest(rests: bool) {
+    PICTURES_REST.store(rests, Ordering::Relaxed);
+}
+
+/// Whether pictures drawn without [`img`] have to leave their place empty.
+pub fn pictures_rest() -> bool {
+    PICTURES_REST.load(Ordering::Relaxed)
+}
+
 pub fn img(source: impl Into<gpui::ImageSource>) -> gpui::Img {
     use gpui::StyledImage as _;
+    let source = if pictures_rest() {
+        gpui::ImageSource::Custom(std::sync::Arc::new(|_, _| None))
+    } else {
+        source.into()
+    };
     gpui::img(source).grayscale(MONOCHROME_PICTURES.load(Ordering::Relaxed))
 }
 

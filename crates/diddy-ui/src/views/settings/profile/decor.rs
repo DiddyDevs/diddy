@@ -10,7 +10,7 @@ use diddy_core::profile_decor::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, CursorStyle, ElementId, Entity, FontWeight, ImageSource, MouseButton,
+    AnyElement, App, Context, CursorStyle, ElementId, Entity, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, PathPromptOptions, SharedString, Window, div, px,
 };
 use serde_json::json;
@@ -262,8 +262,8 @@ impl SettingsView {
     fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plate = self.profile.decor.nameplate()?;
         let mxc = plate.image_mxc.clone()?;
-        let source = ImageSource::from(images::banner(&mxc, Some(cx.entity_id()), cx)?);
-        let natural = natural_size(&source, cx)?;
+        let picture = images::banner(&mxc, Some(cx.entity_id()), cx)?;
+        let natural = natural_size(&picture);
         let size = if compact {
             POSITION_EDITOR_COMPACT
         } else {
@@ -283,7 +283,7 @@ impl SettingsView {
             .border_1()
             .border_color(theme.border)
             .cursor(CursorStyle::OpenHand)
-            .child(positioned_image(source, Some(current), px(0.)))
+            .child(positioned_image(picture, Some(current), px(0.)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -538,9 +538,9 @@ fn preset_preview(slot: DecorSlot, id: &str, cx: &mut Context<SettingsView>) -> 
                 .into_any_element()
         }
         DecorSlot::Effect => {
-            let overlay = parse_effect(&raw)
-                .as_ref()
-                .map(|effect: &ProfileEffect| effect_overlay(effect, width, 0., cx).element);
+            let overlay = parse_effect(&raw).as_ref().map(|effect: &ProfileEffect| {
+                effect_overlay(effect, width, 0., cx.entity_id(), cx).element
+            });
             div()
                 .relative()
                 .w(px(width))
@@ -560,7 +560,7 @@ fn preset_preview(slot: DecorSlot, id: &str, cx: &mut Context<SettingsView>) -> 
                 .into_any_element();
             match parse_frame(&raw) {
                 Some(ref frame @ ProfileFrame::Preset(_)) => {
-                    let framed = framed(card, frame, FRAME_CARD.0, cx);
+                    let framed = framed(card, frame, FRAME_CARD.0, cx.entity_id(), cx);
                     div()
                         .w(px(width))
                         .h(px(height))

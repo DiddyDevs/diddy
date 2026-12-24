@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Image, ImageSource,
-    Rems, SharedString, Stateful, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, ImageSource, Rems,
+    RenderImage, SharedString, Stateful, Window, div, px,
 };
 
 use crate::components::{FieldFrame, TextInput, Tooltip, focus, h_flex, icon};
@@ -78,7 +78,7 @@ pub(super) fn button_row(
 /// A section button that shows the picture of its pack.
 pub(super) fn picture_button(
     id: impl Into<ElementId>,
-    picture: Option<Arc<Image>>,
+    picture: Option<Arc<RenderImage>>,
     fallback: Icon,
     label: impl Into<SharedString>,
     active: bool,

@@ -308,6 +308,7 @@ impl LobbyView {
 
 impl Render for LobbyView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         self.sync_list(cx);
         v_flex()

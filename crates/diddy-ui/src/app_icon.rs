@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use diddy_core::settings::APP_ICON_DEFAULT;
-use gpui::{App, Image, ImageFormat};
+use gpui::{App, RenderImage};
 
 use crate::settings as prefs;
 
@@ -95,12 +95,16 @@ pub fn observe(cx: &mut App, mut apply: impl FnMut(&'static AppIcon, bool, &mut 
     .detach();
 }
 
-/// The pictures of the picker, ready to draw.
-pub fn previews() -> Vec<Arc<Image>> {
+/// The pictures of the picker, decoded to the size it draws them at.
+pub fn previews() -> Vec<Arc<RenderImage>> {
     ALL.iter()
-        .map(|icon| Arc::new(Image::from_bytes(ImageFormat::Png, icon.png.to_vec())))
+        .filter_map(|icon| crate::preview_shrink::decode(icon.png, PREVIEW_SIDE))
+        .map(|frame| Arc::new(RenderImage::new(vec![frame])))
         .collect()
 }
+
+/// 44 logical pixels, sharp on a 2× screen.
+const PREVIEW_SIDE: u32 = 88;
 
 #[cfg(test)]
 mod tests {

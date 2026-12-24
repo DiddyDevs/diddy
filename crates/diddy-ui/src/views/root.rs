@@ -80,6 +80,7 @@ impl DiddyRoot {
             cx.notify();
         })
         .detach();
+        crate::hidden_window::follow(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.state.update(cx, |state, _| {
                 state.set_window_focused(window.is_window_active());
@@ -123,6 +124,10 @@ impl DiddyRoot {
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
         }
+    }
+
+    pub fn backdrop(&self) -> Entity<BackdropView> {
+        self.backdrop.clone()
     }
 
     /// Starts the wait for the first sync afresh, and draws the connection
@@ -400,6 +405,9 @@ impl DiddyRoot {
 impl Render for DiddyRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if crate::preview_shrink::drawn_at(window.scale_factor()) {
+            cx.defer(crate::media_budget::decode_again);
+        }
         window.set_rem_size(theme::rem_size(prefs::get(cx).font_scale));
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;

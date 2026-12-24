@@ -500,6 +500,7 @@ impl Sidebar {
 impl Render for Sidebar {
     /// The room list column of the card: header, rooms, account panel.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         v_flex()
             .track_focus(&self.focus_handle)

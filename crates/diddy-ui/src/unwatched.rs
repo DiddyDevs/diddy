@@ -18,5 +18,6 @@ pub(crate) fn init(cx: &mut App) {
 
 pub(crate) fn release(cx: &mut App) {
     AppState::global(cx).read(cx).release_memory();
+    crate::media_budget::release_unseen(cx);
     spelling::drop_dictionaries(cx);
 }

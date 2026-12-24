@@ -21,7 +21,7 @@ use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use super::video_message;
-use crate::animations::{self, Moving};
+use crate::animations::{self, Moving, Reel};
 use crate::components::{IconButton, Spinner, Tooltip, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, PlayState, SaveState};
@@ -135,15 +135,17 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let shown = media.preview.as_ref().filter(|_| !hidden && !held);
     // A GIF or WebP plays at its own pace (`crate::animations`); one that
     // turns out to have a single frame is shown like any other picture.
-    let moving = shown
-        .filter(|_| media.animated)
-        .map(|p| animations::moving(&p.source, p.format, Some(cx.entity_id()), cx));
+    let moving = shown.filter(|_| media.animated).map(|p| {
+        let reel = Reel::Media((p.source.clone(), p.format));
+        let side = crate::preview_shrink::side();
+        animations::moving(&reel, side, Some(cx.entity_id()), cx)
+    });
     let frame = match &moving {
-        Some(Moving::Ready(animation)) => Some(animations::current_frame(animation, cx)),
+        Some(Moving::Ready(frame)) => Some(frame.clone()),
         _ => None,
     };
     let image = shown
-        .filter(|_| matches!(moving, None | Some(Moving::Still)))
+        .filter(|_| moving.is_none())
         .and_then(|p| media_cache::preview(p, Some(cx.entity_id()), cx))
         .map(ImageSource::from)
         .or(frame.map(ImageSource::from));
@@ -222,7 +224,9 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         })
         // So that the viewer has the original when the click comes.
         .when(!hidden && !held, |el| {
-            el.on_hover(move |over, _, cx| originals::hovered(&pointed, *over, cx))
+            el.on_hover(move |over, window, cx| {
+                originals::hovered(&pointed, *over, originals::side_in(window), cx)
+            })
         })
         // A picture that has not loaded yet opens in the viewer too; a
         // spoiler is clicked open first, and a held back picture is loaded.

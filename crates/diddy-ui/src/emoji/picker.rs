@@ -744,6 +744,7 @@ fn cell(
 
 impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let grid = self.grid(cx);
         let theme = cx.theme().clone();
         let rem = f32::from(window.rem_size());

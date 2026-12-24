@@ -1,22 +1,22 @@
 //! Decoded pictures of timeline media, blurhash placeholders and the state of
 //! "Save" downloads.
 //!
-//! The core caches downloaded bytes. Inline previews share a decoded pixel
-//! budget with animations ([`crate::media_budget`]). Full-size images load
-//! separately. Each result redraws the views waiting for it ([`crate::waiting`]).
+//! The core caches downloaded bytes; how long the pixels stay is up to
+//! [`crate::media_budget`]. Full-size images load separately
+//! ([`crate::originals`]). Each result redraws the views waiting for it
+//! ([`crate::waiting`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use web_time::{Duration, Instant};
 
-use diddy_core::{FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
-use gpui::{App, AppContext as _, EntityId, Global, Image, RenderImage};
+use diddy_core::{Core, CoreFuture, FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
+use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
 use image::{Frame, RgbaImage};
 
+use crate::animations::Reel;
 use crate::download_mark::mark_from_internet;
-use crate::images::encoded_image;
 use crate::media_budget::{self, Key, Source};
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, playback_tag, safe_file_name,
@@ -25,13 +25,15 @@ use crate::media_model::{
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
-/// Full-size pictures kept at once; older ones are reloaded from the core's
-/// byte cache on demand.
-const MAX_IMAGES: usize = 200;
+/// The most the frames of one picture of a profile frame or effect may take.
+/// GPUI plays them, each effect from its own start, so it needs them all.
+const LAYER_FRAME_BUDGET: usize = 12 * 1024 * 1024;
+/// The longest side of such a picture: twice what a profile card shows.
+const LAYER_SIDE: u32 = 800;
 
-enum Entry<T> {
+enum Entry {
     Loading,
-    Ready(Arc<T>),
+    Ready(Arc<RenderImage>),
     /// Not retried this session.
     Failed,
 }
@@ -51,45 +53,17 @@ pub enum PlayState {
     Failed(String),
 }
 
-/// A picture that may move, all its frames decoded.
-enum Moving {
-    Ready {
-        source: Arc<RenderImage>,
-        bytes: usize,
-        last_used: Instant,
-    },
-    /// Not retried this session.
-    Failed,
-}
-
-/// Maximum moving decorations (nameplates/effects) kept in GPU/RAM at once,
-/// bounded by both entry count and decoded pixel bytes so animated PNGs cannot
-/// accumulate gigabytes of frame buffers.
-const MAX_MOVING: usize = 32;
-const MAX_MOVING_BYTES: usize = 64 * 1024 * 1024;
-/// Recently painted decorations stay resident so visible rows never evict each
-/// other into continuous reload loops.
-/// The most one moving picture's frames may take: well under
-/// [`MAX_MOVING_BYTES`], so one picture does not push out all the others.
-const MOVING_FRAME_BUDGET: usize = 24 * 1024 * 1024;
-const MOVING_PROTECT_WINDOW: Duration = Duration::from_secs(2);
 /// Maximum blurhash stand-ins kept in GPU atlas at once; unbounded blurhashes
 /// can permanently pin 4 MiB GPU atlas pages.
 const MAX_BLURS: usize = 128;
 
 #[derive(Default)]
 struct MediaUi {
-    images: HashMap<Source, Entry<Image>>,
-    images_waiting: Waiting<Source>,
-    previews: HashMap<Source, Entry<RenderImage>>,
+    previews: HashMap<Source, Entry>,
     previews_waiting: Waiting<Source>,
-    /// Completed moving decorations (nameplates/effects), bounded by count and
-    /// decoded bytes.
-    moving: HashMap<MediaSourceRef, Moving>,
-    moving_order: VecDeque<MediaSourceRef>,
-    moving_bytes: usize,
-    moving_loading: HashSet<MediaSourceRef>,
-    moving_waiting: Waiting<MediaSourceRef>,
+    /// Pictures of profile frames and effects.
+    layers: HashMap<MediaSourceRef, Entry>,
+    layers_waiting: Waiting<MediaSourceRef>,
     /// Bounded LRU of decoded blurhash placeholders.
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     blur_order: VecDeque<(String, u32, u32)>,
@@ -101,85 +75,53 @@ struct MediaUi {
 
 impl Global for MediaUi {}
 
-/// The decoded picture, or `None` while it loads or if it failed.
+/// The inline picture of a message, or `None` while it loads or if it failed:
+/// one frame, no bigger than the screen shows it.
 ///
 /// `view` is the view drawing it (`window.current_view()`, or
 /// `cx.entity_id()` in a view's own render), redrawn once it arrives; `None`
 /// redraws every window.
-pub fn image(
-    source: &MediaSourceRef,
-    format: FetchFormat,
-    view: Option<EntityId>,
-    cx: &mut App,
-) -> Option<Arc<Image>> {
-    let key = (source.clone(), format);
-    let ui = cx.default_global::<MediaUi>();
-    match ui.images.get(&key) {
-        Some(Entry::Ready(image)) => return Some(image.clone()),
-        Some(Entry::Failed) => return None,
-        Some(Entry::Loading) => {
-            ui.images_waiting.wait(key, view);
-            return None;
-        }
-        None => {}
-    }
-    ui.images_waiting.wait(key.clone(), view);
-    let evicted: Vec<_> = if ui.images.len() >= MAX_IMAGES {
-        ui.images
-            .extract_if(|_, entry| matches!(entry, Entry::Ready(_) | Entry::Failed))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    ui.images.insert(key.clone(), Entry::Loading);
-    // GPUI keeps the decoded pixels until told otherwise.
-    for (_, entry) in evicted {
-        if let Entry::Ready(image) = entry {
-            image.release_asset(cx);
-        }
-    }
-
-    let request = AppState::global(cx)
-        .read(cx)
-        .core()
-        .fetch_media_source(source.clone(), format);
-    cx.spawn(async move |cx| {
-        let entry = match request.await {
-            Ok(bytes) => match cx
-                .background_spawn(async move { encoded_image(bytes) })
-                .await
-            {
-                Some(image) => Entry::Ready(Arc::new(image)),
-                None => Entry::Failed,
-            },
-            Err(err) => {
-                tracing::debug!("loading {} failed: {err:#}", key.0.uri());
-                Entry::Failed
-            }
-        };
-        cx.update(|cx| {
-            if let Entry::Ready(image) = &entry {
-                image.claim_asset(cx);
-            }
-            let ui = cx.default_global::<MediaUi>();
-            let redraw = ui.images_waiting.arrived(&key);
-            ui.images.insert(key, entry);
-            waiting::redraw(redraw, cx);
-        });
-    })
-    .detach();
-    None
-}
-
-/// Keep the final pixels directly so GPUI cannot decode a second copy or
-/// turn a still fallback into an unbounded multi-frame GIF.
 pub fn preview(
     preview: &MediaPreview,
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     let key = (preview.source.clone(), preview.format);
-    media_budget::draw(Key::Preview(key.clone()), view, cx);
+    let side = crate::preview_shrink::side();
+    still(key, side, view, cx, |core| {
+        core.fetch_preview(preview.clone())
+    })
+}
+
+/// [`preview`] of a picture inside a text: an emoji or an inline picture.
+pub fn text_picture(
+    source: MediaSourceRef,
+    format: FetchFormat,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    // Servers send the next bigger of the sizes they keep.
+    let asked = match format {
+        FetchFormat::Thumbnail { width, height } => width.max(height),
+        FetchFormat::File => u32::MAX,
+    };
+    let side = asked.min(crate::preview_shrink::side());
+    let key = (source, format);
+    still(key.clone(), side, view, cx, |core| {
+        core.fetch_media_source(key.0, format)
+    })
+}
+
+/// Keep the final pixels directly so GPUI cannot decode a second copy or
+/// turn a still fallback into an unbounded multi-frame GIF.
+fn still(
+    key: Source,
+    side: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>>,
+) -> Option<Arc<RenderImage>> {
+    media_budget::draw(&Key::Preview(key.clone()), view, cx);
     let ui = cx.default_global::<MediaUi>();
     match ui.previews.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
@@ -192,10 +134,7 @@ pub fn preview(
     }
     ui.previews_waiting.wait(key.clone(), view);
     ui.previews.insert(key.clone(), Entry::Loading);
-    let request = AppState::global(cx)
-        .read(cx)
-        .core()
-        .fetch_preview(preview.clone());
+    let request = fetch(AppState::global(cx).read(cx).core());
     cx.spawn(async move |cx| {
         let result = request.await;
         let decoder = crate::media_decoder::Decoder::acquire().await;
@@ -213,7 +152,7 @@ pub fn preview(
         let frame = match (result, decoder) {
             (Ok(bytes), Some(worker)) => {
                 worker
-                    .run(move || crate::preview_shrink::decode(&bytes))
+                    .run(move || crate::preview_shrink::decode(&bytes, side))
                     .await
             }
             (Ok(_), None) => None,
@@ -226,10 +165,9 @@ pub fn preview(
             let ui = cx.default_global::<MediaUi>();
             let redraw = ui.previews_waiting.arrived(&key);
             if let Some(frame) = frame {
-                let bytes = frame.buffer().as_raw().len();
                 let image = Arc::new(RenderImage::new(vec![frame]));
-                ui.previews.insert(key.clone(), Entry::Ready(image));
-                media_budget::ready(Key::Preview(key), bytes, cx);
+                ui.previews.insert(key.clone(), Entry::Ready(image.clone()));
+                media_budget::ready(Key::Preview(key), vec![image], 0, cx);
             } else {
                 ui.previews.insert(key, Entry::Failed);
             }
@@ -240,52 +178,39 @@ pub fn preview(
     None
 }
 
-pub(crate) fn evict_preview(source: Source, cx: &mut App) {
-    if let Some(Entry::Ready(image)) = cx.default_global::<MediaUi>().previews.remove(&source) {
-        cx.drop_image(image, None);
-    }
+pub(crate) fn evict_preview(source: &Source, cx: &mut App) {
+    cx.default_global::<MediaUi>().previews.remove(source);
 }
 
-/// The whole file of a picture that may move, or `None` while it loads or
-/// if it failed. Its frames (one for a still picture) are decoded in the
-/// background. `view` as for [`image`].
-pub fn moving_image(
+/// A picture of a profile frame or effect with all its frames, or `None`
+/// while it loads or if it failed. `view` as for [`preview`].
+pub fn layer(
     source: &MediaSourceRef,
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
+    media_budget::draw(&Key::Layer(source.clone()), view, cx);
     let ui = cx.default_global::<MediaUi>();
-    let now = Instant::now();
-    match ui.moving.get_mut(source) {
-        Some(Moving::Ready {
-            source: image,
-            last_used,
-            ..
-        }) => {
-            *last_used = now;
-            let image = image.clone();
-            touch_moving(&mut ui.moving_order, source);
-            return Some(image);
+    match ui.layers.get(source) {
+        Some(Entry::Ready(image)) => return Some(image.clone()),
+        Some(Entry::Failed) => return None,
+        Some(Entry::Loading) => {
+            ui.layers_waiting.wait(source.clone(), view);
+            return None;
         }
-        Some(Moving::Failed) => return None,
         None => {}
     }
-    if ui.moving_loading.contains(source) {
-        ui.moving_waiting.wait(source.clone(), view);
-        return None;
-    }
-    ui.moving_loading.insert(source.clone());
-    ui.moving_waiting.wait(source.clone(), view);
-
+    ui.layers.insert(source.clone(), Entry::Loading);
+    ui.layers_waiting.wait(source.clone(), view);
     let request = AppState::global(cx)
         .read(cx)
         .core()
         .fetch_media_source(source.clone(), FetchFormat::File);
     let source = source.clone();
     cx.spawn(async move |cx| {
-        let decoded = match request.await {
+        let frames = match request.await {
             Ok(bytes) => {
-                cx.background_spawn(async move { decode_moving(&bytes) })
+                cx.background_spawn(async move { decode_layer(&bytes) })
                     .await
             }
             Err(err) => {
@@ -293,46 +218,16 @@ pub fn moving_image(
                 None
             }
         };
-        let now = Instant::now();
-        let (entry, incoming_bytes) = match decoded {
-            Some(frames) => {
-                let bytes: usize = frames.iter().map(|frame| frame.buffer().len()).sum();
-                (
-                    Moving::Ready {
-                        source: Arc::new(RenderImage::new(frames)),
-                        bytes,
-                        last_used: now,
-                    },
-                    bytes,
-                )
-            }
-            None => (Moving::Failed, 0),
-        };
         cx.update(|cx| {
-            let (redraw, evicted) = {
-                let ui = cx.default_global::<MediaUi>();
-                ui.moving_loading.remove(&source);
-                let redraw = ui.moving_waiting.arrived(&source);
-                let mut evicted = evict_moving(
-                    &mut ui.moving,
-                    &mut ui.moving_order,
-                    &mut ui.moving_bytes,
-                    incoming_bytes,
-                    now,
-                );
-                if let Some(Moving::Ready {
-                    source: old, bytes, ..
-                }) = ui.moving.insert(source.clone(), entry)
-                {
-                    ui.moving_bytes = ui.moving_bytes.saturating_sub(bytes);
-                    evicted.push(old);
-                }
-                ui.moving_bytes = ui.moving_bytes.saturating_add(incoming_bytes);
-                touch_moving(&mut ui.moving_order, &source);
-                (redraw, evicted)
-            };
-            for old in evicted {
-                cx.drop_image(old, None);
+            let ui = cx.default_global::<MediaUi>();
+            let redraw = ui.layers_waiting.arrived(&source);
+            if let Some(frames) = frames {
+                let image = Arc::new(RenderImage::new(frames));
+                ui.layers
+                    .insert(source.clone(), Entry::Ready(image.clone()));
+                media_budget::ready(Key::Layer(source), vec![image], 0, cx);
+            } else {
+                ui.layers.insert(source, Entry::Failed);
             }
             waiting::redraw(redraw, cx);
         });
@@ -341,93 +236,24 @@ pub fn moving_image(
     None
 }
 
-/// Whether the whole file of `source` could not be loaded or is not a
-/// picture to play, so the caller should show a still instead.
-pub fn moving_failed(source: &MediaSourceRef, cx: &mut App) -> bool {
-    matches!(
-        cx.default_global::<MediaUi>().moving.get(source),
-        Some(Moving::Failed)
-    )
+pub(crate) fn evict_layer(source: &MediaSourceRef, cx: &mut App) {
+    cx.default_global::<MediaUi>().layers.remove(source);
 }
 
-fn touch_moving(order: &mut VecDeque<MediaSourceRef>, key: &MediaSourceRef) {
-    if let Some(pos) = order.iter().position(|existing| existing == key) {
-        order.remove(pos);
-    }
-    order.push_back(key.clone());
-}
-
-fn evict_moving(
-    entries: &mut HashMap<MediaSourceRef, Moving>,
-    order: &mut VecDeque<MediaSourceRef>,
-    total_bytes: &mut usize,
-    incoming_bytes: usize,
-    now: Instant,
-) -> Vec<Arc<RenderImage>> {
-    let mut evicted = Vec::new();
-    let mut scanned = 0usize;
-    let max_scan = order.len();
-    while (entries.len() >= MAX_MOVING
-        || total_bytes.saturating_add(incoming_bytes) > MAX_MOVING_BYTES)
-        && scanned < max_scan
-    {
-        let Some(candidate) = order.pop_front() else {
-            break;
-        };
-        scanned += 1;
-        if matches!(
-            entries.get(&candidate),
-            Some(Moving::Ready { last_used, .. })
-                if now.saturating_duration_since(*last_used) < MOVING_PROTECT_WINDOW
-        ) {
-            order.push_back(candidate);
-            continue;
-        }
-        if let Some(Moving::Ready { source, bytes, .. }) = entries.remove(&candidate) {
-            *total_bytes = total_bytes.saturating_sub(bytes);
-            evicted.push(source);
-        }
-    }
-    evicted
-}
-
-/// Every frame of a picture that may move, or the one of a still picture,
-/// ready to paint. `None` for what is no picture, or an animation too big to
-/// play: the caller shows a still instead.
-fn decode_moving(bytes: &[u8]) -> Option<Vec<Frame>> {
-    if let Some(frames) = crate::animations::decode_frames(bytes, MOVING_FRAME_BUDGET) {
-        return Some(frames);
-    }
-    if diddy_core::image_limits::measure(bytes).is_some_and(|picture| picture.frames > 1) {
-        return None;
-    }
-    crate::preview_shrink::decode(bytes).map(|frame| vec![frame])
-}
-
-/// Puts a picture that was decoded on the way to something else where
-/// [`preview`] finds it, `None` if it cannot be read. Views that wait for
-/// it already get it from their own request.
-pub(crate) fn store_preview(key: Source, frame: Option<Frame>, cx: &mut App) {
-    let ui = cx.default_global::<MediaUi>();
-    if ui.previews.contains_key(&key) {
-        return;
-    }
-    let Some(frame) = frame else {
-        ui.previews.insert(key, Entry::Failed);
-        return;
-    };
-    let bytes = frame.buffer().as_raw().len();
-    let image = Arc::new(RenderImage::new(vec![frame]));
-    ui.previews.insert(key.clone(), Entry::Ready(image));
-    media_budget::ready(Key::Preview(key), bytes, cx);
+/// Every frame of a picture that may move; the first one of an animation too
+/// big to play.
+fn decode_layer(bytes: &[u8]) -> Option<Vec<Frame>> {
+    crate::animations::decode_frames(bytes, LAYER_FRAME_BUDGET, LAYER_SIDE)
+        .or_else(|| crate::preview_shrink::decode(bytes, LAYER_SIDE).map(|frame| vec![frame]))
 }
 
 /// Whether loading the picture failed for good, e.g. because it is an SVG.
 pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
-    let ui = cx.default_global::<MediaUi>();
     let key = (source.clone(), format);
-    matches!(ui.images.get(&key), Some(Entry::Failed))
-        || matches!(ui.previews.get(&key), Some(Entry::Failed))
+    matches!(
+        cx.default_global::<MediaUi>().previews.get(&key),
+        Some(Entry::Failed)
+    ) || crate::animations::failed(&Reel::Media(key), cx)
 }
 
 /// A blurred stand-in for a picture, decoded once per hash and box size.
@@ -473,6 +299,19 @@ pub fn blurhash_image(hash: &str, size: (f32, f32), cx: &mut App) -> Option<Arc<
         cx.drop_image(old, None);
     }
     image
+}
+
+pub(crate) fn blur_usage(cx: &mut App) -> media_budget::Usage {
+    let blurs = &cx.default_global::<MediaUi>().blurs;
+    media_budget::Usage {
+        kind: "blurred stand-ins",
+        entries: blurs.len(),
+        bytes: blurs
+            .values()
+            .flatten()
+            .map(|image| media_budget::pixel_bytes(image))
+            .sum(),
+    }
 }
 
 /// Whether the spoiler picture under `key` was clicked open.
@@ -756,46 +595,5 @@ mod tests {
         let dir = video_playback_dir(base.path());
         std::os::unix::fs::symlink(&outside, &dir).unwrap();
         assert!(prepare_playback_dir(&dir).is_err());
-    }
-
-    #[test]
-    fn evict_moving_enforces_byte_budget_while_protecting_recent_draws() {
-        let mut entries = HashMap::new();
-        let mut order = VecDeque::new();
-        let now = Instant::now();
-        let stale = now - MOVING_PROTECT_WINDOW - Duration::from_secs(1);
-
-        let a = MediaSourceRef::Plain("mxc://example/a".into());
-        let b = MediaSourceRef::Plain("mxc://example/b".into());
-        let dummy = || {
-            let pixel = RgbaImage::from_pixel(1, 1, image::Rgba([0; 4]));
-            Arc::new(RenderImage::new(vec![Frame::new(pixel)]))
-        };
-
-        entries.insert(
-            a.clone(),
-            Moving::Ready {
-                source: dummy(),
-                bytes: 40 * 1024 * 1024,
-                last_used: stale,
-            },
-        );
-        order.push_back(a.clone());
-        entries.insert(
-            b.clone(),
-            Moving::Ready {
-                source: dummy(),
-                bytes: 40 * 1024 * 1024,
-                last_used: now,
-            },
-        );
-        order.push_back(b.clone());
-        let mut total = 80 * 1024 * 1024;
-
-        let evicted = evict_moving(&mut entries, &mut order, &mut total, 30 * 1024 * 1024, now);
-        assert_eq!(evicted.len(), 1);
-        assert!(!entries.contains_key(&a));
-        assert!(entries.contains_key(&b));
-        assert_eq!(total, 40 * 1024 * 1024);
     }
 }

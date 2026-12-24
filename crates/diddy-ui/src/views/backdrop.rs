@@ -1,4 +1,5 @@
 mod video;
+mod wallpaper;
 pub(crate) use video::video_error;
 
 use std::fmt::Write as _;
@@ -206,6 +207,7 @@ impl Pictures {
 pub struct BackdropView {
     pictures: Option<Pictures>,
     video: Option<video::Video>,
+    wallpaper: Option<wallpaper::Wallpaper>,
     volume: f32,
     steps: u64,
     ticker: Option<Task<()>>,
@@ -219,14 +221,32 @@ impl BackdropView {
             if let Some(pictures) = this.pictures.take() {
                 pictures.release(cx);
             }
+            this.drop_wallpaper(cx);
         })
         .detach();
         Self {
             pictures: None,
             video: None,
+            wallpaper: None,
             volume: 0.,
             steps: 0,
             ticker: None,
+        }
+    }
+
+    /// Frees the textures of what is drawn behind the app; it is not on screen.
+    pub fn free_textures(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let pictures = self.pictures.iter().flat_map(|pictures| {
+            let shapes = pictures.shapes.clone();
+            [Some(pictures.glows.clone()), shapes]
+        });
+        let mut drawn: Vec<_> = pictures
+            .flatten()
+            .filter_map(|image| image.get_render_image(window, cx))
+            .collect();
+        drawn.extend(self.wallpaper.as_ref().and_then(|shown| shown.image()));
+        for image in drawn {
+            cx.drop_image(image, Some(&mut *window));
         }
     }
 
@@ -256,7 +276,7 @@ impl BackdropView {
 
 fn user_background(
     background: AppBackground,
-    frame: Option<Arc<gpui::RenderImage>>,
+    picture: Option<Arc<gpui::RenderImage>>,
     cx: &App,
 ) -> AnyElement {
     let monochrome = cx.theme().monochrome;
@@ -275,15 +295,8 @@ fn user_background(
                 linear_color_stop(color(gradient.to), 1.),
             ))
         })
-        .children(frame.map(|frame| {
-            img(frame)
-                .absolute()
-                .inset_0()
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-        }))
-        .children(background.image.map(|path| {
-            img(std::path::PathBuf::from(path))
+        .children(picture.map(|picture| {
+            img(picture)
                 .absolute()
                 .inset_0()
                 .size_full()
@@ -297,12 +310,13 @@ impl Render for BackdropView {
         let chosen = app_background(settings::store(cx).read(cx).settings());
         self.volume = chosen.volume;
         let frame = self.video_frame(&chosen, window, cx);
+        let picture = self.wallpaper(chosen.image.as_ref(), window, cx).or(frame);
         if chosen.is_shown() {
             if let Some(old) = self.pictures.take() {
                 old.release(cx);
             }
             self.ticker = None;
-            return user_background(chosen, frame, cx);
+            return user_background(chosen, picture, cx);
         }
         let theme_id = cx.theme().id;
         let Some(backdrop) = backdrop(theme_id) else {

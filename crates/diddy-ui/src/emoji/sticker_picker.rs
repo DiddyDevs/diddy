@@ -411,6 +411,7 @@ fn cell(
 
 impl Render for StickerPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let grid = self.grid();
         let theme = cx.theme().clone();
         let height = px(grid::list_height(

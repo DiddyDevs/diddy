@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn every_frame_of_an_apng_is_decoded_in_bgra() {
-        let frames = decode_frames(&png(&[RED, GREEN], true), MAX_FRAME_BYTES).unwrap();
+        let frames = decode_frames(&png(&[RED, GREEN], true), MAX_FRAME_BYTES, 800).unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].buffer().as_raw(), &vec![0, 0, 255, 255]);
         assert_eq!(frames[1].buffer().as_raw(), &vec![0, 255, 0, 255]);
@@ -147,8 +147,8 @@ mod tests {
 
     #[test]
     fn still_broken_or_too_big_pictures_have_no_frames() {
-        assert!(decode_frames(&png(&[RED], false), MAX_FRAME_BYTES).is_none());
-        assert!(decode_frames(b"\x89PNG\r\n\x1a\nnonsense", MAX_FRAME_BYTES).is_none());
+        assert!(decode_frames(&png(&[RED], false), MAX_FRAME_BYTES, 800).is_none());
+        assert!(decode_frames(b"\x89PNG\r\n\x1a\nnonsense", MAX_FRAME_BYTES, 800).is_none());
         // Two 1×1 frames take 8 bytes.
         assert!(!diddy_core::image_limits::fits(
             &png(&[RED, GREEN], true),

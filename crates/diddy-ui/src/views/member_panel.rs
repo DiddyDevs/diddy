@@ -794,6 +794,7 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 
 impl Render for MemberPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let can_invite = self.members.as_ref().is_some_and(|list| list.can_invite);
         let incomplete = self.members.as_ref().is_some_and(|list| list.incomplete);
