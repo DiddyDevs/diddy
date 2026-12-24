@@ -2,16 +2,19 @@
 //!
 //! The core prepares the authorization URL and waits for the redirect; opening
 //! the system browser is up to the UI (`cx.open_url`), so this helper does the
-//! hand-over between the two core commands. It also looks up what the
-//! homeserver in a form offers.
+//! hand-over between the two core commands and keeps track of the wait
+//! ([`BrowserWait`]). It also looks up what the homeserver in a form offers.
 
 use std::time::Duration;
 
 use diddy_core::{LoginOptions, OAuthLoginRequest, SsoLoginRequest};
 use gpui::prelude::*;
-use gpui::{App, Context, Div, ElementId, FontWeight, Hsla, SharedString, Task, div, px};
+use gpui::{
+    App, Context, Div, ElementId, FontWeight, Hsla, SharedString, Subscription, Task, Window, div,
+    px,
+};
 
-use crate::components::{Button, Spinner, v_flex};
+use crate::components::{Button, Spinner, h_flex, v_flex};
 use crate::state::AppState;
 
 /// Typing in a homeserver field asks the server what it offers only after
@@ -21,6 +24,103 @@ pub(super) const DISCOVERY_DELAY: Duration = Duration::from_millis(600);
 const WAITING_HINT: &str = diddy_i18n::t_mark!(
     "Finish signing in in your browser. Diddy continues here when you are done."
 );
+
+/// The wait for a browser login as a view sees it.
+///
+/// A sign-in page in the system browser reports nothing when it is closed. So
+/// once the user comes back to Diddy while the login still waits, the view asks
+/// whether they closed it. The login itself goes on meanwhile: they may only
+/// have come to look something up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct BrowserWait {
+    attempt: Option<Attempt>,
+    /// The window does not have the focus. Followed even while no login
+    /// waits, for a browser that opens when the user is already elsewhere.
+    inactive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attempt {
+    /// The sign-in page, once the homeserver has answered.
+    url: Option<String>,
+    /// The window was without focus since the page was last opened.
+    left: bool,
+}
+
+impl BrowserWait {
+    /// A login starts, unless one is waiting already.
+    pub(super) fn begin(&mut self) -> bool {
+        if self.is_waiting() {
+            return false;
+        }
+        self.attempt = Some(Attempt {
+            url: None,
+            left: false,
+        });
+        true
+    }
+
+    pub(super) fn is_waiting(&self) -> bool {
+        self.attempt.is_some()
+    }
+
+    /// The browser is being opened at `url`.
+    fn opened(&mut self, url: String) {
+        if let Some(attempt) = &mut self.attempt {
+            attempt.url = Some(url);
+            attempt.left = self.inactive;
+        }
+    }
+
+    fn window_activated(&mut self, active: bool) {
+        self.inactive = !active;
+        if let Some(attempt) = &mut self.attempt {
+            attempt.left |= !active;
+        }
+    }
+
+    /// The page to open once more, which also takes the question back.
+    fn reopen(&mut self) -> Option<String> {
+        let attempt = self.attempt.as_mut()?;
+        attempt.left = false;
+        attempt.url.clone()
+    }
+
+    /// The login is over, however it went.
+    fn ended(&mut self) {
+        self.attempt = None;
+    }
+
+    fn url(&self) -> Option<&str> {
+        self.attempt.as_ref()?.url.as_deref()
+    }
+
+    /// Whether to ask if the page was closed: the user was away from Diddy
+    /// after the browser opened and is here again.
+    fn came_back(&self) -> bool {
+        self.attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.url.is_some() && attempt.left && !self.inactive)
+    }
+}
+
+/// A view with a browser login.
+pub(super) trait BrowserView: 'static {
+    fn browser_wait(&mut self) -> &mut BrowserWait;
+}
+
+/// Tells the view's [`BrowserWait`] when the window loses and gets the focus.
+/// The view has to keep the subscription.
+pub(super) fn watch_window<V: BrowserView>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    cx.observe_window_activation(window, |this, window, cx| {
+        this.browser_wait()
+            .window_activated(window.is_window_active());
+        cx.notify();
+    })
+}
 
 /// Asks the homeserver, after `delay`, what it offers, or why it cannot be
 /// reached. Dropping the task drops the lookup, so a view that keeps only the
@@ -46,7 +146,8 @@ pub(super) fn discover<V: 'static>(
 
 /// Starts a browser login, opens the browser, and calls `done` when it ends:
 /// `Ok(true)` signed in, `Ok(false)` cancelled, `Err` with a message to show.
-pub(super) fn start<V: 'static>(
+/// The view has to [`BrowserWait::begin`] first.
+pub(super) fn start<V: BrowserView>(
     request: OAuthLoginRequest,
     cx: &mut Context<V>,
     done: impl FnOnce(&mut V, anyhow::Result<bool>, &mut Context<V>) + 'static,
@@ -54,16 +155,43 @@ pub(super) fn start<V: 'static>(
     let core = AppState::global(cx).read(cx).core().clone();
     // Asked for right here, so that a Cancel can only come after it.
     let begin = core.oauth_begin(request);
+    follow(
+        async move { Ok(begin.await?.map(|authorization| authorization.url)) },
+        move || core.oauth_complete(),
+        cx,
+        done,
+    );
+}
+
+/// What [`start`] and [`start_sso`] share: opens the page `begin` answers
+/// with, then waits for `complete`.
+fn follow<V: BrowserView, F: Future<Output = anyhow::Result<bool>>>(
+    begin: impl Future<Output = anyhow::Result<Option<String>>> + 'static,
+    complete: impl FnOnce() -> F + 'static,
+    cx: &mut Context<V>,
+    done: impl FnOnce(&mut V, anyhow::Result<bool>, &mut Context<V>) + 'static,
+) {
     cx.spawn(async move |this, cx| {
         let result = async {
-            let Some(authorization) = begin.await? else {
+            let Some(url) = begin.await? else {
                 return Ok(false);
             };
-            cx.update(|cx| cx.open_url(&authorization.url));
-            core.oauth_complete().await
+            // Noted before the browser opens, which takes the focus away.
+            this.update(cx, |this, cx| {
+                this.browser_wait().opened(url.clone());
+                cx.notify();
+            })
+            .ok();
+            cx.update(|cx| cx.open_url(&url));
+            complete().await
         }
         .await;
-        this.update(cx, |this, cx| done(this, result, cx)).ok();
+        this.update(cx, |this, cx| {
+            this.browser_wait().ended();
+            done(this, result, cx);
+            cx.notify();
+        })
+        .ok();
     })
     .detach();
 }
@@ -132,7 +260,7 @@ pub(super) fn password_login_offered(options: Option<&LoginOptions>) -> bool {
 }
 
 /// [`start`] for `m.login.sso`, with the identity provider to sign in with.
-pub(super) fn start_sso<V: 'static>(
+pub(super) fn start_sso<V: BrowserView>(
     request: SsoLoginRequest,
     cx: &mut Context<V>,
     done: impl FnOnce(&mut V, anyhow::Result<bool>, &mut Context<V>) + 'static,
@@ -140,18 +268,12 @@ pub(super) fn start_sso<V: 'static>(
     let core = AppState::global(cx).read(cx).core().clone();
     // Asked for right here, so that a Cancel can only come after it.
     let begin = core.sso_begin(request);
-    cx.spawn(async move |this, cx| {
-        let result = async {
-            let Some(authorization) = begin.await? else {
-                return Ok(false);
-            };
-            cx.update(|cx| cx.open_url(&authorization.url));
-            core.sso_complete().await
-        }
-        .await;
-        this.update(cx, |this, cx| done(this, result, cx)).ok();
-    })
-    .detach();
+    follow(
+        async move { Ok(begin.await?.map(|authorization| authorization.url)) },
+        move || core.sso_complete(),
+        cx,
+        done,
+    );
 }
 
 /// Ends the wait of [`start`] or [`start_sso`]; its `done` callback then gets `Ok(false)`.
@@ -165,8 +287,45 @@ pub(super) fn cancel(cx: &mut App) {
     .detach();
 }
 
-/// What a view shows while the browser is open: what happens and a way out.
-pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div {
+/// What a view shows while the browser is open: what happens, the page once
+/// more and a way out. The page is always offered, because on some desktops
+/// the focus never leaves Diddy.
+pub(super) fn waiting<V: BrowserView>(
+    wait: &BrowserWait,
+    reopen_id: impl Into<ElementId>,
+    cancel_id: impl Into<ElementId>,
+    hint_color: Hsla,
+    cx: &Context<V>,
+) -> Div {
+    let came_back = wait.came_back();
+    let (title, hint) = if came_back {
+        (
+            diddy_i18n::t!("Did you close the page?"),
+            diddy_i18n::t!(
+                "Open it again to carry on there, or cancel. Diddy keeps waiting in the meantime."
+            ),
+        )
+    } else {
+        (
+            diddy_i18n::t!("Waiting for your browser"),
+            diddy_i18n::text(WAITING_HINT),
+        )
+    };
+    let reopen = wait.url().is_some().then(|| {
+        let button = Button::new(reopen_id, diddy_i18n::t!("Open the browser again"))
+            .tall()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(url) = this.browser_wait().reopen() {
+                    cx.open_url(&url);
+                }
+                cx.notify();
+            }));
+        if came_back {
+            button.primary()
+        } else {
+            button.secondary()
+        }
+    });
     v_flex()
         .items_center()
         .gap(px(12.))
@@ -175,7 +334,8 @@ pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div 
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(diddy_i18n::t!("Waiting for your browser")),
+                .text_center()
+                .child(title),
         )
         .child(
             div()
@@ -183,13 +343,21 @@ pub(super) fn waiting(cancel_id: impl Into<ElementId>, hint_color: Hsla) -> Div 
                 .line_height(crate::theme::fs(18.))
                 .text_center()
                 .text_color(hint_color)
-                .child(diddy_i18n::text(WAITING_HINT)),
+                .child(hint),
         )
         .child(
-            Button::new(cancel_id, diddy_i18n::t!("Cancel"))
-                .secondary()
-                .tall()
-                .on_click(|_, _, cx| cancel(cx)),
+            // On a phone the second button goes below the first.
+            h_flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(8.))
+                .children(reopen)
+                .child(
+                    Button::new(cancel_id, diddy_i18n::t!("Cancel"))
+                        .secondary()
+                        .tall()
+                        .on_click(|_, _, cx| cancel(cx)),
+                ),
         )
 }
 
@@ -202,6 +370,9 @@ pub(super) fn server_label(homeserver: &str) -> SharedString {
         .trim_end_matches('/');
     SharedString::from(host.to_owned())
 }
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {
@@ -315,6 +486,77 @@ mod tests {
             false,
             &[]
         ))));
+    }
+
+    /// A wait whose browser has been opened.
+    fn open_wait() -> BrowserWait {
+        let mut wait = BrowserWait::default();
+        assert!(wait.begin());
+        wait.opened("https://example.org/auth".into());
+        wait
+    }
+
+    #[test]
+    fn coming_back_to_diddy_asks_whether_the_page_was_closed() {
+        let mut wait = open_wait();
+        assert!(!wait.came_back());
+        wait.window_activated(false);
+        assert!(!wait.came_back());
+        wait.window_activated(true);
+        assert!(wait.came_back());
+    }
+
+    #[test]
+    fn an_activation_without_having_left_asks_nothing() {
+        let mut wait = open_wait();
+        wait.window_activated(true);
+        assert!(!wait.came_back());
+    }
+
+    #[test]
+    fn leaving_before_the_page_is_known_does_not_count() {
+        let mut wait = BrowserWait::default();
+        wait.begin();
+        wait.window_activated(false);
+        wait.window_activated(true);
+        assert!(!wait.came_back());
+        assert_eq!(wait.url(), None);
+        wait.opened("https://example.org/auth".into());
+        assert!(!wait.came_back());
+    }
+
+    #[test]
+    fn a_browser_opened_while_away_asks_on_return() {
+        let mut wait = BrowserWait::default();
+        wait.begin();
+        wait.window_activated(false);
+        wait.opened("https://example.org/auth".into());
+        wait.window_activated(true);
+        assert!(wait.came_back());
+    }
+
+    #[test]
+    fn opening_the_page_again_goes_back_to_waiting() {
+        let mut wait = open_wait();
+        wait.window_activated(false);
+        wait.window_activated(true);
+        assert_eq!(wait.reopen().as_deref(), Some("https://example.org/auth"));
+        assert!(!wait.came_back());
+        assert!(wait.is_waiting());
+    }
+
+    #[test]
+    fn an_ended_login_leaves_nothing_for_the_next() {
+        let mut wait = open_wait();
+        assert!(!wait.begin());
+        wait.window_activated(false);
+        wait.ended();
+        wait.window_activated(true);
+        assert!(!wait.is_waiting() && !wait.came_back());
+        assert_eq!(wait.reopen(), None);
+        assert!(wait.begin());
+        assert_eq!(wait.url(), None);
+        assert!(!wait.came_back());
     }
 
     #[test]

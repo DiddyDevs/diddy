@@ -10,7 +10,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClickEvent, Div, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
-    Pixels, Point, RenderImage, SharedString, Task, Window, canvas, div, point, px,
+    Pixels, Point, RenderImage, SharedString, Subscription, Task, Window, canvas, div, point, px,
 };
 
 use super::auth::{self, Field, Problem, problem_at};
@@ -206,6 +206,12 @@ impl ServerPicker for LoginView {
     }
 }
 
+impl oauth::BrowserView for LoginView {
+    fn browser_wait(&mut self) -> &mut oauth::BrowserWait {
+        &mut self.browser_wait
+    }
+}
+
 /// Whether the homeserver shows as a field rather than as one line.
 fn shows_server_field(expanded: bool, problem: bool, server: &str) -> bool {
     expanded || problem || server.is_empty()
@@ -226,8 +232,8 @@ pub struct LoginView {
     /// The lookup for the homeserver as currently typed; `None` until the
     /// view is first shown.
     discovery: Option<Task<()>>,
-    /// The browser is open and Diddy waits for it.
-    waiting_for_browser: bool,
+    browser_wait: oauth::BrowserWait,
+    _window_activation: Subscription,
     /// Identity provider logos by URL; `None` while loading or if the
     /// server did not serve one, which leaves the button without a picture.
     provider_icons: HashMap<String, Option<Arc<RenderImage>>>,
@@ -317,7 +323,8 @@ impl LoginView {
             problem: None,
             options: None,
             discovery: None,
-            waiting_for_browser: false,
+            browser_wait: oauth::BrowserWait::default(),
+            _window_activation: oauth::watch_window(window, cx),
             provider_icons: HashMap::new(),
             server_menu: ServerMenu::default(),
         }
@@ -398,7 +405,7 @@ impl LoginView {
     }
 
     fn start_browser_login(&mut self, login: BrowserLogin, cx: &mut Context<Self>) {
-        if self.busy || self.waiting_for_browser {
+        if self.busy || self.browser_wait.is_waiting() {
             return;
         }
         let homeserver = self.homeserver.read(cx).value().trim().to_owned();
@@ -407,17 +414,15 @@ impl LoginView {
             cx.notify();
             return;
         }
-        self.waiting_for_browser = true;
+        self.browser_wait.begin();
         self.problem = None;
         cx.notify();
         let done = |this: &mut Self, result: anyhow::Result<bool>, cx: &mut Context<Self>| {
-            this.waiting_for_browser = false;
             // Success switches the app to the signed-in view.
             if let Err(err) = result {
                 let server = oauth::server_label(this.homeserver.read(cx).value());
                 this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
             }
-            cx.notify();
         };
         match login {
             BrowserLogin::OAuth => oauth::start(
@@ -440,7 +445,7 @@ impl LoginView {
     }
 
     fn cancel_browser_login(&mut self, cx: &mut App) {
-        if self.waiting_for_browser {
+        if self.browser_wait.is_waiting() {
             oauth::cancel(cx);
         }
     }
@@ -493,7 +498,7 @@ impl LoginView {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.waiting_for_browser {
+        if self.busy || self.browser_wait.is_waiting() {
             return;
         }
         // Servers without passwords have nothing to submit but the browser.
@@ -570,7 +575,7 @@ impl LoginView {
             diddy_i18n::t!("Forgot password?"),
             self.busy,
             cx.listener(|this, _, _, cx| {
-                if this.busy || this.waiting_for_browser {
+                if this.busy || this.browser_wait.is_waiting() {
                     return;
                 }
                 this.problem = None;
@@ -678,14 +683,20 @@ impl Render for LoginView {
             }
         }
         let muted = cx.theme().muted_foreground;
-        let waiting = self.waiting_for_browser;
+        let waiting = self.browser_wait.is_waiting();
         let password_form = self.password_login_offered();
 
         let mut content = v_flex()
             .gap(px(16.))
             .child(self.server_section(diddy_i18n::t!("Sign in on"), cx));
         if waiting {
-            content = content.child(oauth::waiting("login-browser-cancel", muted));
+            content = content.child(oauth::waiting(
+                &self.browser_wait,
+                "login-browser-reopen",
+                "login-browser-cancel",
+                muted,
+                cx,
+            ));
         } else {
             if password_form {
                 content = content
@@ -723,7 +734,7 @@ impl Render for LoginView {
             diddy_i18n::t!("Create an account"),
             self.busy || waiting,
             cx.listener(|this, _, _, cx| {
-                if !this.busy && !this.waiting_for_browser {
+                if !this.busy && !this.browser_wait.is_waiting() {
                     cx.emit(CreateAccount {
                         homeserver: this.homeserver.read(cx).value().to_owned(),
                     });
