@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "phone-starts-without-the-computers-word"
+file = "companion_phone.rs"
+find = "work.request.confirms_join"
+plant = "!work.request.confirms_join"
+rule = "the microphone is only open for a computer that has confirmed"
+
+[[bug]]
+name = "phone-ignores-the-end"
+file = "companion_phone.rs"
+find = "work.request.id == control.request_id"
+plant = "(work.request.id == control.request_id && !control.end)"
+rule = "the phone sends for nobody else than a computer that shows it"
+
+[[bug]]
+name = "phone-leaves-without-a-word"
+file = "companion_phone.rs"
+find = "vec![self.goodbye(&work.request), Task::Leave]"
+plant = "vec![Task::Leave]"
+rule = "a phone the computer shows as connected sends"
+
+[[bug]]
+name = "phone-waits-for-ever"
+file = "companion_phone.rs"
+find = "gone || unconfirmed"
+plant = "gone && unconfirmed"
+rule = "the phone stays in no call it does not work for"

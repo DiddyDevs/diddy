@@ -19,19 +19,35 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 const MENU_GAP: Pixels = px(6.);
 
+/// Text size of the title over a phone's list.
+const LARGE_TITLE: f32 = 28.;
+
 impl Sidebar {
     pub(super) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let selection = state.rail.clone();
         let page = state.page.clone();
-        let title = rail::title(&selection, &state.spaces).to_owned();
+        let phone = state.phone;
+        let title = if state.phone && selection == RailSelection::Home {
+            diddy_i18n::t!("Chats").to_owned()
+        } else {
+            rail::title(&selection, &state.spaces).to_owned()
+        };
         let title = div()
             .min_w_0()
             .truncate()
-            .text_size(fs(font_size::CALLOUT))
-            .line_height(fs(20.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .map(|el| {
+                if phone {
+                    el.text_size(px(LARGE_TITLE))
+                        .line_height(px(LARGE_TITLE + 6.))
+                        .font_weight(FontWeight::BOLD)
+                } else {
+                    el.text_size(fs(font_size::CALLOUT))
+                        .line_height(fs(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                }
+            })
             .child(title);
         let title = match list_menu::list_menu(&selection) {
             Some(menu) => {
@@ -110,15 +126,27 @@ impl Sidebar {
             RailSelection::Inbox => Vec::new(),
         };
         h_flex()
-            .h(px(HEADER_HEIGHT))
+            .h(px(if phone { 60. } else { HEADER_HEIGHT }))
             .flex_none()
             .px(px(8.))
-            .gap(px(2.))
-            .border_b_1()
-            .border_color(theme.sidebar_border)
+            .gap(px(if phone { 0. } else { 2. }))
+            // A large title stands on the list itself.
+            .when(!phone, |el| {
+                el.border_b_1().border_color(theme.sidebar_border)
+            })
+            .children(
+                (phone && matches!(selection, RailSelection::Space(_))).then(|| {
+                    let state = self.state.clone();
+                    IconButton::new("spaces-back", Icon::ChevronLeft, diddy_i18n::t!("Back"))
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| state.show_spaces(cx))
+                        })
+                }),
+            )
             .child(title)
             .child(div().flex_1())
             .children(buttons)
+            .children(phone.then(|| self.render_account_picture(cx)))
             .into_any_element()
     }
 

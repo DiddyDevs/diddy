@@ -13,10 +13,11 @@ use gpui::{
 
 use super::search::text_matches;
 use crate::components::{
-    Button, ContextMenu, FieldFrame, IconButton, SegmentedControl, TextInput, Toggle, focus,
-    h_flex, icon, v_flex,
+    Button, ContextMenu, FieldFrame, IconButton, IconButtonSize, SegmentedControl, TextInput,
+    Toggle, focus, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, Theme, radius};
 
 pub use crate::theme::fs;
@@ -54,6 +55,9 @@ const CARD_TINT: f32 = 0.03;
 const DESCRIPTION_OPACITY: f32 = 0.65;
 
 pub fn card_fill(theme: &Theme) -> Hsla {
+    if let Some(cell) = theme.cell {
+        return cell;
+    }
     blend(theme.background, theme.foreground, CARD_TINT)
 }
 
@@ -143,11 +147,18 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     let theme = cx.theme();
     let mut group = v_flex()
         .w_full()
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(theme.border)
+        .rounded(if theme.cell.is_some() {
+            radius::PANEL
+        } else {
+            radius::ROW
+        })
+        .when(theme.cell.is_none(), |el| {
+            el.border_1().border_color(theme.border)
+        })
         .bg(card_fill(theme))
         .overflow_hidden();
+    // The hairlines of iOS start where the text does.
+    let inset = px(if theme.cell.is_some() { 16. } else { 0. });
     for (index, row) in rows.into_iter().enumerate() {
         // The hairline overlays the row's top edge instead of adding to its height.
         group = group.child(div().relative().w_full().child(row).when(index > 0, |el| {
@@ -155,9 +166,9 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
                 div()
                     .absolute()
                     .top_0()
-                    .left_0()
+                    .left(inset)
                     .right_0()
-                    .h(px(1.))
+                    .h(px(if theme.cell.is_some() { 0.5 } else { 1. }))
                     .bg(theme.border),
             )
         }));
@@ -220,7 +231,12 @@ fn row_head(
         .child(
             h_flex()
                 .flex_1()
-                .min_w(fs(TEXT_MIN_WIDTH))
+                // A switch stays beside its text on a phone, as the system's settings have it.
+                .min_w(if crate::state::on_phone(cx) {
+                    px(150.).into()
+                } else {
+                    gpui::Length::from(fs(TEXT_MIN_WIDTH))
+                })
                 .gap(px(12.))
                 .children(before.map(|before| div().flex_none().child(before)))
                 .child(row_text(cx, title, description)),
@@ -515,23 +531,27 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
 
 /// A row of a sheet's page list: the page's icon and, added by the caller,
 /// its name.
-pub fn nav_row(
-    id: impl Into<ElementId>,
-    glyph: Icon,
-    selected: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
+pub fn nav_row(id: impl Into<ElementId>, glyph: Icon, selected: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let phone = crate::state::on_phone(cx);
+    // Pages open over the list there, so none is the one on screen.
+    let selected = selected && !phone;
     let row = h_flex()
         .id(id)
         .flex_none()
         .w_full()
-        .min_h(fs(32.))
-        .px(px(10.))
+        .min_h(if phone {
+            px(TOUCH_TARGET).into()
+        } else {
+            gpui::Length::from(fs(32.))
+        })
+        .px(px(if phone { 16. } else { 10. }))
         .py(px(6.))
-        .gap(px(10.))
-        .rounded(radius::ROW)
+        .gap(px(if phone { 14. } else { 10. }))
+        .when(!phone, |el| {
+            el.rounded(radius::ROW).font_weight(FontWeight::MEDIUM)
+        })
         .cursor_pointer()
-        .font_weight(FontWeight::MEDIUM)
         .when(selected, |el| el.bg(theme.list_active));
     focus::control(row, theme)
         .when(!selected, |el| {
@@ -545,6 +565,32 @@ pub fn nav_row(
         )
 }
 
+/// The rows of a page list: on a phone a card with hairlines, each row with a chevron.
+pub fn nav_group(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
+    if !crate::state::on_phone(cx) {
+        return v_flex().gap(px(2.)).children(rows).into_any_element();
+    }
+    let chevron = cx.theme().foreground.opacity(0.3);
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            div()
+                .relative()
+                .child(row)
+                .child(
+                    h_flex()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(12.))
+                        .child(icon(Icon::ChevronRight, px(16.)).color(chevron)),
+                )
+                .into_any_element()
+        })
+        .collect();
+    card(cx, rows)
+}
+
 /// Height of a sheet's header.
 pub const HEADER_HEIGHT: f32 = 60.;
 
@@ -554,9 +600,13 @@ pub fn sheet_header(
     cx: &App,
     title: impl Into<SharedString>,
     actions: Vec<AnyElement>,
+    on_back: Option<ClickHandler>,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
+    if let Some(on_back) = on_back {
+        return phone_header(title.into(), actions, on_back);
+    }
     let title = h_flex()
         .py(px(8.))
         .gap(px(8.))
@@ -588,6 +638,85 @@ pub fn sheet_header(
         ))
         .into_any_element()
 }
+
+/// The title of a phone's first screens.
+pub fn large_title(title: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex_none()
+        .min_w_0()
+        .truncate()
+        .px(px(16.))
+        .py(px(13.))
+        .text_size(px(28.))
+        .line_height(px(34.))
+        .font_weight(FontWeight::BOLD)
+        .child(title.into())
+}
+
+/// The large title over the page list where that has the sheet for itself, and the way out.
+pub fn list_header(
+    title: impl Into<SharedString>,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    h_flex()
+        .flex_none()
+        .h(px(60.))
+        .pl(px(18.))
+        .pr(px(8.))
+        .child(large_title(title).flex_1().px_0())
+        .child(
+            IconButton::new("sheet-close", Icon::Cross, diddy_i18n::t!("Close")).on_click(on_close),
+        )
+        .into_any_element()
+}
+
+/// The bar over a page that was opened from the page list: back at its start, the title in the
+/// middle and the page's own actions below.
+fn phone_header(
+    title: SharedString,
+    actions: Vec<AnyElement>,
+    on_back: ClickHandler,
+) -> AnyElement {
+    let bar = h_flex()
+        .h(px(52.))
+        .px(px(4.))
+        .child(
+            IconButton::new("sheet-back", Icon::ChevronLeft, diddy_i18n::t!("Back"))
+                .size(IconButtonSize::Large)
+                .on_click(on_back),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_center()
+                .text_size(px(17.))
+                .line_height(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        // As wide as the button, so that the title is in the middle.
+        .child(div().flex_none().w(px(TOUCH_TARGET)));
+    v_flex()
+        .flex_none()
+        .w_full()
+        .child(bar)
+        .when(!actions.is_empty(), |el| {
+            el.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .pb(px(8.))
+                    .children(actions),
+            )
+        })
+        .into_any_element()
+}
+
+/// What a button of a sheet does.
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// An error next to what caused it.
 pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {

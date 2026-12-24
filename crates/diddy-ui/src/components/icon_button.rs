@@ -7,6 +7,7 @@ use gpui::{
 
 use super::{Tooltip, focus, icon};
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, radius};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -45,6 +46,7 @@ pub struct IconButton {
     disabled: bool,
     danger: bool,
     round: bool,
+    quiet: bool,
     badge: Option<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -61,6 +63,7 @@ impl IconButton {
             disabled: false,
             danger: false,
             round: false,
+            quiet: false,
             badge: None,
             on_click: None,
         }
@@ -94,6 +97,12 @@ impl IconButton {
         self
     }
 
+    /// Keeps the colour of the text on a phone, where buttons have the tint colour otherwise.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
     /// Something small at the top right corner, such as an unread badge.
     pub fn badge(mut self, badge: Option<impl IntoElement>) -> Self {
         self.badge = badge.map(IntoElement::into_any_element);
@@ -112,7 +121,12 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (side, glyph) = self.size.metrics();
+        let phone = crate::state::on_phone(cx);
+        let (side, glyph) = match self.size {
+            // Small ones sit in rows that have no room for more.
+            IconButtonSize::Medium | IconButtonSize::Large if phone => (TOUCH_TARGET, 24.),
+            size => size.metrics(),
+        };
         let rest = theme
             .foreground
             .opacity(if self.active { 1. } else { 0.72 });
@@ -132,15 +146,22 @@ impl RenderOnce for IconButton {
             .items_center()
             .justify_center()
             .map(|el| {
-                if self.round {
+                if self.round || phone {
                     el.rounded_full()
                 } else {
                     el.rounded(radius::SMALL)
                 }
             })
-            .text_color(rest)
+            .text_color(if phone && !self.danger && !self.quiet {
+                theme.primary
+            } else {
+                rest
+            })
             .when(self.active, |el| el.bg(theme.list_active))
-            .tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+            // A finger does not hover, and a long press is for menus.
+            .when(!phone, |el| {
+                el.tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+            })
             .child(icon(self.glyph, px(glyph)).filled(self.active))
             .children(
                 self.badge

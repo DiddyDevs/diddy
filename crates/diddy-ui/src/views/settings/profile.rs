@@ -2478,7 +2478,12 @@ impl SettingsView {
         // The page's own width: the window less the sheet's inset and the
         // page list.
         let window_width = f32::from(window.viewport_size().width);
-        let page_width = (window_width - 2. * SHEET_INSET - SIDEBAR_WIDTH).min(PAGE_MAX_WIDTH);
+        let beside = if self.state.read(cx).phone {
+            0.
+        } else {
+            2. * SHEET_INSET + SIDEBAR_WIDTH
+        };
+        let page_width = (window_width - beside).min(PAGE_MAX_WIDTH);
         let mode = sticky_editor_layout(page_width, self.profile.page_layout);
         self.profile.page_layout = Some(mode);
         let compact = mode.compact;

@@ -461,6 +461,7 @@ impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::plugin_page::cover();
         let theme = cx.theme().clone();
+        let phone = crate::state::on_phone(cx);
         let focus = dialog_focus(&self.id, window, cx);
         let (cancel, confirm) = if self.ignore_keys {
             (None, None)
@@ -496,10 +497,13 @@ impl RenderOnce for Modal {
             .children(self.on_close.map(|on_close| close_button(&theme, on_close)));
         let has_footer = !self.footer.is_empty();
         let footer = has_footer.then(|| {
-            h_flex()
-                .flex_none()
-                .flex_wrap()
-                .justify_end()
+            // On a phone the buttons are as wide as the sheet, the main one on top.
+            let row = if phone {
+                v_flex().flex_col_reverse().items_stretch()
+            } else {
+                h_flex().flex_wrap().justify_end()
+            };
+            row.flex_none()
                 .gap(px(8.))
                 .pt(px(16.))
                 .px(px(20.))
@@ -520,10 +524,36 @@ impl RenderOnce for Modal {
             window,
             cx,
         );
+        let card = surface(&theme);
+        if phone {
+            let grabber = div()
+                .flex_none()
+                .self_center()
+                .mt(px(5.))
+                .w(px(36.))
+                .h(px(5.))
+                .rounded_full()
+                .bg(theme.foreground.opacity(0.25));
+            let sheet = card
+                .w_full()
+                .rounded_b(px(0.))
+                .border_0()
+                .child(grabber)
+                .child(header)
+                .child(body)
+                .children(footer);
+            let backdrop = backdrop(self.id, &theme)
+                .items_end()
+                .p_0()
+                // Some of what is behind it stays in view, so one sees where one is.
+                .pt(px(44.))
+                .overflow_hidden();
+            return on_dialog_keys(backdrop, &focus, parts, cancel, confirm)
+                .child(motion::rise(sheet, "sheet-rises"));
+        }
         on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm).child(
             motion::appear(
-                surface(&theme)
-                    .w(self.width)
+                card.w(self.width)
                     .child(header)
                     .child(body)
                     .children(footer),
@@ -612,12 +642,15 @@ impl RenderOnce for Alert {
         };
         let heading = v_flex()
             .gap(px(12.))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .justify_center()
-                    .child(crate::theme::img(crate::assets::APP_ICON).size(px(64.))),
-            )
+            // An alert of macOS shows whose it is, one of iOS does not.
+            .when(!crate::state::on_phone(cx), |el| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .justify_center()
+                        .child(crate::theme::img(crate::assets::APP_ICON).size(px(64.))),
+                )
+            })
             .child(
                 div()
                     .text_size(fs(font_size::CALLOUT))

@@ -41,7 +41,7 @@ impl Workspace {
             })
     }
 
-    fn toggle_thread_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_thread_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.message_ui.thread_list.take().is_some() {
             cx.notify();
             return;

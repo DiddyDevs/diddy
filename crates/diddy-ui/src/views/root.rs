@@ -20,6 +20,7 @@ use super::settings::{
 use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth};
 use crate::idle;
+use crate::phone_model::is_phone;
 use crate::settings as prefs;
 use crate::startup_stats;
 use crate::state::AppState;
@@ -61,6 +62,21 @@ pub struct DiddyRoot {
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        let phone = |window: &Window| is_phone(window.viewport_size().width.into());
+        state.update(cx, |state, cx| state.set_phone(phone(window), cx));
+        let settings = prefs::get(cx).clone();
+        theme::apply(window.appearance(), &settings, cx);
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let phone = phone(window);
+            if this.state.read(cx).phone != phone {
+                this.state
+                    .update(cx, |state, cx| state.set_phone(phone, cx));
+                let settings = prefs::get(cx).clone();
+                theme::apply(window.appearance(), &settings, cx);
+                window.refresh();
+            }
+        })
+        .detach();
         cx.observe_in(&state, window, move |this, state, window, cx| {
             let logged_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
             if this.core_generation != state.read(cx).core_generation() {
@@ -408,7 +424,7 @@ impl Render for DiddyRoot {
         if crate::preview_shrink::drawn_at(window.scale_factor()) {
             cx.defer(crate::media_budget::decode_again);
         }
-        window.set_rem_size(theme::rem_size(prefs::get(cx).font_scale));
+        window.set_rem_size(theme::rem_size(theme::text_scale(cx)));
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;
         let content = match &self.state.read(cx).session {
@@ -449,7 +465,19 @@ impl Render for DiddyRoot {
             .then(|| titlebar::row(None, cx))
             .flatten()
             .map(|row| row.absolute().top_0().left_0());
-        div()
+        // What the notch, the home indicator and the keyboard of a phone cover; nothing elsewhere.
+        let covered = window.insets().effective();
+        // The strips around the app continue what they border on.
+        let around = if workspace_shown && self.state.read(cx).phone {
+            if self.settings_open {
+                theme.window
+            } else {
+                theme.card
+            }
+        } else {
+            theme.window_bg
+        };
+        let app = div()
             .relative()
             .size_full()
             .bg(theme.window_bg)
@@ -497,6 +525,7 @@ impl Render for DiddyRoot {
                     cx.stop_propagation();
                 }
             })
+            .child(super::phone::long_press_menus())
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
             .child(self.backdrop.clone())
@@ -527,6 +556,14 @@ impl Render for DiddyRoot {
                         .text_color(theme.muted_foreground)
                         .child(text),
                 )
-            })
+            });
+        div()
+            .size_full()
+            .bg(around)
+            .pt(covered.top)
+            .pr(covered.right)
+            .pb(covered.bottom)
+            .pl(covered.left)
+            .child(app)
     }
 }

@@ -46,6 +46,8 @@ impl SegmentedControl {
 
 impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Narrow ones share the room and cut their labels short.
+        let phone = crate::state::on_phone(cx);
         let theme = cx.theme();
         let hover = theme.ghost_hover;
         let thumb = if theme.dark {
@@ -54,7 +56,9 @@ impl RenderOnce for SegmentedControl {
             theme.background
         };
         h_flex()
-            .flex_none()
+            .when(!phone, |el| el.flex_none())
+            .max_w_full()
+            .min_w_0()
             .p(px(3.))
             .gap(px(2.))
             .rounded(radius::CONTROL)
@@ -65,9 +69,9 @@ impl RenderOnce for SegmentedControl {
                 let option = div()
                     .id((self.id, index))
                     .h(fs(26.))
-                    .px(px(12.))
+                    .px(px(if phone { 8. } else { 12. }))
                     .flex()
-                    .flex_none()
+                    .map(|el| if phone { el.min_w_0() } else { el.flex_none() })
                     .items_center()
                     .rounded(px(7.))
                     .text_size(fs(font_size::BODY))
@@ -82,7 +86,7 @@ impl RenderOnce for SegmentedControl {
                             inset: false,
                         }])
                     })
-                    .child(label);
+                    .child(div().min_w_0().truncate().child(label));
                 match &self.on_select {
                     Some(handler) if !self.disabled => {
                         let handler = handler.clone();

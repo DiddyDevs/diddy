@@ -48,6 +48,12 @@ pub struct GlobalAppState(pub Entity<AppState>);
 
 impl Global for GlobalAppState {}
 
+/// Whether the window has the layout of a phone, for components without the state.
+pub fn on_phone(cx: &App) -> bool {
+    cx.try_global::<GlobalAppState>()
+        .is_some_and(|state| state.0.read(cx).phone)
+}
+
 /// An event some view asked to show, see [`AppState::open_event`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventTarget {
@@ -112,6 +118,13 @@ pub struct AppState {
     pub left_rooms: Vec<LeftRoomSummary>,
     /// Whether the member panel is shown next to the room.
     pub show_members: bool,
+    /// The window is as narrow as a phone and shows one column at a time, see
+    /// [`crate::phone_model`].
+    pub phone: bool,
+    /// The Spaces tab of a phone shows the list of them, not the rooms of the one in `rail`.
+    pub spaces_overview: bool,
+    /// Counts the user's moves, see [`Self::user_moved`].
+    moves: u64,
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
@@ -400,6 +413,9 @@ impl AppState {
             invites_loaded: false,
             left_rooms: Vec::new(),
             show_members: false,
+            phone: false,
+            spaces_overview: false,
+            moves: 0,
             page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
@@ -800,6 +816,7 @@ impl AppState {
                 self.sync_ringing(cx);
             }
             CoreEvent::Companion(companion) => account.calls.companion = companion,
+            CoreEvent::PhoneRole(role) => account.calls.phone_role = role,
             CoreEvent::Call(event) => {
                 // No call of its own runs in the background, so no sounds.
                 account.calls.apply(event);
@@ -1061,7 +1078,9 @@ impl AppState {
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.rail = selection;
+        self.spaces_overview = false;
         self.page = None;
+        self.uncover_lists();
         self.user_moved(cx);
     }
 
@@ -1069,12 +1088,18 @@ impl AppState {
     /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
     pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.remember_rail_view();
-        let view = rail::view_to_restore(
-            &selection,
-            self.rail_views.get(&selection),
-            &self.rooms,
-            &self.spaces,
-        );
+        self.spaces_overview = false;
+        // On a phone the room would cover the list the user asked for.
+        let view = if self.phone {
+            RailView::Welcome
+        } else {
+            rail::view_to_restore(
+                &selection,
+                self.rail_views.get(&selection),
+                &self.rooms,
+                &self.spaces,
+            )
+        };
         self.rail = selection;
         match view {
             RailView::Welcome => {
@@ -1097,6 +1122,7 @@ impl AppState {
     pub fn open_inbox(&mut self, page: Page, cx: &mut Context<Self>) {
         self.remember_rail_view();
         self.rail = RailSelection::Inbox;
+        self.spaces_overview = false;
         self.selected_room = None;
         self.open_page(page, cx);
     }
@@ -1138,9 +1164,66 @@ impl AppState {
         self.user_moved(cx);
     }
 
+    /// Called when the window's width changes.
+    pub(crate) fn set_phone(&mut self, phone: bool, cx: &mut Context<Self>) {
+        if self.phone != phone {
+            self.phone = phone;
+            // Beside the room they are a part of it; here they would cover it.
+            self.show_members &= !phone;
+            self.listen_for_computer(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn show_spaces(&mut self, cx: &mut Context<Self>) {
+        self.spaces_overview = true;
+        cx.notify();
+    }
+
+    pub fn moves(&self) -> u64 {
+        self.moves
+    }
+
+    /// A phone can be asked to be the camera and microphone of the user's computer.
+    fn listen_for_computer(&self, cx: &App) {
+        if !self.phone || !matches!(self.session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        let request = self.core.listen_for_computer();
+        crate::spawn_request(cx, async move {
+            if let Err(err) = request.await {
+                tracing::warn!("computers cannot ask for this phone: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    /// Whether a phone shows the space rail and the room list: nothing is open over them.
+    pub fn shows_lists(&self) -> bool {
+        self.page.is_none() && self.selected_room().is_none()
+    }
+
+    /// Leaves the page, or without one the room. A phone then shows what was under it. The room
+    /// is no longer selected, so its messages do not count as seen.
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.page.take().is_none() {
+            self.selected_room = None;
+        }
+        self.show_members = false;
+        self.user_moved(cx);
+    }
+
+    /// The rail moved: a phone shows its list, not the room from before.
+    fn uncover_lists(&mut self) {
+        if self.phone {
+            self.selected_room = None;
+        }
+    }
+
     /// Where every move of the user's to a room, space or page ends, and with it any wait for
     /// another one. What the app moves by itself writes the fields and leaves the wait alone.
     fn user_moved(&mut self, cx: &mut Context<Self>) {
+        self.moves += 1;
         self.waiting_room.left();
         self.update_focused_room();
         cx.notify();
@@ -1573,6 +1656,7 @@ impl AppState {
                 // The signed-in user has their own grouping rule.
                 self.presence_generation += 1;
                 self.session = session;
+                self.listen_for_computer(cx);
                 self.report_idle(Instant::now(), cx);
             }
             CoreEvent::Sync(sync) => self.sync = sync,
@@ -1606,6 +1690,7 @@ impl AppState {
                     // As `reveal_room` opens one that is listed.
                     self.rail = RailSelection::Space(id);
                     self.page = None;
+                    self.uncover_lists();
                     self.update_focused_room();
                 }
             }
@@ -1733,6 +1818,7 @@ impl AppState {
                 }
             }
             CoreEvent::Companion(companion) => self.calls.companion = companion,
+            CoreEvent::PhoneRole(role) => self.calls.phone_role = role,
             CoreEvent::Call(event) => {
                 let sounds = self.calls.apply(event);
                 if let Some(over) = self.calls.take_over() {

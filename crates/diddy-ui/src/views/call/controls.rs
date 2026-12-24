@@ -925,7 +925,7 @@ fn push_to_talk_key(cx: &gpui::App) -> Option<String> {
 
 /// How much larger than usual text is.
 fn theme_scale(cx: &gpui::App) -> f32 {
-    f32::from(crate::settings::get(cx).font_scale) / 100.
+    f32::from(crate::theme::text_scale(cx)) / 100.
 }
 
 /// The room for the word on the red button, with its gap and padding; the same

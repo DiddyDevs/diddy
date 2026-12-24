@@ -37,6 +37,7 @@ use crate::message_model::{
     last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
     thread_reply_count_label,
 };
+use crate::phone_model::drawer_width;
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
@@ -1171,13 +1172,10 @@ impl ThreadPanel {
 
 /// The panel as a cached view: typing in the room's composer redraws the
 /// workspace but reuses the thread until the panel notifies (#559).
-pub fn cached(panel: &Entity<ThreadPanel>) -> impl IntoElement {
-    panel.clone().cached(
-        StyleRefinement::default()
-            .w(PANEL_WIDTH)
-            .h_full()
-            .flex_none(),
-    )
+pub fn cached(panel: &Entity<ThreadPanel>, width: Pixels) -> impl IntoElement {
+    panel
+        .clone()
+        .cached(StyleRefinement::default().w(width).h_full().flex_none())
 }
 
 impl Render for ThreadPanel {
@@ -1319,7 +1317,10 @@ impl Render for ThreadPanel {
         v_flex()
             .id("thread-panel")
             .relative()
-            .w(PANEL_WIDTH)
+            .w(drawer_width(
+                window.viewport_size().width.into(),
+                PANEL_WIDTH,
+            ))
             .flex_none()
             .h_full()
             .border_l_1()

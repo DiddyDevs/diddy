@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use diddy_core::MessagePreview;
 use gpui::prelude::*;
-use gpui::{Anchor, Bounds, FontWeight, Pixels, SharedString, anchored, deferred, div, point, px};
+use gpui::{
+    Anchor, Bounds, FontWeight, Pixels, SharedString, Window, anchored, deferred, div, point, px,
+};
 
 use super::Workspace;
 use super::header::record_bounds;
@@ -149,7 +151,7 @@ impl Workspace {
         }
     }
 
-    fn open_pins(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_pins(&mut self, cx: &mut Context<Self>) {
         let Some(room_id) = self.pins.room_id.clone() else {
             return;
         };
@@ -267,12 +269,21 @@ impl Workspace {
     }
 
     /// The "Pinned Messages" pop-out below the Pin button.
-    pub(super) fn render_pin_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_pin_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         if !self.pins.open {
             return None;
         }
         let room_id = self.pins.room_id.clone()?;
-        let button = self.pins.button.get()?;
+        // On a phone it was opened from the "⋮" menu.
+        let button = if self.state.read(cx).phone {
+            self.header.menu_button.get()?
+        } else {
+            self.pins.button.get()?
+        };
         let theme = cx.theme().clone();
         let cards: Vec<_> = pins_newest_first(&self.pins.ids)
             .into_iter()
@@ -288,7 +299,7 @@ impl Workspace {
         let popover = v_flex()
             .id("pin-menu")
             .occlude()
-            .w(px(440.))
+            .w(px(440.).min(window.viewport_size().width - px(16.)))
             .max_h(px(560.))
             .rounded(radius::ROW)
             .border_1()
@@ -411,6 +422,8 @@ impl Workspace {
             .and_then(|profile| profile.avatar_url.clone());
         let top = match sender {
             Some((sender_id, name, timestamp_ms)) => h_flex()
+                .flex_1()
+                .min_w_0()
                 .gap(px(12.))
                 .child(
                     Avatar::new(name.clone())

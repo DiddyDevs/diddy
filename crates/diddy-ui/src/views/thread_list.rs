@@ -18,6 +18,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
+use crate::phone_model::drawer_width;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
@@ -318,17 +319,13 @@ fn loading_rows(theme: &Theme) -> AnyElement {
 /// The list as a cached view: typing in the composer redraws the workspace
 /// but reuses the list until it notifies, which it does on every app state
 /// change (#559).
-pub fn cached(list: &Entity<ThreadList>) -> impl IntoElement {
-    list.clone().cached(
-        StyleRefinement::default()
-            .w(PANEL_WIDTH)
-            .h_full()
-            .flex_none(),
-    )
+pub fn cached(list: &Entity<ThreadList>, width: Pixels) -> impl IntoElement {
+    list.clone()
+        .cached(StyleRefinement::default().w(width).h_full().flex_none())
 }
 
 impl Render for ThreadList {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ThreadListEvent::Close));
         let threads = self.state.read(cx).threads_of(&self.room_id);
@@ -394,7 +391,10 @@ impl Render for ThreadList {
         };
 
         v_flex()
-            .w(PANEL_WIDTH)
+            .w(drawer_width(
+                window.viewport_size().width.into(),
+                PANEL_WIDTH,
+            ))
             .h_full()
             .flex_none()
             .border_l_1()

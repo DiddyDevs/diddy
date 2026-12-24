@@ -32,10 +32,14 @@ fn across(middle: gpui::Div, line: Hsla) -> AnyElement {
 
 /// The day the messages below are from: quiet text on a hairline.
 pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
-    across(
-        label_text(label).text_color(theme.foreground.opacity(0.65)),
-        theme.border,
-    )
+    let label = label_text(label).text_color(theme.foreground.opacity(0.65));
+    // Only the day, in the middle, on a phone.
+    let line = if theme.cell.is_some() {
+        gpui::transparent_black()
+    } else {
+        theme.border
+    };
+    across(label, line)
 }
 
 /// The marker above the first unread message, in the accent colour.
