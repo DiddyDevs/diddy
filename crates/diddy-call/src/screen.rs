@@ -11,8 +11,8 @@
 //! feature); without it the portal's picker never appeared and sharing did
 //! nothing.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 use tracing::{info, warn};
 
+use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::share_quality::{SHARE_FPS, share_frame_size};
 use crate::view::{FrameSlot, ShareSource};
 
@@ -197,9 +198,20 @@ impl ScreenCapture {
         let preview = FrameSlot::new();
         let slot = preview.clone();
         let thread_stop = stop.clone();
+        let watchers = Watchers::follow(track.clone());
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
-            .spawn(move || capture_loop(track, source, slot, thread_stop, ready_tx, failed_tx))
+            .spawn(move || {
+                capture_loop(
+                    track,
+                    source,
+                    slot,
+                    thread_stop,
+                    ready_tx,
+                    failed_tx,
+                    &watchers,
+                )
+            })
             .context("could not start the capture thread")?;
         let capture = Self {
             preview,
@@ -235,6 +247,43 @@ impl Drop for ScreenCapture {
     }
 }
 
+/// Gives captured frames to the published track.
+struct FrameSender {
+    track: Arc<dyn LocalTrackHandle>,
+    started: Instant,
+    /// Off while nobody watches and frames are only captured for the preview.
+    sending: AtomicBool,
+    /// The last frame sent, in small.
+    last: Mutex<Option<VideoFrame>>,
+}
+
+impl FrameSender {
+    /// Whether the track took the frame.
+    fn send(&self, mut video: VideoFrame) -> bool {
+        video.timestamp_us = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(0);
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(encoder_demand::miniature(&video));
+        self.track
+            .capture_video(video)
+            // The track is gone (we left); the loop ends with `stop`.
+            .inspect_err(|err| tracing::debug!("screen frame rejected: {err}"))
+            .is_ok()
+    }
+
+    /// Makes the encoder let go of its buffers (see [`encoder_demand`]).
+    fn send_miniature(&self) {
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(video) = last {
+            std::thread::sleep(encoder_demand::PAUSE);
+            self.send(video);
+        }
+    }
+}
+
 fn capture_loop(
     track: Arc<dyn LocalTrackHandle>,
     requested: Option<ShareSource>,
@@ -242,6 +291,7 @@ fn capture_loop(
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
     failed_tx: tokio::sync::oneshot::Sender<()>,
+    watchers: &Watchers,
 ) {
     let kind = match &requested {
         Some(source) if source.is_window => DesktopCaptureSourceType::Window,
@@ -264,26 +314,27 @@ fn capture_loop(
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in_callback = failed.clone();
     let started = Instant::now();
+    let sender = Arc::new(FrameSender {
+        track,
+        started,
+        sending: AtomicBool::new(false),
+        last: Mutex::new(None),
+    });
+    let (callback_sender, callback_preview) = (sender.clone(), preview.clone());
     capturer.start_capture(selected, move |result| match result {
         Ok(frame) => {
+            let (sender, preview) = (&callback_sender, &callback_preview);
             let width = u32::try_from(frame.width()).unwrap_or(0);
             let height = u32::try_from(frame.height()).unwrap_or(0);
-            if let Some(mut video) = to_i420(frame.data(), width, height, frame.stride()) {
-                video.timestamp_us = i64::try_from(started.elapsed().as_micros()).unwrap_or(0);
-                if let Err(err) = track.capture_video(video) {
-                    // The track is gone (we left); the loop ends with `stop`.
-                    tracing::debug!("screen frame rejected: {err}");
-                } else if preview.requested()
-                    && let Some(image) = crate::video::bgra_subsample(
-                        frame.data(),
-                        width,
-                        height,
-                        frame.stride(),
-                        640,
-                    )
-                {
-                    preview.publish(image);
-                }
+            let sent = !sender.sending.load(Ordering::Relaxed)
+                || to_i420(frame.data(), width, height, frame.stride())
+                    .is_some_and(|video| sender.send(video));
+            if sent
+                && preview.requested()
+                && let Some(image) =
+                    crate::video::bgra_subsample(frame.data(), width, height, frame.stride(), 640)
+            {
+                preview.publish(image);
             }
         }
         Err(CaptureError::Temporary) => {}
@@ -291,13 +342,25 @@ fn capture_loop(
     });
     let _ = ready.send(Ok(()));
 
+    let mut demand = EncoderDemand::default();
     while !stop.load(Ordering::Relaxed) {
         if failed.load(Ordering::Relaxed) {
             warn!("screen capture failed permanently (picker cancelled or capture refused)");
             let _ = failed_tx.send(());
             break;
         }
-        capturer.capture_frame();
+        let send = demand.next(watchers.any());
+        sender
+            .sending
+            .store(send == Send::Picture, Ordering::Relaxed);
+        if send == Send::Miniature {
+            sender.send_miniature();
+        } else if send == Send::Picture || preview.requested() {
+            capturer.capture_frame();
+        }
         std::thread::sleep(CAPTURE_INTERVAL);
+    }
+    if demand.stop() == Send::Miniature {
+        sender.send_miniature();
     }
 }
