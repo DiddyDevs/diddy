@@ -1183,6 +1183,7 @@ pub fn cached(panel: &Entity<ThreadPanel>) -> impl IntoElement {
 impl Render for ThreadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
         let theme = cx.theme().clone();
         let rows = list(
