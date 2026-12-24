@@ -6,8 +6,6 @@ name: iOS app
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ios-app]
 
 concurrency:
   group: ios-${{ github.ref }}
