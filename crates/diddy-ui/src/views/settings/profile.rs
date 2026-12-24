@@ -815,10 +815,10 @@ impl SettingsView {
                 return;
             };
             let read = cx
-                .background_spawn(async move { ImageUpload::read(&path) })
+                .background_spawn(async move { ImageUpload::read(&path).and_then(picked_picture) })
                 .await;
             this.update(cx, |this, cx| {
-                match read.and_then(picked_picture) {
+                match read {
                     Ok(picked) => {
                         this.profile.error = None;
                         this.profile.notice = None;

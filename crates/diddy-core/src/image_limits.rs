@@ -8,7 +8,10 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits};
+use image::codecs::gif::GifDecoder;
+use image::{
+    AnimationDecoder as _, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits,
+};
 
 /// The longest side we decode. Larger pictures are refused, not scaled:
 /// decoding them is what costs the memory.
@@ -87,6 +90,9 @@ pub fn measure(bytes: &[u8]) -> Option<Measure> {
         .with_guessed_format()
         .ok()?;
     let format = reader.format()?;
+    if format == ImageFormat::Gif {
+        check_gif(bytes)?;
+    }
     // No limits here: this only reads headers, and the caller decides.
     let mut reader = reader;
     reader.no_limits();
@@ -104,6 +110,25 @@ pub fn measure(bytes: &[u8]) -> Option<Measure> {
 /// Whether `bytes` are a picture that decodes within `budget`.
 pub fn fits(bytes: &[u8], budget: u64) -> bool {
     measure(bytes).is_some_and(|measure| measure.fits(budget))
+}
+
+/// Whether GPUI may be given `bytes`: they decode within
+/// [`MAX_DECODED_BYTES`], and its decoder gets to the end of them.
+///
+/// GPUI asks for the frames of a GIF until the decoder says there are no
+/// more, only logging errors, and after some of them (a file cut off, damaged
+/// pixel data, an unknown block) the decoder gives the same one for ever. So
+/// the same decoder reads every frame here first, which also costs what
+/// showing the picture does: call it off the UI thread. An animated WebP
+/// counts its frames and ends by itself, and GPUI shows a PNG still.
+pub fn gpui_may_decode(bytes: &[u8]) -> bool {
+    fits(bytes, MAX_DECODED_BYTES) && (!bytes.starts_with(b"GIF") || every_frame_decodes(bytes))
+}
+
+/// Without limits, as GPUI decodes: only for a GIF that [`fits`].
+fn every_frame_decodes(bytes: &[u8]) -> bool {
+    GifDecoder::new(Cursor::new(bytes))
+        .is_ok_and(|decoder| decoder.into_frames().all(|frame| frame.is_ok()))
 }
 
 /// Decodes the first frame of a picture, turned the way it is to be shown
@@ -173,6 +198,38 @@ fn gif_frames(bytes: &[u8]) -> u64 {
             },
             // Trailer, or something that is no GIF block.
             _ => return frames,
+        }
+    }
+}
+
+/// `None` for a GIF that is not put together as the format says: a block or
+/// extension the decoder does not know, a frame that is empty or reaches
+/// past the canvas (the decoder makes room for all of it, whatever the
+/// canvas says), or no trailer at the end.
+fn check_gif(bytes: &[u8]) -> Option<()> {
+    let number = |at: usize| {
+        let pair = bytes.get(at..at + 2)?;
+        Some(u32::from(u16::from_le_bytes([pair[0], pair[1]])))
+    };
+    let (width, height) = (number(6)?, number(8)?);
+    let mut pos = 13 + color_table(*bytes.get(10)?);
+    loop {
+        match *bytes.get(pos)? {
+            0x2C => {
+                let (left, top) = (number(pos + 1)?, number(pos + 3)?);
+                let (wide, high) = (number(pos + 5)?, number(pos + 7)?);
+                if wide == 0 || high == 0 || left + wide > width || top + high > height {
+                    return None;
+                }
+                let table = color_table(*bytes.get(pos + 9)?);
+                pos = skip_sub_blocks(bytes, pos + 10 + table + 1)?;
+            }
+            // Plain text, graphic control, comment and application.
+            0x21 if matches!(bytes.get(pos + 1), Some(0x01 | 0xF9 | 0xFE | 0xFF)) => {
+                pos = skip_sub_blocks(bytes, pos + 2)?;
+            }
+            0x3B => return Some(()),
+            _ => return None,
         }
     }
 }
@@ -302,6 +359,62 @@ mod tests {
         // A cut-off file counts the frames that are there.
         assert!(frame_count(ImageFormat::Gif, &full[..full.len() / 2]) < 5);
         assert_eq!(frame_count(ImageFormat::Gif, b"GIF89a"), 1);
+    }
+
+    /// A 4 × 4 GIF of one good frame, then `rest`.
+    fn gif_then(rest: &[u8]) -> Vec<u8> {
+        let mut bytes = b"GIF89a\x04\0\x04\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        bytes.extend(gif_frame((4, 4), 2, &FOUR_BY_FOUR));
+        bytes.extend_from_slice(rest);
+        bytes
+    }
+
+    const FOUR_BY_FOUR: [u8; 8] = [0x8C, 0x8F, 0xA9, 0xCB, 0xED, 0x0F, 0x63, 0x2B];
+
+    fn gif_frame((width, height): (u16, u16), code_size: u8, data: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0x2C, 0, 0, 0, 0];
+        frame.extend_from_slice(&width.to_le_bytes());
+        frame.extend_from_slice(&height.to_le_bytes());
+        frame.extend_from_slice(&[0, code_size, data.len() as u8]);
+        frame.extend_from_slice(data);
+        frame.push(0);
+        frame
+    }
+
+    #[test]
+    fn a_gif_the_decoder_would_never_finish_does_not_reach_gpui() {
+        assert!(gpui_may_decode(&gif_then(b";")));
+        // Anything after the trailer is not read.
+        assert!(gpui_may_decode(&gif_then(b";junk")));
+        assert!(gpui_may_decode(&gif(3, 4)));
+        // Blocks that are no GIF blocks, and no trailer.
+        for rest in [
+            &[0x99, 0, 0][..],
+            &[0x21, 0x42, 0, b';'],
+            &[],
+            &[0x2C, 0, 0],
+        ] {
+            let bytes = gif_then(rest);
+            assert!(measure(&bytes).is_none(), "{rest:?}");
+            assert!(!gpui_may_decode(&bytes), "{rest:?}");
+        }
+        // Well put together, but the decoder cannot read the second frame.
+        for (code_size, data) in [(0, &[1, 2][..]), (12, &[1, 2]), (2, &[0xFF; 8])] {
+            let mut rest = gif_frame((4, 4), code_size, data);
+            rest.push(b';');
+            let bytes = gif_then(&rest);
+            assert!(measure(&bytes).is_some(), "{code_size}");
+            assert!(!gpui_may_decode(&bytes), "{code_size} {data:?}");
+        }
+    }
+
+    #[test]
+    fn a_gif_frame_stays_inside_the_canvas() {
+        for size in [(u16::MAX, u16::MAX), (5, 4), (4, 0)] {
+            let mut rest = gif_frame(size, 2, &FOUR_BY_FOUR);
+            rest.push(b';');
+            assert!(!fits(&gif_then(&rest), MAX_DECODED_BYTES), "{size:?}");
+        }
     }
 
     #[test]

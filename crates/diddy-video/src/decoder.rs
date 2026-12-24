@@ -3,7 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::io::{BufReader, Cursor, Read, Seek};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use mp4::{MediaType, Mp4Reader, TrackType};
 use openh264::OpenH264API;
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 
+use crate::boxes;
 use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
@@ -119,7 +120,14 @@ impl VideoFile {
         .map_err(|_| anyhow!("this video file is damaged"))?
     }
 
-    fn read(source: Box<dyn VideoSource>, size: u64, compute_readiness: bool) -> Result<Self> {
+    fn read(mut source: Box<dyn VideoSource>, size: u64, compute_readiness: bool) -> Result<Self> {
+        // The MP4 reader allocates what the file says; see `boxes`.
+        if !boxes::check(&mut source, size).context("could not read the video")? {
+            bail!(UNSUPPORTED);
+        }
+        source
+            .seek(SeekFrom::Start(0))
+            .context("could not read the video")?;
         let reader = Mp4Reader::read_header(source, size).map_err(|error| match error {
             // The download failed or stopped, which says nothing about the file.
             mp4::Error::IoError(error) => anyhow!(error).context("could not read the video"),
@@ -141,6 +149,19 @@ impl VideoFile {
         let Some(avc1) = stbl.stsd.avc1.as_ref() else {
             bail!(UNSUPPORTED);
         };
+        // From the tables, or from the fragments where there are any.
+        let sample_sizes = std::iter::once(stbl.stsz.sample_size)
+            .chain(stbl.stsz.sample_sizes.iter().copied())
+            .chain(
+                track
+                    .trafs
+                    .iter()
+                    .filter_map(|traf| traf.trun.as_ref())
+                    .flat_map(|trun| trun.sample_sizes.iter().copied()),
+            );
+        if !boxes::sample_sizes_fit(sample_sizes, size) {
+            bail!(UNSUPPORTED);
+        }
         let stts: Vec<_> = stbl
             .stts
             .entries
@@ -806,6 +827,27 @@ pub(crate) mod tests {
             decoder.next_frame().is_err(),
             "the samples have not arrived"
         );
+    }
+
+    #[test]
+    fn a_file_that_would_make_the_reader_allocate_without_end_is_refused() {
+        // Without the check each of these aborts the test process.
+        for bytes in crate::boxes::tests::hostile_metadata() {
+            let error = VideoFile::open(Arc::new(bytes)).err().expect("refused");
+            assert_eq!(error.to_string(), UNSUPPORTED);
+        }
+    }
+
+    #[test]
+    fn a_sample_bigger_than_the_file_is_refused() {
+        let mut bytes = include_bytes!("fixtures/clip.mp4").to_vec();
+        // The first `stsz` is the video track's: one size for every sample.
+        let at = bytes
+            .windows(4)
+            .position(|name| name == b"stsz")
+            .expect("stsz");
+        bytes[at + 8..at + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(VideoFile::open(Arc::new(bytes)).is_err());
     }
 
     #[test]
