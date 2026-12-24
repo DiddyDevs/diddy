@@ -3,7 +3,7 @@
 //!
 //! [`CallUiState`]: crate::call_state::CallUiState
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::{CallSessionView, CallStatus};
 use gpui::{App, Global, IntoElement, RenderOnce, Window, div, prelude::*};

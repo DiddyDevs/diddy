@@ -54,6 +54,7 @@ impl Core {
                     .account()
                     .fetch_account_data(event_type.as_str().into())
                     .await
+                    .map_err(crate::tasks::error)
                     .context("Could not read the account data.")?
                     .map(|raw| raw.json().get().to_owned()),
                 Some(room_id) => fetch_room_data(&client, room_id, &event_type).await?,
@@ -85,6 +86,7 @@ impl Core {
                             Raw::from_json_string(content)?,
                         )
                         .await
+                        .map_err(crate::tasks::error)
                         .context("Could not save the account data.")?;
                 }
                 Some(room_id) => {
@@ -96,6 +98,7 @@ impl Core {
                         Raw::from_json_string(content)?,
                     )
                     .await
+                    .map_err(crate::tasks::error)
                     .context("Could not save the account data.")?;
                 }
             }
@@ -127,6 +130,7 @@ async fn list_types(client: &Client, room_id: Option<&RoomId>) -> Result<Vec<Str
     let response = client
         .send(request)
         .await
+        .map_err(crate::tasks::error)
         .context("Could not list the account data.")?;
     let types: Vec<String> = match room_id {
         None => response
@@ -161,7 +165,7 @@ async fn fetch_room_data(
     match client.send(request).await {
         Ok(response) => Ok(Some(response.account_data.json().get().to_owned())),
         Err(err) if matches!(err.client_api_error_kind(), Some(ErrorKind::NotFound)) => Ok(None),
-        Err(err) => Err(anyhow::Error::from(err).context("Could not read the account data.")),
+        Err(err) => Err(crate::tasks::error(err).context("Could not read the account data.")),
     }
 }
 

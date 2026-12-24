@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! MP4 stores H.264 as length-prefixed NAL units ("AVCC"); OpenH264 reads
 //! the Annex B byte stream, where each NAL unit starts with `00 00 00 01`.
 

@@ -11,7 +11,7 @@ use std::time::Duration;
 use diddy_core::{FetchFormat, MediaContent, MediaSourceRef};
 use futures_util::FutureExt as _;
 use futures_util::future::Shared;
-use gpui::{App, AppContext as _, Global, RenderImage, Task};
+use gpui::{App, Global, RenderImage, Task};
 
 use crate::media_model::worth_preparing;
 use crate::settings as prefs;
@@ -77,7 +77,7 @@ pub fn load(source: &MediaSourceRef, cx: &mut App) -> Loading {
         .core()
         .fetch_media_source(source.clone(), FetchFormat::File);
     let renderer = cx.svg_renderer();
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         let bytes = match request.await {
             Ok(bytes) => bytes,
             Err(error) => {

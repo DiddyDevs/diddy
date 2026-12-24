@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! Reading the H.264 track of an MP4 or QuickTime file and decoding it into
 //! frames, from any point.
 
@@ -10,7 +11,9 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use mp4::{MediaType, Mp4Reader, TrackType};
+#[cfg(not(target_family = "wasm"))]
 use openh264::OpenH264API;
+#[cfg(not(target_family = "wasm"))]
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
 
 use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
@@ -269,8 +272,40 @@ fn readiness<R: Read + Seek>(
 /// oldest presentation time is taken for lost.
 const MAX_PENDING: usize = 16;
 
+#[cfg(target_family = "wasm")]
+pub struct VideoDecoder {
+    never: std::convert::Infallible,
+    pub(crate) min_interval: Duration,
+}
+
+#[cfg(target_family = "wasm")]
+impl VideoDecoder {
+    pub fn new(_: VideoFile, _: Duration, _: (u32, u32)) -> Result<Self> {
+        bail!("H.264 decoding is unavailable in this browser build")
+    }
+    pub fn recycle(&mut self, _: Vec<u8>) {
+        match self.never {}
+    }
+    pub fn info(&self) -> VideoInfo {
+        match self.never {}
+    }
+    pub fn set_max_size(&mut self, _: (u32, u32)) {
+        match self.never {}
+    }
+    pub fn set_playing(&mut self, _: Duration) {
+        match self.never {}
+    }
+    pub fn seek(&mut self, _: Duration) -> Result<()> {
+        match self.never {}
+    }
+    pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        match self.never {}
+    }
+}
+
 /// Decodes frames in display order from a start position on, each scaled to
 /// fit the size it is shown at.
+#[cfg(not(target_family = "wasm"))]
 pub struct VideoDecoder {
     file: VideoFile,
     decoder: Decoder,
@@ -316,6 +351,7 @@ fn interval_after(time: Duration, playing: Duration, min_interval: Duration) -> 
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn new_decoder() -> Result<Decoder> {
     // No flush after each sample: that would push out B-frame pictures
     // before the ones they come after.
@@ -324,6 +360,7 @@ fn new_decoder() -> Result<Decoder> {
         .map_err(|error| anyhow!("the video decoder could not start: {error}"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl VideoDecoder {
     /// Starts decoding `file` so that the first frame is the one on screen
     /// at `start`.
@@ -508,6 +545,7 @@ impl VideoDecoder {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn to_frame(
     converter: &mut Converter,
     picture: &impl openh264::formats::YUVSource,

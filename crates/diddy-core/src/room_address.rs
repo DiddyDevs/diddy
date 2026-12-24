@@ -323,7 +323,7 @@ pub(crate) async fn change_published(
         Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
             PublishedAddresses::default()
         }
-        Err(err) => return Err(err).context(failed),
+        Err(err) => return Err(crate::tasks::error(err)).context(failed),
     };
     let next = change.apply(&current);
     if next == current {
@@ -338,6 +338,7 @@ pub(crate) async fn change_published(
     room.privacy_settings()
         .update_canonical_alias(main, others)
         .await
+        .map_err(crate::tasks::error)
         .context(failed)
 }
 
@@ -352,6 +353,7 @@ impl Core {
             let response = client
                 .send(request)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not read the addresses."))?;
             let mut aliases: Vec<String> =
                 response.aliases.iter().map(ToString::to_string).collect();
@@ -379,7 +381,8 @@ impl Core {
                 if taken {
                     bail!(diddy_i18n::t!("Address is already in use!"));
                 }
-                return Err(err).context(diddy_i18n::t!("The server did not accept the address."));
+                return Err(crate::tasks::error(err))
+                    .context(diddy_i18n::t!("The server did not accept the address."));
             }
             Ok(())
         })
@@ -394,6 +397,7 @@ impl Core {
                 client
                     .remove_room_alias(&parse_alias(&alias)?)
                     .await
+                    .map_err(crate::tasks::error)
                     .with_context(|| {
                         diddy_i18n::t!("Could not delete {{alias}}.", alias = alias)
                     })?;

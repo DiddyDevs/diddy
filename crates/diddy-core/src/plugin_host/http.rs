@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! HTTPS requests of plugins: a GET of an address on one of the hosts the plugin's manifest
 //! lists, without cookies, redirects or a way into the local network, with a time and size
 //! limit. The answer goes back to the plugin as it is.
@@ -8,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use reqwest::Url;
 
+#[cfg(not(target_family = "wasm"))]
 use crate::link_preview::PublicDnsResolver;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,6 +35,7 @@ pub fn allowed(url: &Url, hosts: &[String]) -> bool {
             .is_some_and(|host| hosts.iter().any(|allowed| allowed == host))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -48,6 +51,7 @@ fn client() -> Result<&'static reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client))
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub async fn get(url: &str, hosts: &[String]) -> Result<HttpAnswer> {
     let url = Url::parse(url).context("not an address")?;
     if !allowed(&url, hosts) {
@@ -83,4 +87,9 @@ mod tests {
         assert!(!ok("https://evil.example/"));
         assert!(!ok("https://sponsor.ajay.app.evil.example/"));
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub async fn get(_: &str, _: &[String]) -> Result<HttpAnswer> {
+    anyhow::bail!("Plugin HTTP requires the desktop app")
 }

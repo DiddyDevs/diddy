@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use diddy_core::settings::Settings;
@@ -51,7 +51,7 @@ fn now_ms() -> u64 {
 }
 
 fn read_stamps(path: &Path) -> StampFile {
-    StampFile::decode(&std::fs::read_to_string(path).unwrap_or_default())
+    StampFile::decode(&diddy_core::private_file::read_to_string(path).unwrap_or_default())
 }
 
 fn write_stamps(path: &Path, file: &StampFile) {

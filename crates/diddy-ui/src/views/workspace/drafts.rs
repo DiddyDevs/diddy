@@ -308,7 +308,7 @@ impl Workspace {
             return;
         };
         let request = self.state.read(cx).core().mark_room_read(room_id);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("marking the room read failed: {err:#}");
             }

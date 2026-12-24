@@ -1,42 +1,30 @@
-//! Diddy in the browser: the client compiled to WebAssembly and drawn into a
-//! canvas by GPUI's web backend. See the README.
-//!
-//! [`rules`] holds everything that decides something; it is built and tested
-//! on every platform. The rest is glue to the SDK, GPUI and the page, and
-//! exists in the browser only.
+//! Browser entry point for the same GPUI application as the desktop binary.
+#![cfg(target_family = "wasm")]
 
-pub mod rules;
+use diddy_core::{AppPaths, Core};
+use wasm_bindgen::prelude::*;
 
-#[cfg(target_family = "wasm")]
-mod app;
-#[cfg(target_family = "wasm")]
-mod browser;
-#[cfg(target_family = "wasm")]
-#[allow(dead_code, unused_imports)]
-mod components;
-#[cfg(target_family = "wasm")]
-mod matrix;
-#[cfg(target_family = "wasm")]
-mod plugin_page;
-#[cfg(target_family = "wasm")]
-mod push_to_talk;
-#[cfg(target_family = "wasm")]
-mod spelling;
-#[cfg(target_family = "wasm")]
-#[allow(dead_code)]
-mod theme;
-
-// From the desktop client, with the same names so that the shared components
-// find them.
-#[cfg(target_family = "wasm")]
-#[path = "../../diddy-ui/src/assets.rs"]
-#[allow(dead_code)]
-mod assets;
-#[cfg(target_family = "wasm")]
-#[path = "../../diddy-ui/src/icons.rs"]
-#[allow(dead_code)]
-mod icons;
-#[cfg(target_family = "wasm")]
-#[path = "../../diddy-ui/src/theme_data.rs"]
-#[allow(dead_code)]
-mod theme_data;
+#[wasm_bindgen]
+pub fn start(homeserver: Option<String>) -> Result<(), JsError> {
+    gpui_platform::web_init();
+    let root = AppPaths::in_dir("/diddy");
+    let paths = diddy_core::accounts::startup_paths(&root);
+    let (core, events) = Core::new(paths).map_err(|error| JsError::new(&error.to_string()))?;
+    gpui_platform::single_threaded_web()
+        .with_assets(diddy_ui::DiddyAssets)
+        .run(move |cx| {
+            cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
+            if let Some(server) = homeserver {
+                cx.set_global(diddy_ui::DefaultHomeserver(server));
+            }
+            diddy_ui::init(
+                core,
+                events,
+                root.settings_file(),
+                root.window_state_file(),
+                cx,
+            );
+            diddy_ui::open_main_window(cx);
+        });
+    Ok(())
+}

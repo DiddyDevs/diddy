@@ -34,10 +34,10 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=diddy-browser-target-${BUILDARCH},target=/src/target \
-    cargo build -p diddy-browser --locked --release --target wasm32-unknown-unknown \
+    cargo build -p diddy-browser --locked --profile browser --target wasm32-unknown-unknown \
     && wasm-bindgen --target web --no-typescript --out-name diddy --out-dir /app \
-        target/wasm32-unknown-unknown/release/diddy_browser.wasm \
-    && wasm-opt --enable-bulk-memory --enable-nontrapping-float-to-int -Os -o /app/diddy_bg.wasm /app/diddy_bg.wasm \
+        target/wasm32-unknown-unknown/browser/diddy_browser.wasm \
+    && wasm-opt --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int -Os -o /app/diddy_bg.wasm /app/diddy_bg.wasm \
     && cp -R crates/diddy-browser/web/. /app/ \
     && mkdir -p /app/licenses \
     && cp LICENSE /app/licenses/LICENSE.txt \

@@ -1,3 +1,7 @@
+#[cfg(target_family = "wasm")]
+use crate::browser_storage as store;
+#[cfg(not(target_family = "wasm"))]
+use std::fs as store;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +29,7 @@ impl Onboarding {
 
     /// Reads the file; a missing one means a new account.
     pub fn load(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
+        match store::read_to_string(path) {
             Ok(raw) => Self::decode(&raw),
             Err(err) => {
                 if err.kind() != std::io::ErrorKind::NotFound {

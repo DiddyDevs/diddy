@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+web-time = "1"
 anyhow.workspace = true
 # Voice messages: pure-Rust Opus encoder and Ogg writer. No C and no second
 # libopus beside the one inside libwebrtc.
@@ -26,3 +27,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]
 diddy-spec.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+uuid = { version = "1", features = ["js"] }
+rodio = { version = "0.21.1", default-features = false, features = ["wasm-bindgen"] }

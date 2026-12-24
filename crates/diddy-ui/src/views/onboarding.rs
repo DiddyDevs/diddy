@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::diddy_rooms::{DiddyRoom, SCAN_INTERVAL_SECS};
 use diddy_core::{
@@ -330,7 +330,7 @@ impl OnboardingGuide {
             return;
         };
         let save = self.state.read(cx).core().save_onboarding(onboarding);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = save.await {
                 tracing::warn!("saving the onboarding state failed: {err:#}");
             }

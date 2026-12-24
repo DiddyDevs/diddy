@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -56,6 +57,7 @@ impl Core {
     /// What the homeserver offers on its login screen. Only fails if the
     /// homeserver cannot be found at all.
     pub fn login_options(&self, homeserver: String) -> CoreFuture<LoginOptions> {
+        #[cfg(not(target_family = "wasm"))]
         let core = self.clone();
         self.run(async move {
             let homeserver = homeserver.trim();
@@ -64,8 +66,17 @@ impl Core {
             }
             let builder = Client::builder().server_name_or_homeserver_url(homeserver);
             let client = super::homeserver::build(builder, homeserver).await?;
+            #[cfg(not(target_family = "wasm"))]
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
-            Ok(oauth::discover(&client, &ids).await)
+            #[cfg(not(target_family = "wasm"))]
+            {
+                Ok(oauth::discover(&client, &ids).await)
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                drop(client);
+                Ok(LoginOptions::password_only())
+            }
         })
     }
 
@@ -132,7 +143,11 @@ impl Core {
                 }
                 active.client.clone()
             };
-            let metadata = client.oauth().cached_server_metadata().await?;
+            let metadata = client
+                .oauth()
+                .cached_server_metadata()
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(metadata
                 .account_management_uri
                 .as_ref()
@@ -182,7 +197,7 @@ impl Core {
                     "This server does not support signing in with the browser."
                 ))
             } else {
-                anyhow::Error::new(err).context(diddy_i18n::t!(
+                crate::tasks::error(err).context(diddy_i18n::t!(
                     "Could not read the server's sign-in settings."
                 ))
             }
@@ -209,6 +224,7 @@ impl Core {
         let authorization = login
             .build()
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not start signing in."))?;
 
         if let Some(client_id) = oauth.client_id()
@@ -250,7 +266,7 @@ impl Core {
         let redirect = tokio::select! {
             biased;
             () = self.oauth_superseded(attempt) => None,
-            redirect = tokio::time::timeout(LOGIN_TIMEOUT, listener.wait(state.secret())) => {
+            redirect = crate::tasks::time::timeout(LOGIN_TIMEOUT, listener.wait(state.secret())) => {
                 Some(redirect)
             }
         };
@@ -291,7 +307,7 @@ impl Core {
             // The issuer may have dropped our registration; the next attempt
             // registers again instead of failing the same way.
             self.forget_client_id(&issuer);
-            return Err(anyhow::Error::new(err).context(diddy_i18n::t!("Signing in failed.")));
+            return Err(crate::tasks::error(err).context(diddy_i18n::t!("Signing in failed.")));
         }
 
         let full = client
@@ -342,6 +358,7 @@ pub(super) struct LoginStore {
 impl LoginStore {
     pub(super) fn create(stores_dir: &Path) -> Result<Self> {
         let path = stores_dir.join(session::random_string(16));
+        #[cfg(not(target_family = "wasm"))]
         std::fs::create_dir_all(&path)?;
         Ok(Self { path, keep: false })
     }
@@ -356,20 +373,25 @@ impl LoginStore {
     ) -> Result<(Client, Self, String)> {
         let store = Self::create(stores_dir)?;
         let homeserver = homeserver.to_owned();
-        tokio::spawn(async move {
+        crate::tasks::spawn(async move {
             let passphrase = session::random_string(32);
-            let builder = Client::builder()
-                .server_name_or_homeserver_url(&homeserver)
-                .sqlite_store_with_config_and_cache_path(
-                    super::store_config(store.path(), &passphrase),
-                    None::<PathBuf>,
-                )
+            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            #[cfg(not(target_family = "wasm"))]
+            let builder = builder.sqlite_store_with_config_and_cache_path(
+                super::store_config(store.path(), &passphrase),
+                None::<PathBuf>,
+            );
+            #[cfg(target_family = "wasm")]
+            let builder =
+                builder.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
+            let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = super::homeserver::build(builder, &homeserver).await?;
             Ok((client, store, passphrase))
         })
-        .await?
+        .await
+        .map_err(crate::tasks::error)?
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -388,6 +410,9 @@ impl Drop for LoginStore {
             return;
         }
         let path = std::mem::take(&mut self.path);
+        #[cfg(target_family = "wasm")]
+        let _ = crate::browser_storage::remove_dir_all(path);
+        #[cfg(not(target_family = "wasm"))]
         std::thread::spawn(move || {
             for _ in 0..100 {
                 match std::fs::remove_dir_all(&path) {

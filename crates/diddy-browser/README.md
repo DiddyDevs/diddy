@@ -3,27 +3,34 @@
 Build and run the [container image](../diddy-browser-server/README.md) from the repository root.
 Open the client on localhost or serve it over HTTPS on its own origin. Use a test account.
 
-This prototype supports password login, joined rooms, room search, a text timeline and sending
-messages. Enter sends, Shift+Enter inserts a line break and Ctrl+K (Cmd+K on macOS) focuses
-search. The homeserver needs sliding sync and must accept requests from the browser's origin.
-SSO, uploads, calls and plugins are outside this prototype. GPUI draws to a canvas and does
-not expose a screen reader tree here.
+The browser starts the same GPUI application as the desktop binary. Both entry points call
+`diddy_ui::init` and `diddy_ui::open_main_window`. Change views in `diddy-ui` and Matrix
+commands in `diddy-core`. Keep this crate limited to launching the app.
 
-GPUI runs on a single browser thread. Matrix requests go directly from the browser to the
-homeserver. The container only serves the app and a homeserver preset. The SDK keeps state
-and keys in IndexedDB without a separate passphrase. The session, including its access token,
-is in local storage. Scripts served from the same origin can access it. Sign out before
-leaving a shared machine and keep your recovery key before clearing site data.
+## Prototype limits
+
+Use password login with a homeserver that supports sliding sync and accepts requests from the
+browser's origin. The first login creates several IndexedDB databases. Allow time for the SDK
+to finish, particularly on machines with software rendering.
+
+Desktop controls can still be visible for unsupported operations. These include SSO and OAuth
+loopback login, LiveKit calls, audio playback, H.264 playback, WASI plugins, global shortcuts,
+desktop updates, local file pickers and key file import or export. GPUI draws to a canvas on a
+single browser thread. It has no screen reader tree here.
+
+The container serves static files and a homeserver preset. Matrix requests go directly from
+the browser to the homeserver. The SDK keeps state and keys in IndexedDB. Local storage holds
+the session, including its access token and store passphrase, and preferences. Scripts served
+from the same origin can access these records. Use a dedicated origin. Sign out before leaving
+a shared computer and keep your recovery key before clearing site data.
 
 ## Development
 
-The native tests exercise the rules and event ordering. The UI and Matrix integration are
-compiled only for WebAssembly.
-
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo test --locked --profile ci -p diddy-browser -p diddy-browser-server
+cargo test --locked --profile ci -p diddy-core -p diddy-ui -p diddy-browser-server
 cargo clippy --locked --profile ci -p diddy-browser --target wasm32-unknown-unknown -- -D warnings
+cargo build --locked --profile browser -p diddy-browser --target wasm32-unknown-unknown
 ```
 
 For a browser check, sign in with a fresh profile, open a private test room, send a line

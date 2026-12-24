@@ -7,9 +7,12 @@
 //! their defaults, and unknown enum values fall back to the default variant, so
 //! a file written by a newer version still loads in an older one.
 
+#[cfg(target_family = "wasm")]
+use crate::browser_storage as fs;
 use crate::dates;
 use diddy_i18n::{t, tc};
 use std::collections::{BTreeMap, HashSet};
+#[cfg(not(target_family = "wasm"))]
 use std::fs;
 use std::path::Path;
 

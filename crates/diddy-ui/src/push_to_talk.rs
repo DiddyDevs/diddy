@@ -8,15 +8,12 @@
 //! global keys for apps, so there push to talk works while a Diddy window has
 //! focus).
 
-use std::time::Instant;
+use web_time::Instant;
 
 use diddy_core::CallAudio;
 use diddy_core::settings::InputMode;
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
-use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Global, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent,
-};
+use gpui::{App, BorrowAppContext as _, Global, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent};
 
 use crate::audio::{AppSound, Audio};
 use crate::push_to_talk_model::{Hotkey, PushToTalk, Source, Step, parse_hotkey, should_send_mic};
@@ -212,7 +209,7 @@ fn set_muted(muted: bool, cx: &mut App) {
         return;
     }
     let future = state.core().set_call_muted(muted);
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         if let Err(err) = future.await {
             tracing::warn!("push to talk could not switch the microphone: {err:#}");
         }

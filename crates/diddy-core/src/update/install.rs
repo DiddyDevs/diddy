@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Client;
 use sha2::{Digest, Sha256};
+#[cfg(not(target_family = "wasm"))]
 use tokio::{fs, io::AsyncWriteExt, process::Command};
 
 use super::{CHECKSUMS, InstallStrategy, METADATA_TIMEOUT, RELEASES, UpdateAsset, http_client};
@@ -15,6 +16,7 @@ pub enum UpdateOutcome {
     DiskImageOpened,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let client = http_client()?;
     let expected = fetch_checksum(&client, &asset).await?;
@@ -42,6 +44,7 @@ pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     Ok(outcome)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn launch_windows_installer(path: &Path) -> Result<()> {
     // ShellExecute (via Start-Process) lets Inno Setup request UAC elevation.
     let system_root = std::env::var_os("SystemRoot").context("missing Windows system directory")?;
@@ -65,6 +68,7 @@ async fn launch_windows_installer(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(not(target_family = "wasm"))]
 async fn replace_appimage(
     client: &Client,
     asset: &UpdateAsset,
@@ -109,6 +113,7 @@ async fn replace_appimage(
 }
 
 #[cfg(not(target_os = "linux"))]
+#[cfg(not(target_family = "wasm"))]
 async fn replace_appimage(
     _: &Client,
     _: &UpdateAsset,
@@ -118,6 +123,7 @@ async fn replace_appimage(
     bail!("AppImage updates require Linux")
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn request_asset(
     client: &Client,
     asset: &UpdateAsset,
@@ -136,6 +142,7 @@ async fn request_asset(
         .map_err(reqwest::Error::without_url)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn fetch_checksum(client: &Client, asset: &UpdateAsset) -> Result<[u8; 32]> {
     let mut response = request_asset(client, asset, CHECKSUMS, METADATA_TIMEOUT).await?;
     let mut manifest = Vec::new();
@@ -172,6 +179,7 @@ fn checksum_for(manifest: &str, filename: &str) -> Result<[u8; 32]> {
     checksum.with_context(|| format!("SHA256SUMS has no entry for {filename}"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn download(
     client: &Client,
     asset: &UpdateAsset,
@@ -247,4 +255,9 @@ mod tests {
         corrupted.update(b"ab");
         assert!(verify_checksum(corrupted, expected).is_err());
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) async fn install(_: UpdateAsset) -> Result<UpdateOutcome> {
+    anyhow::bail!("The web client updates on reload")
 }

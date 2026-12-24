@@ -78,14 +78,14 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
             // internal refresh lock), and wait for the startup presence task to
             // settle so neither races with the next `expire_access_token()`.
             if *refreshed.borrow() == 0 {
-                tokio::time::timeout(Duration::from_secs(5), refreshed.changed())
+                crate::tasks::time::timeout(Duration::from_secs(5), refreshed.changed())
                     .await
                     .context("timed out waiting for TokensRefreshed")??;
             }
             let _publish = handle.inner.presence_publish.lock().await;
             // Let the SDK's spawned refresh task drop its lock guard right
             // after broadcasting `TokensRefreshed`.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            crate::tasks::time::sleep(Duration::from_millis(50)).await;
             Ok(())
         }))
         .unwrap();
@@ -184,8 +184,8 @@ fn declined_and_cancelled_logins_leave_nothing_behind() {
     // Removal retries in the background until the dropped clients have let go
     // of their files (Windows cannot delete open files).
     let count = || std::fs::read_dir(paths.stores_dir()).unwrap().count();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while count() > 0 && std::time::Instant::now() < deadline {
+    let deadline = web_time::Instant::now() + Duration::from_secs(10);
+    while count() > 0 && web_time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(count(), 0, "abandoned logins delete their stores");
@@ -215,7 +215,7 @@ pub(in crate::service) fn wait<T>(command: CoreFuture<T>) -> Result<T> {
         .enable_all()
         .build()?
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(5 * 60), command)
+            crate::tasks::time::timeout(Duration::from_secs(5 * 60), command)
                 .await
                 .context("the command did not finish")?
         })
@@ -282,7 +282,7 @@ pub(in crate::service) fn redirect(
 #[derive(Default)]
 struct ServerState {
     /// When the last request came in.
-    last_request: Option<std::time::Instant>,
+    last_request: Option<web_time::Instant>,
     registrations: u32,
     /// Number of the valid token pair; 0 before anybody signed in.
     generation: u32,
@@ -355,11 +355,11 @@ impl MockServer {
 
     fn expire_access_token_after_quit(&self) {
         const QUIET: Duration = Duration::from_secs(1);
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let deadline = web_time::Instant::now() + Duration::from_secs(60);
         loop {
             let last = self.state().last_request;
             let idle = last.is_none_or(|last| last.elapsed() >= QUIET);
-            if idle || std::time::Instant::now() >= deadline {
+            if idle || web_time::Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -433,7 +433,7 @@ fn answer(
     state: &Mutex<ServerState>,
 ) -> (&'static str, Value) {
     let mut state = state.lock().unwrap();
-    state.last_request = Some(std::time::Instant::now());
+    state.last_request = Some(web_time::Instant::now());
     state.syncs += usize::from(path.ends_with("/sync"));
     let form = || query_of(&format!("http://form/?{}", String::from_utf8_lossy(body)));
     let tokens = |generation| {

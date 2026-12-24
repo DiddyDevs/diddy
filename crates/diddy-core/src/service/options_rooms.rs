@@ -2,7 +2,7 @@
 //! reads the account's room lists, joins the options room of every joined
 //! space and creates one, once, in the user's own spaces.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use matrix_sdk::ruma::api::client::space::get_hierarchy;
@@ -47,7 +47,8 @@ async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>
     let raw = client
         .account()
         .fetch_account_data(event_type.into())
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(raw.and_then(|raw| serde_json::from_str(raw.json().get()).ok()))
 }
 
@@ -56,7 +57,8 @@ async fn set_account_data(client: &Client, event_type: &str, content: &Value) ->
     client
         .account()
         .set_account_data_raw(event_type.into(), raw)
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 
@@ -91,7 +93,7 @@ async fn space_rooms(client: &Client, space_id: &RoomId) -> Result<(Vec<SpaceRoo
         let mut request = get_hierarchy::v1::Request::new(space_id.to_owned());
         request.limit = Some(UInt::from(PAGE_SIZE));
         request.from = from.take();
-        let response = client.send(request).await?;
+        let response = client.send(request).await.map_err(crate::tasks::error)?;
         chunks.extend(response.rooms);
         from = response.next_batch;
         if from.is_none() {
@@ -164,7 +166,10 @@ async fn join_options_room_of(
         .iter()
         .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
         .collect();
-    client.join_room_by_id_or_alias(&target, &via).await?;
+    client
+        .join_room_by_id_or_alias(&target, &via)
+        .await
+        .map_err(crate::tasks::error)?;
     info!(space = %space.room_id(), room = %room.room_id, "joined the options room of a space");
     Ok(Some(room.room_id.clone()))
 }
@@ -268,9 +273,13 @@ async fn create_options_room_if_missing(
                 event.to_string(),
             )?);
     }
-    let room = client.create_room(request).await.context(diddy_i18n::t!(
-        "Could not create the options room of the space."
-    ))?;
+    let room = client
+        .create_room(request)
+        .await
+        .map_err(crate::tasks::error)
+        .context(diddy_i18n::t!(
+            "Could not create the options room of the space."
+        ))?;
     let room_id = room.room_id().to_string();
     info!(space = %space_id, room = %room_id, "created the options room of a space");
     // The room works without the child entry, so this may fail.

@@ -230,7 +230,7 @@ pub(crate) async fn fetch_pack(room: &Room, key: &str) -> Result<Value> {
     match room.client().send(request).await {
         Ok(response) => Ok(serde_json::from_str(response.into_content().json().get())?),
         Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(crate::tasks::error(err)),
     }
 }
 
@@ -245,7 +245,8 @@ impl Core {
                 .send(get_state_events::v3::Request::new(
                     room.room_id().to_owned(),
                 ))
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             let mut packs = Contents::new();
             for raw in response.room_state {
                 if raw.get_field::<String>("type")?.as_deref() == Some(ROOM_EMOTES)
@@ -303,7 +304,8 @@ impl Core {
             let current = fetch_pack(&room, &key).await?;
             let next = changed_pack(&current, &key, &change, upload.as_ref())?;
             room.send_state_event_raw(ROOM_EMOTES, &key, next.clone())
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             let mut packs = cached_packs(&room).await;
             packs.insert(key, next);
             remember(&room, &packs).await;

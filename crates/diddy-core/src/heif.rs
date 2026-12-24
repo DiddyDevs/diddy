@@ -9,7 +9,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use heic::{DecoderConfig, ImageInfo, PixelLayout, Stop, StopReason};
 use image::RgbaImage;

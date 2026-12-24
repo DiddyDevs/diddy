@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! OAuth 2.0 login (MSC3861, "next-gen auth") building blocks that do not
 //! need a logged-in [`Core`](crate::Core): what to register with the issuer,
 //! the loopback listener that receives the browser's redirect, the per-issuer
@@ -28,6 +29,7 @@ use matrix_sdk::ruma::api::client::session::get_login_types::v3::{IdentityProvid
 use matrix_sdk::ruma::serde::Raw;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
@@ -414,6 +416,7 @@ pub(crate) fn parse_sso_redirect(target: &str, expected_state: &str) -> Option<R
 type RedirectParser = fn(&str, &str) -> Option<Redirect>;
 
 /// A listener on a free port of the IPv4 loopback interface.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct LoopbackListener {
     listener: TcpListener,
     redirect_uri: Url,
@@ -424,6 +427,7 @@ const MAX_REQUEST_HEAD: usize = 8 * 1024;
 /// A browser may open a connection speculatively and never use it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(not(target_family = "wasm"))]
 impl LoopbackListener {
     pub async fn bind() -> Result<Self> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -458,8 +462,8 @@ impl LoopbackListener {
                     let found = found.clone();
                     // One task per connection: an idle speculative connection
                     // must not hold up the real redirect.
-                    tokio::spawn(async move {
-                        let handled = tokio::time::timeout(
+                    crate::tasks::spawn(async move {
+                        let handled = crate::tasks::time::timeout(
                             REQUEST_TIMEOUT,
                             handle_connection(stream, &state, parse),
                         )
@@ -476,6 +480,7 @@ impl LoopbackListener {
 }
 
 /// Answers one connection; returns the redirect if it was the real one.
+#[cfg(not(target_family = "wasm"))]
 async fn handle_connection(
     mut stream: TcpStream,
     state: &str,
@@ -520,6 +525,7 @@ async fn handle_connection(
     redirect
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\n\
@@ -969,5 +975,23 @@ mod tests {
         }));
         let options = LoginOptions::from_discovery(Some(&metadata), |_| false, Some(true));
         assert_eq!(options.account_url, None);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) enum LoopbackListener {}
+#[cfg(target_family = "wasm")]
+impl LoopbackListener {
+    pub async fn bind() -> Result<Self> {
+        anyhow::bail!("Loopback login requires the desktop app")
+    }
+    pub fn redirect_uri(&self) -> Url {
+        match *self {}
+    }
+    pub async fn wait(self, _: &str) -> Result<Redirect> {
+        match self {}
+    }
+    pub async fn wait_with(self, _: &str, _: RedirectParser) -> Result<Redirect> {
+        match self {}
     }
 }

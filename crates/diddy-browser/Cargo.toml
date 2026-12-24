@@ -14,57 +14,10 @@ crate-type = ["cdylib", "rlib"]
 [lints]
 workspace = true
 
-# The rules (src/rules) are built everywhere and tested natively.
-[dependencies]
-diddy-i18n.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-
-# Everything else exists in the browser only, so that building the workspace natively does not
-# pick up these features.
 [target.'cfg(target_family = "wasm")'.dependencies]
-gpui.workspace = true
+diddy-core = { path = "../diddy-core", default-features = false }
+diddy-ui.workspace = true
 # Not inherited: the workspace's gpui_platform keeps its default feature `multithreaded`, whose
 # web backend needs a nightly compiler and cross-origin isolation.
 gpui_platform = { version = "0.3.0", default-features = false }
-# Not inherited either: the workspace enables the bundled SQLite. The revision must stay the
-# workspace's (one copy of the SDK, crates/xtask/tests/workspace_rules.rs).
-matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
-    "js",
-    "indexeddb",
-    "e2e-encryption",
-    "automatic-room-key-forwarding",
-    "markdown",
-] }
-matrix-sdk-ui = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
-    "js",
-    "unstable-msc4354",
-] }
-# Only for `UtdCause`, which matrix-sdk does not re-export.
-matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
-    "js",
-    "e2e-encryption",
-] }
-diddy-spell.workspace = true
-unicode-segmentation.workspace = true
-async-channel.workspace = true
-# The SDK's own channels are tokio's; nothing of its runtime is used.
-tokio = { version = "1", default-features = false, features = ["sync"] }
-futures-util = { workspace = true, features = ["std", "channel"] }
-anyhow.workspace = true
-tracing.workspace = true
 wasm-bindgen = "0.2.130"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
-    "Crypto",
-    "Document",
-    "Location",
-    "Navigator",
-    "Response",
-    "Storage",
-    "Window",
-] }
-
-[dev-dependencies]
-diddy-spec.workspace = true

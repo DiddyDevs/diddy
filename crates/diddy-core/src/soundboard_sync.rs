@@ -423,7 +423,8 @@ async fn fetch(client: &Client) -> Result<Value> {
     let raw = client
         .account()
         .fetch_account_data(SOUNDBOARD_SYNC_TYPE.into())
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(match raw {
         Some(raw) => raw.deserialize_as_unchecked()?,
         None => Value::Null,
@@ -435,7 +436,8 @@ async fn write(client: &Client, content: &Value) -> Result<()> {
     client
         .account()
         .set_account_data_raw(SOUNDBOARD_SYNC_TYPE.into(), raw)
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 

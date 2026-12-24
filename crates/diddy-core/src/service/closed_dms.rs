@@ -143,7 +143,10 @@ impl Core {
     async fn change_closed_dms(
         &self,
         client: &Client,
-        change: impl Fn(&Value) -> Result<Option<Value>> + Send + Sync + 'static,
+        change: impl Fn(&Value) -> Result<Option<Value>>
+        + crate::tasks::SendOutsideWasm
+        + crate::tasks::SyncOutsideWasm
+        + 'static,
     ) -> Result<()> {
         let written = self
             .change_account_list(client, CLOSED_DMS_TYPE, change)

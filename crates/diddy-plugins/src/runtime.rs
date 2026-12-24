@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! The WebAssembly sandbox: one engine, one store per plugin instance.
 //!
 //! Every call into a plugin runs with a fuel budget (deterministic: counts
@@ -11,16 +12,22 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+#[cfg(not(target_family = "wasm"))]
 use wasmtime::component::{Component, HasSelf, Linker};
+#[cfg(not(target_family = "wasm"))]
 use wasmtime::{Config, Engine, Store, StoreLimitsBuilder, Trap};
 
 use crate::api::{
     CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PageReport,
     PluginEvent,
 };
+#[cfg(not(target_family = "wasm"))]
 use crate::bindings::Plugin;
+#[cfg(not(target_family = "wasm"))]
 use crate::bindings::diddy::plugin::types as wit;
-use crate::host::{HostConfig, HostState};
+use crate::host::HostConfig;
+#[cfg(not(target_family = "wasm"))]
+use crate::host::HostState;
 use crate::manifest::{Permission, validate_command_name};
 
 /// The signed macOS app runs under the hardened runtime, which forbids making
@@ -80,6 +87,7 @@ impl std::fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
+#[cfg(not(target_family = "wasm"))]
 impl CallError {
     fn from_wasmtime(err: wasmtime::Error) -> Self {
         match err.downcast_ref::<Trap>() {
@@ -91,10 +99,12 @@ impl CallError {
 }
 
 /// `wasmtime::Error` is not a `std::error::Error`; this keeps its message chain.
+#[cfg(not(target_family = "wasm"))]
 fn wt<T>(result: wasmtime::Result<T>) -> Result<T> {
     result.map_err(|err| anyhow::anyhow!("{err:#}"))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn first_line(text: &str) -> String {
     text.lines()
         .next()
@@ -107,6 +117,7 @@ fn first_line(text: &str) -> String {
 /// The wasmtime engine plus what enforces the time limit. Cheap to clone; its
 /// threads stop when the last clone and the last plugin are dropped.
 #[derive(Clone)]
+#[cfg(not(target_family = "wasm"))]
 pub struct Runtime {
     engine: Engine,
     limits: Limits,
@@ -114,6 +125,7 @@ pub struct Runtime {
     clock: Arc<Clock>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Runtime {
     pub fn new(limits: Limits) -> Result<Self> {
         let mut config = Config::new();
@@ -184,6 +196,7 @@ impl Runtime {
 }
 
 /// Gives the next call a full fuel budget and deadline.
+#[cfg(not(target_family = "wasm"))]
 fn arm(store: &mut Store<HostState>, limits: Limits) -> Result<()> {
     wt(store.set_fuel(limits.fuel_per_call))?;
     let ticks = (limits.wall_clock_per_call.as_millis() / EPOCH_TICK.as_millis()).max(1);
@@ -192,12 +205,14 @@ fn arm(store: &mut Store<HostState>, limits: Limits) -> Result<()> {
 }
 
 /// Enforces the wall-clock limit of plugin calls.
+#[cfg(not(target_family = "wasm"))]
 struct Clock {
     /// Drives the timeout and the WASI timers a plugin may wait on.
     executor: tokio::runtime::Runtime,
     ticker: EpochTicker,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Clock {
     fn start(engine: &Engine) -> Result<Self> {
         let executor = tokio::runtime::Builder::new_multi_thread()
@@ -231,20 +246,24 @@ impl Clock {
 
 /// Advances the engine's epoch while a plugin call is running and sleeps
 /// otherwise, so an idle application has no thread waking up all the time.
+#[cfg(not(target_family = "wasm"))]
 struct EpochTicker(Arc<TickerShared>);
 
 #[derive(Default)]
+#[cfg(not(target_family = "wasm"))]
 struct TickerShared {
     state: Mutex<TickerState>,
     wake: Condvar,
 }
 
 #[derive(Default)]
+#[cfg(not(target_family = "wasm"))]
 struct TickerState {
     running_calls: usize,
     shut_down: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TickerShared {
     fn update(&self, change: impl FnOnce(&mut TickerState)) {
         change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner));
@@ -252,6 +271,7 @@ impl TickerShared {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl EpochTicker {
     fn start(engine: &Engine) -> Self {
         let shared = Arc::new(TickerShared::default());
@@ -295,14 +315,17 @@ impl EpochTicker {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for EpochTicker {
     fn drop(&mut self) {
         self.0.update(|state| state.shut_down = true);
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct RunningCall<'a>(&'a EpochTicker);
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for RunningCall<'_> {
     fn drop(&mut self) {
         (self.0).0.update(|state| state.running_calls -= 1);
@@ -310,6 +333,7 @@ impl Drop for RunningCall<'_> {
 }
 
 /// A plugin instance that is ready to be called.
+#[cfg(not(target_family = "wasm"))]
 pub struct LoadedPlugin {
     store: Store<HostState>,
     bindings: Plugin,
@@ -318,6 +342,7 @@ pub struct LoadedPlugin {
     clock: Arc<Clock>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl LoadedPlugin {
     /// The slash commands the plugin registered in `init`, validated.
     pub fn commands(&self) -> &[CommandSpec] {
@@ -403,6 +428,7 @@ impl LoadedPlugin {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn wit_device(device: &CallDevice) -> wit::CallDevice {
     wit::CallDevice {
         user_id: device.user_id.clone(),
@@ -410,6 +436,7 @@ fn wit_device(device: &CallDevice) -> wit::CallDevice {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
     match event {
         PluginEvent::CallStarted(call) => wit::PluginEvent::CallStarted(wit::CallInfo {
@@ -452,6 +479,7 @@ fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
 
 /// Drops commands with invalid or repeated names and over-long texts instead
 /// of failing the whole plugin: the commands that are fine still work.
+#[cfg(not(target_family = "wasm"))]
 fn clean_commands(specs: Vec<wit::CommandSpec>) -> Vec<CommandSpec> {
     let mut commands: Vec<CommandSpec> = Vec::new();
     for spec in specs {
@@ -474,4 +502,42 @@ fn clean_commands(specs: Vec<wit::CommandSpec>) -> Vec<CommandSpec> {
         });
     }
     commands
+}
+
+#[cfg(target_family = "wasm")]
+pub use browser::{LoadedPlugin, Runtime};
+
+#[cfg(target_family = "wasm")]
+mod browser {
+    use super::*;
+    pub enum Runtime {}
+    pub enum LoadedPlugin {}
+    impl Runtime {
+        pub fn new(_: Limits) -> Result<Self> {
+            anyhow::bail!("WASI plugins are unavailable in the browser")
+        }
+        pub fn load(&self, _: &[u8], _: HostConfig) -> Result<LoadedPlugin> {
+            match *self {}
+        }
+    }
+    impl LoadedPlugin {
+        pub fn commands(&self) -> &[CommandSpec] {
+            match *self {}
+        }
+        pub fn on_message(&mut self, _: &MessageEvent) -> Result<Vec<Effect>, CallError> {
+            match *self {}
+        }
+        pub fn on_command(
+            &mut self,
+            _: &CommandInvocation,
+        ) -> Result<(CommandReply, Vec<Effect>), CallError> {
+            match *self {}
+        }
+        pub fn on_event(
+            &mut self,
+            _: &PluginEvent,
+        ) -> Result<(Result<(), String>, Vec<Effect>), CallError> {
+            match *self {}
+        }
+    }
 }

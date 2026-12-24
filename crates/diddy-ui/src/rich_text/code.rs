@@ -31,7 +31,7 @@ pub fn label(language: Option<&str>) -> String {
 }
 
 /// Whether the copy button still says "Copied", `copied_at` being when it was pressed.
-pub fn shows_copied(copied_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+pub fn shows_copied(copied_at: Option<web_time::Instant>, now: web_time::Instant) -> bool {
     copied_at.is_some_and(|at| now.saturating_duration_since(at) < COPIED_FOR)
 }
 

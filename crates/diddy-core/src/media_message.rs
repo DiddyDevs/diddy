@@ -922,8 +922,9 @@ impl Core {
             let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
             let max = core.max_upload_size().await.ok().flatten();
-            let prepared = tokio::task::spawn_blocking(move || prepare(request.source, max))
+            let prepared = crate::tasks::task::spawn_blocking(move || prepare(request.source, max))
                 .await
+                .map_err(crate::tasks::error)
                 .context("preparing the file was interrupted")??;
             let (timeline, _) = core.timeline_for(&room_id).await?;
             let (caption, mentions) = match request
@@ -960,7 +961,8 @@ impl Core {
                     config,
                 )
                 .use_send_queue()
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

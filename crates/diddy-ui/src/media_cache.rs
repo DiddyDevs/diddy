@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, Image, RenderImage};

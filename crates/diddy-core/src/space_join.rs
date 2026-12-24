@@ -295,7 +295,11 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .ok_or_else(|| anyhow!("unknown room"))?;
-            Ok(room.matrix_to_permalink().await?.to_string())
+            Ok(room
+                .matrix_to_permalink()
+                .await
+                .map_err(crate::tasks::error)?
+                .to_string())
         })
     }
 

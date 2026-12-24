@@ -15,6 +15,7 @@ pub mod settings;
 pub mod storage;
 pub mod store;
 
+#[cfg(not(target_family = "wasm"))]
 mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",

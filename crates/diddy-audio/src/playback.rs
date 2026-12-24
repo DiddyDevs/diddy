@@ -153,7 +153,7 @@ const RETRY_OPEN_COOLDOWN: Duration = Duration::from_secs(5);
 
 struct OutputSlot {
     output: Option<Output>,
-    last_failure: Option<std::time::Instant>,
+    last_failure: Option<web_time::Instant>,
 }
 
 impl OutputSlot {
@@ -175,7 +175,7 @@ impl OutputSlot {
                         self.output = Some(output);
                         self.last_failure = None;
                     }
-                    None => self.last_failure = Some(std::time::Instant::now()),
+                    None => self.last_failure = Some(web_time::Instant::now()),
                 }
             }
         }

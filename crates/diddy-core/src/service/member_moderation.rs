@@ -94,6 +94,7 @@ impl Core {
                 Int::new(power).context(diddy_i18n::t!("That power level is out of range."))?;
             room.update_power_levels(vec![(&user_id, power)])
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change the power level"))?;
             core.reload_members(&room_id);
             Ok(())
@@ -145,7 +146,7 @@ async fn mutual_rooms_stable(client: &Client, user_id: &UserId) -> Result<Vec<St
     for _ in 0..MUTUAL_ROOM_PAGES {
         let mut request = get_mutual_rooms::v1::Request::new(user_id.to_owned());
         request.from = from;
-        let response = client.send(request).await?;
+        let response = client.send(request).await.map_err(crate::tasks::error)?;
         rooms.extend(response.joined.iter().map(ToString::to_string));
         from = response.next_batch;
         if from.is_none() {
@@ -161,7 +162,7 @@ async fn mutual_rooms_unstable(client: &Client, user_id: &UserId) -> Result<Vec<
     for _ in 0..MUTUAL_ROOM_PAGES {
         let mut request = get_mutual_rooms::msc2666::Request::new(user_id.to_owned());
         request.from = from;
-        let response = client.send(request).await?;
+        let response = client.send(request).await.map_err(crate::tasks::error)?;
         rooms.extend(response.joined.iter().map(ToString::to_string));
         from = response.next_batch;
         if from.is_none() {

@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -314,6 +315,7 @@ fn allowed(url: &Url) -> bool {
         && url.host_str().is_some_and(|host| HOSTS.contains(&host))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -344,9 +346,11 @@ async fn get(url: &str) -> Result<reqwest::Response> {
         .context("Could not reach MyInstants")
 }
 
-async fn read_at_most(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+async fn read_at_most(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    use futures_util::TryStreamExt as _;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.try_next().await? {
         ensure!(
             body.len() + chunk.len() <= limit,
             "The file on MyInstants is too large."
@@ -598,4 +602,9 @@ mod tests {
         assert!(!ok("https://example.org/x"));
         assert!(!ok("https://127.0.0.1/x"));
     }
+}
+
+#[cfg(target_family = "wasm")]
+fn client() -> Result<&'static reqwest::Client> {
+    anyhow::bail!("Direct third-party requests require the desktop app")
 }

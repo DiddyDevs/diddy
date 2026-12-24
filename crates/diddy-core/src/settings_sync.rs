@@ -276,7 +276,8 @@ impl Core {
             client
                 .account()
                 .set_account_data_raw(SETTINGS_SYNC_TYPE.into(), raw)
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -291,7 +292,8 @@ impl Core {
             let raw = client
                 .account()
                 .fetch_account_data(SETTINGS_SYNC_TYPE.into())
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(raw.map(|raw| raw.json().get().to_owned()))
         })
     }

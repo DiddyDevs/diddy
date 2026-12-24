@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::{App, Context, EntityId, Global, ImageFormat, RenderImage};

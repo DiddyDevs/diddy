@@ -1,7 +1,7 @@
 //! The position of a video without sound: wall-clock time since play,
 //! stopped while paused. A video with sound follows its audio instead.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaybackClock {

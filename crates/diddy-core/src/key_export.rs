@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
@@ -34,6 +35,7 @@ pub fn import_error_message(error: &RoomKeyImportError) -> String {
 
 /// A directory only the user can enter (`0700` on Unix), next to `target`
 /// so the final rename stays on one filesystem. Removed when dropped.
+#[cfg(not(target_family = "wasm"))]
 fn staging_dir(target: &Path) -> anyhow::Result<tempfile::TempDir> {
     let parent = match target.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -46,6 +48,7 @@ fn staging_dir(target: &Path) -> anyhow::Result<tempfile::TempDir> {
 }
 
 /// Narrows the exported file to the user and moves it onto `target`.
+#[cfg(not(target_family = "wasm"))]
 fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
     // Flushing needs write access on Windows.
     let file = crate::private_file::open(staged, std::fs::OpenOptions::new().write(true))?;
@@ -55,6 +58,7 @@ fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
         .with_context(|| diddy_i18n::t!("Could not write {{path}}", path = target.display()))
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Core {
     /// Writes every room key this device has to `path`, encrypted with the
     /// passphrase (#81).
@@ -76,8 +80,9 @@ impl Core {
                 .export_room_keys(staged.clone(), &passphrase, |_| true)
                 .await
                 .context(diddy_i18n::t!("Could not export the keys"))?;
-            tokio::task::spawn_blocking(move || finish_export(&staged, &path))
+            crate::tasks::task::spawn_blocking(move || finish_export(&staged, &path))
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not export the keys"))??;
             drop(staging);
             Ok(())
@@ -167,5 +172,15 @@ mod tests {
             import_error_message(&error),
             "Could not read the file: no such file"
         );
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Core {
+    pub fn export_room_keys(&self, _: PathBuf, _: String) -> CoreFuture<()> {
+        self.run(async { anyhow::bail!("Key export requires the desktop app") })
+    }
+    pub fn import_room_keys(&self, _: PathBuf, _: String) -> CoreFuture<u64> {
+        self.run(async { anyhow::bail!("Key import requires the desktop app") })
     }
 }

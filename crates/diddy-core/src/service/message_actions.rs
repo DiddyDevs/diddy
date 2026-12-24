@@ -8,6 +8,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
@@ -23,7 +24,6 @@ use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
 };
-use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
@@ -165,7 +165,8 @@ impl Core {
                 .await?;
             timeline
                 .send_reply(without_relation(message), EventId::parse(&in_reply_to)?)
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -186,7 +187,8 @@ impl Core {
             let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
             timeline
                 .edit(&id, EditedContent::RoomMessage(without_relation(message)))
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -207,7 +209,10 @@ impl Core {
                 .await?;
             let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
             let reason = reason.filter(|reason| !reason.trim().is_empty());
-            timeline.redact(&id, reason.as_deref()).await?;
+            timeline
+                .redact(&id, reason.as_deref())
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -227,7 +232,10 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
-            Ok(timeline.toggle_reaction(&id, &key).await?)
+            timeline
+                .toggle_reaction(&id, &key)
+                .await
+                .map_err(crate::tasks::error)
         })
     }
 
@@ -286,7 +294,8 @@ impl Core {
                 EventId::parse(&event_id)?,
                 Some(crate::message_actions::report_reason(&reason)),
             )
-            .await?;
+            .await
+            .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -300,7 +309,7 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
             let me = room.own_user_id();
-            let levels = room.power_levels().await?;
+            let levels = room.power_levels().await.map_err(crate::tasks::error)?;
             Ok(RoomPermissions {
                 can_redact_own: levels.user_can_redact_own_event(me),
                 can_redact_other: levels.user_can_redact_event_of_other(me),
@@ -325,7 +334,11 @@ impl Core {
             let room = core.known_room(&room_id).await?;
             let ids = match room.pinned_event_ids() {
                 Some(ids) => ids,
-                None => room.load_pinned_events().await?.unwrap_or_default(),
+                None => room
+                    .load_pinned_events()
+                    .await
+                    .map_err(crate::tasks::error)?
+                    .unwrap_or_default(),
             };
             Ok(ids.into_iter().map(|id| id.to_string()).collect())
         })
@@ -349,11 +362,16 @@ impl Core {
         self.run(async move {
             let room = core.known_room(&room_id).await?;
             let event_id = EventId::parse(&event_id)?;
-            let current = room.load_pinned_events().await?.unwrap_or_default();
+            let current = room
+                .load_pinned_events()
+                .await
+                .map_err(crate::tasks::error)?
+                .unwrap_or_default();
             let pinned = match pins_after_change(&current, &event_id, pin) {
                 Some(next) => {
                     room.send_state_event(RoomPinnedEventsEventContent::new(next.clone()))
-                        .await?;
+                        .await
+                        .map_err(crate::tasks::error)?;
                     next
                 }
                 None => current,
@@ -395,7 +413,8 @@ impl Core {
                             || crate::timeline::is_stable_poll_event(event)
                     })
                     .build()
-                    .await?,
+                    .await
+                    .map_err(crate::tasks::error)?,
             );
             // The lock is held while the forwarder starts, so the thread is
             // there by the time the UI reacts to the first snapshot.
@@ -436,7 +455,10 @@ impl Core {
             } else {
                 ReceiptType::ReadPrivate
             };
-            timeline.mark_as_read(kind).await?;
+            timeline
+                .mark_as_read(kind)
+                .await
+                .map_err(crate::tasks::error)?;
             core.thread_marked_read(&room_id, &root_event_id);
             Ok(())
         })
@@ -453,7 +475,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
-            Ok(timeline.paginate_backwards(count).await?)
+            timeline
+                .paginate_backwards(count)
+                .await
+                .map_err(crate::tasks::error)
         })
     }
 
@@ -471,7 +496,10 @@ impl Core {
                 bail!("not a thread timeline");
             }
             // A threaded timeline adds the thread relation itself.
-            timeline.send(text_content(message).into()).await?;
+            timeline
+                .send(text_content(message).into())
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

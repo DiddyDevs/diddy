@@ -8,17 +8,9 @@ name: Browser client
 on:
   pull_request:
     paths:
-      - crates/diddy-browser/**
-      - crates/diddy-browser-server/**
-      - crates/diddy-ui/src/components/**
-      - crates/diddy-ui/src/assets.rs
-      - crates/diddy-ui/src/icons.rs
-      - crates/diddy-ui/src/theme_data.rs
-      - crates/diddy-i18n/**
-      - crates/diddy-spell/**
-      - assets/fonts/**
-      - assets/icons/**
-      - vendor/gpui*/**
+      - crates/diddy-*/**
+      - assets/**
+      - vendor/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml

@@ -126,7 +126,7 @@ fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
             move |_, _, cx| {
                 if ring {
                     let request = state.read(cx).core().decline_call(room_id.clone());
-                    cx.background_spawn(async move {
+                    crate::spawn_request(cx, async move {
                         if let Err(err) = request.await {
                             tracing::warn!("declining the call failed: {err:#}");
                         }

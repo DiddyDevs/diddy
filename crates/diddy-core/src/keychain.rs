@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! OS keychain access for the secrets of a logged-in session.
 //!
 //! The `keyring` crate picks the native credential store per platform:
@@ -38,6 +39,7 @@ pub trait Keychain: Send + Sync {
 /// The platform's native credential store.
 pub struct OsKeychain;
 
+#[cfg(not(target_family = "wasm"))]
 impl Keychain for OsKeychain {
     fn store(&self, account: &str, secrets: &KeychainSecrets) -> Result<()> {
         let entry = entry(account)?;
@@ -76,6 +78,7 @@ impl Keychain for OsKeychain {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn entry(account: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, account).context("the OS keychain is not available")
 }
@@ -137,5 +140,19 @@ mod tests {
         assert_eq!(keychain.load(account).unwrap(), Some(secrets));
         keychain.delete(account).unwrap();
         assert_eq!(keychain.load(account).unwrap(), None);
+    }
+}
+
+// Use the existing single-record fallback. Web storage has no separate keychain.
+#[cfg(target_family = "wasm")]
+impl Keychain for OsKeychain {
+    fn store(&self, _: &str, _: &KeychainSecrets) -> Result<()> {
+        anyhow::bail!("no OS keychain")
+    }
+    fn load(&self, _: &str) -> Result<Option<KeychainSecrets>> {
+        Ok(None)
+    }
+    fn delete(&self, _: &str) -> Result<()> {
+        Ok(())
     }
 }

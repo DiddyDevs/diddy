@@ -29,6 +29,8 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "livekit")]
+use crate::tasks::task::JoinHandle;
+#[cfg(feature = "livekit")]
 use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(not(feature = "livekit"))]
@@ -43,7 +45,6 @@ use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
 use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::RecvError};
-use tokio::task::JoinHandle;
 #[cfg(not(feature = "livekit"))]
 use tracing::{debug, warn};
 
@@ -107,6 +108,7 @@ pub(crate) struct Calls {
 /// (LiveKit) and `aws-lc-rs` (matrix-sdk), so rustls cannot choose by itself and
 /// would panic on the first TLS connection. Harmless if already installed.
 pub(crate) fn install_tls_provider() {
+    #[cfg(not(target_family = "wasm"))]
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
@@ -317,6 +319,7 @@ impl Core {
 
     /// Whether a screen share sends the system sound too, for later calls and
     /// the running one.
+    #[cfg_attr(not(feature = "livekit"), allow(clippy::needless_return))]
     pub fn set_call_share_system_sound(&self, on: bool) {
         if self.calls().share_system_sound.swap(on, Ordering::Relaxed) == on {
             return;
@@ -1091,14 +1094,14 @@ impl Core {
 
 #[cfg(feature = "livekit")]
 async fn blocking_audio_devices() -> Result<AudioDevices> {
-    tokio::task::spawn_blocking(session::list_audio_devices)
+    crate::tasks::task::spawn_blocking(session::list_audio_devices)
         .await
         .context("listing audio devices failed")?
 }
 
 #[cfg(feature = "livekit")]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
-    tokio::task::spawn_blocking(session::list_share_sources)
+    crate::tasks::task::spawn_blocking(session::list_share_sources)
         .await
         .context("listing share sources failed")
 }

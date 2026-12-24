@@ -55,6 +55,7 @@ impl Core {
             let response = client
                 .send(request)
                 .await
+                .map_err(crate::tasks::error)
                 .context(t!("Could not upgrade the room"))?;
             Ok(response.replacement_room.to_string())
         })

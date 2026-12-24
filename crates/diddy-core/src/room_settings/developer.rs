@@ -39,7 +39,8 @@ impl Core {
                 .send(get_state_events::v3::Request::new(
                     room.room_id().to_owned(),
                 ))
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             let mut events = response
                 .room_state
                 .iter()
@@ -69,10 +70,17 @@ impl Core {
             let id = match key {
                 Some(key) => {
                     room.send_state_event_raw(event_type, &key, content)
-                        .await?
+                        .await
+                        .map_err(crate::tasks::error)?
                         .event_id
                 }
-                None => room.send_raw(event_type, content).await?.response.event_id,
+                None => {
+                    room.send_raw(event_type, content)
+                        .await
+                        .map_err(crate::tasks::error)?
+                        .response
+                        .event_id
+                }
             };
             Ok(id.to_string())
         })

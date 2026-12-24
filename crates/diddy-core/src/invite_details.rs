@@ -145,6 +145,7 @@ impl Core {
                 .context(diddy_i18n::t!("That room is not known."))?;
             room.report_room(reason)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not report the room."))?;
             Ok(())
         })

@@ -49,7 +49,7 @@ impl Core {
                         Ok(_) => continue,
                         Err(err) => {
                             failed += 1;
-                            last_error = Some(anyhow::Error::from(err));
+                            last_error = Some(crate::tasks::error(err));
                             continue;
                         }
                     }

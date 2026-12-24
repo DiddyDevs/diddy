@@ -3,8 +3,9 @@
 //! UI with [`CoreEvent::Companion`].
 
 use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, bail, ensure};
 use matrix_sdk::Client;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationState};
@@ -15,7 +16,6 @@ use matrix_sdk_base::crypto::CollectStrategy;
 use rand::Rng as _;
 use serde_json::Value;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::companion::{
@@ -112,7 +112,8 @@ async fn send(client: &Client, message: &Outgoing) -> Result<()> {
         content,
         CollectStrategy::AllDevices,
     )
-    .await?;
+    .await
+    .map_err(crate::tasks::error)?;
     ensure!(
         failed.len() < devices.len(),
         diddy_i18n::t!("The message to your phone could not be encrypted.")
@@ -155,7 +156,8 @@ impl Core {
         let with_keys: Vec<String> = client
             .encryption()
             .get_user_devices(own_user)
-            .await?
+            .await
+            .map_err(crate::tasks::error)?
             .devices()
             .filter(|device| !verified_only || device.is_verified())
             .map(|device| device.device_id().to_string())
@@ -320,7 +322,7 @@ impl Core {
             };
             let clock = async {
                 loop {
-                    tokio::time::sleep(TICK).await;
+                    crate::tasks::time::sleep(TICK).await;
                     let Some(core) = core.upgrade() else { return };
                     core.update_companion(|companion| companion.tick(Instant::now()));
                 }
@@ -349,7 +351,7 @@ impl Core {
     #[cfg(feature = "livekit")]
     pub(crate) async fn close_companion(&self) {
         self.end_companion();
-        match tokio::time::timeout(FLUSH_WITHIN, self.companion_outbox_empty()).await {
+        match crate::tasks::time::timeout(FLUSH_WITHIN, self.companion_outbox_empty()).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => debug!("the phone was not told that the call ended: {err:#}"),
             Err(_) => debug!("telling the phone that the call ended took too long"),

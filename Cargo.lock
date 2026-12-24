@@ -2228,32 +2228,17 @@ dependencies = [
  "tempfile",
  "tracing",
  "uuid",
+ "web-time",
 ]
 
 [[package]]
 name = "diddy-browser"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "async-channel",
- "diddy-i18n",
- "diddy-spec",
- "diddy-spell",
- "futures-util",
- "gpui",
+ "diddy-core",
+ "diddy-ui",
  "gpui_platform",
- "js-sys",
- "matrix-sdk 0.20.0",
- "matrix-sdk-base",
- "matrix-sdk-ui 0.20.0",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "unicode-segmentation",
  "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
 ]
 
 [[package]]
@@ -2335,6 +2320,7 @@ dependencies = [
  "matrix-rtc-call",
  "matrix-sdk 0.20.0",
  "matrix-sdk-base",
+ "matrix-sdk-common",
  "matrix-sdk-ui 0.20.0",
  "mime",
  "mime_guess",
@@ -2351,6 +2337,8 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-segmentation",
+ "web-sys",
+ "web-time",
  "zip",
 ]
 
@@ -2409,6 +2397,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "web-time",
  "zip",
 ]
 
@@ -2468,6 +2457,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "unicode-segmentation",
+ "web-time",
  "wry",
  "zbus 5.19.0",
 ]
@@ -2480,6 +2470,7 @@ dependencies = [
  "mp4",
  "openh264",
  "tracing",
+ "web-time",
 ]
 
 [[package]]

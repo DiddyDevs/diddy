@@ -1497,7 +1497,7 @@ pub(crate) mod tests {
             caller_name: "Alice".to_owned(),
             caller_avatar_url: None,
             room_name: (kind == IncomingCallKind::Notify).then(|| "Design".to_owned()),
-            expires_at: std::time::SystemTime::UNIX_EPOCH,
+            expires_at: web_time::SystemTime::UNIX_EPOCH,
         }
     }
 

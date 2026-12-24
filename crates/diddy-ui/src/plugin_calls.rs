@@ -462,7 +462,7 @@ pub(crate) fn perform(plugin_id: &str, effect: Effect, cx: &mut App) {
 }
 
 fn sent(send: diddy_core::CoreFuture<()>, cx: &mut App) {
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         if let Err(err) = send.await {
             tracing::warn!("sending a plugin's call message failed: {err:#}");
         }

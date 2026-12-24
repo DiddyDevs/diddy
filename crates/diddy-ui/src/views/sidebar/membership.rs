@@ -218,7 +218,7 @@ impl Sidebar {
             return;
         }
         let request = state.core().mark_rooms_read(rooms);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("marking rooms as read failed: {err:#}");
             }

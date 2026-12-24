@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! Decoded pictures (YUV 4:2:0) to the BGRA that GPUI paints, scaled down to
 //! the size they are shown at on the way, so a 1080p video in a 400 px box
 //! never uploads 8 MB per frame.

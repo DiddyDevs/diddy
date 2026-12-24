@@ -358,7 +358,7 @@ impl Core {
                 .get_media_content(&request, true)
                 .await
                 .map(Arc::new)
-                .map_err(anyhow::Error::from),
+                .map_err(crate::tasks::error),
             Err(err) => Err(err),
         };
 

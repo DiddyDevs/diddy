@@ -5,9 +5,15 @@
 //! On Windows new files inherit the ACL of the user's profile folder, which
 //! is already private.
 
+#[cfg(target_family = "wasm")]
+pub use crate::browser_storage::{read, read_to_string};
 use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write as _};
+#[cfg(not(target_family = "wasm"))]
+pub use std::fs::{read, read_to_string};
+use std::io;
+#[cfg(not(target_family = "wasm"))]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use tracing::warn;
@@ -71,6 +77,7 @@ pub fn is_open_to_others(mode: u32) -> bool {
 /// next to it is written, flushed to disk and renamed over it, so a crash
 /// leaves either the old file or the new one, never half of one. The
 /// temporary file has a random name, so two writers do not share it.
+#[cfg(not(target_family = "wasm"))]
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -118,7 +125,7 @@ pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
 /// Returns where the copy is.
 pub fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<PathBuf> {
     for target in unreadable_names(path) {
-        match std::fs::read(&target) {
+        match read(&target) {
             Ok(there) if there == contents => return Ok(target),
             Ok(_) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -151,7 +158,7 @@ pub fn read_stored<T, E: Display>(
     path: &Path,
     parse: impl FnOnce(&[u8]) -> Result<T, E>,
 ) -> Stored<T> {
-    let bytes = match std::fs::read(path) {
+    let bytes = match read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Stored::Missing,
         Err(err) => {
@@ -274,4 +281,10 @@ mod tests {
         create(&created).unwrap();
         assert_eq!(mode(&created), 0o600);
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let text = std::str::from_utf8(contents.as_ref()).map_err(io::Error::other)?;
+    crate::browser_storage::write(path, text.to_owned())
 }

@@ -1,4 +1,8 @@
+#[cfg(target_family = "wasm")]
+use crate::browser_storage as fs;
+#[cfg(not(target_family = "wasm"))]
 use std::fs;
+#[cfg(not(target_family = "wasm"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -346,24 +350,29 @@ fn write_file(path: &Path, session: &StoredSession, in_keychain: bool) -> Result
         }
     };
 
-    let dir = path
-        .parent()
-        .context("session file has no parent directory")?;
-    fs::create_dir_all(dir)?;
-    let tmp = path.with_extension("json.tmp");
+    #[cfg(target_family = "wasm")]
+    fs::write(path, serde_json::to_string(&contents)?)?;
+    #[cfg(not(target_family = "wasm"))]
     {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
+        let dir = path
+            .parent()
+            .context("session file has no parent directory")?;
+        fs::create_dir_all(dir)?;
+        let tmp = path.with_extension("json.tmp");
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            file.write_all(&serde_json::to_vec_pretty(&contents)?)?;
+            file.sync_all()?;
         }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(&contents)?)?;
-        file.sync_all()?;
+        fs::rename(&tmp, path)?;
     }
-    fs::rename(&tmp, path)?;
     Ok(())
 }
 

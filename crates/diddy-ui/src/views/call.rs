@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
@@ -88,7 +88,7 @@ const REPAINT_INTERVAL: Duration = Duration::from_millis(66);
 type Failed = (String, Option<CallFailure>);
 
 async fn report(
-    result: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+    result: impl std::future::Future<Output = anyhow::Result<()>> + 'static,
 ) -> Option<Failed> {
     result.await.err().map(|err| {
         // The log stays in English, whatever the interface speaks.

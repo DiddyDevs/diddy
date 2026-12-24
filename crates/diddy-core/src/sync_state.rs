@@ -5,10 +5,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::tasks::time::{Instant, sleep_until};
 use futures_util::{Stream, StreamExt};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep_until};
 use tracing::warn;
 
 use crate::events::SyncState;
@@ -143,8 +143,8 @@ impl Pacer {
 
 /// The parts of the sync service that [`drive`] uses.
 pub(crate) trait Syncs {
-    fn start(&self) -> impl Future<Output = ()> + Send;
-    fn stop(&self) -> impl Future<Output = ()> + Send;
+    fn start(&self) -> impl Future<Output = ()> + crate::tasks::SendOutsideWasm;
+    fn stop(&self) -> impl Future<Output = ()> + crate::tasks::SendOutsideWasm;
     /// The state it is in now.
     fn current(&self) -> State;
 }

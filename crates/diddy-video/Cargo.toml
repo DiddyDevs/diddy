@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+web-time = "1"
 anyhow.workspace = true
 tracing.workspace = true
 # Pure-Rust MP4 / QuickTime reader for the sample tables and the H.264 samples.
@@ -19,4 +20,6 @@ mp4 = "0.14"
 # Cisco's OpenH264, built from its bundled C sources by `cc` on Linux, macOS
 # and Windows: no system library, and no NASM needed (without it the decoder
 # runs without its assembly).
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 openh264 = { version = "0.9.10", default-features = false, features = ["source"] }

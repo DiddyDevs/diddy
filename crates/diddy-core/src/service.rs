@@ -1,3 +1,4 @@
+#[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -5,8 +6,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::config::StoreConfig;
+#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::{
@@ -17,17 +21,16 @@ use matrix_sdk::ruma::{
     },
     serde::Raw,
 };
-use matrix_sdk::{
-    Client, HttpError, Room, SessionChange, SqliteCryptoStore, SqliteEventCacheStore,
-    SqliteMediaStore, SqliteStateStore,
-};
+use matrix_sdk::{Client, HttpError, Room, SessionChange};
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::{SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore};
 use matrix_sdk_ui::sync_service::SyncService;
+#[cfg(not(target_family = "wasm"))]
 use tokio::runtime::Runtime;
 use tokio::sync::{
     Mutex,
     broadcast::error::{RecvError, TryRecvError},
 };
-use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::encryption;
@@ -130,11 +133,13 @@ impl WeakCore {
 
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct SharedRuntime {
     /// `None` only while dropping.
     runtime: Option<Runtime>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl SharedRuntime {
     fn new(workers: Option<usize>) -> Result<Arc<Self>> {
         let mut builder = tokio::runtime::Builder::new_multi_thread();
@@ -172,6 +177,7 @@ impl SharedRuntime {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for SharedRuntime {
     fn drop(&mut self) {
         // The last `Core` may be dropped inside one of the runtime's own tasks,
@@ -182,6 +188,19 @@ impl Drop for SharedRuntime {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) struct SharedRuntime;
+#[cfg(target_family = "wasm")]
+impl SharedRuntime {
+    fn new(_: Option<usize>) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self))
+    }
+    fn spawn<F: Future + 'static>(&self, future: F) -> JoinHandle<F::Output> {
+        crate::tasks::spawn(future)
+    }
+}
+#[cfg(target_family = "wasm")]
+pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + 'static>>;
 struct Inner {
     runtime: Arc<SharedRuntime>,
     paths: AppPaths,
@@ -247,6 +266,7 @@ struct Inner {
     /// Messages scheduled to be sent later, see [`Core::schedule_message`].
     scheduled: scheduled::ScheduledState,
     /// Set while [`Core::clear_cache`] runs.
+    #[cfg(not(target_family = "wasm"))]
     clearing_cache: AtomicBool,
     /// See [`crate::account_lists`].
     account_lists: crate::account_lists::AccountLists,
@@ -280,11 +300,13 @@ struct Active {
     tasks: Vec<JoinHandle<()>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
 /// Connections per SQLite database, one of them for writing. An account has
 /// four databases and a connection, once opened, keeps its page cache and
 /// buffers for the session. The SDK would allow one per CPU core.
+#[cfg(not(target_family = "wasm"))]
 const STORE_CONNECTIONS: usize = 4;
 
 /// The store configuration every client of this process opens (#594): the
@@ -292,6 +314,7 @@ const STORE_CONNECTIONS: usize = 4;
 /// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
 /// would take the machine-wide defaults. The path, the passphrase and the
 /// encryption settings stay as they were.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
@@ -303,6 +326,7 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
 /// hashing that take a few hundred milliseconds of computing; the builder
 /// opens them in one task, where one waits for the other, and nothing shows
 /// until the last one is open.
+#[cfg(not(target_family = "wasm"))]
 async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
     /// Runs `open` on a thread of its own: the key takes too long for the
     /// threads that serve everything else.
@@ -310,7 +334,7 @@ async fn open_stores(path: &Path, passphrase: &str) -> Result<StoreConfig> {
         open: impl Future<Output = Result<S, E>> + Send + 'static,
     ) -> Result<S> {
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || runtime.block_on(open))
+        crate::tasks::task::spawn_blocking(move || runtime.block_on(open))
             .await?
             .map_err(Into::into)
     }
@@ -412,6 +436,7 @@ impl Core {
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
                 scheduled: Default::default(),
+                #[cfg(not(target_family = "wasm"))]
                 clearing_cache: AtomicBool::new(false),
                 #[cfg(test)]
                 token_refreshes: tokio::sync::watch::Sender::new(0),
@@ -779,23 +804,29 @@ impl Core {
 
     pub(crate) fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
+        F: Future + crate::tasks::SendOutsideWasm + 'static,
+        F::Output: crate::tasks::SendOutsideWasm + 'static,
     {
         self.inner.runtime.spawn(future)
     }
 
     /// For things that must bind a socket before they can run a task (the player server).
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.inner.runtime.handle()
     }
 
-    pub(crate) fn run<T: Send + 'static>(
+    pub(crate) fn run<T: crate::tasks::SendOutsideWasm + 'static>(
         &self,
-        future: impl Future<Output = Result<T>> + Send + 'static,
+        future: impl Future<Output = Result<T>> + crate::tasks::SendOutsideWasm + 'static,
     ) -> CoreFuture<T> {
         let handle = self.spawn(future);
-        Box::pin(async move { handle.await.context("core task aborted")? })
+        Box::pin(async move {
+            handle
+                .await
+                .map_err(crate::tasks::error)
+                .context("core task aborted")?
+        })
     }
 
     pub(crate) fn emit(&self, event: CoreEvent) {
@@ -862,8 +893,9 @@ impl Core {
 
     async fn restore_inner(&self) -> Result<bool> {
         let session_path = self.inner.paths.session_file();
-        let Some(stored) = tokio::task::spawn_blocking(move || session::load(&session_path))
+        let Some(stored) = crate::tasks::task::spawn_blocking(move || session::load(&session_path))
             .await
+            .map_err(crate::tasks::error)
             .context("loading the session was interrupted")??
         else {
             return Ok(false);
@@ -871,13 +903,21 @@ impl Core {
         self.emit(CoreEvent::Session(SessionState::Restoring));
         info!(?stored, "restoring session");
 
-        let client = Client::builder()
-            .homeserver_url(&stored.homeserver)
-            .store_config(open_stores(&stored.store_dir, &stored.store_passphrase).await?)
+        let builder = Client::builder().homeserver_url(&stored.homeserver);
+        #[cfg(not(target_family = "wasm"))]
+        let builder =
+            builder.store_config(open_stores(&stored.store_dir, &stored.store_passphrase).await?);
+        #[cfg(target_family = "wasm")]
+        let builder = builder.indexeddb_store(
+            &stored.store_dir.to_string_lossy(),
+            Some(&stored.store_passphrase),
+        );
+        let client = builder
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
-            .await?;
+            .await
+            .map_err(crate::tasks::error)?;
         // Before restoring: an expired access token is refreshed by the very
         // first request, so register both the persistence callback and the
         // session-change subscription first.
@@ -886,7 +926,8 @@ impl Core {
         // Matrix and OAuth sessions restore through the same call.
         client
             .restore_session(stored.session.auth_session())
-            .await?;
+            .await
+            .map_err(crate::tasks::error)?;
         self.activate_with_session_changes(client, stored, session_changes)
             .await?;
         Ok(true)
@@ -905,12 +946,15 @@ impl Core {
 
         let result: Result<(Client, StoredSession)> = async {
             let homeserver = request.homeserver.trim();
-            let builder = Client::builder()
-                .server_name_or_homeserver_url(homeserver)
-                .sqlite_store_with_config_and_cache_path(
-                    store_config(&store_dir, &passphrase),
-                    None::<PathBuf>,
-                )
+            let builder = Client::builder().server_name_or_homeserver_url(homeserver);
+            #[cfg(target_family = "wasm")]
+            let builder = builder.indexeddb_store(&store_dir.to_string_lossy(), Some(&passphrase));
+            #[cfg(not(target_family = "wasm"))]
+            let builder = builder.sqlite_store_with_config_and_cache_path(
+                store_config(&store_dir, &passphrase),
+                None::<PathBuf>,
+            );
+            let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = homeserver::build(builder, homeserver).await?;
@@ -919,7 +963,8 @@ impl Core {
                 .login_username(request.username.trim(), &request.password)
                 .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
                 .request_refresh_token()
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             let session = client
                 .matrix_auth()
                 .session()
@@ -938,7 +983,7 @@ impl Core {
         match result {
             Ok((client, stored)) => self.activate(client, stored).await,
             Err(err) => {
-                let _ = tokio::fs::remove_dir_all(&store_dir).await;
+                let _ = crate::tasks::fs::remove_dir_all(&store_dir).await;
                 Err(err)
             }
         }
@@ -1070,7 +1115,8 @@ impl Core {
                 // A burst of messages can arrive between sync responses.
                 .with_room_list_timeline_limit(20)
                 .build()
-                .await?,
+                .await
+                .map_err(crate::tasks::error)?,
         );
         self.inner
             .notifications
@@ -1192,7 +1238,7 @@ impl Core {
             // A sync response updates many rooms and their counts in a row,
             // and the first sync brings hundreds of responses: the room list
             // is rebuilt once for all of them, not once per room.
-            tokio::time::sleep(COUNT_UPDATE_DELAY).await;
+            crate::tasks::time::sleep(COUNT_UPDATE_DELAY).await;
             {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
@@ -1371,7 +1417,7 @@ impl Core {
         if oauth {
             // Logging out revokes the access token, and issuers ignore the
             // revocation of an expired one. Any request refreshes it first.
-            match tokio::time::timeout(REFRESH_BEFORE_LOGOUT, client.whoami()).await {
+            match crate::tasks::time::timeout(REFRESH_BEFORE_LOGOUT, client.whoami()).await {
                 Ok(Ok(_)) => {}
                 // A rejected refresh: the issuer has ended the session, and
                 // there is nothing left to revoke.
@@ -1383,11 +1429,11 @@ impl Core {
             }
         }
         // For OAuth sessions this revokes the tokens at the issuer.
-        let result = match tokio::time::timeout(LOGOUT_WAIT, client.logout()).await {
+        let result = match crate::tasks::time::timeout(LOGOUT_WAIT, client.logout()).await {
             Ok(Ok(())) => Ok(()),
             // The server has ended it already.
             Ok(Err(matrix_sdk::Error::Http(err))) if server_ended_session(&err) => Ok(()),
-            Ok(Err(err)) => Err(anyhow!(err)),
+            Ok(Err(err)) => Err(crate::tasks::error(err)),
             Err(_) => Err(anyhow!("the server did not answer")),
         };
         if let Err(err) = &result {
@@ -1401,8 +1447,9 @@ impl Core {
     /// slow keychain IPC does not stall Tokio async workers.
     pub(super) async fn save_session(&self, stored: StoredSession) -> Result<()> {
         let path = self.inner.paths.session_file();
-        tokio::task::spawn_blocking(move || session::save(&path, &stored))
+        crate::tasks::task::spawn_blocking(move || session::save(&path, &stored))
             .await
+            .map_err(crate::tasks::error)
             .context("saving the session was interrupted")??;
         Ok(())
     }
@@ -1413,10 +1460,11 @@ impl Core {
         };
         drop(active.client);
         let session_path = self.inner.paths.session_file();
-        tokio::task::spawn_blocking(move || session::remove(&session_path))
+        crate::tasks::task::spawn_blocking(move || session::remove(&session_path))
             .await
+            .map_err(crate::tasks::error)
             .context("removing the session was interrupted")??;
-        if let Err(err) = tokio::fs::remove_dir_all(&active.stored.store_dir).await {
+        if let Err(err) = crate::tasks::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
         }
         self.emit_no_rooms();
@@ -1429,8 +1477,9 @@ impl Core {
     pub fn onboarding(&self) -> CoreFuture<crate::Onboarding> {
         let path = self.inner.paths.onboarding_file();
         self.run(async move {
-            tokio::task::spawn_blocking(move || crate::Onboarding::load(&path))
+            crate::tasks::task::spawn_blocking(move || crate::Onboarding::load(&path))
                 .await
+                .map_err(crate::tasks::error)
                 .context("reading the welcome guide state was interrupted")
         })
     }
@@ -1438,15 +1487,16 @@ impl Core {
     pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
         let path = self.inner.paths.onboarding_file();
         self.run(async move {
-            tokio::task::spawn_blocking(move || state.save(&path))
+            crate::tasks::task::spawn_blocking(move || state.save(&path))
                 .await
+                .map_err(crate::tasks::error)
                 .context("saving the welcome guide state was interrupted")??;
             Ok(())
         })
     }
 
     async fn load_presence(&self) -> PresenceSettings {
-        match tokio::fs::read_to_string(self.inner.paths.presence_file()).await {
+        match crate::tasks::fs::read_to_string(self.inner.paths.presence_file()).await {
             Ok(contents) => match PresenceSettings::decode(&contents) {
                 Ok(settings) => settings,
                 Err(err) => {
@@ -1465,7 +1515,9 @@ impl Core {
     async fn persist_presence(&self, settings: &PresenceSettings) -> Result<()> {
         let path = self.inner.paths.presence_file();
         let contents = settings.encode()?;
-        tokio::task::spawn_blocking(move || crate::private_file::write(&path, contents)).await??;
+        crate::tasks::task::spawn_blocking(move || crate::private_file::write(&path, contents))
+            .await
+            .map_err(crate::tasks::error)??;
         Ok(())
     }
 }
@@ -1484,7 +1536,8 @@ async fn apply_presence(
             immediate.then(|| settings.status_message.clone()).flatten(),
             immediate,
         )
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 
@@ -1495,7 +1548,8 @@ async fn publish_dnd_marker(client: &Client, is_dnd: bool) -> Result<()> {
     client
         .account()
         .set_account_data_raw(event_type, raw.cast_unchecked())
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 

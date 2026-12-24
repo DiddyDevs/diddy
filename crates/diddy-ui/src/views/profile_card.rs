@@ -15,7 +15,7 @@ mod modules;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
@@ -501,7 +501,7 @@ impl ProfileCard {
         let own = state.read(cx).own_user_id() == Some(user.id.as_str());
         if !own {
             let presence = state.read(cx).core().request_presence(user.id.clone());
-            cx.background_spawn(async move {
+            crate::spawn_request(cx, async move {
                 // Common: many servers do not share presence.
                 if let Err(err) = presence.await {
                     tracing::debug!("no presence: {err:#}");

@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! Finding the homeserver for a sign-in, with a plain error when nothing
 //! answers. The SDK reports an unreachable server with the request URL and the
 //! socket error ("error sending request for url (http://…/.well-known/…)"),
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use matrix_sdk::{Client, ClientBuildError, ClientBuilder, HttpError};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpStream;
 
 /// Windows answers a closed port on loopback after about two seconds of
@@ -19,6 +21,7 @@ const LOOPBACK_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Builds the client, which looks the homeserver up. `homeserver` is what the
 /// user typed, a server name or a URL.
+#[cfg(not(target_family = "wasm"))]
 pub(super) async fn build(builder: ClientBuilder, homeserver: &str) -> Result<Client> {
     let address = ServerAddress::parse(homeserver);
     // Nothing on this machine can be behind a proxy or a slow network, so a
@@ -37,9 +40,10 @@ pub(super) async fn build(builder: ClientBuilder, homeserver: &str) -> Result<Cl
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn refuses_connection(address: &ServerAddress) -> bool {
     let connect = TcpStream::connect((address.host.as_str(), address.port));
-    match tokio::time::timeout(LOOPBACK_PROBE_TIMEOUT, connect).await {
+    match crate::tasks::time::timeout(LOOPBACK_PROBE_TIMEOUT, connect).await {
         Ok(Err(err)) => err.kind() == io::ErrorKind::ConnectionRefused,
         // Something listens, or the answer is too slow to be sure: the lookup
         // decides.
@@ -49,6 +53,7 @@ async fn refuses_connection(address: &ServerAddress) -> bool {
 
 /// The server could not be reached at all, as opposed to answering with
 /// something that is not a homeserver.
+#[cfg(not(target_family = "wasm"))]
 fn is_connection_failure(err: &ClientBuildError) -> bool {
     matches!(
         err,
@@ -262,4 +267,9 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(5));
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub(super) async fn build(builder: ClientBuilder, _: &str) -> Result<Client> {
+    builder.build().await.map_err(crate::tasks::error)
 }

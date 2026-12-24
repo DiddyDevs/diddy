@@ -65,12 +65,25 @@ async function start() {
   watcher.observe(document.body, { childList: true });
 
   try {
-    const { default: init } = await import("./diddy.js");
+    const { default: init, start: run } = await import("./diddy.js");
+    const response = await fetch("./config.json", { cache: "no-store" });
+    if (!response.ok) throw new Error("Cannot load config.json");
+    const { homeserver } = await response.json();
     await init();
+    run(homeserver);
   } catch (error) {
     watcher.disconnect();
     fail("Diddy could not be loaded. Check your connection and try again.", error);
   }
 }
 
-start();
+// The SDK stores and the session record have one writer per origin.
+if (navigator.locks) {
+  navigator.locks.request("diddy", { ifAvailable: true }, async (lock) => {
+    if (!lock) return fail("Diddy is already open in another tab.");
+    await start();
+    await new Promise(() => {});
+  }).catch((error) => fail("Cannot open Diddy.", error));
+} else {
+  start();
+}

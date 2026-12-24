@@ -130,7 +130,7 @@ pub struct ProfileState {
     plate_drag: Option<(gpui::Point<gpui::Pixels>, diddy_core::profile::ImagePos)>,
     /// When the preview opened, for the timing of an uploaded effect, and the
     /// redraw its next change needs.
-    preview_opened: std::time::Instant,
+    preview_opened: web_time::Instant,
     effect_tick: Option<gpui::Task<()>>,
     room_name: Entity<TextInput>,
     /// The room that carries the card to others; `None` while unknown.
@@ -210,7 +210,7 @@ impl ProfileState {
             importing: None,
             plate_color: decor::plate_color_input(window, cx),
             plate_drag: None,
-            preview_opened: std::time::Instant::now(),
+            preview_opened: web_time::Instant::now(),
             effect_tick: None,
             room_name,
             data_room: None,
@@ -232,7 +232,7 @@ impl ProfileState {
         self.banner = Picture::Keep;
         self.decor = Decorations::default();
         self.importing = None;
-        self.preview_opened = std::time::Instant::now();
+        self.preview_opened = web_time::Instant::now();
     }
 
     fn form(&self, cx: &App) -> ProfileForm {

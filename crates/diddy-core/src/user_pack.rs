@@ -184,8 +184,9 @@ pub(crate) async fn upload_image(
     client: &Client,
     path: std::path::PathBuf,
 ) -> Result<(String, StickerInfo)> {
-    let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
+    let image = crate::tasks::task::spawn_blocking(move || ImageUpload::read(&path))
         .await
+        .map_err(crate::tasks::error)
         .context("reading the picture was interrupted")?
         .map_err(anyhow::Error::msg)?;
     let info = complete_info(&StickerInfo::default(), &image.data);
@@ -194,6 +195,7 @@ pub(crate) async fn upload_image(
         .media()
         .upload(&mime, image.data, None)
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not upload the picture."))?
         .content_uri;
     Ok((uri.to_string(), info))

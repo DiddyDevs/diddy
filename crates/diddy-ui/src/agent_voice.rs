@@ -1,7 +1,7 @@
 //! Dictation is local to the current account and call. No listener or key
 //! registration exists until the user opts in.
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use diddy_core::{
     CallAudio, CallParticipant, Core,

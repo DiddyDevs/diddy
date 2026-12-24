@@ -80,6 +80,7 @@ impl Core {
                         .server_name_or_homeserver_url(&homeserver)
                         .build()
                         .await
+                        .map_err(crate::tasks::error)
                         .context(diddy_i18n::t!("Homeserver not found."))?;
                     if let Some(start) = account_page(&client).await {
                         return Ok(start);

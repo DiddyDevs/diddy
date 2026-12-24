@@ -720,7 +720,8 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
             room.send_raw("m.room.message", card_action_content(&command))
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

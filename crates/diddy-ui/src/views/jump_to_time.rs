@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, NaiveDateTime};
 use gpui::prelude::*;

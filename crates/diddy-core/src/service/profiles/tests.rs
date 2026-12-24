@@ -191,7 +191,7 @@ fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
         };
         let outcome = core.save_own_profile(&client, ME, update).await.unwrap();
         // The core owns a runtime of its own, which must not be dropped here.
-        tokio::task::spawn_blocking(move || drop(core))
+        crate::tasks::task::spawn_blocking(move || drop(core))
             .await
             .unwrap();
         outcome
@@ -290,7 +290,7 @@ fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
         .build()
         .unwrap()
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(5 * 60), async {
+            crate::tasks::time::timeout(Duration::from_secs(5 * 60), async {
                 crate::call::install_tls_provider();
                 let client = Client::builder()
                     .homeserver_url(&server.url)

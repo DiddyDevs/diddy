@@ -5,7 +5,7 @@
 //! signing in, shortly after a space gets a new room or the user joins one,
 //! and every ten minutes as a safety net.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use diddy_core::options_rooms::create_delay;
 use diddy_core::{CoreEvent, SessionState};

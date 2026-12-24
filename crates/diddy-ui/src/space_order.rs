@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use diddy_core::SpaceSummary;
 use diddy_core::space_order::{RailItem, SpaceFolder};
-use gpui::{AppContext as _, Context};
+use gpui::Context;
 
 use crate::rail::{self, RailSelection};
 use crate::state::AppState;
@@ -37,7 +37,7 @@ impl AppState {
         self.space_order = items.clone();
         cx.notify();
         let request = self.core().set_space_order(items);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("storing the space order failed: {err:#}");
             }

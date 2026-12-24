@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::profile::ImagePos;
 use gpui::prelude::*;

@@ -8,7 +8,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use diddy_core::{
     CoreEvent, EventContent, ItemKind, MessageStyle, SendState, SessionState, TimelineDiff,
@@ -37,6 +37,11 @@ const REMEMBERED_EVENTS: usize = 2048;
 pub(crate) const WATCH_TOGETHER: &str = "watch-together";
 
 /// The plugins that ship with Diddy, built by `cargo xtask plugins`.
+#[cfg(target_family = "wasm")]
+fn builtins() -> Vec<Builtin> {
+    Vec::new()
+}
+#[cfg(not(target_family = "wasm"))]
 fn builtins() -> Vec<Builtin> {
     let games = Builtin::new(
         include_bytes!("../../../assets/plugins/games.json"),
@@ -204,7 +209,7 @@ fn send(room_id: String, body: String, cx: &mut App) {
         .read(cx)
         .core()
         .send_text(room_id, body);
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         if let Err(err) = request.await {
             tracing::warn!("sending a plugin's message failed: {err:#}");
         }

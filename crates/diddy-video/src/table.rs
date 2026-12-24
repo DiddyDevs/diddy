@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! When each sample of a track is shown, from the MP4 sample tables, and
 //! where decoding has to start to show a given moment.
 

@@ -6,8 +6,9 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, UNIX_EPOCH};
+use web_time::{Duration, UNIX_EPOCH};
 
+use crate::tasks::task::AbortHandle;
 use anyhow::Context as _;
 use diddy_call::CallMember;
 use matrix_rtc_call::MAX_RING_LIFETIME_MS;
@@ -18,7 +19,6 @@ use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedU
 use matrix_sdk::{Client, Room, RoomState};
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::task::AbortHandle;
 use tracing::info;
 
 use crate::call::is_one_to_one;
@@ -95,7 +95,7 @@ impl Core {
                     sent = Err(err);
                 }
             }
-            sent.context(diddy_i18n::t!(
+            sent.map_err(crate::tasks::error).context(diddy_i18n::t!(
                 "Could not tell the caller that you declined."
             ))?;
             Ok(())
@@ -256,7 +256,7 @@ impl Core {
             std::future::pending::<()>().await
         };
         tokio::select! {
-            () = tokio::time::sleep(remaining) => {}
+            () = crate::tasks::time::sleep(remaining) => {}
             () = members => {}
         }
         self.end_incoming_call(
@@ -327,7 +327,7 @@ impl Core {
         let core = self.clone();
         self.spawn(async move {
             for delay in DECRYPT_RETRIES {
-                tokio::time::sleep(delay).await;
+                crate::tasks::time::sleep(delay).await;
                 let Ok(event) = room.event(&event_id, None).await else {
                     continue;
                 };

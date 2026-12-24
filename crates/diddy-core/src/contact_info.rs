@@ -128,6 +128,7 @@ impl Core {
                     client
                         .send(set_pusher::v3::Request::post(email_pusher(first)))
                         .await
+                        .map_err(crate::tasks::error)
                         .context(diddy_i18n::t!("Could not turn on email notifications."))?;
                 }
             } else {
@@ -135,6 +136,7 @@ impl Core {
                     client
                         .send(set_pusher::v3::Request::delete(ids))
                         .await
+                        .map_err(crate::tasks::error)
                         .context(diddy_i18n::t!("Could not turn off email notifications."))?;
                 }
             }
@@ -147,6 +149,7 @@ async fn fetch_ids(client: &Client) -> Result<Vec<ThirdPartyId>> {
     let response = client
         .send(get_3pids::v3::Request::new())
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not load the contact information."))?;
     Ok(sorted_ids(
         response
@@ -165,6 +168,7 @@ async fn fetch_email_pushers(client: &Client) -> Result<Vec<PusherIds>> {
     let response = client
         .send(get_pushers::v3::Request::new())
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!(
             "Could not load the email notification setting."
         ))?;

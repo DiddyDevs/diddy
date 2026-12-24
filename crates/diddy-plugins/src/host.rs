@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! The state behind one plugin instance and the host functions it can call.
 //!
 //! Every function checks the permission before doing anything. A denied call
@@ -7,14 +8,19 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
+#[cfg(not(target_family = "wasm"))]
 use wasmtime::StoreLimits;
+#[cfg(not(target_family = "wasm"))]
 use wasmtime::component::ResourceTable;
+#[cfg(not(target_family = "wasm"))]
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::api::{CallDevice, CallInfo, CallPeople, Effect};
+#[cfg(not(target_family = "wasm"))]
 use crate::bindings::diddy::plugin::host::{Host, LogLevel};
+#[cfg(not(target_family = "wasm"))]
 use crate::bindings::diddy::plugin::types::{self as wit, Host as TypesHost};
 use crate::call_view::{
     ButtonPress, CallButton, CallDialog, CallPanel, CallToast, CallView, ChoiceControl,
@@ -240,6 +246,7 @@ pub fn check_page_message(message: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn call_view(view: wit::CallView) -> CallView {
     let link = |link: wit::PanelLink| PanelLink {
         label: link.label,
@@ -311,6 +318,7 @@ fn call_view(view: wit::CallView) -> CallView {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub struct HostState {
     config: HostConfig,
     storage: Option<Storage>,
@@ -322,6 +330,7 @@ pub struct HostState {
     table: ResourceTable,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl HostState {
     pub(crate) fn new(config: HostConfig, limits: StoreLimits) -> Self {
         let storage = config
@@ -416,6 +425,7 @@ impl HostState {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl WasiView for HostState {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
@@ -436,8 +446,10 @@ fn truncate_to_boundary(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl TypesHost for HostState {}
 
+#[cfg(not(target_family = "wasm"))]
 impl Host for HostState {
     fn log(&mut self, level: LogLevel, message: String) {
         let message = truncate_to_boundary(&message, MAX_LOG_BYTES);

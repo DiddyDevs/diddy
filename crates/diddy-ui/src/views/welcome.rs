@@ -2,7 +2,7 @@
 //! conversations to go back to and the ways to start a new one.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use chrono::Timelike as _;
 use diddy_core::{InviteSummary, RoomSummary};

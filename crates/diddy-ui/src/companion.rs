@@ -3,7 +3,7 @@
 //! [`crate::companion_model`].
 
 use anyhow::Result;
-use gpui::{App, AppContext as _, BorrowAppContext as _, Global};
+use gpui::{App, BorrowAppContext as _, Global};
 
 use crate::companion_model::{Action, Follow};
 use crate::push_to_talk;
@@ -47,7 +47,7 @@ fn run(action: Action, cx: &mut App) {
         }
         Action::Silence(member_id) => core.set_call_participant_volume(member_id, false, 0.),
     };
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         let result: Result<()> = command.await;
         if let Err(err) = result {
             tracing::warn!("the call could not follow the phone: {err:#}");

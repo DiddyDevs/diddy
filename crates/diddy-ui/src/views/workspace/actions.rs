@@ -281,7 +281,7 @@ impl Workspace {
         self.stop_typing(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("{what} failed: {err:#}");
             }

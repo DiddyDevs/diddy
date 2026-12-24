@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_audio::{AudioPlayer, PcmFeed, TrackHandle};
 use diddy_core::media_stream::MediaStream;
@@ -370,7 +370,7 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
     let spawned = std::thread::Builder::new()
         .name("diddy-video-open".into())
         .spawn(move || {
-            let _ = sender.send_blocking(open(&reading, start, size, &hint));
+            let _ = sender.try_send(open(&reading, start, size, &hint));
         });
     cx.spawn(async move |cx| {
         let opened = match spawned {

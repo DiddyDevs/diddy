@@ -4,7 +4,7 @@
 //! `diddy_core::bot_commands`; this runs a parsed command against the core and
 //! shows how it went under the composer.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::bot_commands::{
     BotCommandList, MAX_SUGGESTIONS, match_bot_arguments, match_bot_commands,

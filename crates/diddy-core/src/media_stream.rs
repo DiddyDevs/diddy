@@ -187,7 +187,8 @@ impl Cipher {
 /// Cancels the download when the last [`MediaStream`] goes.
 struct Download {
     shared: Arc<Shared>,
-    task: Mutex<Option<tokio::task::AbortHandle>>,
+    task: Mutex<Option<crate::tasks::task::AbortHandle>>,
+    #[cfg(not(target_family = "wasm"))]
     runtime: Option<tokio::runtime::Handle>,
 }
 
@@ -196,11 +197,13 @@ impl Drop for Download {
         if let Some(task) = self.task.lock().ok().and_then(|mut task| task.take()) {
             task.abort();
         }
+        #[cfg(not(target_family = "wasm"))]
         let path = {
             let state = self.shared.lock();
             (!state.done && !state.path.as_os_str().is_empty()).then(|| state.path.clone())
         };
         self.shared.fail("the download was cancelled".to_owned());
+        #[cfg(not(target_family = "wasm"))]
         if let Some(path) = path {
             if let Some(runtime) = &self.runtime {
                 runtime.spawn_blocking(move || {
@@ -554,15 +557,17 @@ impl Core {
         let download = Arc::new(Download {
             shared: shared.clone(),
             task: Mutex::new(None),
+            #[cfg(not(target_family = "wasm"))]
             runtime: Some(self.runtime_handle()),
         });
         let core = self.clone();
         let task = self.spawn(async move {
             let dir_for_prep = dir.clone();
             let uri_for_prep = uri.clone();
-            let prepared =
-                tokio::task::spawn_blocking(move || prepare_stream(&dir_for_prep, &uri_for_prep))
-                    .await;
+            let prepared = crate::tasks::task::spawn_blocking(move || {
+                prepare_stream(&dir_for_prep, &uri_for_prep)
+            })
+            .await;
             let (part, cached, file) = match prepared {
                 Ok(Ok(PreparedStream::Cached { path, len })) => {
                     shared.update(|state| {
@@ -591,7 +596,7 @@ impl Core {
                     // Into the cache under its final name; readers that
                     // have the partial file open keep reading it.
                     let shared_for_move = shared.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let _ = crate::tasks::task::spawn_blocking(move || {
                         shared_for_move.update(|state| {
                             if fs::rename(&part, &cached).is_ok() {
                                 state.path = cached;
@@ -605,7 +610,7 @@ impl Core {
                 Err(error) => {
                     tracing::warn!("downloading a media file failed: {error:#}");
                     shared.fail(format!("{error:#}"));
-                    let _ = tokio::task::spawn_blocking(move || {
+                    let _ = crate::tasks::task::spawn_blocking(move || {
                         let _ = fs::remove_file(&part);
                     })
                     .await;
@@ -626,8 +631,9 @@ impl Core {
     pub fn playback_cache_size(&self) -> crate::CoreFuture<u64> {
         let dir = self.media_cache_dir();
         self.run(async move {
-            tokio::task::spawn_blocking(move || finished_size(&dir))
+            crate::tasks::task::spawn_blocking(move || finished_size(&dir))
                 .await
+                .map_err(crate::tasks::error)
                 .context("core task aborted")
         })
     }
@@ -637,8 +643,9 @@ impl Core {
     pub fn clear_playback_cache(&self) -> crate::CoreFuture<u64> {
         let dir = self.media_cache_dir();
         self.run(async move {
-            tokio::task::spawn_blocking(move || clear_finished(&dir))
+            crate::tasks::task::spawn_blocking(move || clear_finished(&dir))
                 .await
+                .map_err(crate::tasks::error)
                 .context("core task aborted")?
         })
     }
@@ -651,8 +658,9 @@ impl Core {
         let stream = self.stream_media(source);
         self.run(async move {
             let stream = stream?;
-            tokio::task::spawn_blocking(move || copy_to(&stream, &path))
+            crate::tasks::task::spawn_blocking(move || copy_to(&stream, &path))
                 .await
+                .map_err(crate::tasks::error)
                 .context("saving the file was interrupted")?
         })
     }
@@ -698,11 +706,11 @@ async fn download_into(
     let client = core.client().await?;
     let authenticated = crate::media_fetch::uses_authenticated_media(&client).await?;
     let url = crate::media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
-    let mut response = crate::media_fetch::get_media(&client, url, authenticated).await?;
+    let response = crate::media_fetch::get_media(&client, url, authenticated).await?;
     shared.update(|state| state.total = response.content_length());
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let writer_shared = shared.clone();
-    let writer = tokio::task::spawn_blocking(move || -> Result<[u8; 32]> {
+    let writer = crate::tasks::task::spawn_blocking(move || -> Result<[u8; 32]> {
         let mut sha = Sha256::new();
         while let Some(chunk) = rx.blocking_recv() {
             file.write_all(&chunk)?;
@@ -721,8 +729,10 @@ async fn download_into(
             bail!(crate::media_fetch::too_large(cap));
         }
         let mut received = 0u64;
+        use futures_util::TryStreamExt as _;
+        let mut stream = response.bytes_stream();
         loop {
-            let chunk = tokio::time::timeout(crate::media_fetch::STALL, response.chunk())
+            let chunk = crate::tasks::time::timeout(crate::media_fetch::STALL, stream.try_next())
                 .await
                 .map_err(|_| anyhow::anyhow!("the download stalled"))??;
             let Some(chunk) = chunk else {
@@ -741,6 +751,7 @@ async fn download_into(
     drop(tx);
     let digest = writer
         .await
+        .map_err(crate::tasks::error)
         .context("writing the media file was interrupted")??;
     read_result?;
     if let Some(expected) = hash

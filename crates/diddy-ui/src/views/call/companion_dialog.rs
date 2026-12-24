@@ -2,7 +2,7 @@
 //! pick the phone and what it sends, confirm on the phone, connected with its
 //! switches.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use diddy_core::companion::{CompanionDevice, CompanionMedia, CompanionPhase, CompanionView};
 use gpui::prelude::*;

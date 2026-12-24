@@ -401,7 +401,7 @@ async fn room_pack_events(room: &Room, keep: impl Fn(&str) -> bool) -> Result<Ve
         crate::room_state::room_name(room),
         crate::room_pack::cached_packs(room),
     );
-    let events = events?;
+    let events = events.map_err(crate::tasks::error)?;
     let room_name = Some(room_name);
     let mut packs: Vec<_> = events
         .into_iter()
@@ -437,7 +437,8 @@ async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>
     let raw = client
         .account()
         .account_data_raw(GlobalAccountDataEventType::from(event_type))
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(raw.and_then(|raw| raw.deserialize_as_unchecked::<Value>().ok()))
 }
 
@@ -616,7 +617,10 @@ impl Core {
             }
             let mut content = sticker_content(&sticker)?;
             content.relates_to = reply_to.map(|id| Relation::Reply(Reply::with_event_id(id)));
-            timeline.send(content.into()).await?;
+            timeline
+                .send(content.into())
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

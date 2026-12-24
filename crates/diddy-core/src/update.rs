@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! Discover releases of the chosen channel independently of the Matrix session.
 
 mod install;
@@ -321,6 +322,7 @@ impl Config {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn http_client() -> Result<Client> {
     Ok(Client::builder()
         .user_agent(concat!("Diddy/", env!("CARGO_PKG_VERSION")))
@@ -330,6 +332,7 @@ fn http_client() -> Result<Client> {
         .build()?)
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<Config>) {
     if std::env::var_os("DIDDY_NO_UPDATE_CHECK").is_some_and(|value| value == "1") {
         return;
@@ -410,7 +413,7 @@ trait ReleaseSource {
         &self,
         repository: &str,
         page: u8,
-    ) -> impl Future<Output = reqwest::Result<Vec<Release>>> + Send;
+    ) -> impl Future<Output = reqwest::Result<Vec<Release>>> + crate::tasks::SendOutsideWasm;
 }
 
 struct GitHubReleaseSource<'a> {
@@ -1101,3 +1104,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(target_family = "wasm")]
+fn http_client() -> Result<Client> {
+    anyhow::bail!("The web client updates on reload")
+}
+#[cfg(target_family = "wasm")]
+pub(crate) async fn watch(_: async_channel::Sender<CoreEvent>, _: Arc<Config>) {}
