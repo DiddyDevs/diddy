@@ -30,6 +30,8 @@ struct State {
     /// The request whose call the phone is in.
     call: Option<String>,
     microphone: bool,
+    /// The requests the computer has confirmed, as far as the phone heard.
+    confirmed: Vec<String>,
     asked: u8,
     clicks: u8,
 }
@@ -81,6 +83,7 @@ impl Model for Desk {
             tasks: VecDeque::new(),
             call: None,
             microphone: false,
+            confirmed: Vec::new(),
             asked: 0,
             clicks: 0,
         }
@@ -203,6 +206,9 @@ impl Model for Desk {
                 } else {
                     assert_eq!(message.event_type, CONTROL);
                     let control = parse_control(&message.content).expect("a control");
+                    if control.confirmed && !s.confirmed.contains(&control.request_id) {
+                        s.confirmed.push(control.request_id.clone());
+                    }
                     let tasks = s.phone.control(control, now);
                     s.todo(tasks);
                 }
@@ -232,11 +238,12 @@ impl Model for Desk {
         vec![
             Rule::always(
                 "the microphone is only open for a computer that has confirmed",
-                "□ (microphone ⇒ started ∨ leaving)",
+                "□ (microphone ⇒ call ∈ confirmed)",
                 |_, s: &State| {
                     !s.microphone
-                        || s.phone.work.as_ref().is_some_and(|work| work.started)
-                        || s.tasks.contains(&Task::Leave)
+                        || s.call
+                            .as_ref()
+                            .is_some_and(|call| s.confirmed.contains(call))
                 },
             ),
             Rule::settled(

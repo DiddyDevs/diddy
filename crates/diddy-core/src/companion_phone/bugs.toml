@@ -5,7 +5,7 @@ name = "phone-starts-without-the-computers-word"
 file = "companion_phone.rs"
 find = "work.request.confirms_join"
 plant = "!work.request.confirms_join"
-rule = "the phone sends for nobody else than a computer that shows it"
+rule = "the microphone is only open for a computer that has confirmed"
 
 [[bug]]
 name = "phone-ignores-the-end"
