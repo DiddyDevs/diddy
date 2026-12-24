@@ -27,8 +27,8 @@ use super::message_menu::message_menu;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
-use super::timeline::{self, sender};
-use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, v_flex};
+use super::timeline::{self, phone, sender};
+use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::icons::Icon;
 use crate::message_menu_model::event_permalink;
@@ -37,7 +37,7 @@ use crate::message_model::{
     last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
     thread_reply_count_label,
 };
-use crate::phone_model::drawer_width;
+use crate::phone_model::{TOUCH_TARGET, drawer_width};
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
@@ -610,6 +610,34 @@ impl ThreadPanel {
         let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
         let empty = self.composer.read(cx).value().trim().is_empty();
         let (emoji, send) = (cx.weak_entity(), cx.weak_entity());
+        if crate::state::on_phone(cx) {
+            let button = div()
+                .id("thread-send")
+                .flex_none()
+                .size(px(36.))
+                .m(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .child(icon(Icon::ArrowTop, px(22.)))
+                .on_click(move |_, window, cx| {
+                    send.update(cx, |this, cx| this.submit(window, cx)).ok();
+                });
+            // As in the room, see `phone_composer_row` there.
+            let field = crate::views::phone::glass(h_flex(), &theme)
+                .w_full()
+                .items_end()
+                .min_h(px(TOUCH_TARGET))
+                .rounded(px(TOUCH_TARGET / 2.))
+                .pl(px(16.))
+                .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                .when(!empty, |el| el.child(button));
+            return v_flex().gap(px(4.)).children(mode_bar).child(field);
+        }
         v_flex()
             .relative()
             .rounded(radius::CARD)
@@ -951,6 +979,12 @@ impl ThreadPanel {
                 .into_any_element();
         }
 
+        let place = phone::Place::of(ix, &event, group_start, &self.items, &self.filter, cx);
+        // The colours of the text: those of the user's own bubble are others.
+        let ink = match place {
+            Some(place) if place.own => phone::own_colours(&theme),
+            _ => theme.clone(),
+        };
         let available = Available::for_event(&event, self.permissions, true);
         let handler = self.action_handler(event.clone(), cx);
         let group = SharedString::from(format!("thread-message-{ix}"));
@@ -975,7 +1009,7 @@ impl ThreadPanel {
                             Some(&self.room_id),
                             cx,
                         );
-                        message_body(&event, rich, mentions, &theme, cx)
+                        message_body(&event, rich, mentions, &ink, cx)
                     }
                     None => body.clone().into_any_element(),
                 },
@@ -1015,6 +1049,9 @@ impl ThreadPanel {
             .filter(|_| group_start)
             .map(|reply| {
                 let reply = reply.clone().without_expired(self.filter.expired_before_ms);
+                if place.is_some() {
+                    return phone::quote(ix, &reply, actions::QuoteKind::Reply, &handler, &theme);
+                }
                 actions::reply_quote(
                     ix,
                     &reply,
@@ -1066,6 +1103,39 @@ impl ThreadPanel {
             AppState::global(cx).read(cx).own_user_id(),
             pills_me,
         );
+        if let Some(place) = place {
+            let parts = phone::Parts {
+                body: content,
+                bubble: crate::timeline_model::in_bubble(&event),
+                link_cards: None,
+                quote,
+                chips,
+                thread: None,
+                not_sent: failed,
+                time: self.time_labels.clock_label(event.timestamp_ms).to_string(),
+            };
+            let context_event = event.clone();
+            return div()
+                .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
+                .w_full()
+                .px(px(12.))
+                .pt(px(if group_start { 10. } else { 2. }))
+                .text_size(fs(15.))
+                .line_height(fs(22.))
+                .when(event.send_state == SendState::Sending, |row| {
+                    row.opacity(0.6)
+                })
+                .when(available.any(), |row| {
+                    row.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, down: &MouseDownEvent, _, cx| {
+                            this.open_menu(down.position, context_event.clone(), cx);
+                        }),
+                    )
+                })
+                .child(phone::message(ix, &event, place, parts, &theme, cx))
+                .into_any_element();
+        }
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
             let event = event.clone();
@@ -1313,6 +1383,7 @@ impl Render for ThreadPanel {
         });
 
         let composer = self.render_composer(mode_bar, window, cx);
+        let phone = crate::state::on_phone(cx);
         let view = cx.weak_entity();
         v_flex()
             .id("thread-panel")
@@ -1323,8 +1394,8 @@ impl Render for ThreadPanel {
             ))
             .flex_none()
             .h_full()
-            .border_l_1()
-            .border_color(theme.border)
+            .when(!phone, |el| el.border_l_1().border_color(theme.border))
+            .when(phone, |el| el.bg(theme.background))
             .child(drawer_header(
                 diddy_i18n::t!("Thread"),
                 move |_, _, cx| {

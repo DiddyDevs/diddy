@@ -1,13 +1,17 @@
 //! Messages on a phone: bubbles, the user's own on the right in the tint colour.
 
-use diddy_core::{EventItem, ReplyPreview, ReplyState};
+use diddy_core::{EventItem, ItemKind, ReplyPreview, ReplyState, TimelineFilter, TimelineItem};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, px};
+use gpui::{AnyElement, App, Context, ElementId, EventEmitter, FontWeight, SharedString, div, px};
 
-use super::TimelineView;
 use crate::components::{Avatar, h_flex, v_flex};
+use crate::state::AppState;
 use crate::theme::{Theme, font_size, fs};
-use crate::views::message_actions::{self as actions, ActionHandler, MessageAction, QuoteKind};
+
+use crate::timeline_model::is_group_start;
+use crate::views::message_actions::{
+    self as actions, ActionHandler, MessageAction, MessageIntent, QuoteKind,
+};
 
 /// The avatar beside the last bubble of a group, and its column.
 const AVATAR: f32 = 28.;
@@ -18,7 +22,7 @@ const TUCKED: f32 = 6.;
 
 /// Where a message stands on the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Place {
+pub(in crate::views) struct Place {
     pub own: bool,
     pub first: bool,
     pub last: bool,
@@ -27,6 +31,31 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// The place of the event at `ix`, which is the `first` of its group. `None` where messages
+    /// are not bubbles.
+    pub fn of(
+        ix: usize,
+        event: &EventItem,
+        first: bool,
+        items: &[TimelineItem],
+        filter: &TimelineFilter,
+        cx: &App,
+    ) -> Option<Self> {
+        let state = AppState::global(cx);
+        let state = state.read(cx);
+        if !state.phone {
+            return None;
+        }
+        let next = (ix + 1..items.len())
+            .find(|&next| !matches!(&items[next].kind, ItemKind::Event(e) if !filter.shows(e)));
+        Some(Self {
+            own: state.own_user_id() == Some(event.sender.id.as_str()),
+            first,
+            last: next.is_none_or(|next| is_group_start(items, next, filter)),
+            names: !state.selected_room().is_some_and(|room| room.is_direct),
+        })
+    }
+
     /// The corners of the bubble, clockwise from the top left: tucked in where the next bubble
     /// of the group is.
     pub fn corners(self) -> [f32; 4] {
@@ -41,7 +70,7 @@ impl Place {
 }
 
 /// The colours inside the user's own bubble.
-pub(super) fn own_colours(theme: &Theme) -> Theme {
+pub(in crate::views) fn own_colours(theme: &Theme) -> Theme {
     let text = theme.primary_foreground;
     Theme {
         foreground: text,
@@ -57,7 +86,7 @@ pub(super) fn own_colours(theme: &Theme) -> Theme {
     }
 }
 
-pub(super) struct Parts {
+pub(in crate::views) struct Parts {
     pub body: AnyElement,
     /// The body is text and gets a bubble; pictures and cards have their own frame.
     pub bubble: bool,
@@ -70,13 +99,13 @@ pub(super) struct Parts {
 }
 
 /// The message without its row: who, the bubble and what hangs under it.
-pub(super) fn message(
+pub(in crate::views) fn message<V: EventEmitter<MessageIntent>>(
     ix: usize,
     event: &EventItem,
     place: Place,
     parts: Parts,
     theme: &Theme,
-    cx: &mut Context<TimelineView>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
     let Place {
         own, last, names, ..
@@ -175,7 +204,7 @@ pub(super) fn message(
 }
 
 /// What a reply answers: a small outlined bubble above it.
-pub(super) fn quote(
+pub(in crate::views) fn quote(
     ix: usize,
     reply: &ReplyPreview,
     kind: QuoteKind,

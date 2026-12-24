@@ -24,6 +24,7 @@ use crate::components::{ContextMenu, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::plugin_page;
 use crate::plugin_page_model::plugin_icon;
+use crate::state::on_phone;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Between a button and the menu it opens.
@@ -268,6 +269,7 @@ impl CallView {
             )
             .on_click(cx.listener(|this, _, _, cx| press_microphone(&this.state, cx))),
             self.device_chevron(CallDeviceKind::Microphone, tone, cx),
+            cx,
         )
         .into_any_element()
     }
@@ -294,6 +296,7 @@ impl CallView {
             )
             .on_click(cx.listener(|this, _, _, cx| press_sound(&this.state, cx))),
             self.device_chevron(CallDeviceKind::Speakers, tone, cx),
+            cx,
         )
         .into_any_element()
     }
@@ -320,6 +323,7 @@ impl CallView {
             )
             .on_click(cx.listener(|this, _, _, cx| this.press_camera(cx))),
             self.device_chevron(CallDeviceKind::Camera, tone, cx),
+            cx,
         )
         .into_any_element()
     }
@@ -357,6 +361,7 @@ impl CallView {
                 BarMenu::Share,
                 cx,
             ),
+            cx,
         )
         .into_any_element()
     }
@@ -384,14 +389,26 @@ impl CallView {
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let label = call_state::leave_label(&session.status);
+        let phone = on_phone(cx);
+        let side = if phone {
+            layout::PHONE_BUTTON
+        } else {
+            layout::BUTTON
+        };
         let leave = h_flex()
             .id("bar-leave")
-            .h(px(layout::BUTTON))
-            .w(px(layout::BUTTON + label_width.unwrap_or(0.)))
+            .h(px(side))
+            .w(px(side + label_width.unwrap_or(0.)))
             .gap(px(8.))
             .flex_none()
             .justify_center()
-            .rounded(radius::ROW)
+            .map(|el| {
+                if phone {
+                    el.rounded_full()
+                } else {
+                    el.rounded(radius::ROW)
+                }
+            })
             .bg(theme.danger)
             .text_color(theme.danger_foreground)
             .text_size(fs(font_size::BODY))
@@ -400,7 +417,7 @@ impl CallView {
             .cursor_pointer()
             .hover(|el| el.opacity(0.9))
             .active(|el| el.opacity(0.8))
-            .child(icon(Icon::PhoneDown, px(20.)).filled(true))
+            .child(icon(Icon::PhoneDown, px(if phone { 28. } else { 20. })).filled(true))
             .map(|el| {
                 if label_width.is_some() {
                     el.child(label)
@@ -436,7 +453,12 @@ impl CallView {
         let camera = self.camera_shown(session, cx);
         let scale = f32::from(window.rem_size()) / 16.;
         let label = leave_label_width(scale);
-        let bar = layout::bar_layout(width, label);
+        let phone = on_phone(cx);
+        let bar = if phone {
+            layout::phone_bar_layout()
+        } else {
+            layout::bar_layout(width, label)
+        };
         if self.bar != bar {
             // Buttons came or went, and with them the places of their menus.
             self.menu_places.borrow_mut().clear();
@@ -448,9 +470,18 @@ impl CallView {
         let hidden_lit = companion.as_ref().is_some_and(phone_busy)
             || (!bar.shows(BarItem::Activities) && plugin_lit)
             || (!bar.shows(BarItem::Reactions) && hand);
-        let toasts = self.toasts(session, companion.as_ref(), cx);
+        let toasts = self.toasts(session, companion.as_ref(), width, cx);
 
-        let mut card = control_card(&theme).child(self.mic_part(muted, cx));
+        let card = if phone {
+            crate::views::phone::glass(h_flex(), &theme)
+                .flex_none()
+                .gap(px(layout::BAR_GAP))
+                .p(px(layout::BAR_PADDING))
+                .rounded_full()
+        } else {
+            control_card(&theme)
+        };
+        let mut card = card.child(self.mic_part(muted, cx));
         if bar.shows(BarItem::Sound) {
             card = card.child(self.sound_part(session.deafened, cx));
         }
@@ -494,7 +525,7 @@ impl CallView {
                 BarMenu::More,
                 cx,
             ))
-            .child(divider(&theme))
+            .when(!phone, |card| card.child(divider(&theme)))
             .child(self.leave_button(session, bar.leave_label.then_some(label), cx));
         v_flex()
             .flex_none()
@@ -513,12 +544,14 @@ impl CallView {
         &mut self,
         session: &CallSessionView,
         companion: Option<&CompanionView>,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
+        let phone = on_phone(cx);
         let toast = |text: SharedString, warning: bool| {
             h_flex()
-                .max_w(px(640.))
+                .max_w(px(if phone { width } else { 640. }))
                 .min_w_0()
                 .gap(px(8.))
                 .min_h(fs(32.))
@@ -794,27 +827,31 @@ impl CallView {
         if !bar.shows(BarItem::Activities) {
             menu = self.activity_rows(menu.separator(), cx);
         }
-        menu.separator()
-            .item_with_icon(
-                button_label(companion.as_ref()),
-                Icon::Phone,
-                cx.listener(|this, _, _, cx| this.open_companion_dialog(cx)),
-            )
-            .checked(companion.as_ref().is_some_and(phone_busy))
-            .item_with_icon(
-                diddy_i18n::t!("Spotlight view"),
-                Icon::Pin,
-                cx.listener(|this, _, _, cx| this.toggle_spotlight(cx)),
-            )
-            .checked(self.focus.is_some())
-            .separator()
-            .item_with_icon(
-                diddy_i18n::t!("Call settings"),
-                Icon::Setting,
-                |_, window, cx| {
-                    window.dispatch_action(super::super::settings::OpenSettings.boxed_clone(), cx);
-                },
-            )
+        let mut menu = menu.separator();
+        // A phone is itself what a computer would ask for.
+        if !on_phone(cx) {
+            menu = menu
+                .item_with_icon(
+                    button_label(companion.as_ref()),
+                    Icon::Phone,
+                    cx.listener(|this, _, _, cx| this.open_companion_dialog(cx)),
+                )
+                .checked(companion.as_ref().is_some_and(phone_busy));
+        }
+        menu.item_with_icon(
+            diddy_i18n::t!("Spotlight view"),
+            Icon::Pin,
+            cx.listener(|this, _, _, cx| this.toggle_spotlight(cx)),
+        )
+        .checked(self.focus.is_some())
+        .separator()
+        .item_with_icon(
+            diddy_i18n::t!("Call settings"),
+            Icon::Setting,
+            |_, window, cx| {
+                window.dispatch_action(super::super::settings::OpenSettings.boxed_clone(), cx);
+            },
+        )
     }
 
     /// The menu that is open, next to the control it came from.
