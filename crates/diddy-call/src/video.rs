@@ -1,12 +1,14 @@
 //! Converting decoded video to what the UI paints.
 //!
-//! LiveKit hands out planar YUV (I420); GPUI wants BGRA. The conversion is
-//! plain Rust so it is testable without the media stack, and it subsamples
-//! frames wider than the caller's limit while converting (see
-//! [`crate::share_quality::max_frame_width`]: a camera tile needs far less than
-//! a screen share, whose text is read zoomed in).
+//! LiveKit hands out planar YUV (I420); GPUI wants BGRA, four bytes for every
+//! pixel, and keeps it in memory and on the graphics card. So a picture is
+//! converted in the size it is drawn at ([`picture_size`]) and shrunk only
+//! once, by a filter that keeps text legible.
 
-use crate::view::VideoFrame;
+use crate::view::{Drawn, VideoFrame};
+
+mod scale;
+use scale::{Plane, scale};
 
 /// How often the UI should repaint video, in milliseconds.
 pub const FRAME_INTERVAL_MS: u64 = 66;
@@ -24,6 +26,7 @@ pub struct I420<'a> {
 }
 
 /// BT.601 limited range, which is what WebRTC encodes.
+#[cfg(any(test, not(feature = "livekit")))]
 fn yuv_to_bgra(y: u8, u: u8, v: u8) -> [u8; 4] {
     let c = i32::from(y) - 16;
     let d = i32::from(u) - 128;
@@ -35,72 +38,79 @@ fn yuv_to_bgra(y: u8, u: u8, v: u8) -> [u8; 4] {
     [clamp(b), clamp(g), clamp(r), 255]
 }
 
-/// Converts `image`, subsampling to at most `max_width` pixels wide.
+/// With more of its pixels than this on screen, a picture is kept whole: a
+/// smaller one would save little, and the whole one is there for a closer look.
+const NEARLY_WHOLE: f64 = 0.8;
+
+/// The size to convert a `width` x `height` picture to that is `drawn` like
+/// this: as many pixels as it covers on the screen, never more than it has.
+pub fn picture_size(width: u32, height: u32, drawn: Drawn) -> (u32, u32) {
+    let scale = drawn_scale(width, height, drawn);
+    if scale * scale > NEARLY_WHOLE {
+        return (width, height);
+    }
+    let side = |side: u32| ((f64::from(side) * scale).round() as u32).clamp(1, side.max(1));
+    (side(width), side(height))
+}
+
+/// How many pixels of the screen a pixel of the picture covers along one side.
+fn drawn_scale(width: u32, height: u32, drawn: Drawn) -> f64 {
+    let across = f64::from(drawn.width) / f64::from(width.max(1));
+    let down = f64::from(drawn.height) / f64::from(height.max(1));
+    if drawn.fills {
+        across.max(down)
+    } else {
+        across.min(down)
+    }
+}
+
+/// How large a `width` x `height` picture is on the screen, what is cut off
+/// included.
+#[cfg(any(feature = "livekit", test))]
+pub(crate) fn size_on_screen(width: u32, height: u32, drawn: Drawn) -> (u32, u32) {
+    let scale = drawn_scale(width, height, drawn);
+    let side = |side: u32| (f64::from(side) * scale).round() as u32;
+    (side(width), side(height))
+}
+
+/// Converts `image` in `size`, which is not larger than the image.
 ///
 /// Returns `None` for empty images or planes that are too short for the
 /// declared size (a corrupt frame must not panic the media thread).
-pub fn i420_to_bgra(image: &I420<'_>, max_width: u32) -> Option<VideoFrame> {
+pub fn i420_to_bgra(image: &I420<'_>, size: (u32, u32)) -> Option<VideoFrame> {
     let (width, height) = (image.width, image.height);
-    if width == 0 || height == 0 || max_width == 0 {
+    if width == 0 || height == 0 || size.0 == 0 || size.1 == 0 {
         return None;
     }
-    let chroma_w = width.div_ceil(2);
-    let chroma_h = height.div_ceil(2);
-    let plane_ok = |plane: &[u8], stride: u32, rows: u32, row_len: u32| {
-        stride >= row_len
-            && plane.len() >= (stride as usize) * (rows as usize - 1) + row_len as usize
+    let (chroma_w, chroma_h) = (width.div_ceil(2), height.div_ceil(2));
+    let plane = |data, stride: u32, width: u32, height: u32| {
+        let plane = Plane {
+            data,
+            stride: stride as usize,
+            width: width as usize,
+            height: height as usize,
+        };
+        let needed = plane.stride * (plane.height - 1) + plane.width;
+        (plane.stride >= plane.width && data.len() >= needed).then_some(plane)
     };
-    if !(plane_ok(image.y, image.stride_y, height, width)
-        && plane_ok(image.u, image.stride_u, chroma_h, chroma_w)
-        && plane_ok(image.v, image.stride_v, chroma_h, chroma_w))
-    {
-        return None;
-    }
+    let y = plane(image.y, image.stride_y, width, height)?;
+    let u = plane(image.u, image.stride_u, chroma_w, chroma_h)?;
+    let v = plane(image.v, image.stride_v, chroma_w, chroma_h)?;
 
-    // Integer subsampling factor keeps pixels square.
-    let step = width.div_ceil(max_width).max(1);
-    let out_w = width.div_ceil(step);
-    let out_h = height.div_ceil(step);
+    let (out_w, out_h) = size;
     let mut bgra = vec![0u8; out_w as usize * out_h as usize * 4];
-
-    // Fast path: 1:1 conversion via libyuv SIMD (AVX2/SSE/NEON). In libyuv's
-    // little-endian naming, `ARGB` is `[B, G, R, A]` in memory.
     #[cfg(feature = "livekit")]
-    if step == 1
-        && image.y.len() >= image.stride_y as usize * height as usize
-        && image.u.len() >= image.stride_u as usize * chroma_h as usize
-        && image.v.len() >= image.stride_v as usize * chroma_h as usize
-        && let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height))
-    {
-        livekit::webrtc::native::yuv_helper::i420_to_argb(
-            image.y,
-            image.stride_y,
-            image.u,
-            image.stride_u,
-            image.v,
-            image.stride_v,
-            &mut bgra,
-            out_w * 4,
-            w,
-            h,
-        );
+    if size == (width, height) && whole_to_bgra(image, &mut bgra) {
         return Some(VideoFrame {
-            width: out_w,
-            height: out_h,
+            width,
+            height,
             bgra,
         });
     }
-
-    for (oy, out_row) in bgra.chunks_exact_mut(out_w as usize * 4).enumerate() {
-        let sy = oy as u32 * step;
-        let y_row = &image.y[(sy * image.stride_y) as usize..];
-        let u_row = &image.u[((sy / 2) * image.stride_u) as usize..];
-        let v_row = &image.v[((sy / 2) * image.stride_v) as usize..];
-        for (ox, pixel) in out_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let sx = ox * step as usize;
-            pixel.copy_from_slice(&yuv_to_bgra(y_row[sx], u_row[sx / 2], v_row[sx / 2]));
-        }
-    }
+    // The colours come at half the size: scaled like this, a picture drawn
+    // small has a colour of its own for every pixel.
+    let [y, u, v] = [y, u, v].map(|plane| scale(plane, out_w as usize, out_h as usize));
+    planes_to_bgra(&y, &u, &v, out_w, out_h, &mut bgra);
     Some(VideoFrame {
         width: out_w,
         height: out_h,
@@ -108,8 +118,66 @@ pub fn i420_to_bgra(image: &I420<'_>, max_width: u32) -> Option<VideoFrame> {
     })
 }
 
+/// Converts the whole image with libyuv's SIMD code (AVX2, SSE, NEON), whose
+/// `ARGB` is `[B, G, R, A]` in memory. `false` if it cannot take the image.
+#[cfg(feature = "livekit")]
+fn whole_to_bgra(image: &I420<'_>, bgra: &mut [u8]) -> bool {
+    let chroma_h = image.height.div_ceil(2) as usize;
+    let (Ok(width), Ok(height)) = (i32::try_from(image.width), i32::try_from(image.height)) else {
+        return false;
+    };
+    // It wants the last row padded like the others.
+    if image.y.len() < image.stride_y as usize * image.height as usize
+        || image.u.len() < image.stride_u as usize * chroma_h
+        || image.v.len() < image.stride_v as usize * chroma_h
+    {
+        return false;
+    }
+    livekit::webrtc::native::yuv_helper::i420_to_argb(
+        image.y,
+        image.stride_y,
+        image.u,
+        image.stride_u,
+        image.v,
+        image.stride_v,
+        bgra,
+        image.width * 4,
+        width,
+        height,
+    );
+    true
+}
+
+/// Converts three planes of the same size, without padding.
+#[cfg(feature = "livekit")]
+fn planes_to_bgra(y: &[u8], u: &[u8], v: &[u8], width: u32, height: u32, bgra: &mut [u8]) {
+    let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height)) else {
+        return;
+    };
+    livekit::webrtc::native::yuv_helper::i444_to_argb(
+        y,
+        width,
+        u,
+        width,
+        v,
+        width,
+        bgra,
+        width * 4,
+        w,
+        h,
+    );
+}
+
+#[cfg(not(feature = "livekit"))]
+fn planes_to_bgra(y: &[u8], u: &[u8], v: &[u8], _width: u32, _height: u32, bgra: &mut [u8]) {
+    for (((pixel, y), u), v) in bgra.as_chunks_mut::<4>().0.iter_mut().zip(y).zip(u).zip(v) {
+        *pixel = yuv_to_bgra(*y, *u, *v);
+    }
+}
+
 /// Converts a tightly packed BGRA capture (screen capture output) with
-/// `stride` bytes per row, subsampling like [`i420_to_bgra`].
+/// `stride` bytes per row, leaving out pixels until it is at most
+/// `max_width` wide.
 pub fn bgra_subsample(
     data: &[u8],
     width: u32,
@@ -188,7 +256,7 @@ mod tests {
     fn converts_even_and_odd_sizes() {
         for (w, h) in [(4, 4), (5, 3), (1, 1)] {
             let planes = solid(w, h, 235, 128, 128);
-            let frame = i420_to_bgra(&image(w, h, &planes), 1280).expect("converts");
+            let frame = i420_to_bgra(&image(w, h, &planes), (w, h)).expect("converts");
             assert_eq!((frame.width, frame.height), (w, h));
             assert_eq!(frame.bgra.len(), (w * h * 4) as usize);
             assert!(frame.bgra.chunks(4).all(|p| p == [255, 255, 255, 255]));
@@ -212,16 +280,72 @@ mod tests {
             stride_v: 2,
         };
         // chroma plane has 1 row of 1 sample, stride 2
-        let frame = i420_to_bgra(&image, 1280).expect("converts");
+        let frame = i420_to_bgra(&image, (2, 2)).expect("converts");
         assert_eq!(&frame.bgra[0..4], &[255, 255, 255, 255]);
         assert_eq!(&frame.bgra[8..12], &[0, 0, 0, 255]);
     }
 
+    fn drawn(width: u32, height: u32, fills: bool) -> Drawn {
+        Drawn {
+            width,
+            height,
+            fills,
+        }
+    }
+
     #[test]
-    fn subsamples_wide_frames() {
-        let planes = solid(2560, 1440, 235, 128, 128);
-        let frame = i420_to_bgra(&image(2560, 1440, &planes), 1280).expect("converts");
-        assert_eq!((frame.width, frame.height), (1280, 720));
+    fn a_picture_gets_the_pixels_it_covers_on_the_screen() {
+        // A share fits into its tile, a camera fills it and is cut off.
+        assert_eq!(
+            picture_size(2560, 1440, drawn(820, 435, false)),
+            (773, 435),
+            "as high as the tile"
+        );
+        assert_eq!(picture_size(2560, 1440, drawn(820, 900, false)), (820, 461));
+        assert_eq!(picture_size(1280, 720, drawn(300, 300, true)), (533, 300));
+        assert_eq!(picture_size(720, 1280, drawn(400, 225, true)), (400, 711));
+    }
+
+    #[test]
+    fn zoom_and_full_screen_get_the_whole_picture_and_never_more() {
+        for (width, height) in [(2560, 1440), (2400, 1350), (6560, 3480), (3840, 2160)] {
+            assert_eq!(
+                picture_size(2560, 1440, drawn(width, height, false)),
+                (2560, 1440)
+            );
+        }
+        // Full HD is worth a smaller picture.
+        assert_eq!(
+            picture_size(2560, 1440, drawn(1920, 1080, false)),
+            (1920, 1080)
+        );
+    }
+
+    #[test]
+    fn no_size_is_ever_empty() {
+        assert_eq!(picture_size(2560, 2, drawn(20, 20, false)), (20, 1));
+        assert_eq!(picture_size(2560, 1440, drawn(0, 0, false)), (1, 1));
+        assert_eq!(picture_size(0, 0, drawn(20, 20, false)).0, 0);
+    }
+
+    #[test]
+    fn small_pictures_keep_their_colours() {
+        let mut planes = solid(8, 4, 235, 128, 128);
+        // The right half is red.
+        for row in 0..4 {
+            planes.0[row * 8 + 4..row * 8 + 8].fill(82);
+        }
+        for row in 0..2 {
+            planes.1[row * 4 + 2..row * 4 + 4].fill(90);
+            planes.2[row * 4 + 2..row * 4 + 4].fill(240);
+        }
+        let frame = i420_to_bgra(&image(8, 4, &planes), (4, 2)).expect("converts");
+        assert_eq!((frame.width, frame.height), (4, 2));
+        assert_eq!(frame.bgra[..4], [255, 255, 255, 255]);
+        let [b, g, r, a] = frame.bgra[12..16] else {
+            panic!("no fourth pixel")
+        };
+        assert!(r > 240 && g < 15 && b < 15 && a == 255, "{r} {g} {b}");
     }
 
     #[test]
@@ -229,8 +353,11 @@ mod tests {
         let planes = solid(4, 4, 0, 0, 0);
         let mut bad = image(4, 4, &planes);
         bad.width = 100;
-        assert!(i420_to_bgra(&bad, 1280).is_none());
-        assert!(i420_to_bgra(&image(0, 4, &planes), 1280).is_none());
+        for size in [(100, 4), (10, 2)] {
+            assert!(i420_to_bgra(&bad, size).is_none());
+        }
+        assert!(i420_to_bgra(&image(0, 4, &planes), (1, 1)).is_none());
+        assert!(i420_to_bgra(&image(4, 4, &planes), (0, 4)).is_none());
     }
 
     #[test]

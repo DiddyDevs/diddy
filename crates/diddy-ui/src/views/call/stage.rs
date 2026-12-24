@@ -84,6 +84,7 @@ impl CallView {
                 hand_raised: participant.hand_raised,
                 reaction: participant.reaction.clone(),
                 image,
+                slot: camera.map(|v| v.slot.clone()),
                 key_problem: participant.key_problem,
                 note: alone.then(|| {
                     diddy_i18n::t!("Nobody else is here yet. Others see the call in the room.")
@@ -102,6 +103,7 @@ impl CallView {
                 share: true,
                 own: true,
                 image: self.frame(&stream.member_id, stream.source, &stream.slot, window),
+                slot: Some(stream.slot.clone()),
                 ..Tile::new(
                     "local-preview".into(),
                     stream.user_id.clone(),
@@ -121,6 +123,7 @@ impl CallView {
                 share: true,
                 silenced: self.silenced(&share.member_id, Sound::Stream),
                 image,
+                slot: video.map(|v| v.slot.clone()),
                 offer: (!share.watched).then(|| call_state::share_offer(&person.name)),
                 ..Tile::new(
                     format!("s:{}", share.member_id),

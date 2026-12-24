@@ -19,8 +19,8 @@ use matrix_rtc_call_sdk::{
 use matrix_rtc_core::compat::MembershipFormat;
 use matrix_rtc_core::{KeyRejection, RoomOptions, SlotEncryption, SlotState};
 use matrix_rtc_matrix_sdk::MediaKeyTrust;
-use matrix_rtc_transport::{I420Buffer, MediaStreamKind, PublishOptions};
-use tokio::sync::{oneshot, watch};
+use matrix_rtc_transport::{MediaStreamKind, PublishOptions};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -37,15 +37,17 @@ use crate::screen::{self, ScreenCapture};
 use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
 use crate::soundboard;
-use crate::video::{self, FRAME_INTERVAL_MS, I420};
 use crate::view::{
-    AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
-    MicProblem, ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
+    AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, MediaDevice, MicProblem,
+    ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
 };
 
 mod camera_track;
+mod remote_video;
 mod system_sound;
 use camera_track::CameraTrack;
+pub(crate) use remote_video::receive_video;
+use remote_video::{RemoteVideo, convert};
 use system_sound::SystemSound;
 
 /// Where [`CallEvent`]s go.
@@ -460,6 +462,7 @@ pub async fn join(
         share_requests: HashMap::new(),
         remote: HashMap::new(),
         video: HashMap::new(),
+        video_changed: Arc::default(),
         screen: None,
         share_system_sound: options.share_system_sound,
         system_sound: None,
@@ -551,11 +554,6 @@ fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
     } else {
         CallFailure::JoinFailed(text).into()
     }
-}
-
-struct RemoteVideo {
-    user_id: String,
-    slot: FrameSlot,
 }
 
 struct Screen {
@@ -653,6 +651,8 @@ struct Actor {
     /// Receiving tasks by (member, stream).
     remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
+    /// What we want of one of them changed.
+    video_changed: Arc<Notify>,
     screen: Option<Screen>,
     /// The switch "Share system sound".
     share_system_sound: bool,
@@ -682,6 +682,8 @@ impl Actor {
         mic_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ping_due = tokio::time::interval(ping::EVERY);
         ping_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let video_changed = self.video_changed.clone();
 
         let mut leaving: Option<oneshot::Sender<()>> = None;
         loop {
@@ -719,6 +721,7 @@ impl Actor {
                     self.note_lingering();
                     self.publish();
                 }
+                () = video_changed.notified() => self.ask_for_video(),
                 _ = mic_check.tick() => self.check_microphone(),
                 _ = ping_due.tick(), if self.ping.is_none() => self.measure_ping(),
                 measured = async {
@@ -1282,15 +1285,8 @@ impl Actor {
                 .insert(participant.member_id.clone(), watched)
                 != Some(watched)
             {
-                for kind in [
-                    MediaStreamKind::ScreenShare,
-                    MediaStreamKind::ScreenShareAudio,
-                ] {
-                    call.set_constraints(
-                        &participant.member_id,
-                        kind,
-                        share_watch::share_constraints(watched),
-                    );
+                for (kind, constraints) in share_watch::share_constraints(watched) {
+                    call.set_constraints(&participant.member_id, kind, constraints);
                 }
             }
         }
@@ -1364,9 +1360,6 @@ impl Actor {
                 self.remote.insert(key, task);
             }
             MediaStreamKind::Camera | MediaStreamKind::ScreenShare => {
-                let Some(frames) = track.video_frames() else {
-                    return;
-                };
                 let source = if kind == MediaStreamKind::Camera {
                     VideoSource::Camera
                 } else {
@@ -1378,18 +1371,38 @@ impl Actor {
                     .find(|p| p.member_id == member)
                     .map(|p| p.user_id)
                     .unwrap_or_default();
-                if kind == MediaStreamKind::Camera {
-                    call.set_constraints(member, kind, model::remote_video_constraints());
-                }
-                let slot = FrameSlot::new();
-                let task_slot = slot.clone();
-                let max_width = share_quality::max_frame_width(source);
-                let task = tokio::spawn(pump_video(frames, task_slot, max_width));
-                self.video
-                    .insert((member.to_owned(), source), RemoteVideo { user_id, slot });
+                let (video, wanted) = RemoteVideo::new(user_id);
+                let task = tokio::spawn(receive_video(
+                    move || track.video_frames(),
+                    video.slot.clone(),
+                    source,
+                    wanted,
+                    self.video_changed.clone(),
+                ));
+                self.video.insert((member.to_owned(), source), video);
                 self.remote.insert(key, task);
+                // A stream that came back goes on as it was asked for before.
+                self.ask_for_video();
             }
             _ => {}
+        }
+    }
+
+    /// Tells the call server which videos to send, and how large: what is on
+    /// the screen (see [`crate::video_demand`]).
+    fn ask_for_video(&mut self) {
+        let Some(call) = self.call.as_ref() else {
+            return;
+        };
+        for ((member, source), video) in &mut self.video {
+            if let Some(wanted) = video.changed() {
+                debug!("video of {member} ({source:?}): {wanted:?}");
+                let kind = match source {
+                    VideoSource::Camera => MediaStreamKind::Camera,
+                    VideoSource::ScreenShare => MediaStreamKind::ScreenShare,
+                };
+                call.set_constraints(member, kind, wanted.constraints());
+            }
         }
     }
 
@@ -1568,44 +1581,6 @@ impl Actor {
     }
 }
 
-/// Feeds a remote video track into the slot the UI polls.
-pub(crate) async fn pump_video(
-    mut frames: impl futures_util::Stream<Item = matrix_rtc_transport::VideoFrame> + Unpin,
-    slot: FrameSlot,
-    max_width: u32,
-) {
-    // Converting is the expensive part; skip it for frames the UI would not
-    // paint anyway: those that come faster than it paints, and all of them
-    // while no view polls the slot (another room is open, the window is
-    // minimized).
-    let mut last = Instant::now() - Duration::from_millis(FRAME_INTERVAL_MS);
-    while let Some(frame) = frames.next().await {
-        if !slot.requested() || last.elapsed() < Duration::from_millis(FRAME_INTERVAL_MS) {
-            continue;
-        }
-        last = Instant::now();
-        if let Some(bgra) = convert(&frame.buffer, max_width) {
-            slot.publish(bgra);
-        }
-    }
-}
-
-pub(crate) fn convert(buffer: &I420Buffer, max_width: u32) -> Option<crate::view::VideoFrame> {
-    video::i420_to_bgra(
-        &I420 {
-            width: buffer.width,
-            height: buffer.height,
-            y: &buffer.data_y,
-            u: &buffer.data_u,
-            v: &buffer.data_v,
-            stride_y: buffer.stride_y,
-            stride_u: buffer.stride_u,
-            stride_v: buffer.stride_v,
-        },
-        max_width,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1615,56 +1590,6 @@ mod tests {
     #[test]
     fn the_room_slot_id_is_one_the_sdk_accepts() {
         matrix_rtc_core::validate_slot_id(SLOT_ID, APPLICATION).unwrap();
-    }
-
-    fn tiny_frame() -> matrix_rtc_transport::VideoFrame {
-        matrix_rtc_transport::VideoFrame {
-            buffer: I420Buffer {
-                width: 2,
-                height: 2,
-                data_y: vec![128; 4],
-                stride_y: 2,
-                data_u: vec![128],
-                stride_u: 1,
-                data_v: vec![128],
-                stride_v: 1,
-            },
-            rotation: matrix_rtc_transport::VideoRotation::Deg0,
-            timestamp_us: 0,
-        }
-    }
-
-    #[tokio::test]
-    async fn frames_are_only_converted_while_somebody_polls_the_slot() {
-        let slot = FrameSlot::new();
-        pump_video(
-            futures_util::stream::iter([tiny_frame()]),
-            slot.clone(),
-            1280,
-        )
-        .await;
-        // The first poll finds nothing, and asks for the next frame.
-        assert!(
-            slot.take_latest().is_none(),
-            "nobody asked: nothing converted"
-        );
-        pump_video(
-            futures_util::stream::iter([tiny_frame()]),
-            slot.clone(),
-            1280,
-        )
-        .await;
-        assert!(slot.take_latest().is_some(), "asked: converted");
-        // Painted once, not asked again: the next frame is skipped, and a
-        // viewer that went away leaves nothing behind.
-        pump_video(
-            futures_util::stream::iter([tiny_frame()]),
-            slot.clone(),
-            1280,
-        )
-        .await;
-        slot.release();
-        assert!(slot.take_latest().is_none());
     }
 
     #[test]

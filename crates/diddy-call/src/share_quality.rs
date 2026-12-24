@@ -1,13 +1,12 @@
-//! How sharp a screen share is, on both ends.
+//! How sharp a screen share is.
 //!
 //! Text is the content that matters, and it does not survive being shrunk
-//! twice: once by the sender before encoding and again by the viewer before
-//! painting. The rules live here as plain functions so they are testable
+//! twice: once by the sender before encoding and again by the viewer, who gets
+//! as much of the picture as the screen shows (see [`crate::video::picture_size`]).
+//! The rules live here as plain functions so they are testable
 //! without the media stack.
 
 use matrix_rtc_transport::{PublishOptions, VideoEncodingLimits, VideoSourceConfig};
-
-use crate::view::VideoSource;
 
 /// The largest picture a screen share publishes: 1440p on the long edge
 /// (2560 px), 1440 px on the short one. Bigger screens (4K, ultrawide) are
@@ -24,15 +23,6 @@ pub const SHARE_FPS: u32 = 15;
 /// goes lower on a weak link; this only keeps the ceiling above what text and
 /// scrolling need at 1440p.
 const SHARE_MAX_BITRATE_BPS: u64 = 7_000_000;
-
-/// The widest picture the viewer keeps of a camera, in pixels. A tile is
-/// small, so more would only cost conversion time.
-const CAMERA_MAX_WIDTH: u32 = 1280;
-
-/// The widest picture the viewer keeps of a screen share: what a share
-/// publishes, so a share is never shrunk on the receiving end. Zoom and full
-/// screen magnify this picture, so it has to hold the detail itself.
-const SHARE_MAX_WIDTH: u32 = SHARE_MAX_LONG_EDGE;
 
 /// The size a screen share is published as. Frames larger than
 /// [`share_frame_size`] allows are scaled to fit; the track itself always
@@ -87,14 +77,6 @@ pub fn share_frame_size(width: u32, height: u32) -> Option<(u32, u32)> {
     );
     let even = |side: u32| (((f64::from(side) * scale / 2.0).round() as u32) * 2).max(2);
     Some((even(width), even(height)))
-}
-
-/// The widest decoded picture to keep of a received video.
-pub fn max_frame_width(source: VideoSource) -> u32 {
-    match source {
-        VideoSource::Camera => CAMERA_MAX_WIDTH,
-        VideoSource::ScreenShare => SHARE_MAX_WIDTH,
-    }
 }
 
 #[cfg(test)]
@@ -171,12 +153,5 @@ mod tests {
         // Above what the SDK picks for 1080p15 (1.5 Mbit/s): text in motion
         // needs room.
         assert!(limits.max_bitrate_bps.unwrap() >= 3_000_000);
-    }
-
-    #[test]
-    fn a_share_is_never_shrunk_by_the_viewer() {
-        let (width, _) = share_frame_size(3840, 2160).unwrap();
-        assert!(max_frame_width(VideoSource::ScreenShare) >= width);
-        assert!(max_frame_width(VideoSource::ScreenShare) > max_frame_width(VideoSource::Camera));
     }
 }

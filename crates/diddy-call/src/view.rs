@@ -5,7 +5,8 @@
 
 use crate::failure::{CallBlock, CallFailure, CallNotice};
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// A decoded video frame in BGRA byte order (what GPUI's `RenderImage` wants).
 #[derive(Debug)]
@@ -15,20 +16,44 @@ pub struct VideoFrame {
     pub bgra: Vec<u8>,
 }
 
+/// How large a video is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Drawn {
+    /// The box the picture goes into, in pixels of the screen.
+    pub width: u32,
+    pub height: u32,
+    /// The picture fills the box and is cut off, instead of fitting into it.
+    pub fills: bool,
+}
+
 /// Holds the newest frame of one video track.
 ///
 /// Frames arrive faster than the UI paints, so instead of queueing them the
 /// media thread overwrites the slot and the UI polls it: memory stays bounded
-/// no matter how slow the UI is.
+/// no matter how slow the UI is. Nothing is prepared that nobody asked for.
 #[derive(Clone, Default)]
 pub struct FrameSlot {
     inner: Arc<Mutex<SlotState>>,
 }
 
+/// A viewer that waits for a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Request {
+    pub drawn: Drawn,
+    /// When it last asked.
+    pub at: Instant,
+    /// Another one than before: nothing it was given is still there.
+    pub viewer: u32,
+}
+
 #[derive(Default)]
 struct SlotState {
-    requested: bool,
+    requested: Option<Request>,
+    /// Counts the viewers that went away.
+    viewer: u32,
     frame: Option<VideoFrame>,
+    /// Told about every request.
+    media: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl FrameSlot {
@@ -36,38 +61,91 @@ impl FrameSlot {
         Self::default()
     }
 
+    fn lock(&self) -> MutexGuard<'_, SlotState> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Replaces the stored frame.
     pub fn publish(&self, frame: VideoFrame) {
-        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        state.requested = false;
+        let mut state = self.lock();
+        state.requested = None;
         state.frame = Some(frame);
+    }
+
+    /// Stores the frame prepared for `request`. One that came meanwhile, for
+    /// another size, goes on waiting; what a viewer asked for who has gone
+    /// away is dropped.
+    #[cfg(any(feature = "livekit", test))]
+    pub(crate) fn answer(&self, request: Request, frame: VideoFrame) {
+        let mut state = self.lock();
+        if state.viewer != request.viewer {
+            return;
+        }
+        if state.requested == Some(request) {
+            state.requested = None;
+        }
+        state.frame = Some(frame);
+    }
+
+    /// Asks for the next frame, for a picture that is `drawn` like this. Only
+    /// what is on screen asks: a stream nobody asks for is not even received.
+    pub fn request(&self, drawn: Drawn) {
+        let media = {
+            let mut state = self.lock();
+            state.requested = Some(Request {
+                drawn,
+                at: Instant::now(),
+                viewer: state.viewer,
+            });
+            state.media.clone()
+        };
+        if let Some(media) = media {
+            media();
+        }
     }
 
     /// Transfer the pixel buffer to the single call stage. It caches the
     /// painted image for redraws, so the slot needs no second copy.
     pub fn take_latest(&self) -> Option<VideoFrame> {
-        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        state.requested = true;
-        state.frame.take()
+        self.lock().frame.take()
     }
 
     /// Drops the stored frame and stops further ones from being prepared until
-    /// a viewer polls again. For a viewer that goes away without closing the
+    /// a viewer asks again. For a viewer that goes away without closing the
     /// stream: the buffer is megapixels of BGRA.
     pub fn release(&self) {
-        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        state.requested = false;
+        let mut state = self.lock();
+        state.requested = None;
         state.frame = None;
+        state.viewer = state.viewer.wrapping_add(1);
     }
 
-    /// Skip preparing frames until a viewer polls for another one: nobody is
+    /// Skip preparing frames until a viewer asks for another one: nobody is
     /// painting this stream when it does not.
     #[cfg(any(feature = "livekit", test))]
     pub(crate) fn requested(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .requested
+        self.lock().requested.is_some()
+    }
+
+    /// The request no frame was prepared for yet.
+    #[cfg(any(feature = "livekit", test))]
+    pub(crate) fn request_waiting(&self) -> Option<Request> {
+        self.lock().requested
+    }
+
+    /// Calls `media` for every request from now on, and for one that waits
+    /// already.
+    #[cfg(any(feature = "livekit", test))]
+    pub(crate) fn on_request(&self, media: impl Fn() + Send + Sync + 'static) {
+        let media = Arc::new(media);
+        let waiting = {
+            let mut state = self.lock();
+            state.media = Some(media.clone());
+            state.requested.is_some()
+        };
+        if waiting {
+            media();
+        }
     }
 
     /// Whether two handles refer to the same track.
@@ -433,27 +511,74 @@ mod tests {
         }
     }
 
+    const TILE: Drawn = Drawn {
+        width: 400,
+        height: 225,
+        fills: false,
+    };
+
     #[test]
-    fn preview_work_stops_when_the_viewer_stops_polling() {
+    fn frames_are_prepared_once_for_every_request() {
         let slot = FrameSlot::new();
         assert!(!slot.requested());
         assert!(slot.clone().take_latest().is_none());
-        assert!(slot.requested());
+        assert!(!slot.requested(), "taking a frame asks for none");
+        slot.request(TILE);
+        assert_eq!(slot.request_waiting().map(|r| r.drawn), Some(TILE));
         slot.publish(frame(1));
         assert!(!slot.requested());
         assert!(slot.take_latest().is_some());
-        assert!(slot.requested());
+        assert!(!slot.requested());
     }
 
     #[test]
-    fn a_released_slot_holds_no_frame_and_waits_for_the_next_poll() {
+    fn a_released_slot_holds_no_frame_and_waits_for_the_next_request() {
         let slot = FrameSlot::new();
-        assert!(slot.clone().take_latest().is_none());
         slot.publish(frame(2));
+        slot.request(TILE);
         slot.release();
         assert!(!slot.requested(), "nobody is looking");
         assert!(slot.take_latest().is_none(), "the old frame is gone");
-        assert!(slot.requested(), "polling again asks for frames");
+        slot.request(TILE);
+        assert_eq!(slot.request_waiting().map(|r| r.viewer), Some(1));
+    }
+
+    #[test]
+    fn an_answer_leaves_a_newer_request_waiting() {
+        let slot = FrameSlot::new();
+        slot.request(TILE);
+        let first = slot.request_waiting().expect("it waits");
+        let larger = Drawn { width: 800, ..TILE };
+        slot.request(larger);
+        slot.answer(first, frame(1));
+        assert!(slot.take_latest().is_some());
+        let second = slot.request_waiting().expect("the newer one waits");
+        assert_eq!(second.drawn, larger);
+        slot.answer(second, frame(2));
+        assert!(!slot.requested());
+    }
+
+    #[test]
+    fn an_answer_for_a_viewer_who_left_is_not_kept() {
+        let slot = FrameSlot::new();
+        slot.request(TILE);
+        let request = slot.request_waiting().expect("it waits");
+        slot.release();
+        slot.answer(request, frame(1));
+        assert!(slot.take_latest().is_none());
+    }
+
+    #[test]
+    fn the_media_side_hears_of_every_request() {
+        let slot = FrameSlot::new();
+        // The viewer can be quicker than the task that receives.
+        slot.request(TILE);
+        let heard = Arc::new(Mutex::new(0));
+        let count = heard.clone();
+        slot.on_request(move || *count.lock().expect("not poisoned") += 1);
+        slot.request(TILE);
+        slot.clone().request(TILE);
+        assert_eq!(*heard.lock().expect("not poisoned"), 3);
     }
 
     #[test]

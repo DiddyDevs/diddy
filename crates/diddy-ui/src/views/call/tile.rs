@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use diddy_core::{KeyProblem, UserRef};
+use diddy_core::{Drawn, FrameSlot, KeyProblem, UserRef};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, ClickEvent, CursorStyle, Div, FontWeight, Hsla,
-    ImageSource, MouseButton, MouseDownEvent, ObjectFit, RenderImage, SharedString, Stateful, div,
-    point, px, relative, rgb, rgba,
+    ImageSource, MouseButton, MouseDownEvent, ObjectFit, Pixels, RenderImage, SharedString, Size,
+    Stateful, canvas, div, point, px, relative, rgb, rgba,
 };
 
 use super::CallView;
@@ -42,6 +42,8 @@ pub(super) struct Tile {
     /// The emoji they just reacted with.
     pub reaction: Option<String>,
     pub image: Option<Arc<RenderImage>>,
+    /// Where the next picture comes from.
+    pub slot: Option<FrameSlot>,
     /// The person we are still ringing.
     pub waiting: bool,
     pub dictating: bool,
@@ -70,6 +72,7 @@ impl Tile {
             hand_raised: false,
             reaction: None,
             image: None,
+            slot: None,
             waiting: false,
             dictating: false,
             key_problem: None,
@@ -285,6 +288,37 @@ pub(super) fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// Asks for the next picture of a stream, in the size it is drawn at. Only what
+/// is on the screen is painted, so a tile that is scrolled away asks for none.
+fn asks_for_pictures(slot: FrameSlot, zoom: f32, fills: bool) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let shown = bounds.intersect(&window.content_mask().bounds);
+            if let Some(drawn) = drawn(bounds.size, shown.size, window.scale_factor() * zoom, fills)
+            {
+                slot.request(drawn);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// How a picture in a tile of `size` is drawn, of which `shown` is on the
+/// screen. `scale` is how many pixels of the screen one of ours has.
+fn drawn(size: Size<Pixels>, shown: Size<Pixels>, scale: f32, fills: bool) -> Option<Drawn> {
+    let visible = shown.width > px(0.) && shown.height > px(0.);
+    let pixels = |side: Pixels| (f32::from(side) * scale).round() as u32;
+    visible.then(|| Drawn {
+        width: pixels(size.width),
+        height: pixels(size.height),
+        fills,
+    })
+}
+
 impl CallView {
     /// Who a tile's menu is about; the person still being called and our own
     /// screen have none.
@@ -480,6 +514,8 @@ impl CallView {
             .filter(|_| unwatched)
             .map(str::to_owned);
         let full_screen = large && self.stream.full_screen_key() == Some(key.as_str());
+        // A person's picture may lose its edges, a screen must not.
+        let fills = !tile.share && !full_screen;
         let controls_hidden = large && self.stream.controls_hidden();
         let buttons = if !large {
             self.tile_buttons(&tile, look, group.clone(), cx)
@@ -531,6 +567,13 @@ impl CallView {
                     CursorStyle::OpenHand
                 })
             })
+            // Behind a stream on the whole screen nobody sees the others.
+            .when_some(
+                tile.slot
+                    .clone()
+                    .filter(|_| large || self.stream.full_screen_key().is_none()),
+                |el, slot| el.child(asks_for_pictures(slot, zoom.scale, fills)),
+            )
             .when_some(tile.image.clone(), |el, image| {
                 // Zoomed, the picture is larger than the tile, which cuts it
                 // off.
@@ -542,10 +585,10 @@ impl CallView {
                         .w(relative(zoom.scale))
                         .h(relative(zoom.scale))
                         .when(zoom.scale <= 1. && !full_screen, |el| el.rounded(corner))
-                        .object_fit(if tile.share || full_screen {
-                            ObjectFit::Contain
-                        } else {
+                        .object_fit(if fills {
                             ObjectFit::Cover
+                        } else {
+                            ObjectFit::Contain
                         }),
                 )
             })
@@ -684,6 +727,23 @@ mod tests {
 
     fn tile(key: &str) -> Tile {
         Tile::new(key.into(), "@mia:x".into(), "Mia".into())
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_in_pixels_of_the_screen_while_it_is_there() {
+        let size = |width, height| gpui::size(px(width), px(height));
+        let tile = size(400., 225.);
+        assert_eq!(
+            drawn(tile, size(10., 1.), 1.5, true),
+            Some(Drawn {
+                width: 600,
+                height: 338,
+                fills: true
+            })
+        );
+        for gone in [size(0., 0.), size(400., 0.), size(400., -20.)] {
+            assert_eq!(drawn(tile, gone, 1., true), None, "scrolled away");
+        }
     }
 
     #[test]
