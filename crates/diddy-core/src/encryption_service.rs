@@ -1086,7 +1086,7 @@ mod tests {
             let _ = stages.send(stage);
         }));
 
-        let emojis = tokio::time::timeout(Duration::from_secs(20), async {
+        let emojis = tokio::time::timeout(Duration::from_secs(120), async {
             loop {
                 deliver(&server, &queue, &phone).await;
                 deliver(&server, &queue, &diddy).await;

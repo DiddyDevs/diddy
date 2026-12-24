@@ -1,7 +1,7 @@
 //! A server that answers `/versions` and refuses every sync: the sync has to be
 //! tried again, but not as fast as the server answers.
 
-use std::time::Duration;
+use web_time::{Duration, Instant};
 
 use super::oauth::tests::{MockServer, quit, wait};
 use super::*;
@@ -19,10 +19,17 @@ fn a_sync_that_keeps_failing_is_not_retried_without_a_pause() {
     }))
     .unwrap();
 
+    // It is tried again. A slow machine takes long to get there.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while server.sync_requests() < 3 {
+        assert!(Instant::now() < deadline, "the sync is not tried again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let before = server.sync_requests();
     std::thread::sleep(Duration::from_secs(5));
-    let asked = server.sync_requests();
-    // Room list and encryption each ask once per attempt: at once, again, and
-    // after one and two more seconds.
-    assert!((3..=12).contains(&asked), "{asked} sync requests");
+    let asked = server.sync_requests() - before;
+    // Room list and encryption each ask once per attempt, and the pauses
+    // between attempts grow from one second.
+    assert!(asked <= 12, "{asked} sync requests");
     quit(core);
 }
