@@ -16,6 +16,8 @@ mod call_permissions;
 pub mod child_order;
 pub mod closed_dms;
 pub mod companion;
+pub mod companion_phone;
+mod companion_phone_service;
 mod companion_service;
 pub mod contact_info;
 pub mod create_options;

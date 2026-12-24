@@ -34,8 +34,13 @@ pub const fn fs(px_at_100: f32) -> gpui::Rems {
     gpui::Rems(px_at_100 / BASE_REM_PX)
 }
 
+/// The "Text Size" setting as this window draws it, in percent.
+pub fn text_scale(cx: &App) -> u16 {
+    crate::phone_model::text_scale(settings::get(cx).font_scale, crate::state::on_phone(cx))
+}
+
 pub const fn ui_font() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         ".SystemUIFont"
     } else {
         "Inter"
@@ -201,6 +206,8 @@ pub struct Theme {
     /// Monochrome Mode: every colour above is grey, and so are pictures
     /// (see [`img`]).
     pub monochrome: bool,
+    /// On a phone: the fill of the cells of grouped lists, which have no outline there.
+    pub cell: Option<Hsla>,
 }
 
 impl Global for Theme {}
@@ -328,6 +335,7 @@ impl Theme {
             warning_line: t(WARNING + 8),
             critical_line: t(CRITICAL + 8),
             monochrome: false,
+            cell: None,
         }
     }
 
@@ -545,7 +553,10 @@ pub fn app_background(settings: &Settings) -> AppBackground {
 
 /// Rebuilds the global palette. Windows must be redrawn afterwards.
 pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
-    let theme = Theme::resolve(settings, appearance);
+    let mut theme = Theme::resolve(settings, appearance);
+    if crate::state::on_phone(cx) {
+        theme = crate::phone_theme::on_phone(theme);
+    }
     MONOCHROME_PICTURES.store(theme.monochrome, Ordering::Relaxed);
     cx.set_global(theme);
 }

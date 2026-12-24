@@ -38,7 +38,7 @@ mod prescreen;
 mod soundboard;
 mod stage;
 mod stream_view;
-mod tile;
+pub(in crate::views) mod tile;
 mod volume;
 mod widgets;
 mod words;

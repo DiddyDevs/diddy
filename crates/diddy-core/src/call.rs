@@ -49,6 +49,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tracing::{debug, warn};
 
 use crate::call_permissions::call_denial;
+use crate::companion_phone_service::PhoneRoles;
 use crate::companion_service::Companions;
 use crate::events::CoreEvent;
 use crate::incoming_call_service::IncomingCalls;
@@ -102,6 +103,7 @@ pub(crate) struct Calls {
     pub(crate) incoming: IncomingCalls,
     /// The phone as camera and microphone of the call (#90).
     pub(crate) companions: Companions,
+    pub(crate) phone_roles: PhoneRoles,
 }
 
 /// Installs the process-wide rustls provider. The tree contains both `ring`
@@ -962,6 +964,7 @@ impl Core {
                         .as_ref()
                         .filter(|session| !matches!(session.status, CallStatus::Ended(_)));
                     events.companion_follows_call(running.map(|session| session.room_id.as_str()));
+                    events.phone_role_follows_call(session.as_ref());
                 }
                 events.emit(CoreEvent::Call(event));
             }

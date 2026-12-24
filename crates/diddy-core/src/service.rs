@@ -1433,6 +1433,7 @@ impl Core {
     async fn stop_session(&self) -> Option<Active> {
         self.leave_call_inner().await;
         self.stop_companion_worker();
+        self.stop_phone_worker();
         let active = self.inner.active.lock().await.take()?;
         self.inner.timelines.clear();
         self.inner.threads.close();

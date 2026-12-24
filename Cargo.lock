@@ -2286,6 +2286,7 @@ dependencies = [
  "pulseaudio",
  "rodio",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "unicode-segmentation",

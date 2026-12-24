@@ -1675,7 +1675,10 @@ impl Render for TextInput {
             })
             .when(self.bare, |el| {
                 el.when(!multiline, |el| el.h(fs(48.)))
-                    .when(multiline, |el| el.py(px(13.)))
+                    // One line is as high as a finger needs on a phone.
+                    .when(multiline, |el| {
+                        el.py(px(if crate::state::on_phone(cx) { 9. } else { 13. }))
+                    })
             })
             .map(|el| match self.text_size {
                 Some(size) => el.text_size(fs(size)),

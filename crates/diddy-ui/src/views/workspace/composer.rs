@@ -3,7 +3,7 @@
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Focusable as _, MouseButton, MouseDownEvent, Window, div, point, px,
+    ClickEvent, Context, Div, Focusable as _, MouseButton, MouseDownEvent, Window, div, point, px,
     relative,
 };
 
@@ -12,8 +12,10 @@ use super::{Workspace, formatting, send_later};
 use crate::components::{IconButton, Tooltip, focus, h_flex, icon, v_flex};
 use crate::emoji::BoardTab;
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
+use crate::views::phone;
 
 /// The longest name the placeholder spells out, so that it stays one line.
 const PLACEHOLDER_NAME: usize = 32;
@@ -42,6 +44,12 @@ impl Workspace {
                 .selected_room()
                 .map_or("", |room| room.title()),
         );
+        // The title is right above it, and the field is short.
+        let text = if self.state.read(cx).phone {
+            diddy_i18n::t!("Message").to_owned()
+        } else {
+            text
+        };
         self.composer
             .update(cx, |input, cx| input.set_placeholder(text, cx));
     }
@@ -55,6 +63,7 @@ impl Workspace {
         let has_text = !self.composer.read(cx).value().trim().is_empty()
             || self.attachments.read(cx).has_staged();
         let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
+        let phone = self.state.read(cx).phone;
         let recording = self.voice.read(cx).is_active();
         let board_tab = self.board.as_ref().map(|board| board.read(cx).tab());
         // The buttons stay beside the last line while the text grows upwards.
@@ -143,18 +152,25 @@ impl Workspace {
                         .child(self.send_button(has_text, cx)),
                 )
             });
+        let row = if phone {
+            self.phone_composer_row(has_text, recording, cx)
+        } else {
+            row
+        };
         let bounds = self.composer_bounds.clone();
         let card = v_flex()
             .relative()
-            .rounded(radius::CARD)
-            .border_1()
-            .border_color(if focused {
-                theme.ring.opacity(0.7)
-            } else {
-                theme.foreground.opacity(0.10)
+            .when(!phone, |card| {
+                card.border_1()
+                    .border_color(if focused {
+                        theme.ring.opacity(0.7)
+                    } else {
+                        theme.foreground.opacity(0.10)
+                    })
+                    .bg(theme.background.opacity(0.94))
+                    .shadow(theme.shadow_1())
             })
-            .bg(theme.background.opacity(0.94))
-            .shadow(theme.shadow_1())
+            .rounded(radius::CARD)
             .key_context(formatting::CONTEXT)
             .child(record_bounds(bounds.clone()))
             .child(self.attachments.clone())
@@ -183,13 +199,15 @@ impl Workspace {
         let card = self.format_actions(card, cx);
         v_flex()
             .flex_none()
+            // Right under the messages on a phone, where Messages has it.
+            .when(phone, |el| el.child(self.render_seen_by(cx)))
             .child(
                 v_flex()
                     .relative()
                     .w_full()
                     .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
-                    .px(px(16.))
+                    .px(px(if phone { 12. } else { 16. }))
                     .children(self.render_autocomplete(cx))
                     .child(self.send_later.bar.clone())
                     .child(card)
@@ -213,7 +231,66 @@ impl Workspace {
                             .child(notice)
                     })),
             )
-            .child(self.render_seen_by(cx))
+            .when(!phone, |el| el.child(self.render_seen_by(cx)))
+            .when(phone, |el| el.pb(px(8.)))
+    }
+
+    /// The row of a phone, as in Messages: a round button for everything one can add, and the
+    /// field with the microphone at its end or, once there is something to send, the arrow. The
+    /// keyboard has emoji; those of the room and the stickers are in the menu.
+    fn phone_composer_row(&self, has_text: bool, recording: bool, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let end = if has_text && !recording {
+            self.send_button(true, cx).into_any_element()
+        } else {
+            self.voice.clone().into_any_element()
+        };
+        let round = px(TOUCH_TARGET / 2.);
+        let field = phone::glass(h_flex(), &theme)
+            .flex_1()
+            .min_w_0()
+            .items_end()
+            .min_h(px(TOUCH_TARGET))
+            .rounded(round)
+            .when(!recording, |el| {
+                el.pl(px(16.))
+                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
+            })
+            .when(recording, |el| el.justify_end())
+            .child(end);
+        let add = IconButton::new(
+            "attach",
+            Icon::Plus,
+            diddy_i18n::t!("Add attachment or poll"),
+        )
+        .quiet()
+        .active(self.add_menu.is_some())
+        .on_click({
+            let this = cx.weak_entity();
+            move |event: &ClickEvent, _, cx| {
+                let above = event.position() - point(px(0.), px(28.));
+                this.update(cx, |this, cx| {
+                    this.add_menu = match this.add_menu {
+                        Some(_) => None,
+                        None => Some(above),
+                    };
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        h_flex()
+            .items_end()
+            .gap(px(8.))
+            .when(!recording, |row| {
+                row.child(
+                    phone::glass(h_flex(), &theme)
+                        .flex_none()
+                        .rounded_full()
+                        .child(add),
+                )
+            })
+            .child(field)
     }
 
     fn board_button(
@@ -238,14 +315,21 @@ impl Workspace {
     /// click offers to send later.
     fn send_button(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        let phone = self.state.read(cx).phone;
         let button = div()
             .id("send")
-            .size(px(32.))
+            .size(px(if phone { 36. } else { 32. }))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(radius::SMALL)
+            .map(|el| {
+                if phone {
+                    el.m(px(4.)).rounded_full()
+                } else {
+                    el.rounded(radius::SMALL)
+                }
+            })
             .map(|el| {
                 if ready {
                     el.bg(theme.primary)
@@ -257,8 +341,15 @@ impl Workspace {
                         .hover(|el| el.bg(theme.ghost_hover))
                 }
             })
-            .tooltip(|_, cx| Tooltip::text(diddy_i18n::text(send_later::SEND_TOOLTIP), cx))
-            .child(icon(Icon::Send, px(20.)));
+            // A long press opens the Send Later menu on a phone.
+            .when(!phone, |el| {
+                el.tooltip(|_, cx| Tooltip::text(diddy_i18n::text(send_later::SEND_TOOLTIP), cx))
+            })
+            .child(if phone {
+                icon(Icon::ArrowTop, px(22.))
+            } else {
+                icon(Icon::Send, px(20.))
+            });
         focus::control(button, &theme)
             .cursor_pointer()
             .on_mouse_down(

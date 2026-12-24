@@ -136,6 +136,27 @@ pub fn rows(parts: Parts) -> Vec<Row> {
     rows
 }
 
+/// The rows as a phone shows Home: all chats in one list, the latest first, without categories.
+pub fn latest_first(rows: Vec<Row>) -> Vec<Row> {
+    let (mut chats, mut rest): (Vec<Row>, Vec<Row>) = rows
+        .into_iter()
+        .filter(|row| !matches!(row, Row::Header(_)))
+        .partition(|row| matches!(row, Row::Room { .. }));
+    chats.sort_by_key(|row| match row {
+        Row::Room { room, .. } => std::cmp::Reverse((
+            room.latest.as_ref().map(|latest| latest.at_ms),
+            room.recency,
+        )),
+        _ => std::cmp::Reverse((None, None)),
+    });
+    // The left rooms stay at the end, everything else at the top.
+    let left = rest.iter().position(|row| *row == Row::LeftRooms);
+    let left = left.map(|at| rest.remove(at));
+    rest.extend(chats);
+    rest.extend(left);
+    rest
+}
+
 /// Sums what is unread below each folded header. Its unread rooms are still
 /// listed, so the rows up to the next header have them all.
 fn count_folded(rows: &mut [Row]) {
@@ -303,6 +324,44 @@ mod tests {
 
     fn keys(rows: &[Row]) -> Vec<String> {
         rows.iter().map(Row::key).collect()
+    }
+
+    #[test]
+    fn a_phone_lists_the_chats_by_their_last_message() {
+        let room = |id: &str, at_ms: Option<u64>| Row::Room {
+            room: RoomSummary {
+                latest: at_ms.map(|at_ms| {
+                    Box::new(diddy_core::LatestMessage {
+                        own: false,
+                        sender_name: None,
+                        at_ms,
+                        text: diddy_core::PreviewText::Message,
+                        failed: false,
+                    })
+                }),
+                ..summary(id)
+            },
+            active: false,
+        };
+        let rows = latest_first(vec![
+            Row::Invites(1),
+            Row::Header(header("rooms", false)),
+            room("!silent", None),
+            room("!old", Some(1)),
+            Row::Header(header("direct", true)),
+            room("!new", Some(2)),
+            Row::LeftRooms,
+        ]);
+        assert_eq!(
+            keys(&rows),
+            [
+                "invites",
+                "room:!new",
+                "room:!old",
+                "room:!silent",
+                "left-rooms"
+            ]
+        );
     }
 
     #[test]

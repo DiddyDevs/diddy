@@ -18,6 +18,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
+use crate::phone_model::{TOUCH_TARGET, drawer_width};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
@@ -136,6 +137,29 @@ pub fn drawer_header(
     theme: &Theme,
     at_edge: bool,
 ) -> impl IntoElement {
+    // The drawer is a screen of its own on a phone, with the way back at its start.
+    if theme.cell.is_some() {
+        return h_flex()
+            .h(px(52.))
+            .flex_none()
+            .px(px(4.))
+            .child(
+                IconButton::new("drawer-close", Icon::ChevronLeft, diddy_i18n::t!("Back"))
+                    .on_click(on_close),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_center()
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            // As wide as the button, so that the title is in the middle.
+            .child(div().flex_none().w(px(TOUCH_TARGET)));
+    }
     h_flex()
         .h(px(54.))
         .flex_none()
@@ -318,17 +342,13 @@ fn loading_rows(theme: &Theme) -> AnyElement {
 /// The list as a cached view: typing in the composer redraws the workspace
 /// but reuses the list until it notifies, which it does on every app state
 /// change (#559).
-pub fn cached(list: &Entity<ThreadList>) -> impl IntoElement {
-    list.clone().cached(
-        StyleRefinement::default()
-            .w(PANEL_WIDTH)
-            .h_full()
-            .flex_none(),
-    )
+pub fn cached(list: &Entity<ThreadList>, width: Pixels) -> impl IntoElement {
+    list.clone()
+        .cached(StyleRefinement::default().w(width).h_full().flex_none())
 }
 
 impl Render for ThreadList {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let close = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ThreadListEvent::Close));
         let threads = self.state.read(cx).threads_of(&self.room_id);
@@ -394,11 +414,16 @@ impl Render for ThreadList {
         };
 
         v_flex()
-            .w(PANEL_WIDTH)
+            .w(drawer_width(
+                window.viewport_size().width.into(),
+                PANEL_WIDTH,
+            ))
             .h_full()
             .flex_none()
-            .border_l_1()
-            .border_color(theme.border)
+            .when(theme.cell.is_none(), |el| {
+                el.border_l_1().border_color(theme.border)
+            })
+            .when(theme.cell.is_some(), |el| el.bg(theme.background))
             .child(drawer_header(
                 diddy_i18n::t!("Threads"),
                 close,

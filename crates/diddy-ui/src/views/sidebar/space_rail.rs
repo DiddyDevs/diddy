@@ -19,6 +19,7 @@ use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::VerifySession;
 use crate::views::settings::OpenDevicesSettings;
+use crate::views::titlebar;
 
 /// Rail buttons and the avatars inside them.
 pub(super) const TILE: f32 = 42.;
@@ -375,10 +376,16 @@ pub fn cached_rail(rail: &Entity<SpaceRail>) -> impl IntoElement {
 }
 
 impl Render for SpaceRail {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.render_rail(cx))
+        let top = titlebar::rail_top(titlebar::OVERLAY, window.is_fullscreen());
+        let rail = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.render_rail(cx));
+        v_flex()
+            .size_full()
+            .pt(px(top))
+            .child(div().flex_1().min_h_0().child(rail))
     }
 }
 
@@ -404,8 +411,8 @@ fn rail_tile_frame(
 ) -> AnyElement {
     let recorded = bounds.clone();
     let pill_height = if selected { SELECTED_PILL } else { HOVER_PILL };
-    // The tile is centred in the 66 px rail, so a 42 px tile's left edge is
-    // 12 px in.
+    // The tile is centred in the rail: in a 66 px rail, a 42 px tile's left edge
+    // is 12 px in.
     let edge = (super::RAIL_WIDTH - size) / 2.;
     let pill = div()
         .absolute()

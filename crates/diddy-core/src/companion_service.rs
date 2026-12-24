@@ -90,7 +90,7 @@ fn own_phone_state(
 }
 
 /// Sends to our own devices, always encrypted. Fails when no device got it.
-async fn send(client: &Client, message: &Outgoing) -> Result<()> {
+pub(crate) async fn send(client: &Client, message: &Outgoing) -> Result<()> {
     let own_user = client.user_id().context("not signed in")?;
     let encryption = client.encryption();
     let mut devices = Vec::new();

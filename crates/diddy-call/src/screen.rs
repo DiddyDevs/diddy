@@ -81,7 +81,7 @@ pub fn list_sources() -> Vec<ShareSource> {
 /// Converts a captured BGRA frame (what libyuv calls ARGB on little-endian
 /// machines) to the I420 the SDK publishes, scaled down when the screen is
 /// larger than a share publishes (see [`share_frame_size`]).
-fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFrame> {
+pub(crate) fn to_i420(data: &[u8], width: u32, height: u32, stride: u32) -> Option<VideoFrame> {
     if width == 0 || height == 0 || stride < width * 4 {
         return None;
     }
@@ -182,6 +182,8 @@ pub struct ScreenCapture {
     /// Fires when capturing failed for good: the portal's picker was
     /// cancelled or refused, or the screen went away.
     failed: tokio::sync::oneshot::Receiver<()>,
+    /// The sound that comes with the pictures, from a phone.
+    sound: Option<async_channel::Receiver<Vec<i16>>>,
 }
 
 impl ScreenCapture {
@@ -218,6 +220,7 @@ impl ScreenCapture {
             stop,
             thread: Some(thread),
             failed,
+            sound: None,
         };
         match ready_rx.await {
             Ok(Ok(())) => {
@@ -227,6 +230,46 @@ impl ScreenCapture {
             Ok(Err(message)) => bail!(message),
             Err(_) => bail!("the capture thread stopped unexpectedly"),
         }
+    }
+
+    /// Shares the screen of this phone: waits for the extension that records it, which the user
+    /// starts in a dialog of the system.
+    #[cfg(any(target_os = "ios", feature = "test-control"))]
+    pub fn of_this_phone(track: Arc<dyn LocalTrackHandle>) -> Result<Self> {
+        let listener = crate::broadcast::listen()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (failed_tx, failed) = tokio::sync::oneshot::channel();
+        let (sound_tx, sound) = async_channel::bounded(20);
+        let preview = FrameSlot::new();
+        let (slot, thread_stop) = (preview.clone(), stop.clone());
+        let watchers = Watchers::follow(track.clone());
+        let thread = std::thread::Builder::new()
+            .name("diddy-screen-of-phone".into())
+            .spawn(move || {
+                let share = crate::broadcast::Share {
+                    sender: &FrameSender::new(track),
+                    preview: &slot,
+                    watchers: &watchers,
+                    sound: sound_tx,
+                    stop: &thread_stop,
+                };
+                if !crate::broadcast::run(listener, &share) {
+                    let _ = failed_tx.send(());
+                }
+            })
+            .context("could not start the capture thread")?;
+        Ok(Self {
+            preview,
+            stop,
+            thread: Some(thread),
+            failed,
+            sound: Some(sound),
+        })
+    }
+
+    /// The sound that comes with the pictures, if it does.
+    pub fn sound(&self) -> Option<async_channel::Receiver<Vec<i16>>> {
+        self.sound.clone()
     }
 
     /// Resolves once capturing failed for good; never while it runs or after
@@ -248,7 +291,7 @@ impl Drop for ScreenCapture {
 }
 
 /// Gives captured frames to the published track.
-struct FrameSender {
+pub(crate) struct FrameSender {
     track: Arc<dyn LocalTrackHandle>,
     started: Instant,
     /// Off while nobody watches and frames are only captured for the preview.
@@ -258,8 +301,17 @@ struct FrameSender {
 }
 
 impl FrameSender {
+    pub(crate) fn new(track: Arc<dyn LocalTrackHandle>) -> Self {
+        Self {
+            track,
+            started: Instant::now(),
+            sending: AtomicBool::new(false),
+            last: Mutex::new(None),
+        }
+    }
+
     /// Whether the track took the frame.
-    fn send(&self, mut video: VideoFrame) -> bool {
+    pub(crate) fn send(&self, mut video: VideoFrame) -> bool {
         video.timestamp_us = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(0);
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(encoder_demand::miniature(&video));
@@ -271,7 +323,7 @@ impl FrameSender {
     }
 
     /// Makes the encoder let go of its buffers (see [`encoder_demand`]).
-    fn send_miniature(&self) {
+    pub(crate) fn send_miniature(&self) {
         let last = self
             .last
             .lock()
@@ -313,13 +365,7 @@ fn capture_loop(
 
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in_callback = failed.clone();
-    let started = Instant::now();
-    let sender = Arc::new(FrameSender {
-        track,
-        started,
-        sending: AtomicBool::new(false),
-        last: Mutex::new(None),
-    });
+    let sender = Arc::new(FrameSender::new(track));
     let (callback_sender, callback_preview) = (sender.clone(), preview.clone());
     capturer.start_capture(selected, move |result| match result {
         Ok(frame) => {

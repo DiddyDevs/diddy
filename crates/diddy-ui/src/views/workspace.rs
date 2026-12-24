@@ -5,8 +5,8 @@ use web_time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
-    Task, Window, div, px,
+    BackGestureEvent, Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString,
+    StyleRefinement, Task, Window, div, px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -15,6 +15,7 @@ use super::media_message::OpenViewer;
 use super::message_actions::MessageIntent;
 use super::onboarding::OnboardingGuide;
 use super::pdf_viewer::{PdfViewer, PdfViewerEvent};
+use super::phone::GoBack;
 use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
@@ -27,6 +28,7 @@ use super::{
 use crate::components::{ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
+use crate::phone_model::{self, drawer_width};
 use crate::plugins;
 use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
@@ -44,6 +46,7 @@ mod formatting;
 mod header;
 mod membership;
 mod pages;
+mod phone;
 mod pin_menu;
 mod seen_by;
 use seen_by::ReadersDialog;
@@ -65,6 +68,8 @@ pub struct Workspace {
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
     rail: Entity<SpaceRail>,
+    /// Where a press at the window's top began, see `titlebar::drag_by_top`.
+    window_drag: Option<gpui::Point<gpui::Pixels>>,
     security: Entity<SecurityCenter>,
     /// The settings window covers the workspace and shows the security
     /// dialogs itself, so the workspace leaves them out meanwhile.
@@ -155,6 +160,12 @@ pub struct Workspace {
     header: header::HeaderUi,
     /// The selected room's pinned messages and their pop-out.
     pins: pin_menu::Pins,
+    /// The room sliding over the lists of a phone.
+    nav: phone_model::nav::Nav,
+    /// This device as the camera and microphone of the user's computer.
+    phone_role: Entity<super::phone_role::PhoneRoleSheet>,
+    /// [`AppState::moves`] as `nav` knows it.
+    nav_moves: u64,
 }
 
 impl Workspace {
@@ -427,6 +438,7 @@ impl Workspace {
             rail,
             security: security.clone(),
             settings_open: false,
+            window_drag: None,
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
@@ -472,6 +484,9 @@ impl Workspace {
             quick_search: None,
             header: header::HeaderUi::default(),
             pins: pin_menu::Pins::default(),
+            nav: Default::default(),
+            phone_role: cx.new(super::phone_role::PhoneRoleSheet::new),
+            nav_moves: 0,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -801,7 +816,10 @@ impl Workspace {
         };
         let chat_column = chat.then(|| {
             v_flex()
-                .w(px(header::CALL_CHAT_WIDTH))
+                .w(drawer_width(
+                    window.viewport_size().width.into(),
+                    px(header::CALL_CHAT_WIDTH),
+                ))
                 .when(layout.overlay_chat, |el| {
                     el.absolute()
                         .right_0()
@@ -903,20 +921,40 @@ impl Render for Workspace {
         let sync = super::sync_banner::render(&state.sync, state.session_expired, cx);
         let notices = sync.into_iter().chain(expired);
         let update_card = super::update_banner::render(&self.state, cx);
-        // macOS: the row under the traffic lights that drags the window.
-        let title = prefs::get(cx)
-            .dynamic_page_title
-            .then(|| crate::desktop::current_window_title(cx));
-        let titlebar = super::titlebar::row(title, cx);
         let page = self.page_view(cx);
-        let width = window.viewport_size().width.into();
-        let members_fit = header::members_fit(width);
+        let width: f32 = window.viewport_size().width.into();
+        // A phone shows either the lists or what is open, and drawers cover the room.
+        let phone = self.state.read(cx).phone;
+        let content = !phone || !self.state.read(cx).shows_lists();
+        // macOS: the traffic lights sit in the rail. A narrow window has none,
+        // so it keeps a row for them.
+        let titlebar = phone
+            .then(|| {
+                let title = prefs::get(cx)
+                    .dynamic_page_title
+                    .then(|| crate::desktop::current_window_title(cx));
+                super::titlebar::row(title, cx)
+            })
+            .flatten();
+        let in_rail = super::titlebar::OVERLAY && !phone;
+        let openness = if phone {
+            self.phone_slide(window, cx)
+        } else {
+            1.
+        };
+        let drawer = |beside_room| drawer_width(width, beside_room);
+        let members_fit = phone || header::members_fit(width);
         let thread = self
             .thread_panel()
-            .map(|panel| super::thread_panel::cached(&panel).into_any_element())
+            .map(|panel| {
+                super::thread_panel::cached(&panel, drawer(super::thread_list::PANEL_WIDTH))
+                    .into_any_element()
+            })
             .or_else(|| {
-                self.thread_list()
-                    .map(|list| super::thread_list::cached(&list).into_any_element())
+                self.thread_list().map(|list| {
+                    super::thread_list::cached(&list, drawer(super::thread_list::PANEL_WIDTH))
+                        .into_any_element()
+                })
             });
         let state = self.state.read(cx);
         let chat = state.calls.chat_open
@@ -940,8 +978,21 @@ impl Render for Workspace {
         } else {
             members_fit
         }
-        .then(|| self.member_panel())
-        .flatten();
+        .then(|| self.member_panel(drawer(super::member_panel::PANEL_WIDTH)))
+        .flatten()
+        .map(|panel| {
+            if phone {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(theme.card)
+                    .occlude()
+                    .child(panel)
+                    .into_any_element()
+            } else {
+                panel
+            }
+        });
         // The card's children are clipped to a rectangle, so the one at its
         // right edge rounds its own corners (see `header::right_edge`).
         let thread_shown = page.is_none() && thread.is_some();
@@ -950,19 +1001,103 @@ impl Render for Workspace {
             thread_shown,
             thread_shown && layout.overlay_thread,
         );
-        let thread_at_edge = edge == header::RightEdge::Thread;
-        let room_at_edge = edge == header::RightEdge::Content && page.is_none();
+        // A phone's card fills the window and has no round corners.
+        let thread_at_edge = !phone && edge == header::RightEdge::Thread;
+        let room_at_edge = !phone && edge == header::RightEdge::Content && page.is_none();
         if let Some(panel) = self.thread_panel() {
             panel.update(cx, |panel, cx| panel.set_at_edge(thread_at_edge, cx));
         }
         if let Some(list) = self.thread_list() {
             list.update(cx, |list, cx| list.set_at_edge(thread_at_edge, cx));
         }
+        let card = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_stretch()
+            .overflow_hidden()
+            .bg(theme.card)
+            .when(!phone, |card| {
+                card.mt(px(8.))
+                    .mb(px(8.))
+                    .mr(px(8.))
+                    .rounded(radius::CARD)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.shadow_2())
+            })
+            .relative()
+            .when(!phone, |card| {
+                card.child(super::sidebar::cached(&self.sidebar))
+            })
+            .when(content, |row| match page {
+                Some(page) => row.child(page).children(members),
+                None => row
+                    .child(self.render_room(layout, room_at_edge, window, cx))
+                    .children(thread.map(|panel| {
+                        if layout.overlay_thread {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .h_full()
+                                .rounded_r(radius::CARD_INNER)
+                                .bg(theme.card)
+                                .occlude()
+                                .child(panel)
+                                .into_any_element()
+                        } else {
+                            panel
+                        }
+                    }))
+                    .children(members),
+            });
+        // Beside the rail a notice is not under the traffic lights.
+        let (notices, beside_rail): (Vec<_>, Vec<_>) = if in_rail {
+            (Vec::new(), notices.collect())
+        } else {
+            (notices.collect(), Vec::new())
+        };
+        let body = if phone {
+            self.phone_columns(card, openness, cx).into_any_element()
+        } else {
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .child(super::sidebar::cached_rail(&self.rail))
+                .map(|body| {
+                    if beside_rail.is_empty() {
+                        body.child(card)
+                    } else {
+                        body.child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .children(beside_rail)
+                                .child(card.min_h_0()),
+                        )
+                    }
+                })
+                .into_any_element()
+        };
         v_flex()
+            .map(|root| {
+                if in_rail {
+                    super::titlebar::drag_by_top(root, |this: &mut Self| &mut this.window_drag, cx)
+                } else {
+                    root
+                }
+            })
             .size_full()
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_workspace_key_down))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+            .when(phone, |el| {
+                el.on_back_gesture(cx.listener(|this, event: &BackGestureEvent, window, cx| {
+                    this.on_back_gesture(event, window, cx)
+                }))
+            })
             // Push to talk hears its key wherever the focus is, and lets it
             // through.
             .capture_key_down(|event, window, cx| {
@@ -983,52 +1118,7 @@ impl Render for Workspace {
             })
             .children(titlebar)
             .children(notices)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(super::sidebar::cached_rail(&self.rail))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_stretch()
-                            .mt(px(8.))
-                            .mb(px(8.))
-                            .mr(px(8.))
-                            .overflow_hidden()
-                            .rounded(radius::CARD)
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.card)
-                            .shadow(theme.shadow_2())
-                            .relative()
-                            .child(super::sidebar::cached(&self.sidebar))
-                            .map(|row| match page {
-                                Some(page) => row.child(page).children(members),
-                                None => row
-                                    .child(self.render_room(layout, room_at_edge, window, cx))
-                                    .children(thread.map(|panel| {
-                                        if layout.overlay_thread {
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .right_0()
-                                                .h_full()
-                                                .rounded_r(radius::CARD_INNER)
-                                                .bg(theme.card)
-                                                .occlude()
-                                                .child(panel)
-                                                .into_any_element()
-                                        } else {
-                                            panel
-                                        }
-                                    }))
-                                    .children(members),
-                            }),
-                    ),
-            )
+            .child(body)
             .children(super::incoming_call::render(&self.state, cx))
             .children(update_card)
             // Dialogs fill the whole workspace, so they come last.
@@ -1046,12 +1136,14 @@ impl Render for Workspace {
             .children(self.render_source_dialog(cx))
             .children(self.send_later_dialog())
             .children(self.render_topic_viewer(cx))
-            .children(self.render_pin_menu(cx))
+            .children(self.render_pin_menu(window, cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             .children(self.text_viewer.clone())
             .children(self.pdf_viewer.clone())
             .children(self.quick_search_view())
+            // Over everything of the room: the question of the computer, and working for it.
+            .child(self.phone_role.clone())
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))
             // Painted last: installs the single window-level text selection
             // listeners and hides a plugin page's webview when no page area
@@ -1091,6 +1183,41 @@ impl Workspace {
         let attachments = self.attachments.clone();
         let polls = self.poll_dialog.clone();
         let file_view = view.clone();
+        // The narrow composer has no button for it.
+        let menu = if self.state.read(cx).phone {
+            let board = |tab: BoardTab| {
+                let view = view.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                    view.update(cx, |this, cx| {
+                        this.add_menu = None;
+                        this.toggle_board(tab, window, cx);
+                    })
+                    .ok();
+                }
+            };
+            let menu = menu
+                .item_with_icon(diddy_i18n::t!("Emoji"), Icon::Smile, board(BoardTab::Emoji))
+                .item_with_icon(
+                    diddy_i18n::t!("Stickers"),
+                    Icon::Sticker,
+                    board(BoardTab::Sticker),
+                );
+            let view = view.clone();
+            menu.item_with_icon(
+                diddy_i18n::t!("Formatting"),
+                Icon::Alphabet,
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.add_menu = None;
+                        this.toolbar_open = !this.toolbar_open;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
+        } else {
+            menu
+        };
         Some(
             menu.item_with_icon(
                 diddy_i18n::t!("Attach file"),

@@ -73,6 +73,7 @@ impl LobbyView {
             .gap(px(12.))
             .border_b_1()
             .border_color(theme.border)
+            .children(crate::views::phone::back_button(cx))
             .child(
                 Avatar::new(name.clone())
                     .seed(self.space_id.clone())

@@ -282,6 +282,11 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let people = self.call_people_in(&room.id, cx);
+        if self.state.read(cx).phone {
+            return self
+                .render_phone_row(room, people.len(), cx)
+                .into_any_element();
+        }
         let row = self.render_room_row(room, active, focused, people.len(), theme, cx);
         v_flex()
             .flex_none()

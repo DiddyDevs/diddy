@@ -11,6 +11,7 @@ use super::{CallView, join_call};
 use crate::avatar_motion_model::AvatarPlace;
 use crate::components::{Avatar, Button, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::state::on_phone;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// Avatars next to the sentence that says who is in the call.
@@ -326,6 +327,7 @@ impl CallView {
                 });
             })),
             self.device_chevron(CallDeviceKind::Microphone, tone(!prefs.microphone), cx),
+            cx,
         );
         let sound = split(
             "pre-sound-split",
@@ -351,6 +353,7 @@ impl CallView {
                 });
             })),
             self.device_chevron(CallDeviceKind::Speakers, tone(!prefs.sound), cx),
+            cx,
         );
         let camera_tone = if prefs.video {
             Tone::Primary
@@ -382,6 +385,7 @@ impl CallView {
                 });
             })),
             self.device_chevron(CallDeviceKind::Camera, camera_tone, cx),
+            cx,
         );
         h_flex()
             .justify_center()
@@ -501,11 +505,15 @@ impl CallView {
                             .child(body)
                             .children(hint)
                             .child(
-                                h_flex()
-                                    .justify_center()
-                                    .gap(px(12.))
-                                    .children(dismiss)
-                                    .child(join),
+                                // One below the other on a phone, as wide as the screen.
+                                if on_phone(cx) {
+                                    v_flex().w_full().items_stretch()
+                                } else {
+                                    h_flex().justify_center()
+                                }
+                                .gap(px(12.))
+                                .children(dismiss)
+                                .child(join),
                             ),
                     ),
             )
