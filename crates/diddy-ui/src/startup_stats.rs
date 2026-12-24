@@ -184,11 +184,11 @@ pub fn shown_text(cx: &mut App) -> Option<SharedString> {
 
 /// This process's resident memory in bytes, on Linux, macOS and Windows.
 #[cfg(target_family = "wasm")]
-fn resident_memory() -> Option<u64> {
+pub(crate) fn resident_memory() -> Option<u64> {
     None
 }
 #[cfg(not(target_family = "wasm"))]
-fn resident_memory() -> Option<u64> {
+pub(crate) fn resident_memory() -> Option<u64> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
     let pid = sysinfo::get_current_pid().ok()?;

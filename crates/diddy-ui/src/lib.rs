@@ -61,6 +61,7 @@ mod media_decoder {
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;
+mod memory_report;
 mod message_hover_model;
 mod message_menu_model;
 pub mod message_model;
@@ -219,6 +220,7 @@ pub fn init(
     desktop::init(cx);
     idle::init(cx);
     unwatched::init(cx);
+    memory_report::init(cx);
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);
     companion::init(cx);

@@ -200,6 +200,11 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         kinds
     }
 
+    fn texture_bytes(&self) -> usize {
+        let with_texture = self.entries.values().filter(|entry| entry.texture);
+        with_texture.map(|entry| entry.bytes).sum()
+    }
+
     /// Takes out what has to go for the budget, the longest unseen first.
     fn trim(&mut self, now: Duration) -> Vec<K> {
         let mut freed = Vec::new();
@@ -314,6 +319,11 @@ pub fn usage(cx: &mut App) -> Vec<Usage> {
     kinds.push(crate::media_cache::blur_usage(cx));
     kinds.push(crate::originals::usage(cx));
     kinds
+}
+
+/// The pictures that also have a texture, which takes as much again.
+pub fn texture_bytes(cx: &mut App) -> usize {
+    cx.default_global::<Media>().ledger.texture_bytes()
 }
 
 impl Key {
@@ -672,6 +682,9 @@ mod tests {
         usage.sort_by_key(|usage| usage.kind);
         let told: Vec<_> = usage.iter().map(|u| (u.kind, u.entries, u.bytes)).collect();
         assert_eq!(told, [("avatars", 1, 5), ("photos", 2, 2 * PHOTO)]);
+        assert_eq!(ledger.texture_bytes(), 2 * PHOTO + 5);
+        ledger.sweep(NOW + KEEP_TEXTURE);
+        assert_eq!(ledger.texture_bytes(), 5, "avatars keep theirs");
     }
 
     #[test]

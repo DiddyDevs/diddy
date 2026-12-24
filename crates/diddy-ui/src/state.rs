@@ -898,12 +898,14 @@ impl AppState {
         &self.core
     }
 
+    /// The core of the account on screen and those in the background.
+    pub(crate) fn cores(&self) -> impl Iterator<Item = &Core> {
+        std::iter::once(&self.core).chain(self.background.iter().map(|account| &account.core))
+    }
+
     /// See [`Core::release_memory`]; also for the accounts in the background.
     pub(crate) fn release_memory(&self) {
-        self.core.release_memory();
-        for account in &self.background {
-            account.core.release_memory();
-        }
+        self.cores().for_each(Core::release_memory);
     }
 
     /// The signed-in user.
