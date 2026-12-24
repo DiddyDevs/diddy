@@ -6,7 +6,7 @@
 #   DIDDY_DIST_DIR          output directory, default <repo>/dist
 #   DIDDY_VERSION           version for the bundle and the file name, see packaging/version.sh
 #
-# Requires macOS with Xcode, rsvg-convert (`brew install librsvg`) and rustup. The third-party
+# Requires macOS with Xcode and rustup. The third-party
 # notices go into the app when `cargo xtask notices` has written them.
 set -euo pipefail
 
@@ -19,7 +19,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 
-for tool in cargo xcrun rsvg-convert zip; do
+for tool in cargo xcrun sips zip; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
 		echo "error: $tool is required" >&2
 		exit 1
@@ -40,15 +40,19 @@ if [[ -f "$root/THIRD_PARTY_NOTICES.md" ]]; then
 	cp "$root/THIRD_PARTY_NOTICES.md" "$app/THIRD_PARTY_NOTICES.txt"
 fi
 
-# 2. The icon, without transparent corners: iOS rounds them itself.
-render_icon() { # <pixel size> <name>
-	rsvg-convert -w "$1" -h "$1" --background-color '#e5517c' \
-		"$root/assets/icons/diddy-pink-rounded.svg" -o "$app/AppIcon$2.png"
-}
-render_icon 120 60x60@2x
-render_icon 180 60x60@3x
-render_icon 152 76x76@2x~ipad
-render_icon 167 83.5x83.5@2x~ipad
+# 2. The icons one can choose from (crates/diddy-ui/src/app_icon.rs), pink being the one it starts
+#    with. They have no transparent corners: iOS rounds them itself.
+for icon in "$packaging"/ios/icons/*.png; do
+	name=$(basename "$icon" .png)
+	while read -r side size; do
+		sips -s format png -z "$side" "$side" "$icon" --out "$app/$name$size.png" >/dev/null
+	done <<-'SIZES'
+		120 60x60@2x
+		180 60x60@3x
+		152 76x76@2x~ipad
+		167 83.5x83.5@2x~ipad
+	SIZES
+done
 
 # 3. The extension that records the whole screen.
 extension="$app/PlugIns/DiddyBroadcast.appex"

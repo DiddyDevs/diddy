@@ -44,16 +44,178 @@
 		<string>arm64</string>
 		<string>metal</string>
 	</array>
+	<!-- The icons one can choose in the settings (crates/diddy-ui/src/app_icon.rs), from
+	     packaging/ios/icons. An iPad only reads its own list. -->
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>
 		<dict>
 			<key>CFBundleIconFiles</key>
 			<array>
-				<string>AppIcon60x60</string>
-				<string>AppIcon76x76</string>
-				<string>AppIcon83.5x83.5</string>
+				<string>pink60x60</string>
 			</array>
+		</dict>
+		<key>CFBundleAlternateIcons</key>
+		<dict>
+			<key>blue</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>blue60x60</string>
+				</array>
+			</dict>
+			<key>purple</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>purple60x60</string>
+				</array>
+			</dict>
+			<key>black</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>black60x60</string>
+				</array>
+			</dict>
+			<key>magenta</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>magenta60x60</string>
+				</array>
+			</dict>
+			<key>valentine</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>valentine60x60</string>
+				</array>
+			</dict>
+			<key>easter</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>easter60x60</string>
+				</array>
+			</dict>
+			<key>halloween</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>halloween60x60</string>
+				</array>
+			</dict>
+			<key>christmas</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>christmas60x60</string>
+				</array>
+			</dict>
+			<key>newyear</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>newyear60x60</string>
+				</array>
+			</dict>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>pink60x60</string>
+				<string>pink76x76</string>
+				<string>pink83.5x83.5</string>
+			</array>
+		</dict>
+		<key>CFBundleAlternateIcons</key>
+		<dict>
+			<key>blue</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>blue60x60</string>
+					<string>blue76x76</string>
+					<string>blue83.5x83.5</string>
+				</array>
+			</dict>
+			<key>purple</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>purple60x60</string>
+					<string>purple76x76</string>
+					<string>purple83.5x83.5</string>
+				</array>
+			</dict>
+			<key>black</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>black60x60</string>
+					<string>black76x76</string>
+					<string>black83.5x83.5</string>
+				</array>
+			</dict>
+			<key>magenta</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>magenta60x60</string>
+					<string>magenta76x76</string>
+					<string>magenta83.5x83.5</string>
+				</array>
+			</dict>
+			<key>valentine</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>valentine60x60</string>
+					<string>valentine76x76</string>
+					<string>valentine83.5x83.5</string>
+				</array>
+			</dict>
+			<key>easter</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>easter60x60</string>
+					<string>easter76x76</string>
+					<string>easter83.5x83.5</string>
+				</array>
+			</dict>
+			<key>halloween</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>halloween60x60</string>
+					<string>halloween76x76</string>
+					<string>halloween83.5x83.5</string>
+				</array>
+			</dict>
+			<key>christmas</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>christmas60x60</string>
+					<string>christmas76x76</string>
+					<string>christmas83.5x83.5</string>
+				</array>
+			</dict>
+			<key>newyear</key>
+			<dict>
+				<key>CFBundleIconFiles</key>
+				<array>
+					<string>newyear60x60</string>
+					<string>newyear76x76</string>
+					<string>newyear83.5x83.5</string>
+				</array>
+			</dict>
 		</dict>
 	</dict>
 	<key>UILaunchScreen</key>
@@ -76,6 +238,9 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- Up to 120 frames per second where the display has them. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

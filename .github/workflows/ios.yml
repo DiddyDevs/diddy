@@ -34,8 +34,6 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           targets: aarch64-apple-ios
-      - name: System packages
-        run: brew install librsvg
       - name: Build
         env:
           # Whole-program optimisation takes too long for a build to try.
