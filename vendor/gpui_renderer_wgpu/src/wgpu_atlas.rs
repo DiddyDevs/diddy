@@ -20,11 +20,35 @@ const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
     height: DevicePixels(1024),
 };
 
+/// Diddy patch: the first page of a kind. Much of what is drawn fits into it.
+const FIRST_ATLAS_SIZE: Size<DevicePixels> = Size {
+    width: DevicePixels(512),
+    height: DevicePixels(512),
+};
+
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
+/// Diddy patch: images above the size of an avatar come and go. On a shared page
+/// they would leave holes that the avatars next to them keep alive.
+const DEDICATED_IMAGE_THRESHOLD: i32 = 128;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
 
-fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
-    size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
+fn is_dedicated_size(size: Size<DevicePixels>, is_image: bool) -> bool {
+    let threshold = if is_image {
+        DEDICATED_IMAGE_THRESHOLD
+    } else {
+        DEDICATED_TEXTURE_THRESHOLD
+    };
+    size.width.0 > threshold || size.height.0 > threshold
+}
+
+/// The size of a new shared page for a tile of `size`; `first` if there is no other.
+fn page_size(size: Size<DevicePixels>, first: bool) -> Size<DevicePixels> {
+    let half = FIRST_ATLAS_SIZE.width.0 / 2;
+    if first && size.width.0 <= half && size.height.0 <= half {
+        FIRST_ATLAS_SIZE
+    } else {
+        DEFAULT_ATLAS_SIZE
+    }
 }
 
 fn device_size_to_etagere(size: Size<DevicePixels>) -> etagere::Size {
@@ -400,7 +424,7 @@ impl WgpuAtlasTextures {
         {
             return None;
         }
-        let dedicated = is_dedicated_size(size);
+        let dedicated = is_dedicated_size(size, is_image);
         if !dedicated {
             let textures = &mut self.storage[texture_kind];
 
@@ -434,7 +458,10 @@ impl WgpuAtlasTextures {
         let size = if dedicated {
             min_size.min(&max_atlas_size)
         } else {
-            DEFAULT_ATLAS_SIZE.min(&max_atlas_size)
+            let first = !self.storage[kind]
+                .iter_mut()
+                .any(|texture| !texture.dedicated && texture.is_image == is_image);
+            page_size(min_size, first).min(&max_atlas_size)
         };
         let format = match kind {
             AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
@@ -744,8 +771,8 @@ mod tests {
             height: DevicePixels(64),
         };
         let medium = Size {
-            width: DevicePixels(500),
-            height: DevicePixels(500),
+            width: DevicePixels(128),
+            height: DevicePixels(128),
         };
 
         let make_key = |image_id: usize| {
@@ -846,6 +873,20 @@ mod tests {
     }
 
     #[test]
+    fn pages_start_small_and_pictures_get_their_own_texture() {
+        let square = |side| Size {
+            width: DevicePixels(side),
+            height: DevicePixels(side),
+        };
+        assert_eq!(page_size(square(96), true), FIRST_ATLAS_SIZE);
+        assert_eq!(page_size(square(96), false), DEFAULT_ATLAS_SIZE);
+        assert_eq!(page_size(square(300), true), DEFAULT_ATLAS_SIZE);
+        assert!(!is_dedicated_size(square(128), true));
+        assert!(is_dedicated_size(square(129), true));
+        assert!(!is_dedicated_size(square(512), false));
+    }
+
+    #[test]
     fn oversized_tiles_use_dedicated_exact_size_textures() -> anyhow::Result<()> {
         let (device, queue) = test_device_and_queue()?;
         let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
@@ -921,7 +962,7 @@ mod tests {
                 .expect("callback returns Some")
         };
 
-        for (base_id, transient_side) in [(0usize, 1000i32), (100usize, 500i32)] {
+        for (base_id, transient_side) in [(0usize, 1000i32), (100usize, 128i32)] {
             let transient_size = Size {
                 width: DevicePixels(transient_side),
                 height: DevicePixels(transient_side),
