@@ -12,8 +12,8 @@ use gpui::{AnyElement, ElementId, Entity, FontWeight, Window, div, px};
 use crate::components::{Avatar, Button, EmptyState, IconButton, h_flex, icon, skeleton, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
-    SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_EXPIRED, SAVED_GONE, SAVED_NOT_JOINED,
-    saved_heading, saved_preview,
+    SAVED_EMPTY_ON_PHONE, SAVED_EMPTY_TEXT, SAVED_EMPTY_TITLE, SAVED_EXPIRED, SAVED_GONE,
+    SAVED_NOT_JOINED, saved_heading, saved_preview,
 };
 use crate::saved_store::{self, SavedStore};
 use crate::state::AppState;
@@ -282,7 +282,14 @@ impl SavedView {
                 Icon::Bookmark,
                 diddy_i18n::text(SAVED_EMPTY_TITLE).to_owned(),
             )
-            .text(diddy_i18n::text(SAVED_EMPTY_TEXT).to_owned())
+            .text(
+                diddy_i18n::text(if crate::state::on_phone(cx) {
+                    SAVED_EMPTY_ON_PHONE
+                } else {
+                    SAVED_EMPTY_TEXT
+                })
+                .to_owned(),
+            )
             .into_any_element();
         }
         list_card(theme)

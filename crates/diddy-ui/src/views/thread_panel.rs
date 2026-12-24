@@ -1183,7 +1183,8 @@ impl ThreadPanel {
                         .children(failed),
                 ),
             )
-            .when(available.any(), |row| {
+            // A phone has the menu of a long press for it.
+            .when(available.any() && theme.cell.is_none(), |row| {
                 row.child(
                     div()
                         .absolute()

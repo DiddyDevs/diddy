@@ -584,8 +584,12 @@ impl Render for RoomSettingsDialog {
             .when(page_shown == Page::MediaFiles, |el| {
                 el.track_scroll(&self.media.scroll)
             })
-            // Nothing beside the column on a phone: the header has the room for its button.
-            .child(kit::centered(column).when(phone, |el| el.pr_0()));
+            // As wide as the list of the pages on a phone.
+            .child(if phone {
+                div().px(px(16.)).child(column.w_full())
+            } else {
+                kit::centered(column)
+            });
         // Under the header, so it shows wherever the page is scrolled to.
         let error = self.error.clone().map(|error| {
             div()

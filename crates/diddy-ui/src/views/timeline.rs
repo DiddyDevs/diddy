@@ -1802,7 +1802,7 @@ impl TimelineView {
             _ => false,
         };
         let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
-        let bar = (available.any() && self.shows_bar(ix, &event))
+        let bar = (!phone && available.any() && self.shows_bar(ix, &event))
             .then(|| self.render_action_bar(ix, &event, available, group_start, cx));
         let content = match (editor, &event.card, &event.content) {
             (Some(editor), _, _) => editor,

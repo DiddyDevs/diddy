@@ -3008,7 +3008,8 @@
     "Hold a finger on a person in a call to set how loud they are for you. It lasts until you leave the call.": "Halte den Finger auf eine Person in einem Anruf, um ihre Lautstärke für dich einzurichten. Sie gilt, bis du den Anruf verlässt.",
     "Messages, their sounds and call ringing on this device.": "Nachrichten, ihre Töne und das Klingeln bei Anrufen auf diesem Gerät.",
     "Mentions and new messages that notify you show up here.": "Hier erscheinen Erwähnungen und neue Nachrichten, die dich benachrichtigen.",
-    "New": "Neu"
+    "New": "Neu",
+    "Hold a finger on a message and choose Save message. Your list is the same on all your devices.": "Halte den Finger auf eine Nachricht und wähle Nachricht speichern. Deine Liste ist auf allen deinen Geräten gleich."
   },
   "contexts": {
     "button": {

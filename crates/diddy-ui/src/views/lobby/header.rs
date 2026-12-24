@@ -164,12 +164,13 @@ impl LobbyView {
                             });
                         })),
                     )
-                    .child(
+                    // On a phone the arrow at the start does it.
+                    .children(theme.cell.is_none().then(|| {
                         header_button("lobby-close", Icon::Cross, t!("Close"), false, &theme)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |state, cx| state.close_page(cx))
-                            })),
-                    ),
+                            }))
+                    })),
             )
             .into_any_element()
     }
