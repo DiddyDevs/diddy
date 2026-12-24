@@ -1399,11 +1399,11 @@ mod tests {
             let got = take(&mut source).expect("sound");
             assert!((got - want).abs() <= 1, "sample {index}: {got}, not {want}");
         }
-        assert!(
-            held(&feed) < 2 * FEED_CHUNK_SAMPLES * 4,
-            "held {}",
-            held(&feed)
-        );
+        // The decoder goes on beside the test, so how much it has by now is its affair: up to the
+        // window, which is far less than what comes before.
+        let (held, start) = (held(&feed), started_at(&feed));
+        assert!(held <= WINDOW_SAMPLES + FEED_CHUNK_SAMPLES, "held {held}");
+        assert!(start >= past - WINDOW_SAMPLES, "decoded from {start}");
         // The end is where the file ends.
         source.try_seek(at(count as usize + 5)).unwrap();
         assert_eq!(take(&mut source), None);
