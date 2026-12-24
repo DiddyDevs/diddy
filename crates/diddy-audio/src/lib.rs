@@ -4,6 +4,9 @@
 mod custom_sounds;
 mod decode;
 mod feed;
+#[cfg(test)]
+mod hostile;
+mod mp4;
 mod playback;
 mod recorder;
 mod soundboard;

@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 #[cfg(target_os = "ios")]
 use keyring_core as keyring;
+#[cfg(target_os = "ios")]
 use std::sync::Once;
 
 use diddy_core::keychain::{Keychain, KeychainSecrets, SERVICE};

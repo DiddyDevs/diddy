@@ -18,6 +18,7 @@ use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
+use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
@@ -240,8 +241,17 @@ pub fn caption_of(
         body: body.to_owned(),
         formatted_html: formatted
             .filter(|f| f.format == MessageFormat::Html)
-            .map(|f| f.body.clone()),
+            .map(sanitized_html),
     })
+}
+
+/// The SDK sanitizes the HTML of text messages but leaves captions as sent, so
+/// they get the same here: its bound on abusive HTML (vendor/ruma-html), off
+/// the UI thread. Like the timeline, which uses the compat mode.
+fn sanitized_html(formatted: &FormattedBody) -> String {
+    let mut formatted = formatted.clone();
+    formatted.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
+    formatted.body
 }
 
 /// The kind of attachment for a MIME type, as sent in `msgtype`.
@@ -1024,6 +1034,40 @@ mod tests {
             caption.and_then(|c| c.formatted_html).as_deref(),
             Some("<b>My</b> cat")
         );
+    }
+
+    fn caption_html(html: &str) -> String {
+        let html = FormattedBody::html(html);
+        caption_of("caption", Some("cat.png"), Some(&html))
+            .and_then(|caption| caption.formatted_html)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn caption_is_sanitized_like_a_text_message() {
+        let kept = concat!(
+            "<a href=\"https://matrix.to/#/@ava:example.org\">Ava</a> ",
+            "<img data-mx-emoticon=\"\" src=\"mxc://a/b\" alt=\":p:\" height=\"32\"> ",
+            "<span data-mx-spoiler=\"why\">secret</span>",
+            "<pre><code class=\"language-rust\">let a;\n</code></pre>",
+        );
+        // Attributes come out sorted by ruma, so compare as a parser sees them.
+        let normal = |html: &str| matrix_sdk::ruma::html::Html::parse(html).to_string();
+        assert_eq!(caption_html(kept), normal(kept));
+
+        let dropped = caption_html(concat!(
+            "<mx-reply>quoted</mx-reply><script>alert(1)</script>",
+            "<b onclick=\"x\">bold</b>",
+        ));
+        assert_eq!(dropped, "alert(1)<b>bold</b>");
+    }
+
+    #[test]
+    fn a_caption_that_multiplies_its_tags_stays_small() {
+        let tags: String = (0..3_000).map(|i| format!("<b a={i}>")).collect();
+        // 39 KiB, which without the bound makes 18 million elements.
+        let html = format!("<p>{tags}{}", "<p>x".repeat(6_000));
+        assert!(caption_html(&html).len() < 32 << 10);
     }
 
     #[test]

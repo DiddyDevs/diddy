@@ -116,6 +116,15 @@ impl DiddyRoot {
             }
         })
         .detach();
+        // What had the keyboard is gone, for example a closed dialog. Without a focus no action
+        // reaches us: the settings button, "Verify" and shortcuts would do nothing.
+        cx.on_focus_lost(window, |this, window, cx| {
+            window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| this.workspace.read(cx).focus_handle())
+                .focus(window, cx);
+        })
+        .detach();
         state.update(cx, |state, _| {
             state.set_window_focused(window.is_window_active())
         });

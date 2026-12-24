@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
-use diddy_core::{EventContent, EventItem};
+use diddy_core::{EventContent, EventItem, TrustWarning};
 use gpui::prelude::*;
 use gpui::{App, Pixels, Point, Window, div, px};
 
 use super::message_actions::{ActionHandler, MessageAction};
+use super::trust_mark;
 use crate::components::press::rounded_press_mark;
 use crate::components::{Avatar, ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -40,12 +41,19 @@ impl MenuItem {
     }
 }
 
+/// What the menu is about, besides what may be done.
+pub struct MenuSubject {
+    pub has_reactions: bool,
+    /// Explained at the top.
+    pub trust: Option<TrustWarning>,
+}
+
 /// The menu of a message at `position`. `recent_emojis` are the most used
 /// emojis, best first, of which the first few become the quick reactions.
 pub fn message_menu(
     position: Point<Pixels>,
     available: Available,
-    has_reactions: bool,
+    subject: MenuSubject,
     recent_emojis: &[String],
     handler: &ActionHandler,
     theme: &Theme,
@@ -56,13 +64,16 @@ pub fn message_menu(
     let mut menu = ContextMenu::new(position, move |window, cx| dismiss(window, cx));
 
     let quick = quick_reactions(recent_emojis, available.react);
-    if !quick.is_empty() {
-        let handler = handler.clone();
-        let dismiss = on_dismiss.clone();
-        menu = menu.header(quick_reaction_row(quick, handler, dismiss, theme));
+    let quick = (!quick.is_empty())
+        .then(|| quick_reaction_row(quick, handler.clone(), on_dismiss.clone(), theme));
+    let note = subject
+        .trust
+        .map(|warning| trust_mark::menu_note(warning, theme));
+    if quick.is_some() || note.is_some() {
+        menu = menu.header(v_flex().children(note).children(quick));
     }
 
-    for (ix, group) in menu_groups(available, has_reactions)
+    for (ix, group) in menu_groups(available, subject.has_reactions)
         .into_iter()
         .enumerate()
     {
@@ -86,11 +97,18 @@ pub fn message_menu(
     menu
 }
 
+/// The message a phone lifts out of the others.
+pub struct Lifted<'a> {
+    pub event: &'a EventItem,
+    /// Explained under it.
+    pub trust: Option<TrustWarning>,
+    pub time: String,
+}
+
 /// The menu on a phone: the message lifted out of the others with the reactions over it, and what
 /// one can do with it on a sheet below.
 pub fn phone_message_menu(
-    event: &EventItem,
-    time: String,
+    message: Lifted,
     available: Available,
     recent_emojis: &[String],
     handler: &ActionHandler,
@@ -99,7 +117,7 @@ pub fn phone_message_menu(
 ) -> ContextMenu {
     let on_dismiss: Dismiss = Rc::new(on_dismiss);
     let dismiss = on_dismiss.clone();
-    let has_reactions = !event.relations.reactions.is_empty();
+    let has_reactions = !message.event.relations.reactions.is_empty();
     let mut menu = ContextMenu::new(Point::default(), move |window, cx| dismiss(window, cx));
     for (ix, group) in phone_groups(available, has_reactions)
         .into_iter()
@@ -131,7 +149,7 @@ pub fn phone_message_menu(
             .gap(px(10.))
             .px(px(14.))
             .children(reactions)
-            .child(lifted(event, time, theme)),
+            .child(lifted(message, theme)),
     )
 }
 
@@ -194,7 +212,8 @@ fn reaction_bar(
 }
 
 /// The message by itself, a few lines of it.
-fn lifted(event: &EventItem, time: String, theme: &Theme) -> impl IntoElement + use<> {
+fn lifted(message: Lifted, theme: &Theme) -> impl IntoElement + use<> {
+    let Lifted { event, trust, time } = message;
     const LINES: usize = 6;
     let text = match &event.content {
         EventContent::Message { body, .. } => body.clone(),
@@ -250,7 +269,8 @@ fn lifted(event: &EventItem, time: String, theme: &Theme) -> impl IntoElement + 
                         .text_size(fs(15.))
                         .line_height(fs(20.))
                         .child(text),
-                ),
+                )
+                .children(trust.map(|warning| trust_mark::menu_note(warning, theme))),
         )
 }
 

@@ -1116,6 +1116,8 @@ mod tests {
                 category: Default::default(),
                 card: None,
                 card_action: false,
+                trust: None,
+                turns_on_encryption: false,
             };
             let _ = &mut event;
             TimelineItem {
@@ -1344,6 +1346,8 @@ mod tests {
                 mentions_me: false,
                 card: None,
                 card_action: false,
+                trust: None,
+                turns_on_encryption: false,
                 relations: Default::default(),
             }),
         }

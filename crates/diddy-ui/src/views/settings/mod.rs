@@ -583,6 +583,8 @@ impl SettingsView {
             .h_full()
             .flex_none()
             .bg(theme.window)
+            // Leftmost child of the sheet: its fill must follow the sheet's corners.
+            .rounded_l(radius::SHEET_INNER)
             .border_r_1()
             .border_color(theme.border)
             .child(div().flex_none().px(px(8.)).py(px(12.)).child(search_field))

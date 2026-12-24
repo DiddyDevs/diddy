@@ -294,6 +294,8 @@ impl Workspace {
             .min_h_0()
             .overflow_y_scroll()
             .p(px(24.))
+            // Last child of the dialog: its fill must follow the dialog's corners.
+            .rounded_b(px(8.))
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(MONO_FONT)

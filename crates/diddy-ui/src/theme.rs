@@ -76,6 +76,9 @@ pub mod radius {
     pub const SMALL: Pixels = px(8.);
     /// Sheets and alerts.
     pub const SHEET: Pixels = px(20.);
+    /// As [`CARD_INNER`], for a sheet: GPUI does not clip children to rounded corners, so one
+    /// that fills an edge rounds its own.
+    pub const SHEET_INNER: Pixels = px(19.);
     pub const CARD_AUTH: Pixels = px(20.);
 }
 

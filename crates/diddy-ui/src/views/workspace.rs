@@ -68,6 +68,8 @@ pub struct Workspace {
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
     rail: Entity<SpaceRail>,
+    /// Where a press at the window's top began, see `titlebar::drag_by_top`.
+    window_drag: Option<gpui::Point<gpui::Pixels>>,
     security: Entity<SecurityCenter>,
     /// The settings window covers the workspace and shows the security
     /// dialogs itself, so the workspace leaves them out meanwhile.
@@ -198,6 +200,10 @@ impl Workspace {
         if !call_page {
             crate::plugin_page::hide_player(cx);
         }
+    }
+
+    pub(super) fn focus_handle(&self) -> gpui::FocusHandle {
+        self.focus_handle.clone()
     }
 
     /// The security centre, shared with the settings window.
@@ -441,6 +447,7 @@ impl Workspace {
             rail,
             security: security.clone(),
             settings_open: false,
+            window_drag: None,
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
@@ -927,17 +934,38 @@ impl Render for Workspace {
         // A phone says it over its tabs and under the name of the room.
         let notices = (!state.phone).then(|| sync.into_iter().chain(expired));
         let update_card = super::update_banner::render(&self.state, cx);
-        // macOS: the row under the traffic lights that drags the window.
-        let title = prefs::get(cx)
-            .dynamic_page_title
-            .then(|| crate::desktop::current_window_title(cx));
-        let titlebar = super::titlebar::row(title, cx);
-        let body = if self.state.read(cx).phone {
+        // A phone has no title bar of ours, but a narrow window on a Mac is laid out like one:
+        // it has no rail to hold the traffic lights and keeps a row for them.
+        let phone = self.state.read(cx).phone;
+        let titlebar = phone
+            .then(|| {
+                let title = prefs::get(cx)
+                    .dynamic_page_title
+                    .then(|| crate::desktop::current_window_title(cx));
+                super::titlebar::row(title, cx)
+            })
+            .flatten();
+        let in_rail = super::titlebar::OVERLAY && !phone;
+        let notices: Vec<_> = notices.into_iter().flatten().collect();
+        // Beside the rail a notice is not under the traffic lights.
+        let (notices, beside_rail) = if in_rail {
+            (Vec::new(), notices)
+        } else {
+            (notices, Vec::new())
+        };
+        let body = if phone {
             self.phone_body(window, cx)
         } else {
-            self.columns(window, cx)
+            self.columns(beside_rail, window, cx)
         };
         v_flex()
+            .map(|root| {
+                if in_rail {
+                    super::titlebar::drag_by_top(root, |this: &mut Self| &mut this.window_drag, cx)
+                } else {
+                    root
+                }
+            })
             .size_full()
             .relative()
             .track_focus(&self.focus_handle)
@@ -961,7 +989,7 @@ impl Render for Workspace {
                 crate::push_to_talk::modifiers_changed(event, cx)
             })
             .children(titlebar)
-            .children(notices.into_iter().flatten())
+            .children(notices)
             .child(body)
             .children(super::incoming_call::render(&self.state, cx))
             .children(update_card)
@@ -1008,7 +1036,13 @@ impl Render for Workspace {
 
 /// The columns of a window that is wide enough for them.
 impl Workspace {
-    fn columns(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// `notices` stand over the card, beside the rail.
+    fn columns(
+        &mut self,
+        notices: Vec<gpui::Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let theme = cx.theme().clone();
         let page = self.page_view(cx);
         let width: f32 = window.viewport_size().width.into();
@@ -1107,7 +1141,19 @@ impl Workspace {
             .min_h_0()
             .items_stretch()
             .child(super::sidebar::cached_rail(&self.rail))
-            .child(card)
+            .map(|body| {
+                if notices.is_empty() {
+                    body.child(card)
+                } else {
+                    body.child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .children(notices)
+                            .child(card.min_h_0()),
+                    )
+                }
+            })
     }
 }
 

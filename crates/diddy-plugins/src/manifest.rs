@@ -208,24 +208,35 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// As [`Manifest::parse`], for a plugin that is installed already: one whose only fault is
-    /// its call events is still read, without them and with what is wrong, so that it shows as
-    /// broken instead of vanishing.
-    pub fn parse_installed(bytes: &[u8]) -> Result<(Self, Option<ManifestError>), ManifestError> {
-        match Self::parse(bytes) {
-            Err(
-                problem @ ManifestError::InvalidField {
-                    field: "call-events",
-                    ..
-                },
-            ) => {
-                let mut manifest: Manifest = serde_json::from_slice(bytes)
-                    .map_err(|err| ManifestError::Malformed(err.to_string()))?;
-                manifest.call_events.clear();
-                manifest.validate()?;
-                Ok((manifest, Some(problem)))
-            }
-            parsed => parsed.map(|manifest| (manifest, None)),
+    /// What stands for an installed plugin whose manifest cannot be used, so that it can
+    /// still be shown, removed and updated. Its texts are those of `bytes` where they would
+    /// be accepted; it asks for nothing, so it can do nothing.
+    pub fn stand_in(id: &str, bytes: &[u8]) -> Self {
+        let json: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+        let text = |field: &'static str, max_chars: usize| {
+            json.get(field)
+                .and_then(|value| value.as_str())
+                .filter(|value| validate_text(field, value, max_chars, true).is_ok())
+                .map(str::to_owned)
+        };
+        Self {
+            id: id.to_owned(),
+            name: text("name", MAX_NAME_CHARS).unwrap_or_else(|| id.to_owned()),
+            version: json
+                .get("version")
+                .and_then(|value| value.as_str())
+                .filter(|value| semver::Version::parse(value).is_ok())
+                .unwrap_or_default()
+                .to_owned(),
+            author: text("author", MAX_AUTHOR_CHARS).unwrap_or_default(),
+            description: text("description", MAX_DESCRIPTION_CHARS).unwrap_or_default(),
+            permissions: Vec::new(),
+            entry: "broken.wasm".to_owned(),
+            api_version: API_VERSION,
+            call_events: Vec::new(),
+            hosts: Vec::new(),
+            frame_hosts: Vec::new(),
+            settings: Vec::new(),
         }
     }
 
@@ -713,21 +724,48 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_plugin_with_another_name_is_read_as_broken() {
-        let bytes = with_call_events("hello", "io.element.call.encryption_keys");
-        let (manifest, problem) = Manifest::parse_installed(bytes.as_bytes()).expect("still read");
-        assert!(manifest.call_events.is_empty());
-        assert_eq!(problem, parse(&bytes).err());
+    fn a_stand_in_keeps_the_texts_and_nothing_that_grants_something() {
+        let bytes = json(
+            r#","description":"Waves","api_version":2,"permissions":["call","network"],
+            "call-events":["app.diddy.plugin.hello"],"hosts":["example.org"],
+            "frame-hosts":["example.org"],
+            "settings":[{"id":"on","label":"On","type":"toggle","default":true}]"#,
+        );
+        let manifest = Manifest::stand_in("folder", bytes.as_bytes());
+        assert_eq!(
+            manifest,
+            Manifest {
+                id: "folder".into(),
+                name: "Hello".into(),
+                version: "1.2.3".into(),
+                author: "Ada".into(),
+                description: "Waves".into(),
+                permissions: Vec::new(),
+                entry: "broken.wasm".into(),
+                api_version: API_VERSION,
+                call_events: Vec::new(),
+                hosts: Vec::new(),
+                frame_hosts: Vec::new(),
+                settings: Vec::new(),
+            }
+        );
+    }
 
-        let fine = with_call_events("hello", "app.diddy.plugin.hello");
-        let (_, problem) = Manifest::parse_installed(fine.as_bytes()).expect("valid");
-        assert_eq!(problem, None);
-        // Anything else wrong with it is wrong as before.
-        let worse = bytes.replace("hello.wasm", "../hello.wasm");
-        assert!(matches!(
-            Manifest::parse_installed(worse.as_bytes()),
-            Err(ManifestError::InvalidEntry(_))
-        ));
+    #[test]
+    fn a_stand_in_leaves_out_texts_a_manifest_may_not_have() {
+        let bad = format!(
+            r#"{{"name":"a\nb","version":"one","author":"  ","description":"{}"}}"#,
+            "x".repeat(MAX_DESCRIPTION_CHARS + 1)
+        );
+        for bytes in [bad.as_str(), r#"{"name":1,"author":[]}"#, "not json", ""] {
+            let manifest = Manifest::stand_in("hello", bytes.as_bytes());
+            assert_eq!(manifest.name, "hello", "{bytes}");
+            assert_eq!(
+                (manifest.version, manifest.author, manifest.description),
+                Default::default(),
+                "{bytes}"
+            );
+        }
     }
 
     #[test]

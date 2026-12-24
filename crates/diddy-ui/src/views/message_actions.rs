@@ -10,6 +10,7 @@ use crate::theme::img;
 use diddy_core::{
     EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread, UserRef,
 };
+use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EntityId,
@@ -31,6 +32,7 @@ use crate::message_model::{
 };
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 use crate::timeline_model::{ATTACHMENT_GAP, TEXT_MEASURE, ThreadLine, quote_geometry};
+use crate::views::VerifySession;
 
 /// What the user asked for on one message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -540,6 +542,7 @@ type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub fn not_sent(
     row: usize,
     error: &str,
+    verify: bool,
     on_retry: Option<Click>,
     on_remove: Option<Click>,
     theme: &Theme,
@@ -580,6 +583,16 @@ pub fn not_sent(
                         .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
                         .child(reason),
                 )
+                .children(verify.then(|| {
+                    Button::new(
+                        ElementId::NamedInteger("verify".into(), row as u64),
+                        diddy_i18n::t!("Verify"),
+                    )
+                    .primary()
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(VerifySession.boxed_clone(), cx);
+                    })
+                }))
                 .children(on_retry.map(|click| {
                     Button::new(
                         ElementId::NamedInteger("retry".into(), row as u64),

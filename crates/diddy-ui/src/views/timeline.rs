@@ -29,10 +29,11 @@ use super::message_actions::{
 };
 use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
-use super::message_menu::{message_menu, phone_message_menu};
+use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::trust_mark;
 use crate::media_model::IMAGE_MAX;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
@@ -1691,10 +1692,10 @@ impl TimelineView {
         });
 
         let failed = match &event.send_state {
-            SendState::Failed { error } => Some(error.clone()),
+            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
             _ => None,
         };
-        let not_sent = failed.map(|error| {
+        let not_sent = failed.map(|(error, verify)| {
             let retry = event.transaction_id.clone().map(|id| {
                 Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(id.clone(), cx)))
                     as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
@@ -1704,7 +1705,7 @@ impl TimelineView {
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.discard(id.clone(), cx)),
                 ) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
             });
-            actions::not_sent(ix, &error, retry, remove, &theme)
+            actions::not_sent(ix, &error, verify, retry, remove, &theme)
         });
 
         // A card replaces the text, links and all.
@@ -1829,6 +1830,18 @@ impl TimelineView {
         };
         let (above, below) = model::row_padding(group_start, for_me);
 
+        let mark = {
+            let event = event.clone();
+            trust_mark::mark(
+                ElementId::named_usize("trust-mark", ix),
+                diddy_core::warning_at(&self.items, ix),
+                crate::state::on_phone(cx),
+                &theme,
+                cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.open_menu(click.position(), event.clone(), cx)
+                }),
+            )
+        };
         let inner = v_flex()
             .w_full()
             // A reply's quote sits above the avatar row, joined to the avatar.
@@ -1839,7 +1852,10 @@ impl TimelineView {
                         .flex_1()
                         .min_w_0()
                         .children(header)
-                        .child(bubble(shape, &theme, content, link_cards))
+                        .child(trust_mark::beside(
+                            bubble(shape, &theme, content, link_cards),
+                            mark,
+                        ))
                         .children(chips)
                         .children(thread)
                         .children(not_sent),
@@ -2163,11 +2179,19 @@ impl Render for TimelineView {
                 })
                 .ok();
             };
+            let trust = event
+                .event_id
+                .as_deref()
+                .and_then(|id| self.index.event_at(id))
+                .and_then(|ix| diddy_core::warning_at(&self.items, ix));
             if crate::state::on_phone(cx) {
                 let time = self.time_labels.clock_label(event.timestamp_ms).to_string();
                 return phone_message_menu(
-                    &event,
-                    time,
+                    Lifted {
+                        event: &event,
+                        trust,
+                        time,
+                    },
                     available,
                     &self.menu_recents,
                     &handler,
@@ -2178,7 +2202,10 @@ impl Render for TimelineView {
             message_menu(
                 position,
                 available,
-                !event.relations.reactions.is_empty(),
+                MenuSubject {
+                    has_reactions: !event.relations.reactions.is_empty(),
+                    trust,
+                },
                 &self.menu_recents,
                 &handler,
                 &theme,

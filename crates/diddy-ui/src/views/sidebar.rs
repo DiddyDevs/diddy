@@ -44,7 +44,7 @@ use crate::space_model::changed_rows;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
-pub const RAIL_WIDTH: f32 = 66.;
+pub const RAIL_WIDTH: f32 = super::titlebar::rail_width(super::titlebar::OVERLAY);
 pub const HEADER_HEIGHT: f32 = 54.;
 
 pub struct Sidebar {

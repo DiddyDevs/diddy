@@ -8,7 +8,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, EventEmitter, Focusable as _, FontWeight,
-    Role, SharedString, Stateful, Task, Window, div, px,
+    Role, SharedString, Stateful, Subscription, Task, Window, div, px,
 };
 
 use super::auth::{self, Field, Problem, problem_at};
@@ -27,6 +27,12 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
 pub(super) struct BackToLogin;
+
+impl oauth::BrowserView for RegisterView {
+    fn browser_wait(&mut self) -> &mut oauth::BrowserWait {
+        &mut self.browser_wait
+    }
+}
 
 impl ServerPicker for RegisterView {
     fn server_menu(&mut self) -> &mut ServerMenu {
@@ -67,7 +73,8 @@ pub(super) struct RegisterView {
     /// The sign-up flows of that server.
     form_lookup: Option<Task<()>>,
     /// The browser is open for an OAuth sign-up and Diddy waits for it.
-    waiting_for_browser: bool,
+    browser_wait: oauth::BrowserWait,
+    _window_activation: Subscription,
     problem: Option<Problem>,
 }
 
@@ -156,7 +163,7 @@ impl RegisterView {
         cx.subscribe(&homeserver, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 // A browser sign-up for the previous server is moot.
-                if this.waiting_for_browser {
+                if this.browser_wait.is_waiting() {
                     oauth::cancel(cx);
                 }
                 this.problem = None;
@@ -208,7 +215,8 @@ impl RegisterView {
             checking: true,
             discovery: None,
             form_lookup: None,
-            waiting_for_browser: false,
+            browser_wait: oauth::BrowserWait::default(),
+            _window_activation: oauth::watch_window(window, cx),
             problem: None,
         };
         this.discover(Duration::ZERO, cx);
@@ -304,10 +312,9 @@ impl RegisterView {
 
     /// Signs up through the OAuth login: the issuer shows its own sign-up form.
     fn create_in_browser(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.waiting_for_browser {
+        if self.busy || !self.browser_wait.begin() {
             return;
         }
-        self.waiting_for_browser = true;
         self.problem = None;
         cx.notify();
         oauth::start(
@@ -317,14 +324,12 @@ impl RegisterView {
             },
             cx,
             |this, result, cx| {
-                this.waiting_for_browser = false;
                 // Success switches the app to the signed-in view; cancelling
                 // just returns to this step.
                 if let Err(err) = result {
                     let server = oauth::server_label(this.homeserver.read(cx).value());
                     this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
                 }
-                cx.notify();
             },
         );
     }
@@ -481,7 +486,8 @@ impl RegisterView {
         if self.busy {
             return false;
         }
-        if std::mem::take(&mut self.waiting_for_browser) {
+        if self.browser_wait.is_waiting() {
+            self.browser_wait.ended();
             oauth::cancel(cx);
         }
         self.leave_step(true, window, cx);
@@ -489,7 +495,7 @@ impl RegisterView {
     }
 
     fn leave_step(&mut self, back_to_login: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.busy || self.waiting_for_browser {
+        if self.busy || self.browser_wait.is_waiting() {
             return;
         }
         self.busy = true;
@@ -707,7 +713,7 @@ impl RegisterView {
             Button::new("register-back", diddy_i18n::t!("Back"))
                 .ghost()
                 .large()
-                .disabled(self.busy || self.waiting_for_browser)
+                .disabled(self.busy || self.browser_wait.is_waiting())
                 .on_click(cx.listener(|this, _, window, cx| this.leave_step(false, window, cx)))
         })
     }
@@ -892,10 +898,13 @@ impl RegisterView {
             )
         };
         let mut content = v_flex().gap_3().child(message);
-        if self.waiting_for_browser {
+        if self.browser_wait.is_waiting() {
             content = content.child(oauth::waiting(
+                &self.browser_wait,
+                "browser-signup-reopen",
                 "browser-signup-cancel",
                 cx.theme().muted_foreground,
+                cx,
             ));
         } else if can_create {
             content = content.child(
@@ -915,7 +924,7 @@ impl RegisterView {
                 "browser-signup",
                 diddy_i18n::t!("Open account website"),
                 url,
-                self.busy || self.waiting_for_browser,
+                self.busy || self.browser_wait.is_waiting(),
             )
         }))
     }
@@ -986,7 +995,7 @@ impl Render for RegisterView {
             cx,
             "back-to-login",
             diddy_i18n::t!("Log In"),
-            self.busy || self.waiting_for_browser,
+            self.busy || self.browser_wait.is_waiting(),
             cx.listener(|this, _, window, cx| this.leave_step(true, window, cx)),
         );
         content = content.child(auth::question(

@@ -11,18 +11,20 @@ use std::sync::Arc;
 use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
+use crate::trust::{self, TrustWarning};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
-    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
-    SyncStateEvent,
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventContentChange,
+    StateEventType, SyncStateEvent,
 };
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk_base::crypto::types::events::UtdCause;
+use matrix_sdk_base::store::QueueWedgeError;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
@@ -69,11 +71,24 @@ pub enum EventContent {
     Location { geo_uri: String, live: bool },
     /// Deleted by its sender, with the reason if one was given.
     Redacted { reason: Option<String> },
-    /// The event cannot be decrypted. `waiting_for_key` means the key may
-    /// still arrive; the SDK retries then.
-    UnableToDecrypt { waiting_for_key: bool },
+    /// The event cannot be decrypted.
+    UnableToDecrypt { why: Undecryptable },
     /// Membership and other state changes as one line, e.g. "Alice joined the room".
     State(crate::state_text::StateContent),
+}
+
+/// Why a message cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecryptable {
+    /// The key may still arrive.
+    WaitingForKey,
+    Failed,
+    /// Refused: the sending device is not verified by its owner.
+    UnsignedDevice,
+    /// Refused: nothing is known about the sending device.
+    UnknownDevice,
+    /// Refused: the sender's identity changed after we verified it.
+    VerificationViolation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +99,8 @@ pub enum SendState {
     Sending,
     Failed {
         error: String,
+        /// Verifying this session fixes it.
+        verify: bool,
     },
 }
 
@@ -174,6 +191,11 @@ pub struct EventItem {
     /// A command a bot card's button sent (`!pause`): hidden in the timeline,
     /// the card itself changes instead.
     pub card_action: bool,
+    /// What the message's encryption does not vouch for; see
+    /// [`trust::warning_at`] before showing it.
+    pub trust: Option<TrustWarning>,
+    /// The state event that first turned on the room's encryption.
+    pub turns_on_encryption: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
 }
@@ -828,6 +850,10 @@ impl NameCache {
             );
         }
 
+        let is_state = call_membership.is_some() || is_state_content(event.content());
+        // Lax mode: no warning for people we never tried to verify.
+        let trust = trust::warning(event.get_shield(false), is_state, &content);
+
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
             transaction_id: event.transaction_id().map(ToString::to_string),
@@ -843,7 +869,7 @@ impl NameCache {
                 .map_or(SendState::Sent, |state| map_send_state(state, &content)),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
-            is_state: call_membership.is_some() || is_state_content(event.content()),
+            is_state,
             category: if call_membership.is_some() {
                 EventCategory::Call
             } else if stable_poll.is_some() {
@@ -854,6 +880,8 @@ impl NameCache {
             mentions_me: mentions_me(event.content(), &self.own_user_id),
             card: card.map(Arc::new),
             card_action,
+            trust,
+            turns_on_encryption: turns_on_encryption(event.content()),
             relations: message_actions::map_relations(
                 event,
                 &self.own_user_id,
@@ -977,9 +1005,12 @@ fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
                 EventContent::Media(media) => Some((media.filename.as_str(), media.size)),
                 _ => None,
             };
-            SendState::Failed {
-                error: crate::media_message::send_failure_text(&error.to_string(), file),
-            }
+            let (error, verify) = crate::encryption::refused_send(&QueueWedgeError::from(&**error))
+                .unwrap_or_else(|| {
+                    let text = crate::media_message::send_failure_text(&error.to_string(), file);
+                    (text, false)
+                });
+            SendState::Failed { error, verify }
         }
         EventSendState::Sent { .. } => SendState::Sent,
     }
@@ -998,6 +1029,21 @@ fn is_state_content(content: &TimelineItemContent) -> bool {
             | TimelineItemContent::ProfileChange(_)
             | TimelineItemContent::OtherState(_)
             | TimelineItemContent::FailedToParseState { .. }
+    )
+}
+
+/// Whether this is the event that turned encryption on, not a later change of
+/// its settings.
+fn turns_on_encryption(content: &TimelineItemContent) -> bool {
+    matches!(
+        content,
+        TimelineItemContent::OtherState(state) if matches!(
+            state.content(),
+            AnyOtherStateEventContentChange::RoomEncryption(StateEventContentChange::Original {
+                prev_content: None,
+                ..
+            })
+        )
     )
 }
 
@@ -1052,7 +1098,7 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
             )),
             MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
             MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
-                waiting_for_key: undecryptable_waits_for_key(message),
+                why: undecryptable(message),
             },
             MsgLikeKind::Other(_) => EventContent::Unsupported,
             MsgLikeKind::LiveLocation(state) => state
@@ -1100,21 +1146,23 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
     }
 }
 
-/// Whether a decryption failure may still be fixed by a key that is on its way.
-/// Keys that never come (a device we will not trust, history we cannot get)
-/// are a plain failure.
-pub(crate) fn undecryptable_waits_for_key(message: &EncryptedMessage) -> bool {
+fn undecryptable(message: &EncryptedMessage) -> Undecryptable {
     match message {
-        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_cause_waits_for_key(cause),
-        _ => false,
+        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_why(cause),
+        _ => Undecryptable::Failed,
     }
 }
 
-pub(crate) fn utd_cause_waits_for_key(cause: &UtdCause) -> bool {
-    matches!(
-        cause,
-        UtdCause::Unknown | UtdCause::UnknownDevice | UtdCause::SentBeforeWeJoined
-    )
+/// Keys that never come (a device we will not trust, history we cannot get)
+/// are a plain failure; refusals for "Only verified devices" say why.
+pub(crate) fn utd_why(cause: &UtdCause) -> Undecryptable {
+    match cause {
+        UtdCause::Unknown | UtdCause::SentBeforeWeJoined => Undecryptable::WaitingForKey,
+        UtdCause::UnsignedDevice => Undecryptable::UnsignedDevice,
+        UtdCause::UnknownDevice => Undecryptable::UnknownDevice,
+        UtdCause::VerificationViolation => Undecryptable::VerificationViolation,
+        _ => Undecryptable::Failed,
+    }
 }
 
 /// A reason with text in it, trimmed; blank reasons count as none.
@@ -1403,6 +1451,8 @@ mod tests {
             mentions_me: false,
             card: None,
             card_action: false,
+            trust: None,
+            turns_on_encryption: false,
             relations: Default::default(),
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
@@ -1419,7 +1469,7 @@ mod tests {
         assert!(defaults.shows(&event(
             EventCategory::Message,
             EventContent::UnableToDecrypt {
-                waiting_for_key: false
+                why: Undecryptable::Failed
             }
         )));
 
@@ -1466,6 +1516,8 @@ mod tests {
             mentions_me: false,
             card: None,
             card_action: false,
+            trust: None,
+            turns_on_encryption: false,
             relations: Default::default(),
         };
         let filter = TimelineFilter {
@@ -1539,10 +1591,17 @@ mod tests {
 
     #[test]
     fn keys_that_may_still_arrive_are_waited_for() {
-        assert!(utd_cause_waits_for_key(&UtdCause::Unknown));
-        assert!(utd_cause_waits_for_key(&UtdCause::UnknownDevice));
-        assert!(!utd_cause_waits_for_key(&UtdCause::Malformed));
-        assert!(!utd_cause_waits_for_key(&UtdCause::VerificationViolation));
+        use Undecryptable as U;
+        for (cause, why) in [
+            (UtdCause::Unknown, U::WaitingForKey),
+            (UtdCause::SentBeforeWeJoined, U::WaitingForKey),
+            (UtdCause::Malformed, U::Failed),
+            (UtdCause::UnsignedDevice, U::UnsignedDevice),
+            (UtdCause::UnknownDevice, U::UnknownDevice),
+            (UtdCause::VerificationViolation, U::VerificationViolation),
+        ] {
+            assert_eq!(utd_why(&cause), why, "{cause:?}");
+        }
     }
 
     #[test]

@@ -644,6 +644,8 @@ pub(crate) mod tests {
                 mentions_me: false,
                 card: None,
                 card_action: false,
+                trust: None,
+                turns_on_encryption: false,
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()

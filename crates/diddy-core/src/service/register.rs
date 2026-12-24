@@ -192,8 +192,7 @@ impl Core {
             let result = match command {
                 RegistrationCommand::Start(request) => {
                     pending.take();
-                    let mut registration =
-                        PendingRegistration::new(&core.inner.paths.stores_dir(), request).await?;
+                    let mut registration = PendingRegistration::new(&core, request).await?;
                     let result = registration.advance(None).await?;
                     *pending = Some(registration);
                     result
@@ -299,7 +298,7 @@ pub(super) struct PendingRegistration {
 
 impl PendingRegistration {
     async fn new(
-        stores_dir: &std::path::Path,
+        core: &Core,
         RegistrationRequest {
             homeserver,
             username,
@@ -314,7 +313,7 @@ impl PendingRegistration {
             bail!(diddy_i18n::t!("Enter a homeserver and password."));
         }
         let username = normalize_registration_username(&username)?;
-        let store = LoginStore::create(stores_dir)?;
+        let store = LoginStore::create(&core.inner.paths.stores_dir())?;
         let passphrase = session::random_string(32);
         let client = Client::builder().server_name_or_homeserver_url(homeserver);
         #[cfg(not(target_family = "wasm"))]
@@ -324,7 +323,8 @@ impl PendingRegistration {
         );
         #[cfg(target_family = "wasm")]
         let client = client.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
-        let client = client
+        let client = core
+            .with_sender_trust(client)
             .handle_refresh_tokens()
             .build()
             .await

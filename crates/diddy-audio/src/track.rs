@@ -14,16 +14,17 @@ use anyhow::{Context, Result, bail, ensure};
 use opus_pure::{MAX_PACKET_SAMPLES, OggOpusReader, OggPacket, OpusDecoder, Trim};
 use rodio::Sink;
 use rodio::source::SeekError;
-use symphonia::core::audio::{SampleBuffer, SignalSpec};
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder as SymphoniaDecoder};
+use symphonia::core::codecs::audio::{AudioDecoder as SymphoniaDecoder, CODEC_ID_NULL_AUDIO};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{
-    FormatOptions, FormatReader, Packet as SymphoniaPacket, SeekMode, SeekTo,
-};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::probe::Hint;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet as SymphoniaPacket;
 use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
+
+use crate::decode::check_format;
 
 /// Longest track that [`decode_track`] decodes, and how much of a file
 /// whose header does not say how long it is stays decoded while it plays (#816), as samples
@@ -314,23 +315,47 @@ pub(crate) fn open_symphonia(
     source: Box<dyn symphonia::core::io::MediaSource>,
     extension: &str,
 ) -> Result<Box<dyn FormatReader>> {
+    let streamed = !source.is_seekable();
+    let len = source.byte_len();
     let input = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
         hint.with_extension(extension);
     }
-    let options = FormatOptions {
-        enable_gapless: true,
-        ..Default::default()
-    };
-    Ok(get_probe()
-        .format(&hint, input, &options, &Default::default())
-        .context("this audio format is not supported")?
-        .format)
+    let format = get_probe()
+        .probe(
+            &hint,
+            input,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .context("this audio format is not supported")?;
+    if format.format_info().short_name != "isomp4" {
+        return Ok(format);
+    }
+    // Opening the MP4 reader does not read its fragments. Check the fragment runs
+    // before its first packet, and rewind before reading it again.
+    let mut input = format.into_inner();
+    input.seek(std::io::SeekFrom::Start(0))?;
+    crate::mp4::check_source(&mut input, streamed, len, MAX_TRACK_SAMPLES as u64)?;
+    input.seek(std::io::SeekFrom::Start(0))?;
+    get_probe()
+        .probe(
+            &hint,
+            input,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .context("this audio format is not supported")
 }
 
 /// Opens the file again from its start.
 pub(crate) type Reopen = Box<dyn FnMut() -> Result<Box<dyn FormatReader>>>;
+
+/// The timestamp of a packet in its timebase units.
+fn packet_ts(packet: &SymphoniaPacket) -> u64 {
+    u64::try_from(packet.pts.get()).unwrap_or(0)
+}
 
 /// The time base of a track and its sample rate: timestamps in frames.
 #[derive(Clone, Copy, Debug)]
@@ -348,8 +373,7 @@ impl Timeline {
     }
 
     fn time(&self, frame: u64) -> Time {
-        let rate = u64::from(self.rate);
-        Time::new(frame / rate, (frame % rate) as f64 / rate as f64)
+        Time::try_from_secs_f64(frame as f64 / self.rate as f64).unwrap_or(Time::MAX)
     }
 }
 
@@ -364,27 +388,29 @@ struct Opened {
 
 impl Opened {
     fn new(format: &dyn FormatReader) -> Result<Self> {
-        // The first track with a codec symphonia knows: in a video (or an M4A
+        // The first audio track with a codec symphonia knows: in a video (or an M4A
         // with a cover picture) the default track can be the picture's.
-        let track = format
+        let (track, params) = format
             .tracks()
             .iter()
-            .find(|track| track.codec_params.codec != CODEC_TYPE_NULL)
+            .find_map(|track| {
+                let params = track.codec_params.as_ref()?.audio()?;
+                (params.codec != CODEC_ID_NULL_AUDIO).then_some((track, params))
+            })
             .context("no audio track")?;
-        let params = &track.codec_params;
-        let timeline = match (params.time_base, params.sample_rate) {
+        let timeline = match (track.time_base, params.sample_rate) {
             (Some(base), Some(rate)) if rate > 0 => Some(Timeline {
-                numer: base.numer,
-                denom: base.denom,
+                numer: base.numer.get(),
+                denom: base.denom.get(),
                 rate,
             }),
             _ => None,
         };
         // A fragmented MP4 says 0: its header does not know.
-        let ticks = params.n_frames.filter(|ticks| *ticks > 0);
+        let ticks = track.num_frames.filter(|ticks| *ticks > 0);
         Ok(Self {
             decoder: get_codecs()
-                .make(params, &Default::default())
+                .make_audio_decoder(params, &Default::default())
                 .context("this audio codec is not supported")?,
             track_id: track.id,
             timeline,
@@ -402,7 +428,8 @@ impl Opened {
 pub(crate) struct SymphoniaPackets {
     format: Box<dyn FormatReader>,
     opened: Opened,
-    sample_buf: Option<(SignalSpec, SampleBuffer<f32>)>,
+    /// Decoded samples of the last packet in interleaved order.
+    scratch: Vec<f32>,
     /// Where the sound of the next packet begins.
     position: u64,
     /// A packet that was read to find the place of a seek.
@@ -424,7 +451,7 @@ impl SymphoniaPackets {
         Ok(Self {
             opened: Opened::new(format.as_ref())?,
             format,
-            sample_buf: None,
+            scratch: Vec::new(),
             position: 0,
             pending: None,
             target: None,
@@ -437,10 +464,11 @@ impl SymphoniaPackets {
     fn read(&mut self) -> Result<Option<SymphoniaPacket>> {
         loop {
             match self.format.next_packet() {
-                Ok(packet) if packet.track_id() == self.opened.track_id => {
+                Ok(Some(packet)) if packet.track_id == self.opened.track_id => {
                     return Ok(Some(packet));
                 }
-                Ok(_) => {}
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
                 Err(SymphoniaError::IoError(error)) if error.kind() == ErrorKind::UnexpectedEof => {
                     return Ok(None);
                 }
@@ -478,9 +506,9 @@ impl SymphoniaPackets {
             let Some(packet) = self.read()? else {
                 return Ok(Seeked::End(self.position));
             };
-            let end = timeline.frames(packet.ts() + packet.dur());
+            let end = timeline.frames(packet_ts(&packet) + packet.dur.get());
             if end > from {
-                self.position = timeline.frames(packet.ts());
+                self.position = timeline.frames(packet_ts(&packet));
                 self.pending = Some(packet);
                 return Ok(Seeked::Ready);
             }
@@ -493,7 +521,7 @@ impl SymphoniaPackets {
         let Some(packet) = self.read()? else {
             return Ok(Seeked::End(self.opened.length().unwrap_or(self.position)));
         };
-        self.position = timeline.frames(packet.ts());
+        self.position = timeline.frames(packet_ts(&packet));
         self.pending = Some(packet);
         Ok(Seeked::Ready)
     }
@@ -514,7 +542,7 @@ impl Packets for SymphoniaPackets {
             if self.target.is_some()
                 && let Some(timeline) = self.opened.timeline
             {
-                self.position = timeline.frames(packet.ts());
+                self.position = timeline.frames(packet_ts(&packet));
             }
             let audio = match self.opened.decoder.decode(&packet) {
                 Ok(audio) => audio,
@@ -530,42 +558,28 @@ impl Packets for SymphoniaPackets {
             if audio.frames() == 0 {
                 continue;
             }
-            let spec = *audio.spec();
-            ensure!(
-                spec.rate > 0 && spec.channels.count() > 0,
-                "invalid audio format"
-            );
+            let rate = audio.spec().rate();
+            let channels = audio.spec().channels().count();
+            check_format(rate, channels)?;
             // The header of an HE-AAC file can say twice the rate that is decoded. Positions count
             // what is decoded.
             if let Some(timeline) = &mut self.opened.timeline {
-                timeline.rate = spec.rate;
+                timeline.rate = rate;
             }
-            let channels = spec.channels.count();
-            let needed_samples = audio.frames() * channels;
-            let buffer = match self.sample_buf.as_mut() {
-                Some((prev_spec, buf))
-                    if *prev_spec == spec && buf.capacity() >= needed_samples =>
-                {
-                    buf
-                }
-                _ => {
-                    let buf = SampleBuffer::<f32>::new(audio.frames() as u64, spec);
-                    &mut self.sample_buf.insert((spec, buf)).1
-                }
-            };
-            buffer.copy_interleaved_ref(audio);
+            self.scratch.clear();
+            audio.copy_to_vec_interleaved::<f32>(&mut self.scratch);
             let at = self.position;
-            self.position += (buffer.samples().len() / channels) as u64;
-            let mut samples: Vec<i16> = buffer.samples().iter().map(|s| to_i16(*s)).collect();
+            self.position += (self.scratch.len() / channels) as u64;
+            let mut samples: Vec<i16> = self.scratch.iter().map(|s| to_i16(*s)).collect();
             if let Some(target) = self.target {
-                let Some(rest) = from_target(target, at, spec.rate, channels, samples) else {
+                let Some(rest) = from_target(target, at, rate, channels, samples) else {
                     continue;
                 };
                 samples = rest;
                 self.target = None;
             }
             return Ok(Some(Packet {
-                rate: spec.rate,
+                rate,
                 channels: channels as u16,
                 samples,
             }));
@@ -1271,7 +1285,7 @@ mod tests {
         };
         assert_eq!(samples.frames(123_456), 123_456);
         let time = samples.time(44_100 + 22_050);
-        assert_eq!(time.seconds, 1);
-        assert!((time.frac - 0.5).abs() < 1e-9);
+        assert_eq!(time.as_secs(), 1);
+        assert!((time.as_secs_f64() - 1.5).abs() < 1e-9);
     }
 }

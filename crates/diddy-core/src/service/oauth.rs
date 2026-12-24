@@ -188,7 +188,7 @@ impl Core {
         self.inner.registration.lock().await.take();
 
         let (client, store, passphrase) =
-            LoginStore::open(&self.inner.paths.stores_dir(), homeserver).await?;
+            LoginStore::open(self, &self.inner.paths.stores_dir(), homeserver).await?;
 
         let oauth = client.oauth();
         let metadata = oauth.server_metadata().await.map_err(|err| {
@@ -368,11 +368,13 @@ impl LoginStore {
     /// create_dir_all running after the directory was removed. Dropping the
     /// join handle instead lets the build finish and discard its own result.
     pub(super) async fn open(
+        core: &Core,
         stores_dir: &Path,
         homeserver: &str,
     ) -> Result<(Client, Self, String)> {
         let store = Self::create(stores_dir)?;
         let homeserver = homeserver.to_owned();
+        let core = core.clone();
         crate::tasks::spawn(async move {
             let passphrase = session::random_string(32);
             let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
@@ -384,7 +386,8 @@ impl LoginStore {
             #[cfg(target_family = "wasm")]
             let builder =
                 builder.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
-            let builder = builder
+            let builder = core
+                .with_sender_trust(builder)
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = super::homeserver::build(builder, &homeserver).await?;
