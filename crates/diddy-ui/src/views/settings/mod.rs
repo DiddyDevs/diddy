@@ -540,7 +540,12 @@ impl SettingsView {
             .children(phone.then(|| {
                 kit::list_header(t!("Settings"), cx.listener(|this, _, _, cx| this.close(cx)))
             }))
-            .when(!phone, |el| el.border_r_1().border_color(theme.border))
+            .when(!phone, |el| {
+                // Leftmost child of the sheet: its fill must follow the sheet's corners.
+                el.rounded_l(radius::SHEET_INNER)
+                    .border_r_1()
+                    .border_color(theme.border)
+            })
             .child(div().flex_none().px(px(8.)).py(px(12.)).child(search_field))
             .child(
                 div()

@@ -67,6 +67,8 @@ pub fn render(
         .gap(px(8.))
         .p(px(8.))
         .pr(px(0.))
+        // Leftmost child of the card: its fill must follow the card's corners.
+        .rounded_l(radius::CARD_INNER)
         .bg(theme.background)
         .overflow_y_hidden()
         .children(viewer.groups.iter().enumerate().map(|(ix, group)| {
