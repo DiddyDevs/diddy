@@ -25,6 +25,7 @@ use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
+use crate::visible_text;
 
 /// Largest side of the thumbnail we upload next to an image.
 const THUMBNAIL_MAX: (u32, u32) = (800, 600);
@@ -358,7 +359,9 @@ fn build(parts: Parts<'_>) -> MediaContent {
     };
     MediaContent {
         kind: parts.kind,
-        filename: parts.filename.unwrap_or(parts.body).to_owned(),
+        // What is shown: a right-to-left override would make "fdp.exe" read
+        // as "exe.pdf".
+        filename: visible_text::clean(parts.filename.unwrap_or(parts.body)).into_owned(),
         caption: caption_of(parts.body, parts.filename, parts.formatted),
         mimetype: parts.mimetype.cloned(),
         size,
@@ -1250,6 +1253,24 @@ mod tests {
             panic!("expected media");
         };
         *media
+    }
+
+    #[test]
+    fn a_shown_file_name_cannot_disguise_its_extension() {
+        for name in ["invoice\u{202E}fdp.exe", "\u{2067}invoicefdp.e\u{200B}xe"] {
+            let content = FileMessageEventContent::plain(name.into(), owned_mxc_uri!("mxc://a/b"));
+            let media = mapped(&MessageType::File(content.clone()));
+            assert_eq!(media.filename, "invoicefdp.exe");
+            assert_eq!(media_summary(&media), "invoicefdp.exe");
+            // The same with a name of its own beside a caption.
+            let mut content = content;
+            content.filename = Some(name.into());
+            content.body = "a caption".into();
+            assert_eq!(
+                mapped(&MessageType::File(content)).filename,
+                "invoicefdp.exe"
+            );
+        }
     }
 
     fn heic_file(name: &str, mimetype: Option<&str>, size: u64) -> MessageType {
