@@ -11,11 +11,15 @@ use tokio::task::JoinHandle;
 
 use super::{convert, retract};
 use crate::camera::CameraInput;
+use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::failure::CallFailure;
 use crate::share_quality::max_frame_width;
 use crate::video::FRAME_INTERVAL_MS;
 use crate::view::FrameSlot;
 use crate::view::VideoSource;
+
+/// Time between two pictures at the lowest rate a camera is published at.
+const CAMERA_FRAME_TIME: Duration = Duration::from_millis(1000 / 15);
 
 pub(super) struct CameraTrack {
     stop: oneshot::Sender<()>,
@@ -82,20 +86,48 @@ async fn pump(
 ) -> Result<()> {
     let interval = Duration::from_millis(FRAME_INTERVAL_MS);
     let mut last_preview = Instant::now() - interval;
-    loop {
+    let mut demand = EncoderDemand::default();
+    let watchers = Watchers::follow(track.clone());
+    let mut last = None;
+    let result = loop {
         if preview.requested() && last_preview.elapsed() >= interval {
             last_preview = Instant::now();
             if let Some(bgra) = convert(&frame.buffer, max_frame_width(VideoSource::Camera)) {
                 preview.publish(bgra);
             }
         }
-        track
-            .capture_video(frame)
-            .context(CallFailure::CameraSend)?;
+        match demand.next(watchers.any()) {
+            Send::Picture => {
+                last = Some(encoder_demand::miniature(&frame));
+                if let Err(error) = track.capture_video(frame) {
+                    break Err(error).context(CallFailure::CameraSend);
+                }
+            }
+            Send::Miniature => send_miniature(&*track, last.take()).await,
+            Send::Nothing => {}
+        }
         frame = tokio::select! {
             biased;
-            _ = &mut cancelled => return Ok(()),
-            frame = input.next_frame() => frame?,
+            _ = &mut cancelled => break Ok(()),
+            frame = input.next_frame() => match frame {
+                Ok(frame) => frame,
+                Err(error) => break Err(error),
+            },
         };
+    };
+    if demand.stop() == Send::Miniature {
+        send_miniature(&*track, last.take()).await;
+    }
+    result
+}
+
+/// Makes the encoder let go of its buffers (see [`encoder_demand`]).
+async fn send_miniature(track: &dyn LocalTrackHandle, last: Option<VideoFrame>) {
+    if let Some(mut frame) = last {
+        let wait = CAMERA_FRAME_TIME + encoder_demand::PAUSE;
+        tokio::time::sleep(wait).await;
+        frame.timestamp_us += i64::try_from(wait.as_micros()).unwrap_or(0);
+        // Fails only once the track is gone, and its encoder with it.
+        let _ = track.capture_video(frame);
     }
 }

@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "ended-share-keeps-its-encoder"
+file = "encoder_demand.rs"
+find = "self.next(false)"
+plant = "Send::Nothing"
+rule = "an ended share leaves no big encoder"
+
+[[bug]]
+name = "encoder-stays-after-the-last-watcher"
+file = "encoder_demand.rs"
+find = "Send::Miniature"
+plant = "Send::Nothing"
+rule = "the encoder is big exactly while somebody watches"
+
+[[bug]]
+name = "watcher-of-an-idle-share-gets-nothing"
+file = "encoder_demand.rs"
+find = "Send::Picture"
+plant = "if encoding { Send::Picture } else { Send::Nothing }"
+rule = "a watcher gets whole pictures"

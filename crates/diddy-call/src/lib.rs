@@ -16,6 +16,8 @@
 //!
 //! No GPUI and no `matrix-sdk` types in the public data types.
 
+#[cfg(any(feature = "livekit", test))]
+mod encoder_demand;
 pub mod event_types;
 mod failure;
 #[cfg(feature = "test-control")]
