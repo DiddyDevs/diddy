@@ -14,6 +14,7 @@ cargo build --profile ci -p diddy --features test-control
 | --- | --- |
 | `DIDDY_TEST_CONTROL=<port>` | Listen on `127.0.0.1:<port>` (loopback only). Unset: nothing listens. |
 | `DIDDY_TEST_AUDIO_INPUT=<file.wav>` | The microphone reads this WAV (signed 16-bit PCM, mono or stereo, any rate; resampled to 48 kHz) in a loop, in real time, through the normal audio processing. No microphone permission is needed. Unset: the real device. |
+| `DIDDY_TEST_PHONE_SCREEN=1` | Sharing the screen waits for the recording extension of the iOS app on 127.0.0.1:47812 instead of recording this computer. `scripts/fake-broadcast.py` plays the extension. |
 | `DIDDY_PROFILE_DIR=<dir>` | A separate profile (existing). |
 | `DIDDY_LOG_DIR=<dir>` | A separate log folder (not feature-gated). |
 

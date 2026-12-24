@@ -54,6 +54,7 @@ livekit = [
 [dependencies]
 matrix-rtc-call-sdk.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 matrix-rtc-call.workspace = true
 matrix-rtc-core.workspace = true
 matrix-rtc-transport.workspace = true
@@ -87,6 +88,9 @@ diddy-spec.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
+# Pictures of cameras, and of a phone's screen.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
