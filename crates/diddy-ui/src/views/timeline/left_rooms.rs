@@ -69,6 +69,10 @@ impl<T> LeftRooms<T> {
         }
     }
 
+    pub fn all(&self) -> impl Iterator<Item = &T> {
+        self.rooms.iter().map(|(_, room)| room)
+    }
+
     pub fn take(&mut self, room_id: &str) -> Option<T> {
         let ix = self.rooms.iter().position(|(id, _)| id == room_id)?;
         self.rooms.remove(ix).map(|(_, room)| room)
@@ -110,6 +114,16 @@ fn row_in(new: &[TimelineItem], old: &[TimelineItem], row: usize) -> Option<usiz
 }
 
 impl TimelineView {
+    /// For the log, see [`crate::memory_report`].
+    pub(super) fn message_counts(&self) -> crate::memory_report::Messages {
+        let left = || self.left_rooms.all();
+        crate::memory_report::Messages {
+            left_rooms: left().count(),
+            left_messages: left().map(|room| room.items.len()).sum(),
+            texts: self.rich.len() + left().map(|room| room.rich.len()).sum::<usize>(),
+        }
+    }
+
     /// Keeps what is shown of the open room, which is about to be left. Only
     /// the live timeline: one opened at an event is no place to come back to.
     pub(super) fn keep_left_room(&mut self, room_id: String) {

@@ -209,6 +209,7 @@ impl TimelineView {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::memory_report::count_messages(cx, Self::message_counts);
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, state, window, cx| {
             this.sync_room(cx);

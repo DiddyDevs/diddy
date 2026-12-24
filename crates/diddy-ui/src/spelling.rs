@@ -151,6 +151,12 @@ async fn drop_when_unused(cx: &mut AsyncApp) {
     }
 }
 
+/// Whether the dictionaries are in memory.
+pub(crate) fn loaded(cx: &App) -> bool {
+    cx.try_global::<Spelling>()
+        .is_some_and(|spelling| spelling.speller.is_some())
+}
+
 /// Frees the dictionaries; the next text that is drawn loads them again.
 pub(crate) fn drop_dictionaries(cx: &mut App) {
     if let Some(spelling) = cx.try_global::<Spelling>()

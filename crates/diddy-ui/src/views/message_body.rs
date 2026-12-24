@@ -54,8 +54,7 @@ impl Bodies {
         self.bodies.clear();
     }
 
-    #[cfg(test)]
-    fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.bodies.len()
     }
 
