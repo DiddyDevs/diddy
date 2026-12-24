@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use livekit::webrtc::native::yuv_helper;
@@ -22,8 +22,12 @@ use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 
 use crate::encoder_demand::{self, Watchers};
-use crate::share_quality::share_frame_size;
+use crate::share_quality::{SHARE_FPS, share_frame_size};
 use crate::view::{FrameSlot, ShareSource};
+
+/// The time between two captures: [`SHARE_FPS`] frames per second keep text
+/// readable and the encoder load low.
+const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
 
 /// Memory measurement against a real server (Linux only: reads `/proc`).
 #[cfg(all(test, target_os = "linux"))]
@@ -258,8 +262,15 @@ impl Drop for ScreenCapture {
 pub(crate) struct FrameSender {
     track: Arc<dyn LocalTrackHandle>,
     started: Instant,
-    /// The last frame sent, in small.
-    last: Mutex<Option<VideoFrame>>,
+    /// The last full frame sent, in small, and when it was handed to libwebrtc.
+    last: Mutex<Option<(VideoFrame, Instant)>>,
+}
+
+/// How long to wait after the last full frame before sending a miniature:
+/// libwebrtc's frame-rate limiter drops a miniature that arrives sooner than
+/// one frame interval after the previous picture.
+fn miniature_wait(elapsed_since_last: Duration, frame_interval: Duration) -> Duration {
+    (frame_interval + encoder_demand::PAUSE).saturating_sub(elapsed_since_last)
 }
 
 impl FrameSender {
@@ -273,9 +284,10 @@ impl FrameSender {
 
     /// Whether the track took the frame.
     pub(crate) fn send(&self, mut video: VideoFrame) -> bool {
+        let now = Instant::now();
         video.timestamp_us = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(0);
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(encoder_demand::miniature(&video));
+            Some((encoder_demand::miniature(&video), now));
         self.track
             .capture_video(video)
             // The track is gone (we left); the loop ends with `stop`.
@@ -290,9 +302,37 @@ impl FrameSender {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(video) = last {
-            std::thread::sleep(encoder_demand::PAUSE);
-            self.send(video);
+        if let Some((mut video, sent_at)) = last {
+            let wait = miniature_wait(sent_at.elapsed(), CAPTURE_INTERVAL);
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            video.timestamp_us = i64::try_from(self.started.elapsed().as_micros()).unwrap_or(0);
+            let _ = self
+                .track
+                .capture_video(video)
+                .inspect_err(|err| tracing::debug!("miniature screen frame rejected: {err}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn miniature_waits_for_full_frame_interval_plus_pause() {
+        let interval = Duration::from_millis(66);
+        let expected = interval + encoder_demand::PAUSE;
+        assert_eq!(miniature_wait(Duration::ZERO, interval), expected);
+        assert_eq!(
+            miniature_wait(Duration::from_millis(20), interval),
+            expected - Duration::from_millis(20)
+        );
+        assert_eq!(miniature_wait(expected, interval), Duration::ZERO);
+        assert_eq!(
+            miniature_wait(expected + Duration::from_millis(50), interval),
+            Duration::ZERO
+        );
     }
 }

@@ -10,6 +10,7 @@ use crate::state::AppState;
 pub(crate) fn init(cx: &mut App) {
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
+            crate::plugin_page::destroy_embeds(cx);
             release(cx);
         }
     })
@@ -19,5 +20,9 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) fn release(cx: &mut App) {
     AppState::global(cx).read(cx).release_memory();
     crate::media_budget::release_unseen(cx);
+    crate::originals::clear(cx);
+    crate::nameplate_video::release(cx);
+    crate::video_player::release_paused(cx);
+    crate::track_player::release_paused(cx);
     spelling::drop_dictionaries(cx);
 }

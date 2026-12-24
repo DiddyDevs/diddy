@@ -729,7 +729,11 @@ impl Core {
     /// room stays.
     pub fn release_memory(&self) {
         self.inner.timelines.drop_idle();
+        self.inner.retention.clear();
+        self.inner.role_tags.clear();
+        self.inner.profiles.clear_cache();
         crate::media::clear_cache();
+        crate::link_preview::clear_cache();
     }
 
     /// How much the caches of this core hold.
@@ -1126,7 +1130,7 @@ impl Core {
         // grow without limit across sessions.
         let retention = matrix_sdk::media::MediaRetentionPolicy::empty()
             .with_max_cache_size(Some(256 * 1024 * 1024))
-            .with_max_file_size(Some(20 * 1024 * 1024))
+            .with_max_file_size(Some(crate::media::MAX_STORED_MEDIA_BYTES as u64))
             .with_last_access_expiry(Some(Duration::from_secs(30 * 24 * 3600)))
             .with_cleanup_frequency(Some(Duration::from_secs(24 * 3600)));
         if let Err(err) = client.media().set_media_retention_policy(retention).await {
@@ -1450,6 +1454,8 @@ impl Core {
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
+        self.inner.account_lists.clear().await;
+        crate::link_preview::clear_cache();
         self.inner.members.close();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();

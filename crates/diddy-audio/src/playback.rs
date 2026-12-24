@@ -245,7 +245,23 @@ fn run(commands: Receiver<Command>) {
             }
         };
 
+        // Reap finished players on every command as well, not only after 10 s
+        // of total silence, so active chat notifications cannot pin finished
+        // PCM feeds or soundboard previews indefinitely.
         app_sounds.retain(|_, sink| !sink.empty());
+        if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
+            preview = None;
+        }
+        if audition.as_ref().is_some_and(Sink::empty) {
+            audition = None;
+        }
+        if track.as_ref().is_some_and(TrackHandle::finished) {
+            track = None;
+        }
+        if listening.as_ref().is_some_and(TrackHandle::finished) {
+            listening = None;
+        }
+        backgrounds.retain(WeakTrack::is_active);
         match command {
             Command::Configure(new_config) => {
                 config = new_config;

@@ -34,6 +34,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 const FIRST_ANSWER: Duration = Duration::from_millis(1500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Upper bound on cached room retention entries to prevent unbounded growth.
+const RETENTION_CACHE_LIMIT: usize = 128;
+
 /// What the server said last, per room.
 #[derive(Clone, Default)]
 pub(crate) struct RetentionCache(Arc<StdMutex<HashMap<OwnedRoomId, (Instant, Value)>>>);
@@ -51,7 +54,19 @@ impl RetentionCache {
     }
 
     fn insert(&self, room_id: OwnedRoomId, content: Value) {
-        self.lock().insert(room_id, (Instant::now(), content));
+        let mut cache = self.lock();
+        if !cache.contains_key(&room_id) && cache.len() >= RETENTION_CACHE_LIMIT {
+            cache.retain(|_, (at, _)| at.elapsed() < MAX_AGE);
+            if cache.len() >= RETENTION_CACHE_LIMIT
+                && let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, (at, _))| *at)
+                    .map(|(id, _)| id.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(room_id, (Instant::now(), content));
     }
 
     pub(crate) fn clear(&self) {
@@ -366,5 +381,17 @@ mod tests {
         ] {
             assert!(read_answer(status, body).is_err(), "{status}");
         }
+    }
+
+    #[test]
+    fn retention_cache_is_bounded_and_clears() {
+        let cache = RetentionCache::default();
+        for i in 0..(RETENTION_CACHE_LIMIT + 32) {
+            let id = matrix_sdk::ruma::OwnedRoomId::try_from(format!("!r{i}:example.org")).unwrap();
+            cache.insert(id, json!({"max_lifetime": i}));
+        }
+        assert!(cache.lock().len() <= RETENTION_CACHE_LIMIT);
+        cache.clear();
+        assert!(cache.lock().is_empty());
     }
 }

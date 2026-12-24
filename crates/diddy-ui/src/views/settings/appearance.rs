@@ -11,8 +11,8 @@ use diddy_core::settings::{
 use diddy_i18n::t;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, ImageSource, ObjectFit, PathPromptOptions,
-    RenderImage, SharedString, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, ObjectFit, PathPromptOptions, RenderImage,
+    SharedString, Window, div, px,
 };
 use std::sync::Arc;
 
@@ -141,6 +141,12 @@ impl AppearanceState {
             error: None,
             background_error: None,
             language_notice: None,
+        }
+    }
+
+    pub(super) fn drop_images(&mut self, cx: &mut gpui::App) {
+        for image in self.icon_previews.drain(..) {
+            cx.drop_image(image, None);
         }
     }
 }
@@ -341,7 +347,7 @@ impl SettingsView {
                     focus::control(tile, &theme)
                         .when(!on, |el| el.hover(|el| el.bg(theme.list_hover)))
                         .child(
-                            gpui::img(ImageSource::from(picture.clone()))
+                            crate::theme::img(picture.clone())
                                 .size(px(44.))
                                 .object_fit(ObjectFit::Contain),
                         )

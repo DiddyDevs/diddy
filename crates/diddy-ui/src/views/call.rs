@@ -380,6 +380,7 @@ impl CallView {
             }
             if session.is_none() {
                 this.volumes.clear();
+                this.people = People::default();
             }
             // The microphone does not stay open for a room left behind.
             if this.mic_check.as_ref().is_some_and(|(room, _)| {
@@ -387,21 +388,23 @@ impl CallView {
             }) {
                 this.mic_check = None;
             }
-            // The workspace keeps this entity even while another room is
-            // open. In that case render() never gets to retire old images.
-            if !session.is_some_and(|s| Some(&s.room_id) == state.selected_room.as_ref()) {
-                // Nobody paints the streams now: the call stops receiving
-                // them after a moment, and the last frame is not kept.
-                for stream in session.iter().flat_map(|s| &s.video) {
-                    stream.slot.release();
-                }
-                for (_, painted) in this.images.drain() {
-                    if let Some(image) = painted.image {
-                        cx.drop_image(image, None);
-                    }
-                }
+            // The workspace keeps this entity even while another room or a
+            // page is open. In that case render() never gets to retire old
+            // images.
+            let release = state.page.is_some()
+                || !session.is_some_and(|s| Some(&s.room_id) == state.selected_room.as_ref());
+            if release {
+                this.release_frames(cx);
             }
             cx.notify();
+        })
+        .detach();
+        cx.on_release(|this, cx| {
+            for (_, painted) in this.images.drain() {
+                if let Some(image) = painted.image {
+                    cx.drop_image(image, None);
+                }
+            }
         })
         .detach();
         Self {
@@ -431,6 +434,21 @@ impl CallView {
             preview_hidden: false,
             user_menu: None,
             volumes: HashMap::new(),
+        }
+    }
+
+    /// Releases held video frames and tells streams nobody is painting them
+    /// right now (e.g. when covered by Settings, a page, or a hidden window).
+    pub(crate) fn release_frames(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.state.read(cx).calls.session.as_ref() {
+            for stream in &session.video {
+                stream.slot.release();
+            }
+        }
+        for (_, painted) in self.images.drain() {
+            if let Some(image) = painted.image {
+                cx.drop_image(image, None);
+            }
         }
     }
 

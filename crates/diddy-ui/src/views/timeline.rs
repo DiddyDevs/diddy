@@ -1154,7 +1154,9 @@ impl TimelineView {
         }
         self.left_rooms.belong_to(account.as_deref());
         self.items.clear();
+        self.items.shrink_to_fit();
         self.event_rcs.clear();
+        self.event_rcs.shrink_to_fit();
         self.index.clear();
         self.time_labels.clear();
         self.invalidate_readers();

@@ -103,9 +103,8 @@ struct VideoUi {
 
 impl Global for VideoUi {}
 
-/// Painted frames kept for removal at most; beyond that (no player painted
-/// for a long time) the oldest are let go.
-const MAX_STALE: usize = 8;
+/// Upper bound on remembered per-video failure messages.
+const MAX_FAILED: usize = 64;
 /// Frames pulled from the decoder thread ahead of the clock.
 const QUEUED: usize = 2;
 
@@ -117,9 +116,6 @@ impl VideoUi {
     fn retire(&mut self, image: Option<Arc<RenderImage>>, painted: bool) {
         if let Some(image) = image.filter(|_| painted) {
             self.stale.push(image);
-            if self.stale.len() > MAX_STALE {
-                self.stale.remove(0);
-            }
         }
     }
 
@@ -130,6 +126,30 @@ impl VideoUi {
             }
             self.retire(current.image, current.painted);
         }
+    }
+}
+
+/// Drops a paused (or finished) video player when the app is unwatched (tray or
+/// idle), releasing its OpenH264 decoder, audio feed and last frame immediately.
+pub(crate) fn release_paused(cx: &mut App) {
+    if !cx.has_global::<VideoUi>() {
+        return;
+    }
+    let stale = {
+        let ui = cx.global_mut::<VideoUi>();
+        let paused = ui.current.as_ref().is_some_and(|c| c.paused);
+        if paused {
+            if let Some(current) = &ui.current {
+                ui.put_away = Some((current.source.clone(), current.position(Instant::now())));
+            }
+            ui.stop_current();
+            ui.putting_away = None;
+            ui.ticking = false;
+        }
+        std::mem::take(&mut ui.stale)
+    };
+    for image in stale {
+        cx.drop_image(image, None);
     }
 }
 
@@ -409,6 +429,9 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
         Ok(download) => download,
         Err(error) => {
             tracing::warn!("playing a video failed: {error:#}");
+            if ui.failed.len() >= MAX_FAILED {
+                ui.failed.clear();
+            }
             ui.failed.insert(source, format!("{error:#}"));
             cx.refresh_windows();
             return;
@@ -445,6 +468,9 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
                         .progress()
                         .error
                         .unwrap_or_else(|| format!("{error:#}"));
+                    if ui.failed.len() >= MAX_FAILED {
+                        ui.failed.clear();
+                    }
                     ui.failed.insert(source, error);
                     cx.refresh_windows();
                 }

@@ -7,6 +7,13 @@ use gpui::Context;
 use super::TimelineView;
 
 impl TimelineView {
+    /// Called when Settings or a page covers the room: clears this view's
+    /// pinned `media_budget` keys so covered pictures and paused videos can
+    /// be evicted while out of sight.
+    pub fn covered(&mut self, cx: &mut Context<Self>) {
+        crate::media_budget::leave_room(cx);
+    }
+
     /// Called when the settings close over the room: streams the live
     /// timeline afresh. What was on screen before stays there meanwhile.
     pub fn uncovered(&mut self, cx: &mut Context<Self>) {

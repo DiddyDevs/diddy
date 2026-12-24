@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use livekit::webrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
@@ -10,14 +9,9 @@ use livekit::webrtc::desktop_capturer::{
 use matrix_rtc_transport::LocalTrackHandle;
 use tracing::warn;
 
-use super::{FrameSender, to_i420};
-use crate::encoder_demand::{EncoderDemand, Send, Watchers};
-use crate::share_quality::SHARE_FPS;
+use super::{CAPTURE_INTERVAL, FrameSender, to_i420};
+use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::view::{FrameSlot, ShareSource};
-
-/// The time between two captures: [`SHARE_FPS`] frames per second keep text
-/// readable and the encoder load low.
-const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
 
 fn screen_source_type() -> DesktopCaptureSourceType {
     #[cfg(target_os = "linux")]
@@ -131,7 +125,15 @@ pub(super) fn capture_loop(
         }
         std::thread::sleep(CAPTURE_INTERVAL);
     }
+    // Stop sending and tear down the platform capturer BEFORE sending the
+    // miniature so an async PipeWire / ScreenCaptureKit callback cannot push
+    // a full-size frame after it and reallocate the ~130 MB VP8 encoder.
+    sending.store(false, Ordering::Release);
+    drop(capturer);
     if demand.stop() == Send::Miniature {
         sender.send_miniature();
+        // Give libwebrtc's async encoder thread a moment to ingest the
+        // miniature before the track is unpublished.
+        std::thread::sleep(encoder_demand::PAUSE);
     }
 }

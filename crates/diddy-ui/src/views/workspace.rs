@@ -218,7 +218,12 @@ impl Workspace {
     pub fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.settings_open != open {
             self.settings_open = open;
-            if !open {
+            if open {
+                self.timeline
+                    .update(cx, |timeline, cx| timeline.covered(cx));
+                self.call_view
+                    .update(cx, |call, cx| call.release_frames(cx));
+            } else {
                 // Global or user sticker packs may have been edited in settings.
                 self.sticker_packs_cache = None;
                 self.timeline
@@ -226,6 +231,13 @@ impl Workspace {
             }
             cx.notify();
         }
+    }
+
+    /// Releases frames held by views that are not visible while the window
+    /// rests hidden.
+    pub(crate) fn release_hidden_frames(&mut self, cx: &mut Context<Self>) {
+        self.call_view
+            .update(cx, |call, cx| call.release_frames(cx));
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {

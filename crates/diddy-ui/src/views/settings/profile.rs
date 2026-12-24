@@ -241,6 +241,14 @@ impl ProfileState {
         self.preview_opened = web_time::Instant::now();
     }
 
+    pub(super) fn drop_images(&mut self, cx: &mut App) {
+        for picture in [&mut self.avatar, &mut self.banner] {
+            if let Picture::Replace(picked) = std::mem::take(picture) {
+                cx.drop_image(picked.preview, None);
+            }
+        }
+    }
+
     fn form(&self, cx: &App) -> ProfileForm {
         let value = |input: &Entity<TextInput>| input.read(cx).value().to_owned();
         ProfileForm {

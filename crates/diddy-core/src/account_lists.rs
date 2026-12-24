@@ -177,6 +177,14 @@ impl Journal {
 #[derive(Default)]
 pub(crate) struct AccountLists(Mutex<HashMap<(OwnedUserId, String), Journal>>);
 
+impl AccountLists {
+    /// Drops every recorded write and its closure (e.g. on logout or account
+    /// switch), so nothing keeps a previous session's `Client` alive.
+    pub(crate) async fn clear(&self) {
+        self.0.lock().await.clear();
+    }
+}
+
 /// The newest content on the server; `Null` when there is none. A network
 /// error stays an error: never overwrite server data after one.
 pub(crate) async fn fetch(client: &Client, event_type: &str) -> Result<Value> {
@@ -219,10 +227,21 @@ impl Core {
         };
         let mut journals = self.account_lists().0.lock().await;
         let key = (user.to_owned(), event_type.to_owned());
-        let journal = journals.entry(key).or_default();
         let now = now_ms();
+        if change.is_none() {
+            let Some(journal) = journals.get_mut(&key) else {
+                return Ok(None);
+            };
+            journal.forget_old(now);
+            if journal.0.is_empty() {
+                journals.remove(&key);
+                return Ok(None);
+            }
+        }
+        let journal = journals.entry(key.clone()).or_default();
         journal.forget_old(now);
         if change.is_none() && journal.0.is_empty() {
+            journals.remove(&key);
             return Ok(None);
         }
         let content = fetch(client, event_type)
@@ -396,6 +415,40 @@ mod tests {
         assert_eq!(journal.0.len(), 50);
         journal.forget_old(KEEP_MS + 1);
         assert!(journal.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn clearing_account_lists_drops_captured_session_handles() {
+        let lists = AccountLists::default();
+        let handle = Arc::new(());
+        let weak = Arc::downgrade(&handle);
+        let mut journal = Journal::default();
+        let captured = handle.clone();
+        let change: Change = Arc::new(move |value| {
+            let _keep = &captured;
+            let mut next = value.clone();
+            next["seen"] = json!(true);
+            Ok(Some(next))
+        });
+        let written = journal
+            .next(&Value::Null, Some(change), "w1".into(), 0)
+            .unwrap()
+            .expect("write");
+        journal.wrote(written);
+        let user: OwnedUserId = "@alice:example.org".try_into().unwrap();
+        lists
+            .0
+            .lock()
+            .await
+            .insert((user, "m.direct".into()), journal);
+        drop(handle);
+        assert!(weak.upgrade().is_some(), "journal holds the closure");
+
+        lists.clear().await;
+        assert!(
+            weak.upgrade().is_none(),
+            "clear must drop captured handles so logout does not leak Client"
+        );
     }
 }
 

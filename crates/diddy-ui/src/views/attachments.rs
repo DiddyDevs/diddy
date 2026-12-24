@@ -161,14 +161,21 @@ impl Attachments {
                 // checked against it.
                 let staged = this.staged.len();
                 let mut refused = None;
+                let mut dropped_images = Vec::new();
                 this.staged
                     .retain(|s| match check_upload_size(s.size, limit) {
                         Ok(()) => true,
                         Err(err) => {
                             refused = Some(format!("{}: {err}", s.name));
+                            if let Some(Preview::Ready(image)) = &s.preview {
+                                dropped_images.push(image.clone());
+                            }
                             false
                         }
                     });
+                for image in dropped_images {
+                    cx.drop_image(image, None);
+                }
                 if refused.is_some() {
                     this.notice = refused;
                 }

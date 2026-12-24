@@ -95,6 +95,7 @@ pub(crate) fn run(listener: TcpListener, share: &Share<'_>) -> bool {
         }
         if demand.stop() == Send::Miniature {
             share.sender.send_miniature();
+            std::thread::sleep(crate::encoder_demand::PAUSE);
         }
     });
     share.stop.load(Ordering::Relaxed)

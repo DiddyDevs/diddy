@@ -103,10 +103,26 @@ impl ThreadWatch {
         self.lists.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start(&self, room_id: OwnedRoomId) -> mpsc::UnboundedReceiver<Command> {
+    fn start(
+        &self,
+        room_id: OwnedRoomId,
+    ) -> (
+        mpsc::UnboundedSender<Command>,
+        mpsc::UnboundedReceiver<Command>,
+    ) {
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.lock().insert(room_id, sender);
-        receiver
+        self.lock().insert(room_id, sender.clone());
+        (sender, receiver)
+    }
+
+    fn stop(&self, room_id: &RoomId, sender: &mpsc::UnboundedSender<Command>) {
+        let mut senders = self.lock();
+        if senders
+            .get(room_id)
+            .is_some_and(|current| current.same_channel(sender))
+        {
+            senders.remove(room_id);
+        }
     }
 
     /// Returns a cached [`ThreadListService`] for `room` along with whether its
@@ -198,8 +214,11 @@ impl Core {
 
     /// Starts the watcher of a room that is being opened.
     pub(super) fn watch_threads(&self, room: Room, timeline: Arc<Timeline>) -> JoinHandle<()> {
-        let commands = self.inner.thread_watch.start(room.room_id().to_owned());
-        self.spawn(self.clone().run_thread_watch(room, timeline, commands))
+        let (sender, commands) = self.inner.thread_watch.start(room.room_id().to_owned());
+        self.spawn(
+            self.clone()
+                .run_thread_watch(room, timeline, sender, commands),
+        )
     }
 
     pub(super) fn thread_marked_read(&self, room_id: &str, root_event_id: &str) {
@@ -216,8 +235,28 @@ impl Core {
         self,
         room: Room,
         timeline: Arc<Timeline>,
+        sender: mpsc::UnboundedSender<Command>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
+        // Remove the command sender when the room is closed or aborted.
+        struct SenderGuard {
+            core: Core,
+            room_id: OwnedRoomId,
+            sender: mpsc::UnboundedSender<Command>,
+        }
+        impl Drop for SenderGuard {
+            fn drop(&mut self) {
+                self.core
+                    .inner
+                    .thread_watch
+                    .stop(&self.room_id, &self.sender);
+            }
+        }
+        let _sender_guard = SenderGuard {
+            core: self.clone(),
+            room_id: room.room_id().to_owned(),
+            sender,
+        };
         let client = room.client();
         // Subscribed first, so nothing is missed while the rest is set up.
         let mut sync = client.subscribe_to_room_updates(room.room_id());

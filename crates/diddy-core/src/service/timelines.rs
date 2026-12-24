@@ -341,6 +341,7 @@ impl Timelines {
             entry.close();
         }
         cache.entries.clear();
+        cache.building.clear();
         cache.latest_view.clear();
         cache.left.clear();
     }
@@ -617,10 +618,32 @@ impl Core {
         if let Some(timeline) = timelines.get(room_id) {
             return Ok((timeline, room));
         }
+        // Remove the mutex entry even if building is cancelled mid-await.
+        struct BuildingGuard<'a> {
+            timelines: &'a Timelines,
+            room_id: OwnedRoomId,
+            building: Arc<tokio::sync::Mutex<()>>,
+        }
+        impl Drop for BuildingGuard<'_> {
+            fn drop(&mut self) {
+                let mut cache = self.timelines.lock();
+                if cache
+                    .building
+                    .get(&self.room_id)
+                    .is_some_and(|entry| Arc::ptr_eq(entry, &self.building))
+                {
+                    cache.building.remove(&self.room_id);
+                }
+            }
+        }
+        let _guard = BuildingGuard {
+            timelines,
+            room_id: room_id.to_owned(),
+            building: building.clone(),
+        };
         let built = build_timeline(&room).await;
         let timeline =
             built.map(|timeline| timelines.insert(room_id.to_owned(), Arc::new(timeline)));
-        timelines.lock().building.remove(room_id);
         Ok((timeline?, room))
     }
 

@@ -84,6 +84,7 @@ impl Workspace {
         self.members_room = None;
         self.custom_emoji.clear();
         self.custom_emoji_room = None;
+        self.sticker_packs_cache = None;
         self.board = None;
         self.message_ui = MessageUi {
             room: selected.clone(),
