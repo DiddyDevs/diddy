@@ -1,6 +1,7 @@
 //! Settings → Chat: messages, timeline, media, editor and date and time.
 
 use chrono::{Datelike, Local};
+use diddy_core::DeviceVerification;
 use diddy_core::settings::{MessageLayout, MessageSpacing, format_date};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
@@ -126,6 +127,34 @@ pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 4] = [
         ],
     ),
 ];
+
+/// What "Only verified devices" for messages does. `pending`: the running
+/// client still has the other value. `unverified`: this session is not.
+pub fn message_trust_description(on: bool, pending: bool, unverified: bool) -> String {
+    let mut text = if on {
+        diddy_i18n::t!(
+            "In encrypted rooms, only devices their owner has verified can read your messages, and you only see messages from such devices. People without verification cannot read you, nor you them. Calls use verified devices only too."
+        )
+    } else {
+        diddy_i18n::t!(
+            "Off: like Element, every device of the people in a room can read your messages, verified or not."
+        )
+    }
+    .to_owned();
+    if on && unverified {
+        text.push(' ');
+        text.push_str(diddy_i18n::t!(
+            "This session is not verified: you cannot send messages until you verify it."
+        ));
+    }
+    if pending {
+        text.push(' ');
+        text.push_str(diddy_i18n::t!(
+            "Applies after you quit Diddy and open it again."
+        ));
+    }
+    text
+}
 
 impl SettingsView {
     fn save_custom_date(&mut self, cx: &mut Context<Self>) {
@@ -264,6 +293,25 @@ impl SettingsView {
             ],
         );
         let messages = section(diddy_i18n::t!("Messages"), vec![messages]);
+
+        let state = self.state.read(cx);
+        let trust = message_trust_description(
+            s.message_verified_devices_only,
+            state.message_trust_pending(s.message_verified_devices_only),
+            state.encryption.device == DeviceVerification::Unverified,
+        );
+        let encryption = card(
+            cx,
+            vec![switch_row(
+                cx,
+                "message-verified-devices-only",
+                diddy_i18n::t!("Only verified devices"),
+                Some(&trust),
+                s.message_verified_devices_only,
+                |v, _, cx| prefs::edit(cx, |s| s.message_verified_devices_only = v),
+            )],
+        );
+        let encryption = section(diddy_i18n::t!("Encryption"), vec![encryption]);
 
         let newline_key = if cfg!(target_os = "macos") {
             "⌘"
@@ -456,7 +504,7 @@ impl SettingsView {
             ],
         );
         let date_time = section(diddy_i18n::t!("Date & Time"), vec![date_time]);
-        vec![messages, editor, media, timeline, date_time]
+        vec![messages, encryption, editor, media, timeline, date_time]
     }
 }
 
@@ -497,6 +545,16 @@ fn date_help(cx: &gpui::App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verified_devices_text_warns_and_says_when_it_applies() {
+        let text = message_trust_description(true, true, true);
+        assert!(text.contains("you cannot send messages"));
+        assert!(text.ends_with("open it again."));
+        let text = message_trust_description(false, false, true);
+        assert!(text.starts_with("Off:"));
+        assert!(!text.contains("cannot send") && !text.contains("open it again"));
+    }
 
     #[test]
     fn the_preview_texts_name_what_is_contacted() {

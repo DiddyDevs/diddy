@@ -1,4 +1,4 @@
-use diddy_core::EventContent;
+use diddy_core::{EventContent, TrustReason, Undecryptable};
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, FontWeight, SharedString, div, px};
 
@@ -24,12 +24,14 @@ pub fn deleted_text(reason: Option<&str>) -> String {
     }
 }
 
-/// What an undecryptable message says: whether its key may still arrive.
-pub fn undecryptable_text(waiting_for_key: bool) -> &'static str {
-    if waiting_for_key {
-        diddy_i18n::text(NOT_DECRYPTED_YET)
-    } else {
-        diddy_i18n::text(UNABLE_TO_DECRYPT)
+/// What an undecryptable message says.
+pub fn undecryptable_text(why: Undecryptable) -> &'static str {
+    match why {
+        Undecryptable::WaitingForKey => diddy_i18n::text(NOT_DECRYPTED_YET),
+        Undecryptable::Failed => diddy_i18n::text(UNABLE_TO_DECRYPT),
+        Undecryptable::UnsignedDevice => TrustReason::UnsignedDevice.text(),
+        Undecryptable::UnknownDevice => TrustReason::UnknownDevice.text(),
+        Undecryptable::VerificationViolation => TrustReason::VerificationViolation.text(),
     }
 }
 
@@ -60,8 +62,8 @@ pub fn fallback_line(content: &EventContent, theme: &Theme) -> Option<AnyElement
             Icon::Delete,
             theme.muted_foreground,
         ),
-        EventContent::UnableToDecrypt { waiting_for_key } => (
-            undecryptable_text(*waiting_for_key).to_owned(),
+        EventContent::UnableToDecrypt { why } => (
+            undecryptable_text(*why).to_owned(),
             Icon::Lock,
             theme.muted_foreground,
         ),
@@ -143,12 +145,25 @@ mod tests {
     }
 
     #[test]
-    fn undecryptable_wording_depends_on_the_key() {
+    fn undecryptable_wording_depends_on_the_reason() {
+        use Undecryptable as U;
         assert_eq!(
-            undecryptable_text(true),
+            undecryptable_text(U::WaitingForKey),
             "This message is not decrypted yet"
         );
-        assert_eq!(undecryptable_text(false), "Unable to decrypt message");
+        assert_eq!(undecryptable_text(U::Failed), "Unable to decrypt message");
+        assert_eq!(
+            undecryptable_text(U::UnsignedDevice),
+            "Sent from a device its owner has not verified"
+        );
+        assert_eq!(
+            undecryptable_text(U::UnknownDevice),
+            "Sent from an unknown or deleted device, so the sender can't be checked"
+        );
+        assert_eq!(
+            undecryptable_text(U::VerificationViolation),
+            "The sender's identity changed after you verified them"
+        );
     }
 
     #[test]

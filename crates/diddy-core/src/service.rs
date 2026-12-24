@@ -74,6 +74,7 @@ mod member_moderation;
 mod members;
 mod membership;
 mod message_actions;
+mod message_trust;
 mod oauth;
 mod options_rooms;
 mod room_intro;
@@ -267,6 +268,7 @@ struct Inner {
     /// See [`Core::set_show_options_rooms`].
     show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
+    message_trust: message_trust::MessageTrust,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
     /// [`Core::load_space_children`].
@@ -469,6 +471,7 @@ impl Core {
                 update_watcher: std::sync::Mutex::new(update_watcher),
                 show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
+                message_trust: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
                 notification_rules: Default::default(),
@@ -977,7 +980,8 @@ impl Core {
             &stored.store_dir.to_string_lossy(),
             Some(&stored.store_passphrase),
         );
-        let client = builder
+        let client = self
+            .with_sender_trust(builder)
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -1019,7 +1023,8 @@ impl Core {
                 store_config(&store_dir, &passphrase),
                 None::<PathBuf>,
             );
-            let builder = builder
+            let builder = self
+                .with_sender_trust(builder)
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = homeserver::build(builder, homeserver).await?;

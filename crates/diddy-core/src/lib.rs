@@ -219,7 +219,7 @@ pub use threads::{
 };
 pub use timeline::{
     EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
-    TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, UserRef,
+    TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, Undecryptable, UserRef,
 };
 pub use trust::{TrustReason, TrustSeverity, TrustWarning, warning_at};
 pub use update::{

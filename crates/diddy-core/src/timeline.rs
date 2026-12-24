@@ -24,6 +24,7 @@ use matrix_sdk::ruma::events::{
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk_base::crypto::types::events::UtdCause;
+use matrix_sdk_base::store::QueueWedgeError;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
@@ -70,11 +71,24 @@ pub enum EventContent {
     Location { geo_uri: String, live: bool },
     /// Deleted by its sender, with the reason if one was given.
     Redacted { reason: Option<String> },
-    /// The event cannot be decrypted. `waiting_for_key` means the key may
-    /// still arrive; the SDK retries then.
-    UnableToDecrypt { waiting_for_key: bool },
+    /// The event cannot be decrypted.
+    UnableToDecrypt { why: Undecryptable },
     /// Membership and other state changes as one line, e.g. "Alice joined the room".
     State(crate::state_text::StateContent),
+}
+
+/// Why a message cannot be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecryptable {
+    /// The key may still arrive.
+    WaitingForKey,
+    Failed,
+    /// Refused: the sending device is not verified by its owner.
+    UnsignedDevice,
+    /// Refused: nothing is known about the sending device.
+    UnknownDevice,
+    /// Refused: the sender's identity changed after we verified it.
+    VerificationViolation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +99,8 @@ pub enum SendState {
     Sending,
     Failed {
         error: String,
+        /// Verifying this session fixes it.
+        verify: bool,
     },
 }
 
@@ -989,9 +1005,12 @@ fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
                 EventContent::Media(media) => Some((media.filename.as_str(), media.size)),
                 _ => None,
             };
-            SendState::Failed {
-                error: crate::media_message::send_failure_text(&error.to_string(), file),
-            }
+            let (error, verify) = crate::encryption::refused_send(&QueueWedgeError::from(&**error))
+                .unwrap_or_else(|| {
+                    let text = crate::media_message::send_failure_text(&error.to_string(), file);
+                    (text, false)
+                });
+            SendState::Failed { error, verify }
         }
         EventSendState::Sent { .. } => SendState::Sent,
     }
@@ -1079,7 +1098,7 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
             )),
             MsgLikeKind::Redacted => EventContent::Redacted { reason: None },
             MsgLikeKind::UnableToDecrypt(message) => EventContent::UnableToDecrypt {
-                waiting_for_key: undecryptable_waits_for_key(message),
+                why: undecryptable(message),
             },
             MsgLikeKind::Other(_) => EventContent::Unsupported,
             MsgLikeKind::LiveLocation(state) => state
@@ -1127,21 +1146,23 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
     }
 }
 
-/// Whether a decryption failure may still be fixed by a key that is on its way.
-/// Keys that never come (a device we will not trust, history we cannot get)
-/// are a plain failure.
-pub(crate) fn undecryptable_waits_for_key(message: &EncryptedMessage) -> bool {
+fn undecryptable(message: &EncryptedMessage) -> Undecryptable {
     match message {
-        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_cause_waits_for_key(cause),
-        _ => false,
+        EncryptedMessage::MegolmV1AesSha2 { cause, .. } => utd_why(cause),
+        _ => Undecryptable::Failed,
     }
 }
 
-pub(crate) fn utd_cause_waits_for_key(cause: &UtdCause) -> bool {
-    matches!(
-        cause,
-        UtdCause::Unknown | UtdCause::UnknownDevice | UtdCause::SentBeforeWeJoined
-    )
+/// Keys that never come (a device we will not trust, history we cannot get)
+/// are a plain failure; refusals for "Only verified devices" say why.
+pub(crate) fn utd_why(cause: &UtdCause) -> Undecryptable {
+    match cause {
+        UtdCause::Unknown | UtdCause::SentBeforeWeJoined => Undecryptable::WaitingForKey,
+        UtdCause::UnsignedDevice => Undecryptable::UnsignedDevice,
+        UtdCause::UnknownDevice => Undecryptable::UnknownDevice,
+        UtdCause::VerificationViolation => Undecryptable::VerificationViolation,
+        _ => Undecryptable::Failed,
+    }
 }
 
 /// A reason with text in it, trimmed; blank reasons count as none.
@@ -1448,7 +1469,7 @@ mod tests {
         assert!(defaults.shows(&event(
             EventCategory::Message,
             EventContent::UnableToDecrypt {
-                waiting_for_key: false
+                why: Undecryptable::Failed
             }
         )));
 
@@ -1570,10 +1591,17 @@ mod tests {
 
     #[test]
     fn keys_that_may_still_arrive_are_waited_for() {
-        assert!(utd_cause_waits_for_key(&UtdCause::Unknown));
-        assert!(utd_cause_waits_for_key(&UtdCause::UnknownDevice));
-        assert!(!utd_cause_waits_for_key(&UtdCause::Malformed));
-        assert!(!utd_cause_waits_for_key(&UtdCause::VerificationViolation));
+        use Undecryptable as U;
+        for (cause, why) in [
+            (UtdCause::Unknown, U::WaitingForKey),
+            (UtdCause::SentBeforeWeJoined, U::WaitingForKey),
+            (UtdCause::Malformed, U::Failed),
+            (UtdCause::UnsignedDevice, U::UnsignedDevice),
+            (UtdCause::UnknownDevice, U::UnknownDevice),
+            (UtdCause::VerificationViolation, U::VerificationViolation),
+        ] {
+            assert_eq!(utd_why(&cause), why, "{cause:?}");
+        }
     }
 
     #[test]

@@ -1686,10 +1686,10 @@ impl TimelineView {
         });
 
         let failed = match &event.send_state {
-            SendState::Failed { error } => Some(error.clone()),
+            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
             _ => None,
         };
-        let not_sent = failed.map(|error| {
+        let not_sent = failed.map(|(error, verify)| {
             let retry = event.transaction_id.clone().map(|id| {
                 Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(id.clone(), cx)))
                     as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
@@ -1699,7 +1699,7 @@ impl TimelineView {
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.discard(id.clone(), cx)),
                 ) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
             });
-            actions::not_sent(ix, &error, retry, remove, &theme)
+            actions::not_sent(ix, &error, verify, retry, remove, &theme)
         });
 
         // A card replaces the text, links and all.

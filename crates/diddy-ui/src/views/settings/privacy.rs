@@ -29,18 +29,23 @@ pub struct Item {
 }
 
 /// The groups of the overview: who or what gets to see a choice's effect.
-pub const GROUPS: [(&str, [&str; 3]); 3] = [
+pub const GROUPS: [(&str, &[&str]); 3] = [
     (
         diddy_i18n::t_mark!("What others see"),
-        ["privacy-activity", "privacy-profile", "privacy-call-keys"],
+        &[
+            "privacy-activity",
+            "privacy-profile",
+            "privacy-message-keys",
+            "privacy-call-keys",
+        ],
     ),
     (
         diddy_i18n::t_mark!("What contacts other services"),
-        ["privacy-link-previews", "privacy-sounds", "privacy-updates"],
+        &["privacy-link-previews", "privacy-sounds", "privacy-updates"],
     ),
     (
         diddy_i18n::t_mark!("What stays on this device"),
-        [
+        &[
             "privacy-notifications",
             "privacy-diagnostics",
             "privacy-local-data",
@@ -115,8 +120,23 @@ pub fn call_keys_value(verified_only: bool) -> String {
     }
 }
 
-/// The overview for `settings`.
-pub fn items(settings: &Settings) -> Vec<Item> {
+/// Who can read our messages: `in_force` is what the running client does.
+pub fn message_keys_value(in_force: bool, pending: bool) -> String {
+    let value = if in_force {
+        diddy_i18n::t!("Only verified devices")
+    } else {
+        diddy_i18n::t!("Every device of the people in the room")
+    };
+    if pending {
+        diddy_i18n::t!("{{value}} (changes after a restart)", value = value)
+    } else {
+        value.to_owned()
+    }
+}
+
+/// The overview for `settings`. `messages_verified` is the value of "Only
+/// verified devices" for messages that the running client has.
+pub fn items(settings: &Settings, messages_verified: bool, pending: bool) -> Vec<Item> {
     vec![
         Item {
             id: "privacy-link-previews",
@@ -160,9 +180,19 @@ pub fn items(settings: &Settings) -> Vec<Item> {
             page: Page::Notifications,
         },
         Item {
+            id: "privacy-message-keys",
+            title: diddy_i18n::t!("Message encryption"),
+            value: message_keys_value(messages_verified, pending),
+            scope: scope_of(settings, "message_verified_devices_only"),
+            detail: diddy_i18n::t!(
+                "Who gets the keys to your messages in encrypted rooms, and whose messages Diddy shows. \"Only verified devices\" leaves out devices their owner has not verified."
+            ),
+            page: Page::Chat,
+        },
+        Item {
             id: "privacy-call-keys",
             title: diddy_i18n::t!("Call encryption keys"),
-            value: call_keys_value(settings.call_verified_devices_only),
+            value: call_keys_value(settings.call_verified_devices_only || messages_verified),
             scope: scope_of(settings, "call_verified_devices_only"),
             detail: diddy_i18n::t!(
                 "In an encrypted room, calls are end-to-end encrypted: each device in the call sends its key to the others, encrypted for each device, and the call server only passes on what it cannot read. By default the people in the call get your key on all their devices and you take theirs, verified or not, as in Element; \"Only verified devices\" limits that to devices their owner verified."
@@ -229,7 +259,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = crate::settings::current(cx);
-        let items = items(&settings);
+        let state = self.state.read(cx);
+        let items = items(
+            &settings,
+            state.core().message_verified_devices_only_in_force(),
+            state.message_trust_pending(settings.message_verified_devices_only),
+        );
         let mut groups = Vec::new();
         for (title, ids) in GROUPS {
             let rows = ids
@@ -341,7 +376,7 @@ mod tests {
 
     #[test]
     fn the_overview_follows_the_settings() {
-        let defaults = items(&Settings::default());
+        let defaults = items(&Settings::default(), false, false);
         let ids: Vec<_> = defaults.iter().map(|item| item.id).collect();
         assert_eq!(
             ids,
@@ -349,6 +384,7 @@ mod tests {
                 "privacy-link-previews",
                 "privacy-activity",
                 "privacy-notifications",
+                "privacy-message-keys",
                 "privacy-call-keys",
                 "privacy-sounds",
                 "privacy-updates",
@@ -383,7 +419,17 @@ mod tests {
             call_verified_devices_only: true,
             ..Settings::default()
         };
-        let items = items(&private);
+        let strict = items(&Settings::default(), true, false);
+        assert_eq!(
+            value(&strict, "privacy-message-keys"),
+            "Only verified devices"
+        );
+        assert_eq!(value(&strict, "privacy-call-keys"), "Only verified devices");
+        assert_eq!(
+            message_keys_value(false, true),
+            "Every device of the people in the room (changes after a restart)"
+        );
+        let items = items(&private, false, false);
         assert_eq!(value(&items, "privacy-link-previews"), "Off");
         assert_eq!(
             value(&items, "privacy-activity"),
@@ -403,8 +449,8 @@ mod tests {
 
     #[test]
     fn every_row_is_in_exactly_one_group() {
-        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, ids)| ids).copied().collect();
-        let mut all: Vec<_> = items(&Settings::default())
+        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, ids)| *ids).copied().collect();
+        let mut all: Vec<_> = items(&Settings::default(), false, false)
             .iter()
             .map(|item| item.id)
             .collect();
@@ -415,7 +461,7 @@ mod tests {
 
     #[test]
     fn every_row_leads_to_a_page_that_can_change_it() {
-        for item in items(&Settings::default()) {
+        for item in items(&Settings::default(), false, false) {
             assert!(
                 matches!(
                     item.page,
@@ -446,6 +492,7 @@ mod tests {
             "notification_content",
             "soundboard_auto_download",
             "call_verified_devices_only",
+            "message_verified_devices_only",
             "check_updates_at_start",
         ] {
             assert_eq!(

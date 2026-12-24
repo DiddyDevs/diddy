@@ -93,7 +93,8 @@ impl Core {
         self.run(async move {
             let content = call_messages::outgoing(&event_type, &content)?;
             let client = core.client().await?;
-            call_messages::send(&client, &event_type, &content, &to, mode).await;
+            let strategy = core.to_device_strategy();
+            call_messages::send(&client, &event_type, &content, &to, mode, strategy).await;
             Ok(())
         })
     }
