@@ -137,6 +137,7 @@ impl WeakCore {
 /// process, again after every restart. 64 KiB of `<b>` (a full event) needs
 /// 5.7 MiB in an unoptimised build. Only address space: pages are used when the
 /// stack gets that deep.
+#[cfg(not(target_family = "wasm"))]
 const RUNTIME_THREAD_STACK: usize = 16 << 20;
 
 /// Shared across all accounts of one process so background accounts do not
