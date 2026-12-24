@@ -1,4 +1,4 @@
-//! Diddy on iPhone and iPad. ios/build-ipa.sh puts it into an app.
+//! Diddy on iPhone and iPad. packaging/ios/build-ipa.sh puts it into an app.
 
 #[cfg(target_os = "ios")]
 mod app;
