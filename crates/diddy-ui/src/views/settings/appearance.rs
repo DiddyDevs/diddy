@@ -166,7 +166,10 @@ impl SettingsView {
             sections.push(self.custom_theme_section(window, cx));
         }
         sections.push(self.display_section(&settings, cx));
-        sections.push(self.background_section(&settings, window, cx));
+        // The screens of a phone slide over each other, so nothing shows through them.
+        if !crate::state::on_phone(cx) {
+            sections.push(self.background_section(&settings, window, cx));
+        }
         sections.push(self.pictures_section(&settings, cx));
         sections.push(self.app_icon_section(cx));
         sections.push(self.emoji_section(cx));

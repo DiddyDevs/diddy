@@ -306,6 +306,10 @@ pub fn open_main_window(cx: &mut App) {
         app_owns_titlebar_drag: views::titlebar::OVERLAY,
         app_id: Some(APP_ID.into()),
         icon: window_icon(cx),
+        // In its power saving mode an iPhone still draws 60 times a second, as fast as many of
+        // them ever do; at GPUI's 30 every swipe would stutter.
+        #[cfg(target_os = "ios")]
+        low_power_frame_interval: Some(std::time::Duration::from_micros(16_667)),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
@@ -410,9 +414,37 @@ impl gpui::Global for AskForScreen {}
 /// What a dialog for files answers: the paths, or `None` when nothing was chosen.
 pub type PickedFiles = anyhow::Result<Option<Vec<std::path::PathBuf>>>;
 
-/// Opens the photo library, where photos are not files (iOS). Set by the app.
-pub struct PhotoLibrary(pub fn() -> std::pin::Pin<Box<dyn Future<Output = PickedFiles>>>);
+/// Opens the photo library for one or for `several` photos, where photos are not files (iOS). Set
+/// by the app.
+pub struct PhotoLibrary(
+    pub fn(several: bool) -> std::pin::Pin<Box<dyn Future<Output = PickedFiles>>>,
+);
 impl gpui::Global for PhotoLibrary {}
+
+/// Lets the user choose one picture: from the photo library where there is one, else from the
+/// files. Answers as GPUI's dialog for files does.
+pub(crate) fn choose_picture(
+    cx: &App,
+) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
+    let photo = cx
+        .try_global::<PhotoLibrary>()
+        .map(|library| (library.0)(false));
+    let file = photo.is_none().then(|| {
+        cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
+        })
+    });
+    async move {
+        match (photo, file) {
+            (Some(photo), _) => Ok(photo.await),
+            (None, Some(file)) => file.await.map_err(|_| futures_util::future::Aborted),
+            (None, None) => Err(futures_util::future::Aborted),
+        }
+    }
+}
 
 /// Optional initial value for the editable server field.
 pub struct DefaultHomeserver(pub String);

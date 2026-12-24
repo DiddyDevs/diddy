@@ -794,12 +794,7 @@ impl SettingsView {
 
     /// Opens the system file dialog for the avatar or the banner.
     fn pick_picture(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),

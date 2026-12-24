@@ -167,12 +167,12 @@ pub(super) fn pick_files(options: &PathPromptOptions) -> oneshot::Receiver<Picke
 
 /// The system's dialog for photos and videos. It needs no permission: the app gets only what is
 /// chosen, as JPEG and H.264 where the phone has another format.
-pub fn pick_photos() -> oneshot::Receiver<Picked> {
+pub fn pick_photos(several: bool) -> oneshot::Receiver<Picked> {
     let (answer, picked) = oneshot::channel();
     let main_thread = main_thread_marker().expect("UIKit requires the main thread");
     let picker = unsafe {
         let configuration = PHPickerConfiguration::new();
-        configuration.setSelectionLimit(PHOTOS);
+        configuration.setSelectionLimit(if several { PHOTOS } else { 1 });
         configuration.setPreferredAssetRepresentationMode(
             PHPickerConfigurationAssetRepresentationMode::Compatible,
         );

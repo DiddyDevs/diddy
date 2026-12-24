@@ -1682,8 +1682,18 @@ impl EntityInputHandler for TextInput {
             });
             return;
         }
-        let range = range_utf16
-            .map(|range| self.range_from_utf16(&range))
+        let asked = range_utf16.map(|range| self.range_from_utf16(&range));
+        let asked = match asked {
+            Some(range) if self.marked_range.is_none() => {
+                let Some(range) = pills::keyboard_edit(&self.pills, range, new_text.is_empty())
+                else {
+                    return;
+                };
+                Some(range)
+            }
+            asked => asked,
+        };
+        let range = asked
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         if self.marked_range.is_some() {

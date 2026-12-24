@@ -12,8 +12,7 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, SharedString,
-    Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div, px,
 };
 
 use super::addresses::AddressesState;
@@ -368,12 +367,7 @@ impl RoomSettingsDialog {
     }
 
     fn pick_avatar(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {

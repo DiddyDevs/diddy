@@ -197,7 +197,7 @@ impl Attachments {
     /// Opens the photo library and stages what the user picks.
     pub fn pick_photos(&mut self, cx: &mut Context<Self>) {
         if let Some(library) = cx.try_global::<crate::PhotoLibrary>() {
-            let picked = (library.0)();
+            let picked = (library.0)(true);
             self.stage_picked(picked, cx);
         }
     }

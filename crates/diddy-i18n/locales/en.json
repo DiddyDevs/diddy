@@ -1054,6 +1054,7 @@
     "{{name}} · {{percent}} %": "{{name}} · {{percent}} %",
     "{{language}} (own file)": "{{language}} (own file)",
     "System ({{name}})": "System ({{name}})",
+    "Choose picture": "Choose picture",
     "{{number}} replies": {
       "one": "{{number}} reply",
       "other": "{{number}} replies"
@@ -2012,7 +2013,6 @@
     "Topic": "Topic",
     "Choose how you are notified for messages in this room.": "Choose how you are notified for messages in this room.",
     "Publish to Directory": "Publish to Directory",
-    "Choose picture": "Choose picture",
     "Upload": "Upload",
     "Picture": "Picture",
     "Not set": "Not set",

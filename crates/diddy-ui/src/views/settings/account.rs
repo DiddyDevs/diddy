@@ -3,9 +3,7 @@
 
 use diddy_core::{ConnectionProfile, OwnProfile, SessionState, ThirdPartyId};
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, PathPromptOptions, SharedString, Window, div, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, row, row_between, row_with, section};
@@ -282,12 +280,7 @@ impl SettingsView {
     }
 
     fn pick_profile_picture(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {
