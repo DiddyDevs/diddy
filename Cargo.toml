@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "vendor/*"]
-# Upstream code with its own lints and test fonts; see its README.
-exclude = ["vendor/gpui_renderer_wgpu"]
+# Upstream code with its own lints and test fonts; see their READMEs.
+exclude = ["vendor/gpui_renderer_wgpu", "vendor/symphonia"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -152,6 +152,13 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 # GPUI 0.3.0's Linux text system with one fix: fallback fonts may lack Latin
 # glyphs, so Noto Color Emoji can draw emoji (#644). Drop once upstream has it.
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# symphonia 0.5.5 bounded where upstream allocates whatever size a file declares, which aborts
+# the process (vendor/symphonia/README.md). Drop once upstream bounds it.
+symphonia-core = { path = "vendor/symphonia/core" }
+symphonia-codec-vorbis = { path = "vendor/symphonia/codec-vorbis" }
+symphonia-format-isomp4 = { path = "vendor/symphonia/format-isomp4" }
+symphonia-format-riff = { path = "vendor/symphonia/format-riff" }
+symphonia-metadata = { path = "vendor/symphonia/metadata" }
 
 # MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
 # source with another revision of itself, so forward its two SDK imports.

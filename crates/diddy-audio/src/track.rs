@@ -25,6 +25,8 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 use symphonia::default::{get_codecs, get_probe};
 
+use crate::decode::check_format;
+
 /// Longest track that [`decode_track`] decodes, and how much of a file
 /// whose header does not say how long it is stays decoded while it plays (#816), as samples
 /// over all channels: about 12 minutes of 44.1 kHz stereo, 128 MB in memory.
@@ -531,10 +533,7 @@ impl Packets for SymphoniaPackets {
                 continue;
             }
             let spec = *audio.spec();
-            ensure!(
-                spec.rate > 0 && spec.channels.count() > 0,
-                "invalid audio format"
-            );
+            check_format(spec.rate, spec.channels.count())?;
             // The header of an HE-AAC file can say twice the rate that is decoded. Positions count
             // what is decoded.
             if let Some(timeline) = &mut self.opened.timeline {

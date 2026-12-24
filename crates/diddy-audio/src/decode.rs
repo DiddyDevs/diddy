@@ -11,6 +11,27 @@ use symphonia::default::{get_codecs, get_probe};
 /// The longest a soundboard clip may be.
 pub(crate) const MAX_SECONDS: usize = 20;
 
+/// The highest sample rate taken, above that of any real recording. What a file claims here decides
+/// how much is buffered for a stretch of time.
+const MAX_RATE: u32 = 384_000;
+
+/// Refuses a format that no decoded sound has.
+pub(crate) fn check_format(rate: u32, channels: usize) -> Result<()> {
+    ensure!(
+        (1..=MAX_RATE).contains(&rate) && channels > 0,
+        "invalid audio format"
+    );
+    Ok(())
+}
+
+/// The most frames of a clip: `max_seconds` at its rate, but never more samples than that many
+/// seconds of stereo at [`MAX_RATE`], however many channels it has.
+fn max_frames(rate: u32, channels: usize, max_seconds: usize) -> usize {
+    let by_time = (rate as usize).saturating_mul(max_seconds);
+    let by_samples = (MAX_RATE as usize * 2).saturating_mul(max_seconds) / channels.max(1);
+    by_time.min(by_samples)
+}
+
 /// Interleaved normalized PCM. Each frame has one sample per channel.
 #[derive(Clone, Debug)]
 pub struct PcmClip {
@@ -101,17 +122,13 @@ fn read(
             continue;
         }
         let current = *audio.spec();
-        ensure!(
-            current.rate > 0 && current.channels.count() > 0,
-            "invalid audio format"
-        );
+        check_format(current.rate, current.channels.count())?;
         ensure!(
             *spec.get_or_insert(current) == current,
             "audio sample rate or channels changed within the clip"
         );
         let channels = current.channels.count();
-        let max_frames = (current.rate as usize).saturating_mul(max_seconds);
-        let room = max_frames - samples.len() / channels;
+        let room = max_frames(current.rate, channels, max_seconds) - samples.len() / channels;
         let too_long = audio.frames() > room;
         ensure!(
             !too_long || mode == Mode::Cut,
@@ -150,4 +167,26 @@ fn read(
         samples,
     };
     Ok((pcm, left_out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_longest_clip_counts_samples_as_well_as_seconds() {
+        assert_eq!(max_frames(48_000, 2, 20), 960_000);
+        assert_eq!(max_frames(MAX_RATE, 2, 20), 20 * MAX_RATE as usize);
+        // Many channels at a high rate: by samples, not by time.
+        assert_eq!(max_frames(MAX_RATE, 8, 20), 5 * MAX_RATE as usize);
+    }
+
+    #[test]
+    fn only_rates_of_real_sound_are_taken() {
+        assert!(check_format(8_000, 1).is_ok());
+        assert!(check_format(MAX_RATE, 2).is_ok());
+        assert!(check_format(MAX_RATE + 1, 2).is_err());
+        assert!(check_format(0, 2).is_err());
+        assert!(check_format(48_000, 0).is_err());
+    }
 }

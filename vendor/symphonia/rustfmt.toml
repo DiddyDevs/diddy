@@ -1,0 +1,2 @@
+# Upstream code: not reformatted, so that the changes stay the only differences.
+disable_all_formatting = true
