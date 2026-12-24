@@ -80,14 +80,6 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 
-[target.'cfg(not(any(target_family = "wasm", target_os = "ios")))'.dependencies]
-keyring.workspace = true
-
-# `keyring` chooses no store on iOS; this is the one its other systems choose for Apple's.
-[target.'cfg(target_os = "ios")'.dependencies]
-keyring-core = "1"
-apple-native-keyring-store = { version = "1", default-features = false, features = ["protected"] }
-
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
     "js",

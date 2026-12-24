@@ -160,7 +160,7 @@ fn keychain_account(user_id: &str, device_id: &str) -> String {
 /// Reads the stored session, fetching its secrets from the OS keychain
 /// when the file says they live there.
 pub fn load(path: &Path) -> Result<Option<StoredSession>> {
-    load_with(&app_keychain(), path)
+    load_with(app_keychain(), path)
 }
 
 fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSession>> {
@@ -220,7 +220,7 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
 /// available and into the 0600 file otherwise, so a session is never lost.
 /// Saving also migrates files that still carry secrets.
 pub fn save(path: &Path, session: &StoredSession) -> Result<()> {
-    save_with(&app_keychain(), path, session)
+    save_with(app_keychain(), path, session)
 }
 
 fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
@@ -248,7 +248,7 @@ fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> R
 /// session: a refresh that finishes during logout, or after another sign-in,
 /// must not bring the old session back.
 pub fn save_refreshed(path: &Path, session: &StoredSession, tokens: SessionTokens) -> Result<()> {
-    save_refreshed_with(&app_keychain(), path, session, tokens)
+    save_refreshed_with(app_keychain(), path, session, tokens)
 }
 
 fn save_refreshed_with(
@@ -273,7 +273,7 @@ fn save_refreshed_with(
 
 /// Deletes the session file and the keychain entry that belongs to it.
 pub fn remove(path: &Path) -> Result<()> {
-    remove_with(&app_keychain(), path)
+    remove_with(app_keychain(), path)
 }
 
 fn remove_with(keychain: &dyn Keychain, path: &Path) -> Result<()> {

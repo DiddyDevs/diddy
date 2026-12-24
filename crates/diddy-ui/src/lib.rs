@@ -33,6 +33,8 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+#[cfg(not(target_family = "wasm"))]
+pub mod keychain;
 mod language_model;
 mod licenses;
 mod link_cache;

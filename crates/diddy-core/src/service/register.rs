@@ -341,7 +341,7 @@ impl PendingRegistration {
         let mut request = register::v3::Request::new();
         request.username = Some(username);
         request.password = Some(password);
-        request.initial_device_display_name = Some(crate::DEVICE_DISPLAY_NAME.to_owned());
+        request.initial_device_display_name = Some(crate::device_display_name().to_owned());
         request.refresh_token = true;
         let email = email
             .map(|email| email.trim().to_owned())

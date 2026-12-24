@@ -50,6 +50,7 @@ fn main() -> Result<()> {
     );
 
     // Settings and the soundboard are app-wide, not per account.
+    diddy_ui::keychain::install();
     let settings_file = root.settings_file();
     let window_state_file = root.window_state_file();
     let audio = diddy_ui::audio::Audio::new(root.data_dir());

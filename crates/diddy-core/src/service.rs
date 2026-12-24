@@ -1024,7 +1024,7 @@ impl Core {
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
-                .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
+                .initial_device_display_name(crate::device_display_name())
                 .request_refresh_token()
                 .await
                 .map_err(crate::tasks::error)?;

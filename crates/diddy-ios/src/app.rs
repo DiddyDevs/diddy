@@ -6,6 +6,8 @@ use crate::system;
 
 pub fn run() {
     // Shown by Xcode, Console and `xtool` while the phone is connected.
+    diddy_core::set_device_display_name("Diddy iOS");
+    diddy_ui::keychain::install();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
         .with_ansi(false)
