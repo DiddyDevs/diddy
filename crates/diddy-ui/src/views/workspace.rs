@@ -68,6 +68,8 @@ pub struct Workspace {
     composer: Entity<TextInput>,
     sidebar: Entity<Sidebar>,
     rail: Entity<SpaceRail>,
+    /// Where a press at the window's top began, see `titlebar::drag_by_top`.
+    window_drag: Option<gpui::Point<gpui::Pixels>>,
     security: Entity<SecurityCenter>,
     /// The settings window covers the workspace and shows the security
     /// dialogs itself, so the workspace leaves them out meanwhile.
@@ -436,6 +438,7 @@ impl Workspace {
             rail,
             security: security.clone(),
             settings_open: false,
+            window_drag: None,
             timeline,
             typing: TypingNotifier::default(),
             typing_generation: 0,
@@ -918,16 +921,22 @@ impl Render for Workspace {
         let sync = super::sync_banner::render(&state.sync, state.session_expired, cx);
         let notices = sync.into_iter().chain(expired);
         let update_card = super::update_banner::render(&self.state, cx);
-        // macOS: the row under the traffic lights that drags the window.
-        let title = prefs::get(cx)
-            .dynamic_page_title
-            .then(|| crate::desktop::current_window_title(cx));
-        let titlebar = super::titlebar::row(title, cx);
         let page = self.page_view(cx);
         let width: f32 = window.viewport_size().width.into();
         // A phone shows either the lists or what is open, and drawers cover the room.
         let phone = self.state.read(cx).phone;
         let content = !phone || !self.state.read(cx).shows_lists();
+        // macOS: the traffic lights sit in the rail. A narrow window has none,
+        // so it keeps a row for them.
+        let titlebar = phone
+            .then(|| {
+                let title = prefs::get(cx)
+                    .dynamic_page_title
+                    .then(|| crate::desktop::current_window_title(cx));
+                super::titlebar::row(title, cx)
+            })
+            .flatten();
+        let in_rail = super::titlebar::OVERLAY && !phone;
         let openness = if phone {
             self.phone_slide(window, cx)
         } else {
@@ -1042,6 +1051,12 @@ impl Render for Workspace {
                     }))
                     .children(members),
             });
+        // Beside the rail a notice is not under the traffic lights.
+        let (notices, beside_rail): (Vec<_>, Vec<_>) = if in_rail {
+            (Vec::new(), notices.collect())
+        } else {
+            (notices.collect(), Vec::new())
+        };
         let body = if phone {
             self.phone_columns(card, openness, cx).into_any_element()
         } else {
@@ -1050,10 +1065,29 @@ impl Render for Workspace {
                 .min_h_0()
                 .items_stretch()
                 .child(super::sidebar::cached_rail(&self.rail))
-                .child(card)
+                .map(|body| {
+                    if beside_rail.is_empty() {
+                        body.child(card)
+                    } else {
+                        body.child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .children(beside_rail)
+                                .child(card.min_h_0()),
+                        )
+                    }
+                })
                 .into_any_element()
         };
         v_flex()
+            .map(|root| {
+                if in_rail {
+                    super::titlebar::drag_by_top(root, |this: &mut Self| &mut this.window_drag, cx)
+                } else {
+                    root
+                }
+            })
             .size_full()
             .relative()
             .track_focus(&self.focus_handle)
