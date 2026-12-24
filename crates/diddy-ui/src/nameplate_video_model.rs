@@ -2,10 +2,10 @@
 //! open and play, how many at once, which row shows the picture instead,
 //! and when a video that nobody looks at is let go.
 //!
-//! A room list can show many video nameplates at once and every playing one
-//! costs a decoder thread, so the budget is a handful of videos decoding,
-//! shared by all rows that show the same one, and a few more kept open
-//! (paused, nearly free) for rows that scroll back into view.
+//! A room list can show many video nameplates at once and every open one
+//! holds an OpenH264 decoder (tens of megabytes of reference frames at 1080p)
+//! and its own decoder thread, so only a handful stay open at once, shared by
+//! all rows that show the same video.
 
 use std::time::Duration;
 
@@ -31,15 +31,17 @@ pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DURATION: Duration = Duration::from_secs(20);
 /// Videos decoding at the same time, over all rows.
 pub const MAX_RUNNING: usize = 3;
-/// Videos opened at the same time, running or paused.
-pub const MAX_OPEN: usize = 8;
+/// Videos opened at the same time, running or paused. Each open 1080p OpenH264
+/// decoder holds tens of megabytes of reference frames, so paused decoders are
+/// not kept beyond the active budget.
+pub const MAX_OPEN: usize = MAX_RUNNING;
 /// A video that was not painted for this long is off screen.
 pub const SEEN_FOR: Duration = Duration::from_millis(1000);
 /// Rows that wait for a free decoder, or that show a still video, are asked
 /// to paint this often, which keeps them known as on screen.
 pub const RECHECK: Duration = Duration::from_millis(400);
 /// A video nobody painted for this long is closed.
-pub const CLOSE_AFTER: Duration = Duration::from_secs(30);
+pub const CLOSE_AFTER: Duration = Duration::from_secs(5);
 /// A video that failed is tried again after this long (the network may
 /// have been gone), when a row shows it again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(120);
@@ -239,14 +241,26 @@ mod tests {
     #[test]
     fn unseen_videos_are_closed_by_age_and_by_count() {
         let secs = Duration::from_secs;
-        // Nobody painted it for 30 s.
-        assert_eq!(to_close(&[ms(0), secs(30), secs(31)], 8), [1, 2]);
-        assert_eq!(to_close(&[ms(0), secs(29)], 8), Vec::<usize>::new());
+        // Nobody painted it for CLOSE_AFTER.
+        assert_eq!(
+            to_close(&[ms(0), CLOSE_AFTER, CLOSE_AFTER + secs(1)], 8),
+            [1, 2]
+        );
+        assert_eq!(
+            to_close(&[ms(0), CLOSE_AFTER - secs(1)], 8),
+            Vec::<usize>::new()
+        );
         // Over the count: the longest unseen go first, on-screen ones stay.
-        let seen = [ms(0), secs(5), ms(0), secs(2), ms(10)];
-        assert_eq!(to_close(&seen, 3), [1, 3]);
-        assert_eq!(to_close(&seen, 4), [1]);
+        let seen = [ms(0), secs(3), ms(0), secs(2), secs(4)];
+        assert_eq!(to_close(&seen, 3), [4, 1]);
+        assert_eq!(to_close(&seen, 4), [4]);
         // Everything on screen: nothing to close, even over the count.
         assert_eq!(to_close(&[ms(0), ms(1), ms(2)], 1), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn paused_open_decoders_do_not_exceed_active_budget() {
+        assert_eq!(MAX_OPEN, MAX_RUNNING);
+        assert!(CLOSE_AFTER <= Duration::from_secs(5));
     }
 }

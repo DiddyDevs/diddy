@@ -43,6 +43,12 @@ pub(super) struct Video {
     ticker: Option<Task<()>>,
 }
 
+impl Video {
+    pub(super) fn into_frame(self) -> Option<Arc<RenderImage>> {
+        self.frame
+    }
+}
+
 struct Player {
     stream: VideoStream,
     queue: FrameQueue,
@@ -187,8 +193,8 @@ impl BackdropView {
         let player = video.player.as_mut()?;
         let active = window.is_window_active();
         // Most backgrounds are muted. Only decode the sound on demand and
-        // let it go on mute.
-        if chosen.volume == 0. {
+        // let it go on mute or while the window is inactive.
+        if chosen.volume == 0. || !active {
             video.audio_load = None;
             player.feed = None;
         } else if active && video.audio_load.is_none() {

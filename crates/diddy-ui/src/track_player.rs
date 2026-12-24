@@ -12,7 +12,7 @@ use std::time::Duration;
 use diddy_audio::{PcmFeed, TrackHandle};
 use diddy_core::music_card::preview_extension;
 use diddy_core::{MediaContent, MediaSourceRef};
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 
 use crate::audio::Audio;
 use crate::audio_model::{
@@ -81,10 +81,20 @@ impl Current {
     }
 }
 
+/// How long a paused audio track keeps its decoded PCM feed and open OS audio
+/// stream before being released. Resuming reopens from the media cache on disk.
+const KEEP_PAUSED: Duration = Duration::from_secs(60);
+/// Upper bound on remembered per-track failure messages.
+const MAX_FAILED: usize = 64;
+
 struct TrackUi {
     current: Option<Current>,
     loading: Vec<TrackKey>,
     failed: HashMap<TrackKey, String>,
+    /// Where a paused track was when its decoder was released so resuming
+    /// continues from the same place.
+    put_away: Option<(TrackKey, Duration)>,
+    putting_away: Option<Task<()>>,
     /// One speed for all voice messages.
     rate: f32,
     volume: f32,
@@ -100,6 +110,8 @@ impl Default for TrackUi {
             current: None,
             loading: Vec::new(),
             failed: HashMap::new(),
+            put_away: None,
+            putting_away: None,
             rate: 1.0,
             volume: 1.0,
             muted: false,
@@ -107,6 +119,61 @@ impl Default for TrackUi {
             ticking: false,
         }
     }
+}
+
+/// Drops a paused (or finished) audio track when the app is unwatched (tray or
+/// idle), freeing its decoded PCM buffer, decoder thread and OS audio stream.
+pub(crate) fn release_paused(cx: &mut App) {
+    let Some(ui) = cx.try_global_mut::<TrackUi>() else {
+        return;
+    };
+    let should_release = ui
+        .current
+        .as_ref()
+        .is_some_and(|current| current.handle.paused() || current.handle.finished());
+    if should_release && let Some(current) = ui.current.take() {
+        if !current.handle.finished() {
+            ui.put_away = Some((current.source, current.handle.position()));
+        }
+        current.handle.stop();
+        ui.putting_away = None;
+        ui.ticking = false;
+    }
+}
+
+/// Stops and drops the active track on sign-out so no account data or PCM stays
+/// pinned.
+pub(crate) fn stop_all(cx: &mut App) {
+    let Some(ui) = cx.try_global_mut::<TrackUi>() else {
+        return;
+    };
+    if let Some(current) = ui.current.take() {
+        current.handle.stop();
+    }
+    ui.loading.clear();
+    ui.failed.clear();
+    ui.put_away = None;
+    ui.putting_away = None;
+    ui.scrub = None;
+    ui.ticking = false;
+}
+
+fn record_failure(ui: &mut TrackUi, source: TrackKey, error: String) {
+    if ui.failed.len() >= MAX_FAILED {
+        ui.failed.clear();
+    }
+    ui.failed.insert(source, error);
+}
+
+fn put_away_later(cx: &mut App) {
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(KEEP_PAUSED).await;
+        cx.update(|cx| {
+            release_paused(cx);
+            cx.refresh_windows();
+        });
+    });
+    cx.default_global::<TrackUi>().putting_away = Some(task);
 }
 
 impl Global for TrackUi {}
@@ -217,9 +284,11 @@ pub fn toggle(track: &Track, cx: &mut App) {
         // Also while the output still opens: the handle keeps the choice.
         if current.handle.paused() {
             current.handle.resume();
+            ui.putting_away = None;
             ensure_ticker(cx);
         } else {
             current.handle.pause();
+            put_away_later(cx);
         }
         cx.refresh_windows();
         return;
@@ -227,7 +296,11 @@ pub fn toggle(track: &Track, cx: &mut App) {
     if ui.loading.contains(&track.key) {
         return;
     }
-    start(track, None, cx);
+    let resumed_from = ui
+        .put_away
+        .take_if(|(source, _)| *source == track.key)
+        .map(|(_, pos)| pos);
+    start_at(track, None, resumed_from, cx);
 }
 
 /// Jumps to `fraction` of the track, starting it if it is not playing.
@@ -287,10 +360,15 @@ fn apply_volume(ui: &TrackUi) {
 /// most 128 MiB for a file that does not say how long it is, 32 MiB else).
 /// Replay decodes from the media cache on disk, so finished tracks pin none.
 fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
+    start_at(track, fraction, None, cx);
+}
+
+fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, cx: &mut App) {
     let source = track.key.clone();
     let core = AppState::global(cx).read(cx).core();
     let hint = track.hint.clone();
     let length = track.length;
+    cx.default_global::<TrackUi>().putting_away = None;
     // A message's file plays while it downloads; a preview from the web is
     // short and comes whole.
     let opened: anyhow::Result<(Option<_>, Option<_>)> = match &source {
@@ -310,7 +388,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
         Ok(opened) => opened,
         Err(error) => {
             tracing::warn!("playing audio failed: {error:#}");
-            ui.failed.insert(source, format!("{error:#}"));
+            record_failure(ui, source, format!("{error:#}"));
             cx.refresh_windows();
             return;
         }
@@ -333,7 +411,9 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                 // Starting far into a long track: the decoder goes there instead of decoding all
                 // that comes before, which for a track of an hour would take minutes.
                 let known = known_length(length, feed.length());
-                if !prepared && let Some(target) = start_target(fraction, known) {
+                if !prepared
+                    && let Some(target) = resume_at.or_else(|| start_target(fraction, known))
+                {
                     feed.prepare(target);
                     prepared = true;
                 }
@@ -345,7 +425,12 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                             .unwrap_or_else(|| diddy_i18n::t!("the audio has no samples").into())
                     );
                 }
-                if let Some(start) = start_position(fraction, known, decoded, finished, feed.full())
+                if let Some(target) = resume_at {
+                    if feed.format().is_some() && (decoded >= target || finished || feed.full()) {
+                        return anyhow::Ok((feed, target.min(decoded)));
+                    }
+                } else if let Some(start) =
+                    start_position(fraction, known, decoded, finished, feed.full())
                 {
                     return anyhow::Ok((feed, start));
                 }
@@ -364,7 +449,7 @@ fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
                 Ok((feed, start)) => play(source, feed, start, length, download, cx),
                 Err(error) => {
                     tracing::warn!("playing audio failed: {error:#}");
-                    ui.failed.insert(source, format!("{error:#}"));
+                    record_failure(ui, source, format!("{error:#}"));
                     cx.refresh_windows();
                 }
             }
@@ -383,7 +468,8 @@ fn play(
 ) {
     let Some(audio) = cx.try_global::<Audio>() else {
         let ui = cx.default_global::<TrackUi>();
-        ui.failed.insert(
+        record_failure(
+            ui,
             source,
             diddy_i18n::t!("Audio output is not available.").to_owned(),
         );
