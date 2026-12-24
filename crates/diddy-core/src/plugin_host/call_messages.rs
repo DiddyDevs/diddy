@@ -135,6 +135,7 @@ pub(crate) async fn send(
     content: &Value,
     recipients: &[CallDevice],
     mode: SendMode,
+    strategy: CollectStrategy,
 ) {
     if recipients.is_empty() {
         return;
@@ -171,7 +172,7 @@ pub(crate) async fn send(
             devices.iter().collect(),
             event_type,
             raw.clone().cast_unchecked::<AnyToDeviceEventContent>(),
-            CollectStrategy::AllDevices,
+            strategy,
         )
         .await;
         match sent {

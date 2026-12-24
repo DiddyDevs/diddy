@@ -90,7 +90,11 @@ fn own_phone_state(
 }
 
 /// Sends to our own devices, always encrypted. Fails when no device got it.
-pub(crate) async fn send(client: &Client, message: &Outgoing) -> Result<()> {
+pub(crate) async fn send(
+    client: &Client,
+    message: &Outgoing,
+    strategy: CollectStrategy,
+) -> Result<()> {
     let own_user = client.user_id().context("not signed in")?;
     let encryption = client.encryption();
     let mut devices = Vec::new();
@@ -110,7 +114,7 @@ pub(crate) async fn send(client: &Client, message: &Outgoing) -> Result<()> {
         devices.iter().collect(),
         message.event_type,
         content,
-        CollectStrategy::AllDevices,
+        strategy,
     )
     .await
     .map_err(crate::tasks::error)?;
@@ -152,7 +156,7 @@ impl Core {
     async fn find_companions(&self, client: &Client) -> Result<Vec<CompanionDevice>> {
         let own_user = client.user_id().context("not signed in")?;
         let own_device = client.device_id().context("not signed in")?;
-        let verified_only = self.calls().verified_devices_only();
+        let verified_only = self.calls_verified_only();
         let with_keys: Vec<String> = client
             .encryption()
             .get_user_devices(own_user)
@@ -279,7 +283,7 @@ impl Core {
         let (outbox, queued) = async_channel::unbounded::<Queued>();
         let (heard, states) = async_channel::unbounded();
         let own_user = client.user_id().map(ToOwned::to_owned);
-        let verified_only = self.calls().verified_devices_only();
+        let verified_only = self.calls_verified_only();
         // Listening before the request goes out, so no answer is missed.
         let handler = client.add_event_handler(
             move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
@@ -298,13 +302,14 @@ impl Core {
         let listening = client.event_handler_drop_guard(handler);
         let client = client.clone();
         let core = self.downgrade();
+        let strategy = self.to_device_strategy();
         let task = self.spawn(async move {
             let _listening = listening;
             let send_queued = async {
                 let mut last = Ok(());
                 while let Ok(Queued { message, done }) = queued.recv().await {
                     if let Some(message) = message {
-                        last = send(&client, &message).await;
+                        last = send(&client, &message, strategy.clone()).await;
                         if let Err(err) = &last {
                             warn!("{} was not sent: {err:#}", message.event_type);
                         }

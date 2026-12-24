@@ -147,7 +147,7 @@ impl Core {
         self.inner.registration.lock().await.take();
 
         let (client, store, passphrase) =
-            LoginStore::open(&self.inner.paths.stores_dir(), homeserver).await?;
+            LoginStore::open(self, &self.inner.paths.stores_dir(), homeserver).await?;
 
         let listener = LoopbackListener::bind().await?;
         let state = session::random_string(32);

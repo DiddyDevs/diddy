@@ -176,7 +176,7 @@ mod tests {
             EventContent::State(state_text::call_started("x")),
             EventContent::Redacted { reason: None },
             EventContent::UnableToDecrypt {
-                waiting_for_key: true,
+                why: crate::timeline::Undecryptable::WaitingForKey,
             },
         ] {
             assert_eq!(warning(shield, false, &content), None, "{content:?}");

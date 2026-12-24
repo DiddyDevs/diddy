@@ -1074,10 +1074,10 @@ impl ThreadPanel {
             cx,
         );
         let failed = match &event.send_state {
-            SendState::Failed { error } => Some(error.clone()),
+            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
             _ => None,
         };
-        let failed = failed.map(|error| {
+        let failed = failed.map(|(error, verify)| {
             let retry = event.transaction_id.clone().map(|id| {
                 Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                     this.retry(id.clone(), cx)
@@ -1088,7 +1088,7 @@ impl ThreadPanel {
                     this.discard(id.clone(), cx)
                 })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
             });
-            actions::not_sent(ix, &error, retry, remove, &theme)
+            actions::not_sent(ix, &error, verify, retry, remove, &theme)
         });
         let pills_me = rich.as_ref().is_some_and(|rich| {
             let own = AppState::global(cx)

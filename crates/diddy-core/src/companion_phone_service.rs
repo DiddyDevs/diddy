@@ -152,7 +152,7 @@ impl Core {
             move |event: Raw<AnyToDeviceEvent>, encryption: Option<EncryptionInfo>| {
                 let message = core.upgrade().and_then(|core| {
                     let event = serde_json::from_str(event.json().get()).ok()?;
-                    let verified_only = core.calls().verified_devices_only();
+                    let verified_only = core.calls_verified_only();
                     from_computer(&event, encryption.as_ref(), &own_user, verified_only)
                 });
                 let heard = heard.clone();
@@ -211,7 +211,7 @@ impl Core {
     async fn do_for_computer(&self, client: &Client, task: Task) {
         match task {
             Task::Tell(message) => {
-                if let Err(err) = send(client, &message).await {
+                if let Err(err) = send(client, &message, self.to_device_strategy()).await {
                     warn!("the computer was not told: {err:#}");
                 }
             }
