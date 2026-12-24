@@ -309,6 +309,15 @@ impl LoginView {
             .detach();
         }
 
+        cx.on_release(|this, cx| {
+            for (_, icon) in this.provider_icons.drain() {
+                if let Some(image) = icon {
+                    cx.drop_image(image, None);
+                }
+            }
+        })
+        .detach();
+
         Self {
             homeserver,
             username,

@@ -50,6 +50,10 @@ pub type Loading = Shared<Task<Option<Original>>>;
 const DWELL: Duration = Duration::from_millis(80);
 /// How long an original is kept after the pointer left its picture.
 const KEEP: Duration = Duration::from_secs(10);
+/// Upper bound on how long a hover-prepared original stays held even if
+/// `on_hover(false)` never fires (e.g. clicking to open the viewer, scrolling
+/// away or switching rooms).
+const MAX_HELD: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Originals {
@@ -59,6 +63,15 @@ struct Originals {
 }
 
 impl Global for Originals {}
+
+/// Drops any hover-prepared original (e.g. when the window is hidden or closed
+/// to the tray).
+pub(crate) fn clear(cx: &mut App) {
+    if let Some(originals) = cx.try_global_mut::<Originals>() {
+        originals.held = None;
+        originals.timer = None;
+    }
+}
 
 /// The pointer came onto the picture of `media` in the timeline or left it.
 /// `side` as for [`load`].
@@ -72,14 +85,21 @@ pub fn hovered(media: &MediaContent, over: bool, side: u32, cx: &mut App) {
         cx.background_executor()
             .timer(if over { DWELL } else { KEEP })
             .await;
-        cx.update(|cx| {
-            if over {
+        if over {
+            cx.update(|cx| {
                 let original = load(&source, side, cx);
                 cx.default_global::<Originals>().held = Some(((source, side), original));
-            } else {
+            });
+            // Safety expiry if `on_hover(false)` never fires.
+            cx.background_executor().timer(MAX_HELD).await;
+            cx.update(|cx| {
                 cx.default_global::<Originals>().held = None;
-            }
-        });
+            });
+        } else {
+            cx.update(|cx| {
+                cx.default_global::<Originals>().held = None;
+            });
+        }
     });
     cx.default_global::<Originals>().timer = Some(timer);
 }
@@ -107,14 +127,17 @@ pub fn side_in(window: &Window) -> u32 {
 }
 
 /// The original of `source`, at most `side` pixels long: the one held, else it
-/// starts to load.
+/// starts to load. Taking ownership hands the prepared future to the caller so
+/// `Originals` does not pin it after the viewer closes.
 pub fn load(source: &MediaSourceRef, side: u32, cx: &mut App) -> Loading {
-    if let Some((held, original)) = &cx.default_global::<Originals>().held
-        && *held == (source.clone(), side)
-        // One that failed is tried again.
-        && !matches!(finished(original), Some(None))
+    if let Some((_, original)) =
+        cx.default_global::<Originals>()
+            .held
+            .take_if(|(held, original)| {
+                *held == (source.clone(), side) && !matches!(finished(original), Some(None))
+            })
     {
-        return original.clone();
+        return original;
     }
     let request = AppState::global(cx)
         .read(cx)

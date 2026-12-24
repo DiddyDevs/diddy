@@ -146,6 +146,10 @@ impl DiddyRoot {
         self.backdrop.clone()
     }
 
+    pub(crate) fn workspace(&self) -> Entity<Workspace> {
+        self.workspace.clone()
+    }
+
     /// Starts the wait for the first sync afresh, and draws the connection
     /// card again if it takes too long.
     fn restart_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {

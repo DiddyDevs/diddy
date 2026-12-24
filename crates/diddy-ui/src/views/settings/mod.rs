@@ -233,6 +233,11 @@ impl SettingsView {
         let notifications = notifications::NotificationsState::new(window, cx);
         let account = account::AccountState::new(window, cx);
         let developer = developer::DeveloperState::new(window, cx);
+        cx.on_release(|this, cx| {
+            this.appearance.drop_images(cx);
+            this.profile.drop_images(cx);
+        })
+        .detach();
         Self {
             appearance_only: !matches!(state.read(cx).session, SessionState::LoggedIn { .. }),
             state,

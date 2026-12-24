@@ -949,6 +949,10 @@ impl AppState {
         {
             return;
         }
+        if self.profile_requests.len() >= MAX_CACHED_PROFILES * 2 {
+            self.profile_requests
+                .retain(|_, at| now.duration_since(*at) < PROFILE_TTL);
+        }
         self.profile_requests.insert(user_id.to_owned(), now);
         self.request_profile(user_id.to_owned(), false, cx);
     }
@@ -1642,6 +1646,7 @@ impl AppState {
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
                     self.threads = None;
+                    crate::track_player::stop_all(cx);
                     self.sync_ringing(cx);
                 }
                 // Another account's order must not show for a moment.
@@ -2010,6 +2015,7 @@ impl AppState {
         }
         for room in &self.rooms {
             if room.is_direct
+                && !room.is_closed
                 && let Some(dm_user) = &room.dm_user_id
             {
                 protected.insert(dm_user.clone());
