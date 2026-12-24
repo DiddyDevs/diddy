@@ -11,7 +11,6 @@ use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::UInt;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::room::MediaSource;
-use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use reqwest::Url;
 #[cfg(not(target_family = "wasm"))]
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -840,7 +839,7 @@ type InflightImage = Option<std::result::Result<Arc<Vec<u8>>, String>>;
 fn web_image_request(url: &str) -> MediaRequestParameters {
     let id = hex::encode(Sha256::digest(url));
     MediaRequestParameters {
-        source: MediaSource::Plain(format!("mxc://web-picture.invalid/{id}").into()),
+        source: MediaSource::Plain(format!("mxc://{}/{id}", media::WEB_PICTURE_SERVER).into()),
         format: MediaFormat::File,
     }
 }
@@ -848,31 +847,7 @@ fn web_image_request(url: &str) -> MediaRequestParameters {
 /// Reads the picture from the store, or downloads and stores it.
 async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> {
     let request = web_image_request(url);
-    if let Some(client) = &client
-        && let Ok(store) = client.media_store().lock().await
-        && let Ok(Some(bytes)) = store.get_media_content(&request).await
-    {
-        return Ok(bytes);
-    }
-    let bytes = fetch_web_image(url).await?;
-    if let Some(client) = client {
-        let stored = async {
-            let store = client
-                .media_store()
-                .lock()
-                .await
-                .map_err(crate::tasks::error)?;
-            store
-                .add_media_content(&request, bytes.clone(), IgnoreMediaRetentionPolicy::No)
-                .await
-                .map_err(crate::tasks::error)?;
-            anyhow::Ok(())
-        };
-        if let Err(err) = stored.await {
-            tracing::debug!("a web picture could not be stored: {err:#}");
-        }
-    }
-    Ok(bytes)
+    media::stored(client.as_ref(), &request, fetch_web_image(url)).await
 }
 
 fn web_image_inflight() -> &'static Mutex<HashMap<String, watch::Receiver<InflightImage>>> {

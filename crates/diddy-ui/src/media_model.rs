@@ -263,19 +263,6 @@ fn ebml_doc_type(head: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// The name, without extension, a video gets in the folder the system's player
-/// opens it from: a tag from its source, so a second Play reuses the file.
-/// Nothing in it comes from the sender's choice of file name.
-pub fn playback_tag(source_uri: &str) -> String {
-    // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
-    let tag = source_uri
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!("{tag:016x}")
-}
-
 /// The picture file extensions we offer a thumbnail for when staging a file.
 pub fn is_previewable_image(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -458,13 +445,6 @@ mod tests {
             spoiler: None,
             voice: None,
         }
-    }
-
-    #[test]
-    fn a_source_has_one_tag_and_another_source_another() {
-        assert_eq!(playback_tag("mxc://x/a").len(), 16);
-        assert_eq!(playback_tag("mxc://x/a"), playback_tag("mxc://x/a"));
-        assert_ne!(playback_tag("mxc://x/a"), playback_tag("mxc://x/b"));
     }
 
     #[test]
