@@ -171,7 +171,7 @@ fn a_small_mp4_of_pcm_plays() {
 }
 
 #[test]
-fn a_tag_that_claims_terabytes_is_refused() {
+fn a_tag_that_claims_terabytes_is_skipped() {
     const HUGE: u64 = 1 << 45;
     let data = joined(&[&claiming(b"data", HUGE), &be32(1), &[0; 4]]);
     let list = joined(&[
@@ -181,16 +181,99 @@ fn a_tag_that_claims_terabytes_is_refused() {
     ]);
     let hdlr = joined(&[&[0; 4], b"mdir", &[0; 13]]);
     let meta = full(b"meta", 0, &joined(&[&full(b"hdlr", 0, &hdlr), &list]));
-    let udta = boxed(b"udta", &meta);
+    let clip = decode(with_udta(&boxed(b"meta", &meta[8..])), "m4a").expect("plays");
+    assert_eq!(clip.samples.len(), 16);
+}
+
+/// A small file whose movie has `body` as its user data.
+fn with_udta(body: &[u8]) -> Vec<u8> {
     let tables = Tables::of(16);
-    let moov = tables.moov(0, &udta);
-    let offset = (ftyp().len() + moov.len() + 8) as u32;
-    let file = joined(&[
+    let udta = boxed(b"udta", body);
+    let offset = (ftyp().len() + tables.moov(0, &udta).len() + 8) as u32;
+    joined(&[
         &ftyp(),
         &tables.moov(offset, &udta),
         &boxed(b"mdat", &[1; 32]),
-    ]);
-    assert_refused(file, "m4a", "declared length is too large");
+    ])
+}
+
+fn assert_plays(bytes: Vec<u8>) {
+    let clip = decode(bytes.clone(), "m4a").expect("the clip plays");
+    let track = decode_track(Arc::new(bytes), "m4a").expect("the track plays");
+    assert_eq!((clip.samples.len(), track.samples.len()), (16, 16));
+}
+
+#[test]
+fn leftover_bytes_at_the_end_of_a_file_or_box_are_ignored() {
+    for leftover in [1, 3, 7] {
+        assert_plays(joined(&[&Tables::of(16).file(), &vec![0; leftover]]));
+    }
+    // QuickTime may end user data with four zeroes.
+    assert_plays(with_udta(&[0; 4]));
+}
+
+#[test]
+fn a_quicktime_meta_box_without_version_and_flags_plays() {
+    let hdlr = joined(&[&[0; 4], b"mdir", &[0; 13]]);
+    assert_plays(with_udta(&boxed(b"meta", &full(b"hdlr", 0, &hdlr))));
+}
+
+/// Plays what a feed of `bytes` decodes, told that `len` of them matter.
+fn feed_error(bytes: Vec<u8>, len: Option<u64>) -> Option<String> {
+    let feed = PcmFeed::decode(Cursor::new(bytes), len, "m4a");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !feed.finished() {
+        assert!(Instant::now() < deadline, "the feed never finished");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(feed.error().is_some() || feed.format() == Some((8_000, 1)));
+    feed.error()
+}
+
+/// A file whose movie comes after its sound, as recorders write it.
+fn moov_last() -> Vec<u8> {
+    let offset = (ftyp().len() + 8) as u32;
+    let moov = Tables::of(16).moov(offset, &[]);
+    joined(&[&ftyp(), &boxed(b"mdat", &[1; 32]), &moov])
+}
+
+#[test]
+fn a_box_after_the_media_of_a_video_does_not_silence_it() {
+    let media = moov_last();
+    let end = media.len() as u64;
+    let file = joined(&[&media, &boxed(b"free", &[0; 16])]);
+    assert_eq!(feed_error(file, Some(end)), None);
+}
+
+#[test]
+fn a_fragment_after_the_media_of_a_video_is_still_checked() {
+    let mut file = fragmented(1, 0);
+    let moof = file.windows(4).position(|w| w == b"moof").expect("built") - 4;
+    let after = file.split_off(moof);
+    let end = file.len() as u64;
+    file.extend(after);
+    let error = feed_error(file, Some(end)).expect("refused");
+    assert!(error.contains("empty samples"), "{error}");
+}
+
+#[test]
+fn a_cut_off_mdat_plays_while_streaming() {
+    let mut file = Tables::of(16).file();
+    // Into the sound itself: the 32 bytes of it are all the file's last box holds.
+    file.truncate(file.len() - 8);
+    // Symphonia does not open such a file from memory, but the check must not refuse it.
+    assert!(crate::mp4::check(&file).is_ok());
+    assert_eq!(feed_error(file, None), None);
+}
+
+#[test]
+fn runs_that_cannot_fit_are_refused_when_the_length_is_not_given() {
+    // Audio messages are played without one.
+    let error = feed_error(fragmented(8, 2), None).expect("refused");
+    assert!(
+        error.contains("more samples than the file holds"),
+        "{error}"
+    );
 }
 
 /// Things Symphonia's probe skips on its way to the `ftyp` of an MP4.
