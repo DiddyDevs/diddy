@@ -106,6 +106,113 @@ fn the_engine_starts_only_for_a_plugin_that_has_something_to_do() {
 }
 
 #[test]
+fn a_plugin_for_calls_goes_after_the_call_and_comes_back_with_the_next() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    let sources = tmp.path().join("call");
+    install(&manager(tmp.path()), &source(&sources, r#""call""#, &wasm));
+    let manager = manager(tmp.path());
+    let call = || {
+        Some(CallInfo {
+            room_id: "!r:x".into(),
+            own_user_id: "@me:x".into(),
+            own_device_id: "ME".into(),
+            devices: Vec::new(),
+        })
+    };
+
+    assert_eq!(manager.set_call(call()).replies.len(), 1);
+    assert!(!manager.has_idle());
+    manager.release_idle();
+    assert!(manager.engine_started(), "the call needs it");
+
+    manager.set_call(None);
+    assert!(manager.has_idle());
+    manager.release_idle();
+    assert!(!manager.engine_started() && !manager.has_idle());
+
+    // The next call loads it again and tells it.
+    assert_eq!(manager.set_call(call()).replies.len(), 1);
+    assert!(manager.engine_started());
+}
+
+#[test]
+fn a_plugin_is_compiled_once_and_works_without_the_cache_too() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_ECHO_ARGS);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""commands""#, &wasm),
+    );
+    let folder = tmp.path().join("plugins-compiled");
+    let compiled = || {
+        let mut files = Vec::new();
+        let mut folders = vec![folder.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).expect("cache folder").flatten() {
+                match entry.path() {
+                    path if path.is_dir() => folders.push(path),
+                    path => files.push(path),
+                }
+            }
+        }
+        files.retain(|path| path.extension().is_none());
+        files
+    };
+    let echoes = |manager: &PluginManager| {
+        manager.activate();
+        manager.run_command("!r:x", "shrug", "well")
+            == CommandOutcome::Send {
+                body: "well".into(),
+                actions: Vec::new(),
+            }
+    };
+    let first = compiled();
+    assert_eq!(first.len(), 1);
+    assert!(echoes(&manager(tmp.path())));
+    assert_eq!(compiled(), first, "loaded from the cache");
+
+    // A damaged file is compiled again.
+    fs::write(&first[0], b"not a compiled plugin").expect("write");
+    assert!(echoes(&manager(tmp.path())));
+
+    // A folder that cannot be used costs time, not the plugin. In another profile: wasmtime
+    // still writes to this one in the background.
+    let other = tempfile::tempdir().expect("tempdir");
+    fs::write(other.path().join("plugins-compiled"), b"in the way").expect("write");
+    install(
+        &manager(other.path()),
+        &source(other.path(), r#""commands""#, &wasm),
+    );
+    assert!(echoes(&manager(other.path())));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_change_compiled_plugins() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""commands""#, &wasm),
+    );
+    let folder = fs::metadata(tmp.path().join("plugins-compiled")).expect("cache folder");
+    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn a_plugin_with_commands_is_never_idle() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(&manager, &source(tmp.path(), r#""commands""#, &wasm));
+    assert!(!manager.has_idle());
+    manager.release_idle();
+    assert!(manager.engine_started());
+}
+
+#[test]
 fn messages_only_reach_plugins_that_may_read_them() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = manager(tmp.path());

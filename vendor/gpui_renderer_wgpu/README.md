@@ -3,15 +3,33 @@
 `gpui_renderer_wgpu` 0.3.0 from crates.io (GPUI's Linux renderer and text
 system), patched in through `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-The only change is in `src/cosmic_text_system.rs`, marked "Diddy patch":
-families loaded as members of a font's fallback list (`FontFallbacks`) no
-longer need a glyph for `m`. Upstream skips such faces, so Noto Color Emoji
-never joined Diddy's emoji fallback list and cosmic-text drew emoji with
-DejaVu Sans' monochrome glyphs instead (#644). Primary fonts keep the check.
+The changes, each marked "Diddy patch":
 
-When GPUI is upgraded, check whether upstream fixed this; if not, re-apply
-the patch to the new version, otherwise delete this directory and the patch
-entry.
+- `src/cosmic_text_system.rs`: families loaded as members of a font's fallback
+  list (`FontFallbacks`) no longer need a glyph for `m`. Upstream skips such
+  faces, so Noto Color Emoji never joined Diddy's emoji fallback list and
+  cosmic-text drew emoji with DejaVu Sans' monochrome glyphs instead (#644).
+  Primary fonts keep the check.
+- `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
+  loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
+  OpenGL context that is never used costs about 30 MB of Mesa's heap and its
+  threads. `AdapterRank` is upstream's order of adapters as plain data; a
+  Vulkan adapter that ranks before every possible OpenGL one (hardware, the GPU
+  of the display server or the one of `GPUI_DEVICE_ID`) is taken at once.
+  Otherwise, and when no such adapter can draw to the window or there is no
+  Vulkan at all, OpenGL is asked too and all adapters are tried in upstream's
+  order. The driver that is not chosen is dropped again. The tests are in
+  `crates/diddy/tests/graphics_adapter.rs`.
+- `src/wgpu_context.rs`, `instance`: no validation of indirect draws. The
+  renderer has none, and the validation keeps compute pipelines.
+- `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
+  draws. The graphics context goes with the last window (`impl Drop for
+  WgpuRenderer`), so an app in the tray keeps no driver memory; the next
+  window creates it again.
+
+When GPUI is upgraded, check for each change whether upstream has it; re-apply
+the others to the new version. When none is left, delete this directory and the
+patch entry.
 
 The crate is excluded from the workspace: its tests need GPUI's test fonts,
 which are not part of the published crate.

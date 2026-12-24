@@ -1,17 +1,20 @@
 //! The spell checker as a GPUI global: the user's own words ("Add to
 //! dictionary"), kept in a text file next to the settings, and the
-//! dictionaries, loaded once in the background with the first text that
-//! asks for spell checking (#594), not at start. Text inputs that check
-//! spelling ask [`checker`] while drawing; it is `None` until the
-//! dictionaries are loaded and while "Spell Checking" is off.
+//! dictionaries, loaded in the background with the first text that asks for
+//! spell checking (#594), not at start, and dropped again when no text asked
+//! for a while. Text inputs that check spelling ask [`checker`] while drawing;
+//! it is `None` until the dictionaries are loaded and while "Spell Checking"
+//! is off.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use web_time::{Duration, Instant};
 
 use diddy_core::private_file::{self, Stored};
 use diddy_spell::{Speller, personal};
-use gpui::{App, AppContext as _, Global};
+use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
 use crate::settings;
 use crate::state::AppState;
@@ -19,9 +22,14 @@ use crate::state::AppState;
 /// One toast for all words that could not be saved.
 const NOT_SAVED_KEY: &str = "dictionary-not-saved";
 
-#[derive(Default)]
+/// How long the dictionaries stay after the last text that asked for them.
+/// Loading them again takes a fraction of a second.
+const KEEP: Duration = Duration::from_secs(5 * 60);
+
 struct Spelling {
     speller: Option<Arc<Speller>>,
+    /// When a text input asked last.
+    used: Cell<Instant>,
     own: Arc<BTreeSet<String>>,
     path: PathBuf,
     /// The list at `path` could not be read: it is not written.
@@ -31,6 +39,8 @@ struct Spelling {
     /// Whether the dictionaries are loading or loaded, so the background
     /// load starts once (#594).
     loading: bool,
+    /// Loads the dictionaries, then drops them when they are not used.
+    task: Option<Task<()>>,
 }
 
 impl Global for Spelling {}
@@ -52,11 +62,13 @@ pub fn init(path: PathBuf, cx: &mut App) {
     let (own, blocked) = read_words(&path);
     cx.set_global(Spelling {
         speller: None,
+        used: Cell::new(Instant::now()),
         own: Arc::new(own),
         path,
         blocked,
         generation: 0,
         loading: false,
+        task: None,
     });
 }
 
@@ -99,21 +111,65 @@ pub fn ensure_dictionaries(cx: &mut App) {
     if spelling.speller.is_some() || spelling.loading {
         return;
     }
-    cx.global_mut::<Spelling>().loading = true;
     let load = cx.background_spawn(async move {
         let locale = diddy_spell::system_locale();
         Speller::load(&diddy_spell::languages_for(locale.as_deref()))
     });
-    cx.spawn(async move |cx| match load.await {
-        Ok(speller) => cx.update(|cx| {
-            let spelling = cx.global_mut::<Spelling>();
-            spelling.speller = Some(Arc::new(speller));
-            spelling.generation += 1;
-            cx.refresh_windows();
-        }),
+    let task = cx.spawn(async move |cx| match load.await {
+        Ok(speller) => {
+            cx.update(|cx| {
+                let spelling = cx.global_mut::<Spelling>();
+                spelling.speller = Some(Arc::new(speller));
+                spelling.used.set(Instant::now());
+                // Answers from before they were dropped are still right.
+                spelling.generation = spelling.generation.max(1);
+                cx.refresh_windows();
+            });
+            drop_when_unused(cx).await;
+        }
         Err(err) => tracing::warn!("spell checking is unavailable: {err}"),
-    })
-    .detach();
+    });
+    let spelling = cx.global_mut::<Spelling>();
+    spelling.loading = true;
+    spelling.task = Some(task);
+}
+
+async fn drop_when_unused(cx: &mut AsyncApp) {
+    loop {
+        cx.background_executor().timer(KEEP / 5).await;
+        let done = cx.update(|cx| {
+            let spelling = cx.global::<Spelling>();
+            let unused = spelling.used.get().elapsed() >= KEEP;
+            if unused {
+                drop_dictionaries(cx);
+            }
+            cx.global::<Spelling>().speller.is_none()
+        });
+        if done {
+            return;
+        }
+    }
+}
+
+/// Frees the dictionaries; the next text that is drawn loads them again.
+pub(crate) fn drop_dictionaries(cx: &mut App) {
+    if let Some(spelling) = cx.try_global::<Spelling>()
+        && spelling.speller.is_some()
+    {
+        let spelling = cx.global_mut::<Spelling>();
+        spelling.speller = None;
+        spelling.loading = false;
+    }
+}
+
+/// The generation whose answers still hold while the dictionaries load again.
+pub(crate) fn reloading(cx: &App) -> Option<u64> {
+    let store = cx.try_global::<settings::GlobalSettings>()?;
+    let spelling = cx.try_global::<Spelling>()?;
+    (store.0.read(cx).settings().spell_check
+        && spelling.speller.is_none()
+        && spelling.generation > 0)
+        .then_some(spelling.generation)
 }
 
 /// The checker, if spell checking is on and the dictionaries are loaded.
@@ -123,6 +179,7 @@ pub fn checker(cx: &App) -> Option<Checker> {
         return None;
     }
     let spelling = cx.try_global::<Spelling>()?;
+    spelling.used.set(Instant::now());
     Some(Checker {
         speller: spelling.speller.clone()?,
         own: spelling.own.clone(),

@@ -8,6 +8,7 @@
 mod api;
 pub mod call_view;
 mod host;
+mod life;
 pub mod manager;
 pub mod manifest;
 mod runtime;

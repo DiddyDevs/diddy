@@ -5,16 +5,21 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use web_time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use matrix_sdk::Client;
+use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::UInt;
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use reqwest::Url;
 #[cfg(not(target_family = "wasm"))]
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
-use crate::media::ByteLru;
+use crate::media;
 use crate::service::{Core, CoreFuture};
 
 /// Cards shown under one message at most; a message full of links must not
@@ -813,19 +818,50 @@ impl Kept {
     }
 }
 
-/// Bounded RAM cache for external preview images (`og:image`, X photos and
-/// avatars) so room switches do not re-download them over HTTP every time.
-const WEB_IMAGE_CACHE_LIMIT: usize = 24 * 1024 * 1024;
-const WEB_IMAGE_CACHE_ENTRIES: usize = 512;
-
 /// How long to remember that a homeserver does not support `/preview_url`.
 const UNSUPPORTED_PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
 
 type InflightImage = Option<std::result::Result<Arc<Vec<u8>>, String>>;
 
-fn web_image_cache() -> &'static Mutex<ByteLru> {
-    static CACHE: OnceLock<Mutex<ByteLru>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(ByteLru::new(WEB_IMAGE_CACHE_LIMIT, WEB_IMAGE_CACHE_ENTRIES)))
+/// Where a picture from the web (`og:image`, X photos and avatars) is in the
+/// account's encrypted media store, next to the Matrix media and under the same
+/// limits, so that it is downloaded once and not each time it left the memory.
+fn web_image_request(url: &str) -> MediaRequestParameters {
+    let id = hex::encode(Sha256::digest(url));
+    MediaRequestParameters {
+        source: MediaSource::Plain(format!("mxc://web-picture.invalid/{id}").into()),
+        format: MediaFormat::File,
+    }
+}
+
+/// Reads the picture from the store, or downloads and stores it.
+async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> {
+    let request = web_image_request(url);
+    if let Some(client) = &client
+        && let Ok(store) = client.media_store().lock().await
+        && let Ok(Some(bytes)) = store.get_media_content(&request).await
+    {
+        return Ok(bytes);
+    }
+    let bytes = fetch_web_image(url).await?;
+    if let Some(client) = client {
+        let stored = async {
+            let store = client
+                .media_store()
+                .lock()
+                .await
+                .map_err(crate::tasks::error)?;
+            store
+                .add_media_content(&request, bytes.clone(), IgnoreMediaRetentionPolicy::No)
+                .await
+                .map_err(crate::tasks::error)?;
+            anyhow::Ok(())
+        };
+        if let Err(err) = stored.await {
+            tracing::debug!("a web picture could not be stored: {err:#}");
+        }
+    }
+    Ok(bytes)
 }
 
 fn web_image_inflight() -> &'static Mutex<HashMap<String, watch::Receiver<InflightImage>>> {
@@ -872,22 +908,14 @@ fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -
         || (kind.is_none() && status == Some(404))
 }
 
-async fn fetch_web_image_cached(url: String) -> Result<Arc<Vec<u8>>> {
-    let cache = web_image_cache();
-    if let Some(bytes) = cache
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&url)
-    {
+async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<Arc<Vec<u8>>> {
+    let key = format!("web:{url}");
+    if let Some(bytes) = media::cached(&key) {
         return Ok(bytes);
     }
     let inflight = web_image_inflight();
     let sender = loop {
-        if let Some(bytes) = cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&url)
-        {
+        if let Some(bytes) = media::cached(&key) {
             return Ok(bytes);
         }
         let waiter = {
@@ -925,12 +953,9 @@ async fn fetch_web_image_cached(url: String) -> Result<Arc<Vec<u8>>> {
         inflight,
         key: Some(url.clone()),
     };
-    let fetched = fetch_web_image(&url).await.map(Arc::new);
+    let fetched = stored_web_image(client, &url).await.map(Arc::new);
     if let Ok(bytes) = &fetched {
-        cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(url.clone(), bytes.clone());
+        media::cache(key, bytes.clone());
     }
     if let Some(key) = cleanup.key.take() {
         inflight
@@ -1247,7 +1272,10 @@ impl Core {
     pub fn fetch_link_image(&self, image: PreviewImage) -> CoreFuture<Arc<Vec<u8>>> {
         match image {
             PreviewImage::Mxc(uri) => self.fetch_scaled_thumbnail(uri, 800, 600),
-            PreviewImage::Http(url) => self.run(fetch_web_image_cached(url)),
+            PreviewImage::Http(url) => {
+                let core = self.clone();
+                self.run(async move { fetch_web_image_cached(core.client().await.ok(), url).await })
+            }
         }
     }
 }
@@ -1608,6 +1636,18 @@ mod tests {
             Some("https://pbs.twimg.com/profile_images/2123463159197425664/bq82pfOP_200x200.jpg")
         );
         assert!(post.media.is_empty());
+    }
+
+    #[test]
+    fn web_pictures_have_a_place_in_the_store() {
+        let source = |url| match web_image_request(url).source {
+            MediaSource::Plain(uri) => uri,
+            MediaSource::Encrypted(_) => panic!("not encrypted"),
+        };
+        let uri = source("https://example.org/a.png?x=1/2");
+        assert!(uri.is_valid());
+        assert_eq!(uri, source("https://example.org/a.png?x=1/2"));
+        assert_ne!(uri, source("https://example.org/b.png"));
     }
 
     #[test]

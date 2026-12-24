@@ -200,7 +200,7 @@ pub use scheduled::{
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
-    BackgroundAccount, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
+    BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
     OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,
     RegistrationForm, RegistrationPolicy, RegistrationProgress, RegistrationRequest,
     RegistrationStep, RegistrationVerification, RoomAvatar, RoutePreview, ScheduleOutcome,

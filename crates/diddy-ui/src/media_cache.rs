@@ -6,6 +6,7 @@
 //! separately. Each result redraws the views waiting for it ([`crate::waiting`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use web_time::{Duration, Instant};
@@ -14,9 +15,13 @@ use diddy_core::{FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, Image, RenderImage};
 use image::{Frame, RgbaImage};
 
+use crate::download_mark::mark_from_internet;
 use crate::images::encoded_image;
 use crate::media_budget::{self, Key, Source};
-use crate::media_model::{blurhash_rgba, playback_file_name, safe_file_name};
+use crate::media_model::{
+    VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, playback_tag, safe_file_name,
+    video_container,
+};
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -535,7 +540,12 @@ pub fn save(media: &MediaContent, cx: &mut App) {
         // Streamed to disk (#640): a big video is never held in memory.
         let result = core.save_media(&source, path.clone()).await;
         let state = match result {
-            Ok(()) => SaveState::Saved(path),
+            Ok(()) => {
+                let saved = path.clone();
+                cx.background_spawn(async move { mark_from_internet(&saved) })
+                    .await;
+                SaveState::Saved(path)
+            }
             Err(err) => {
                 tracing::warn!("saving a file failed: {err:#}");
                 SaveState::Failed(format!("{err:#}"))
@@ -582,13 +592,46 @@ fn prepare_playback_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn video_file_ready(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+/// The extension the content of the file at `path` calls for. `None` for
+/// anything but a regular file that is a video.
+fn video_extension_of(path: &Path) -> Option<&'static str> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(VIDEO_HEAD_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    video_container(&head)
 }
 
-/// Path of the video file inside its private playback directory.
-fn playback_path(dir: &Path, name: &str) -> PathBuf {
-    dir.join(name)
+/// The file a previous Play left for `tag`, if it still is what its name says.
+/// Only `<tag>.<extension>` counts, so a file an older Diddy left under the
+/// sender's name is never opened.
+fn ready_video(dir: &Path, tag: &str) -> Option<PathBuf> {
+    VIDEO_EXTENSIONS.iter().find_map(|&extension| {
+        let path = dir.join(format!("{tag}.{extension}"));
+        (video_extension_of(&path) == Some(extension)).then_some(path)
+    })
+}
+
+/// Gives the download at `part` the name it is opened under, from what is in
+/// it. `None`, and the file gone, if it is not a video we know.
+fn name_video(dir: &Path, tag: &str, part: &Path) -> std::io::Result<Option<PathBuf>> {
+    let named = match video_extension_of(part) {
+        Some(extension) => {
+            let path = dir.join(format!("{tag}.{extension}"));
+            std::fs::rename(part, &path).map(|()| Some(path))
+        }
+        None => Ok(None),
+    };
+    if !matches!(named, Ok(Some(_))) {
+        // Best effort: nothing opens a `.part`, and the next Play writes over it.
+        let _ = std::fs::remove_file(part);
+    }
+    named
 }
 
 /// Opens a video in the system's video player: copies it (decrypting if
@@ -603,27 +646,41 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
     }
     ui.plays.insert(source.clone(), PlayState::Opening);
     cx.refresh_windows();
-    let name = playback_file_name(source.uri(), &media.filename, media.mimetype.as_deref());
+    let tag = playback_tag(source.uri());
     let core = AppState::global(cx).read(cx).core().clone();
     let playback_dir = video_playback_dir(&core.data_dir());
     cx.spawn(async move |cx| {
-        let result: anyhow::Result<PathBuf> = async {
+        let result: anyhow::Result<Option<PathBuf>> = async {
             prepare_playback_dir(&playback_dir)?;
-            let path = playback_path(&playback_dir, &name);
-            if !video_file_ready(&path) {
-                // Streamed to disk (#640), and from the media cache when
-                // the video played inside Diddy before.
-                core.save_media(&source, path.clone()).await?;
+            if let Some(path) = ready_video(&playback_dir, &tag) {
+                return Ok(Some(path));
             }
-            Ok(path)
+            // What it is called depends on what is in it, so it is downloaded
+            // under a neutral name first. Streamed to disk (#640), and from
+            // the media cache when the video played inside Diddy before.
+            let part = playback_dir.join(format!("{tag}.part"));
+            core.save_media(&source, part.clone()).await?;
+            // Marked before it gets the name it is opened under; the mark
+            // moves with a rename.
+            let downloaded = part.clone();
+            cx.background_spawn(async move { mark_from_internet(&downloaded) })
+                .await;
+            Ok(name_video(&playback_dir, &tag, &part)?)
         }
         .await;
         cx.update(|cx| {
             let ui = cx.default_global::<MediaUi>();
             match result {
-                Ok(path) => {
+                Ok(Some(path)) => {
                     ui.plays.remove(&source);
                     cx.open_with_system(&path);
+                }
+                Ok(None) => {
+                    let text = diddy_i18n::t!(
+                        "This file is not a video Diddy knows. You can save it instead."
+                    );
+                    ui.plays
+                        .insert(source.clone(), PlayState::Failed(text.to_owned()));
                 }
                 Err(err) => {
                     tracing::warn!("opening a video failed: {err:#}");
@@ -641,24 +698,53 @@ pub fn play_externally(media: &MediaContent, cx: &mut App) {
 mod tests {
     use super::*;
 
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0";
+
     #[test]
     fn external_video_reuses_private_playback_dir() {
         let data = tempfile::tempdir().unwrap();
         let dir = video_playback_dir(data.path());
         prepare_playback_dir(&dir).unwrap();
-        let name = playback_file_name("mxc://x/a", "Holiday.mp4", Some("video/mp4"));
-        let first = playback_path(&dir, &name);
-        assert_eq!(first.parent(), Some(dir.as_path()));
-        assert!(!video_file_ready(&first));
-        std::fs::write(&first, b"video").unwrap();
-        let second = playback_path(&dir, &name);
-        assert_eq!(first, second);
-        assert!(video_file_ready(&second));
+        let tag = playback_tag("mxc://x/a");
+        assert_eq!(ready_video(&dir, &tag), None);
+        let part = dir.join(format!("{tag}.part"));
+        std::fs::write(&part, MP4).unwrap();
+        let named = name_video(&dir, &tag, &part).unwrap();
+        assert_eq!(named, Some(dir.join(format!("{tag}.mp4"))));
+        assert!(!part.exists());
+        assert_eq!(ready_video(&dir, &tag), named);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn a_download_that_is_no_video_is_refused_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tag = playback_tag("mxc://x/a");
+        let part = dir.path().join(format!("{tag}.part"));
+        for content in [&b"@echo off"[..], b"MZ\x90\0", b"#!/bin/sh\n", b""] {
+            std::fs::write(&part, content).unwrap();
+            assert_eq!(name_video(dir.path(), &tag, &part).unwrap(), None);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn leftovers_that_are_not_what_their_name_says_are_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let tag = playback_tag("mxc://x/a");
+        // What an older Diddy wrote: the sender's name behind the tag.
+        for name in [format!("{tag}-holiday.bat"), format!("{tag}-holiday.mp4")] {
+            std::fs::write(dir.path().join(name), MP4).unwrap();
+        }
+        std::fs::write(dir.path().join(format!("{tag}.bat")), MP4).unwrap();
+        std::fs::write(dir.path().join(format!("{tag}.mp4")), b"@echo off").unwrap();
+        std::fs::write(dir.path().join(format!("{tag}.webm")), MP4).unwrap();
+        std::fs::write(dir.path().join(format!("{tag}.part")), MP4).unwrap();
+        assert_eq!(ready_video(dir.path(), &tag), None);
     }
 
     #[cfg(unix)]

@@ -829,10 +829,23 @@ where
     )
 }
 
-fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
-    Local
-        .timestamp_millis_opt(i64::try_from(timestamp_ms).ok()?)
+/// The last millisecond of the year 9999 (UTC). Whoever sends an event picks
+/// its timestamp, and near chrono's own maximum the local date does not exist:
+/// asking for it panics.
+const LAST_TIME_MS: u64 = 253_402_300_799_999;
+
+/// A millisecond timestamp in the zone `tz`; `None` past the year 9999. Every
+/// time that comes from an event or another remote source goes through here.
+pub fn time_in<Tz: TimeZone>(timestamp_ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
+    if timestamp_ms > LAST_TIME_MS {
+        return None;
+    }
+    tz.timestamp_millis_opt(i64::try_from(timestamp_ms).ok()?)
         .single()
+}
+
+fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
+    time_in(timestamp_ms, &Local)
 }
 
 pub fn local_clock_label(timestamp_ms: u64) -> String {
@@ -2050,5 +2063,71 @@ mod tests {
             load_failure_text(LoadFailure::Open, true),
             load_failure_text(LoadFailure::History, true)
         );
+    }
+
+    /// A sender picks the timestamp of their event: no value may panic a
+    /// label, in any time zone.
+    #[test]
+    fn no_timestamp_panics_a_label() {
+        use crate::jump_to_time_model::{date_label, time_label};
+        use crate::link_card_model::post_date_label;
+        use crate::send_later_model::{PickerRange, datetime_of, format_send_at};
+        use chrono::FixedOffset;
+
+        let zones = [14, -12, 0].map(|hours| FixedOffset::east_opt(hours * 3600).unwrap());
+        let now = 1_800_000_000_000;
+        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let values = [
+            (0, true),
+            (1, true),
+            (LAST_TIME_MS, true),
+            (LAST_TIME_MS + 1, false),
+            (8_210_266_876_740_000, false),
+            (8_210_266_876_799_999, false),
+            (8_210_266_876_800_000, false),
+            (i64::MAX as u64, false),
+            (u64::MAX, false),
+        ];
+        for tz in zones {
+            for (ms, known) in values {
+                let time = time_in(ms, &tz);
+                assert_eq!(time.is_some(), known, "{ms} {tz}");
+                if let Some(time) = time {
+                    header_time_label(&time, today, true, "D MMM YYYY");
+                    full_time_label(&time, false, "D MMM YYYY");
+                    day_label(time.date_naive(), today);
+                    crate::state_rows_model::created_by_line("ava", &time);
+                }
+                assert_eq!(datetime_of(ms, &tz).is_some(), known);
+                assert_eq!(date_label(ms, &tz).is_empty(), !known);
+                assert_eq!(time_label(ms, true, &tz).is_empty(), !known);
+                assert_eq!(format_send_at(ms, now, true, &tz) == ", ", !known);
+                assert_eq!(format_send_at(now, ms, true, &tz) == ", ", !known);
+                assert_eq!(PickerRange::new(ms, ms, ms, &tz).is_some(), known);
+                let seconds = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
+                // Whole seconds: the first value past the end rounds back into it.
+                post_date_label(&tz, seconds);
+            }
+            assert_eq!(post_date_label(&tz, i64::MAX), None);
+            assert_eq!(post_date_label(&tz, 8_210_266_876_799), None);
+        }
+        // The labels in the user's own zone.
+        for (ms, known) in values {
+            let mut cache = TimeLabelCache::<String>::default();
+            for label in [
+                local_clock_label(ms),
+                local_date_label(ms),
+                local_header_time_label(ms),
+                local_message_time_label(ms),
+                local_full_time_label(ms),
+                local_day_label(ms),
+                cache.header_label(ms),
+                cache.clock_label(ms),
+                cache.day_label(ms),
+                crate::state_rows_model::created_by_text("ava", ms).unwrap_or_default(),
+            ] {
+                assert_eq!(label.is_empty(), !known, "{ms}");
+            }
+        }
     }
 }

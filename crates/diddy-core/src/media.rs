@@ -10,15 +10,23 @@ use matrix_sdk::{
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex as StdMutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::watch;
+use web_time::{Duration, Instant};
 
-// The SDK already caches downloads on disk. Keep small, frequently reused
-// files in RAM across room switches and let a large attachment go with its
-// last reader.
-const CACHE_LIMIT: usize = 24 * 1024 * 1024;
-const CACHE_ENTRIES: usize = 2048;
+// The SDK keeps downloads on disk, and the UI keeps the pictures it shows
+// decoded. This holds the files of Matrix media and link cards that were used
+// a moment ago, for when several views ask one after the other.
+const CACHE_LIMIT: usize = 8 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 512;
+/// A single file larger than this goes with its last reader.
+const CACHE_LARGEST: usize = CACHE_LIMIT / 4;
+/// How long a file stays after its last use.
+const CACHE_AGE: Duration = Duration::from_secs(120);
 static CACHE: OnceLock<StdMutex<ByteLru>> = OnceLock::new();
 type InflightResult = Option<std::result::Result<Arc<Vec<u8>>, String>>;
 static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResult>>>> =
@@ -27,6 +35,7 @@ static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResul
 struct Entry {
     key: String,
     value: Arc<Vec<u8>>,
+    used: Instant,
     prev: Option<usize>,
     next: Option<usize>,
 }
@@ -41,6 +50,8 @@ pub(crate) struct ByteLru {
     bytes: usize,
     max_bytes: usize,
     max_entries: usize,
+    /// The largest value that is kept.
+    max_value: usize,
 }
 
 impl ByteLru {
@@ -54,15 +65,19 @@ impl ByteLru {
             bytes: 0,
             max_bytes,
             max_entries,
+            max_value: max_bytes,
         }
     }
 
-    #[cfg(test)]
+    fn largest(mut self, max_value: usize) -> Self {
+        self.max_value = max_value;
+        self
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.index.len()
     }
 
-    #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
@@ -70,7 +85,27 @@ impl ByteLru {
     pub(crate) fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
         let id = *self.index.get(key)?;
         self.move_to_tail(id);
-        self.nodes[id].as_ref().map(|node| node.value.clone())
+        self.nodes[id].as_mut().map(|node| {
+            node.used = Instant::now();
+            node.value.clone()
+        })
+    }
+
+    /// Drops what was not used since `limit`. The oldest are at the head.
+    fn drop_unused_since(&mut self, limit: Instant) {
+        while let Some(oldest) = self.head
+            && self.nodes[oldest]
+                .as_ref()
+                .is_some_and(|node| node.used <= limit)
+        {
+            if let Some(entry) = self.remove_node(oldest) {
+                self.index.remove(&entry.key);
+            }
+        }
+        if self.index.is_empty() {
+            // Also the slab and the index themselves.
+            *self = Self::new(self.max_bytes, self.max_entries).largest(self.max_value);
+        }
     }
 
     pub(crate) fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
@@ -78,7 +113,7 @@ impl ByteLru {
             self.remove_node(id);
         }
         let size = value.capacity();
-        if size > self.max_bytes || self.max_entries == 0 {
+        if size > self.max_value || self.max_entries == 0 {
             return;
         }
         while self.index.len() >= self.max_entries || self.bytes + size > self.max_bytes {
@@ -93,6 +128,7 @@ impl ByteLru {
             self.nodes[slot] = Some(Entry {
                 key: key.clone(),
                 value,
+                used: Instant::now(),
                 prev: self.tail,
                 next: None,
             });
@@ -102,6 +138,7 @@ impl ByteLru {
             self.nodes.push(Some(Entry {
                 key: key.clone(),
                 value,
+                used: Instant::now(),
                 prev: self.tail,
                 next: None,
             }));
@@ -180,7 +217,56 @@ impl ByteLru {
 }
 
 fn media_cache() -> &'static StdMutex<ByteLru> {
-    CACHE.get_or_init(|| StdMutex::new(ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES)))
+    CACHE.get_or_init(|| {
+        StdMutex::new(ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES).largest(CACHE_LARGEST))
+    })
+}
+
+pub(crate) fn cached(key: &str) -> Option<Arc<Vec<u8>>> {
+    media_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+}
+
+/// Keeps `bytes` for a while. Call within the runtime: a task drops what is not
+/// used any more, and ends with the last entry.
+pub(crate) fn cache(key: String, bytes: Arc<Vec<u8>>) {
+    static SWEEPING: AtomicBool = AtomicBool::new(false);
+    let mut cache = media_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    cache.insert(key, bytes);
+    // Changed only with the cache locked, so no entry is left without a task.
+    if cache.len() == 0 || SWEEPING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    drop(cache);
+    crate::tasks::spawn(async {
+        loop {
+            crate::tasks::time::sleep(CACHE_AGE / 2).await;
+            let mut cache = media_cache().lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(limit) = Instant::now().checked_sub(CACHE_AGE) {
+                cache.drop_unused_since(limit);
+            }
+            if cache.len() == 0 {
+                SWEEPING.store(false, Ordering::Relaxed);
+                return;
+            }
+        }
+    });
+}
+
+/// Drops all of it, for when nobody looks at the app.
+pub(crate) fn clear_cache() {
+    media_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .drop_unused_since(Instant::now());
+}
+
+/// The files kept and their bytes.
+pub(crate) fn cache_size() -> (usize, usize) {
+    let cache = media_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    (cache.len(), cache.bytes())
 }
 
 /// Rounds requested dimensions up to stable sizes to improve media cache hits.
@@ -293,22 +379,13 @@ impl Core {
         format: MediaFormat,
     ) -> Result<Arc<Vec<u8>>> {
         let scoped_key = format!("{}:{key}", self.account_id());
-        let cache = media_cache();
-        if let Some(bytes) = cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&scoped_key)
-        {
+        if let Some(bytes) = cached(&scoped_key) {
             return Ok(bytes);
         }
 
         let inflight = INFLIGHT.get_or_init(|| StdMutex::new(HashMap::new()));
         let sender = loop {
-            if let Some(bytes) = cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&scoped_key)
-            {
+            if let Some(bytes) = cached(&scoped_key) {
                 return Ok(bytes);
             }
             let waiter = {
@@ -363,10 +440,7 @@ impl Core {
         };
 
         if let Ok(bytes) = &fetched {
-            cache
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(scoped_key.clone(), bytes.clone());
+            cache(scoped_key.clone(), bytes.clone());
         }
         // Remove the registry entry before notifying waiters; `Cleanup::drop`
         // guarantees removal even if this task is cancelled mid-download.
@@ -415,6 +489,28 @@ mod tests {
         assert!(lru.get("0").is_none());
         assert!(lru.get(&CACHE_ENTRIES.to_string()).is_some());
     }
+    #[test]
+    fn what_nobody_used_for_a_while_goes() {
+        let mut lru = ByteLru::new(100, 4).largest(50);
+        lru.insert("old".into(), Arc::new(vec![1; 40]));
+        lru.insert("used".into(), Arc::new(vec![2; 40]));
+        lru.insert("too large".into(), Arc::new(vec![3; 60]));
+        assert_eq!(lru.len(), 2);
+        let limit = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(lru.get("used").is_some());
+        lru.drop_unused_since(limit);
+        assert!(lru.get("old").is_none());
+        assert_eq!((lru.len(), lru.bytes()), (1, 40));
+        std::thread::sleep(Duration::from_millis(2));
+        lru.drop_unused_since(Instant::now());
+        assert_eq!((lru.len(), lru.bytes()), (0, 0));
+        // Its limits stay, and it can be used again.
+        lru.insert("too large".into(), Arc::new(vec![3; 60]));
+        lru.insert("new".into(), Arc::new(vec![3; 10]));
+        assert_eq!(lru.len(), 1);
+    }
+
     #[test]
     fn overwriting_an_entry_updates_bytes_and_recency() {
         let mut lru = ByteLru::new(100, 4);

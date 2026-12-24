@@ -17,7 +17,7 @@ use super::auth::{self, Field, Problem, problem_at};
 use super::intro::IntroOpen;
 use super::oauth;
 use super::oauth::{BrowserButton, BrowserLogin};
-use crate::images::decodable_format;
+use crate::images::encoded_image;
 
 use crate::components::{Button, ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
@@ -374,8 +374,10 @@ impl LoginView {
             let request = core.fetch_login_icon(url.clone());
             cx.spawn(async move |this, cx| {
                 let image = match request.await {
-                    Ok(bytes) => decodable_format(&bytes)
-                        .map(|format| Arc::new(Image::from_bytes(format, bytes.to_vec()))),
+                    Ok(bytes) => cx
+                        .background_spawn(async move { encoded_image(bytes) })
+                        .await
+                        .map(Arc::new),
                     Err(err) => {
                         tracing::debug!("loading the provider logo {url} failed: {err:#}");
                         None

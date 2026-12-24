@@ -5,7 +5,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Duration;
 
-use crate::table::SampleTable;
+use crate::table::{MAX_SAMPLES, SampleTable};
 
 /// The end of what a player reads of an MP4 file: the header (`moov`) and
 /// the samples (`mdat`), whichever comes last. Boxes after both (metadata,
@@ -78,6 +78,9 @@ pub(crate) fn sample_ends(
     sizes: &[u32],
     count: usize,
 ) -> Vec<u64> {
+    // The declared count is only checked against the file when every sample
+    // has its own size.
+    let count = count.min(MAX_SAMPLES);
     let mut ends = Vec::with_capacity(count.min(1 << 20));
     for (index, &(first, per_chunk)) in stsc.iter().enumerate() {
         let next = stsc
@@ -271,6 +274,14 @@ mod tests {
             vec![110, 130, 530]
         );
         assert_eq!(sample_ends(&[(0, 1)], &[7], 1, &[], 9), vec![8]);
+    }
+
+    #[test]
+    fn a_declared_count_does_not_decide_how_much_is_kept() {
+        // One chunk of four thousand million samples of one byte.
+        let count = u32::MAX as usize;
+        let ends = sample_ends(&[(1, u32::MAX)], &[0], 1, &[], count);
+        assert_eq!(ends.len(), MAX_SAMPLES);
     }
 
     #[test]

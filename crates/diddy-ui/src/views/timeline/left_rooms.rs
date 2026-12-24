@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use diddy_core::{EventItem, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
+use diddy_core::{EventItem, ItemKind, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
 use gpui::{Context, ListOffset};
 
 use super::TimelineView;
@@ -74,9 +74,25 @@ impl<T> LeftRooms<T> {
     }
 }
 
-/// Where the row that was at the top of the view is in `items`, by its id.
-fn row_of(items: &[TimelineItem], id: &str) -> Option<usize> {
-    items.iter().position(|item| item.id == id)
+fn event_id(item: &TimelineItem) -> Option<&str> {
+    match &item.kind {
+        ItemKind::Event(event) => event.event_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// Where the row `row` of `old` is in `new`. Item ids do not tell: a timeline that is built again
+/// counts them from the start. Messages are found by their event, and a row without one (a date,
+/// an unsent message) by its distance to the next message.
+fn row_in(new: &[TimelineItem], old: &[TimelineItem], row: usize) -> Option<usize> {
+    old.get(row..)?
+        .iter()
+        .enumerate()
+        .find_map(|(after, item)| {
+            let event = event_id(item)?;
+            let found = new.iter().position(|item| event_id(item) == Some(event))?;
+            Some(found.saturating_sub(after))
+        })
 }
 
 impl TimelineView {
@@ -140,9 +156,8 @@ impl TimelineView {
         }
         let top = self.list.logical_scroll_top();
         let anchor = (!self.at_bottom)
-            .then(|| self.items.get(top.item_ix))
-            .flatten()
-            .and_then(|item| row_of(items, &item.id));
+            .then(|| row_in(items, &self.items, top.item_ix))
+            .flatten();
         self.items = items.to_vec();
         self.hover.clear();
         self.event_rcs = vec![None; self.items.len()];
@@ -161,7 +176,64 @@ impl TimelineView {
 
 #[cfg(test)]
 mod tests {
+    use diddy_core::{EventContent, MessageRelations, MessageStyle, SendState, UserRef};
+
     use super::*;
+
+    /// Items as a timeline numbers them: from `first` on, whatever they are. "-" is a date.
+    fn items(first: usize, events: &[&str]) -> Vec<TimelineItem> {
+        let kind = |event: &str| match event {
+            "-" => ItemKind::DateDivider { timestamp_ms: 0 },
+            event => ItemKind::Event(EventItem {
+                event_id: Some(event.into()),
+                transaction_id: None,
+                sender: UserRef {
+                    id: "@a:x".into(),
+                    name: "a".into(),
+                    avatar_url: None,
+                },
+                timestamp_ms: 0,
+                is_own: false,
+                send_state: SendState::Sent,
+                read_receipts: Vec::new(),
+                content: EventContent::Message {
+                    style: MessageStyle::Text,
+                    body: event.into(),
+                    formatted_html: None,
+                    edited: false,
+                },
+                category: Default::default(),
+                is_state: false,
+                mentions_me: false,
+                card: None,
+                card_action: false,
+                relations: MessageRelations::default(),
+            }),
+        };
+        events
+            .iter()
+            .enumerate()
+            .map(|(ix, event)| TimelineItem {
+                id: (first + ix).to_string(),
+                kind: kind(event),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_row_at_the_top_is_found_in_a_timeline_that_was_built_again() {
+        let old = items(0, &["-", "$1", "$2", "-", "$3"]);
+        // Older messages came along, so every item has another number and place.
+        let new = items(0, &["$a", "$b", "-", "$1", "$2", "-", "$3", "$4"]);
+        assert_eq!(row_in(&new, &old, 2), Some(4));
+        assert_eq!(row_in(&new, &old, 3), Some(5), "the date above $3");
+        // Fewer: what is gone is replaced by what comes next.
+        let new = items(0, &["-", "$3", "$4"]);
+        assert_eq!(row_in(&new, &old, 4), Some(1));
+        assert_eq!(row_in(&new, &old, 1), Some(0));
+        assert_eq!(row_in(&items(0, &["$9"]), &old, 1), None);
+        assert_eq!(row_in(&new, &old, 9), None);
+    }
 
     fn rooms(ids: &[&str]) -> LeftRooms<u32> {
         let mut rooms = LeftRooms::default();

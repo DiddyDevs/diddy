@@ -721,9 +721,18 @@ impl Core {
         room: Room,
         observer: diddy_call::observe::CallObserver,
     ) {
-        if !Self::wait_for_call_membership(&room).await {
-            return;
+        if Self::wait_for_call_membership(&room).await {
+            // Boxed: every joined room has such a task, and few ever get here.
+            Box::pin(Self::forward_room_call(core, room, observer)).await;
         }
+    }
+
+    #[cfg(feature = "livekit")]
+    async fn forward_room_call(
+        core: crate::service::WeakCore,
+        room: Room,
+        observer: diddy_call::observe::CallObserver,
+    ) {
         let (sender, receiver) = async_channel::unbounded();
         let watch = observer.observe(room.clone(), sender);
         let forward = async {

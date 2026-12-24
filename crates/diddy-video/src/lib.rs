@@ -10,6 +10,7 @@
 //! seek, which frame is due, the frame size, the colour conversion) is a pure
 //! function with tests; the decoder and the thread are thin glue.
 
+mod boxes;
 mod clock;
 mod convert;
 mod decoder;

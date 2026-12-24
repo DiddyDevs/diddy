@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 
-use crate::timeline_model::clock_label_with;
+use crate::timeline_model::{clock_label_with, time_in};
 
 const MINUTE_MS: u64 = 60 * 1000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
@@ -34,8 +34,7 @@ pub struct QuickPick {
 }
 
 pub(crate) fn local<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<NaiveDateTime> {
-    let ms = i64::try_from(ms).ok()?;
-    Some(tz.timestamp_millis_opt(ms).single()?.naive_local())
+    Some(datetime_of(ms, tz)?.naive_local())
 }
 
 pub(crate) fn to_ms<Tz: TimeZone>(local: NaiveDateTime, tz: &Tz) -> Option<u64> {
@@ -116,8 +115,7 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let (Some(when), Some(today), Some(day), Some(now_day)) = (
-        tz.timestamp_millis_opt(i64::try_from(at).unwrap_or(0))
-            .single(),
+        datetime_of(at, tz),
         local(now, tz),
         day_index(at, tz),
         day_index(now, tz),
@@ -269,9 +267,9 @@ pub fn picked_ms<Tz: TimeZone>(picked: NaiveDateTime, tz: &Tz) -> Option<u64> {
     to_ms(picked, tz)
 }
 
-/// For the views: the same as `tz.timestamp_millis_opt` but total.
+/// For the views: see [`time_in`].
 pub fn datetime_of<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
-    tz.timestamp_millis_opt(i64::try_from(ms).ok()?).single()
+    time_in(ms, tz)
 }
 
 /// What a button of a scheduled message does.

@@ -9,6 +9,7 @@ use gpui::{
     ObjectFit, Pixels, Point, SharedString, Stateful, Window, div, hsla, px,
 };
 
+use super::media_message::play_failure;
 use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
 use crate::audio_model::audio_time;
 use crate::components::{Button, Spinner, Tooltip, focus, h_flex, icon, v_flex};
@@ -802,10 +803,8 @@ impl ImageViewer {
     /// Says why the video could not play and offers the system's player.
     fn play_error(&self, error: String, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let opening = matches!(
-            media_cache::play_state(&self.media.source, cx),
-            Some(PlayState::Opening)
-        );
+        let external = media_cache::play_state(&self.media.source, cx);
+        let opening = matches!(external, Some(PlayState::Opening));
         let media = self.media.clone();
         v_flex()
             .absolute()
@@ -834,6 +833,7 @@ impl ImageViewer {
                 .disabled(opening)
                 .on_click(move |_, _, cx| media_cache::play_externally(&media, cx)),
             )
+            .children(play_failure(external.as_ref(), &theme))
             .into_any_element()
     }
 }

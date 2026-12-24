@@ -7,8 +7,8 @@
 //! stays at its peak. Measured with the SDK's own SQLite stores and a
 //! sync-like load on 24 runtime threads, about 15 to 40 MiB were in use while
 //! glibc held 115 to 140 MiB of free memory: 188 MiB resident, 75 MiB after
-//! one `malloc_trim(0)`, which took under 10 ms. Trim after startup and
-//! periodically thereafter.
+//! one `malloc_trim(0)`, which took under 10 ms. Trim after startup, when the
+//! last window closed, and periodically.
 //!
 //! Linux with glibc only. macOS (libmalloc) and Windows (the segment heap)
 //! give freed memory back by themselves, and musl has no `malloc_trim`.
@@ -43,19 +43,44 @@ pub fn configure_allocator() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long after the last window closed: what it held is freed by then.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const AFTER_CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wakes the thread that trims the heap.
+static TRIM_NOW: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::OnceLock::new();
+
 /// Starts the thread that trims the heap, on Linux with glibc.
 pub fn start_trimming() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    if let Err(err) = std::thread::Builder::new()
-        .name("diddy-memory".into())
-        .spawn(trim_forever)
     {
-        tracing::warn!(%err, "could not start giving freed memory back");
+        let (sender, wake) = std::sync::mpsc::channel();
+        // Kept for the life of the process, so the thread never sees it closed.
+        let _ = TRIM_NOW.set(sender);
+        if let Err(err) = std::thread::Builder::new()
+            .name("diddy-memory".into())
+            .spawn(move || trim_forever(&wake))
+        {
+            tracing::warn!(%err, "could not start giving freed memory back");
+        }
     }
 }
 
+/// Trims soon after the last window closed: that frees the views, their
+/// pictures and the graphics driver, and Diddy may be in the tray for hours.
+pub fn trim_after_last_window(cx: &gpui::App) {
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty()
+            && let Some(trim) = TRIM_NOW.get()
+        {
+            let _ = trim.send(());
+        }
+    })
+    .detach();
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim_forever() {
+fn trim_forever(wake: &std::sync::mpsc::Receiver<()>) {
     std::thread::sleep(std::time::Duration::from_secs(5));
     loop {
         let before = resident_kib();
@@ -72,7 +97,9 @@ fn trim_forever() {
                 "gave freed memory back"
             );
         }
-        std::thread::sleep(TRIM_INTERVAL);
+        if wake.recv_timeout(TRIM_INTERVAL).is_ok() {
+            std::thread::sleep(AFTER_CLOSE);
+        }
     }
 }
 

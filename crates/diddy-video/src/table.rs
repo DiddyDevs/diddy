@@ -22,7 +22,7 @@ pub(crate) type TimeToSample = (u32, u32);
 pub(crate) type CompositionOffset = (u32, i32);
 
 /// Longest table that is built: at 60 frames a second, more than 13 hours.
-const MAX_SAMPLES: usize = 3_000_000;
+pub(crate) const MAX_SAMPLES: usize = 3_000_000;
 
 impl SampleTable {
     /// Builds the table from the `stts` and `ctts` entries and the 1-based

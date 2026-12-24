@@ -14,6 +14,7 @@ use crate::message_actions::strip_reply_fallback;
 use crate::retention::is_expired;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{distinct_users, member_profiles};
+use crate::visible_text;
 
 /// One message found by [`Core::search_messages`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -412,7 +413,9 @@ pub(crate) fn resolve_hits(
         let Some(text) = event.current_text() else {
             continue;
         };
-        let snippet = snippet(strip_reply_fallback(text), highlights, term);
+        // A file's hit is its name: nothing invisible may disguise it.
+        let text = visible_text::clean(text);
+        let snippet = snippet(strip_reply_fallback(&text), highlights, term);
         if snippet.is_empty() {
             continue;
         }
@@ -532,6 +535,16 @@ mod tests {
                 "m.relates_to": { "rel_type": "m.replace", "event_id": of },
             },
         })
+    }
+
+    #[test]
+    fn a_hit_shows_no_characters_that_disguise_a_name() {
+        let hit = raw(
+            message("$a", "@alice:example.org", 1, "invoice\u{202E}fdp.exe"),
+            None,
+        );
+        let hits = resolve_hits(vec![hit], None, &[], "invoice");
+        assert_eq!(hits[0].snippet, "invoicefdp.exe");
     }
 
     #[test]
