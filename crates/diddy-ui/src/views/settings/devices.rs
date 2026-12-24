@@ -44,6 +44,10 @@ pub struct DevicesState {
 }
 
 impl DevicesState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.rename_busy
+    }
+
     pub fn refresh(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
         self.devices = None;
         self.expanded = None;

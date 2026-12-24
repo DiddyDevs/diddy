@@ -173,6 +173,10 @@ fn input(
 }
 
 impl ProfileState {
+    pub(super) fn is_unfinished(&self, cx: &App) -> bool {
+        self.saving || self.creating || self.importing.is_some() || self.is_dirty(cx)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let room_name = input(OPTIONS_ROOM_NAME, window, cx);
         room_name.update(cx, |input, cx| {

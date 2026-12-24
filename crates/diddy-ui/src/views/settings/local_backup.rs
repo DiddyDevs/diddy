@@ -43,6 +43,10 @@ pub struct LocalBackupState {
 }
 
 impl LocalBackupState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.exporting || self.importing
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let input = |window: &mut Window, cx: &mut Context<SettingsView>, export: bool| {
             let input = cx.new(|cx| {

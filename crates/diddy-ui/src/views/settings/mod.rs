@@ -289,6 +289,20 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Whether something on the pages still runs or is not saved, so that the
+    /// closed settings have to stay.
+    pub fn is_unfinished(&self, cx: &App) -> bool {
+        self.account.is_busy()
+            || self.devices_page.is_busy()
+            || self.local_backup.is_busy()
+            || self.emojis.is_busy()
+            || self.notifications.is_busy()
+            || self.plugins.is_busy()
+            || self.soundboard.is_busy()
+            || self.about.is_busy()
+            || self.profile.is_unfinished(cx)
+    }
+
     /// Switches to `page` and gives the sheet the keyboard, since the button
     /// that asked for it may be gone with the old page.
     pub fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {

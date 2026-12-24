@@ -1,8 +1,10 @@
 //! The pages that take the room's place in the workspace: their lifetime.
 
+use std::time::Duration;
+
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Window};
+use gpui::{AnyElement, Entity, Task, Window};
 
 use super::Workspace;
 use crate::explore_model::ExploreTarget;
@@ -13,8 +15,14 @@ use crate::views::inbox::{InvitesView, NotificationsView, SavedView};
 use crate::views::lobby::LobbyView;
 use crate::views::message_search::MessageSearchView;
 
+/// How long a page that is kept while hidden stays: its results and pictures
+/// are of no use to somebody who does not come back.
+const KEEP_HIDDEN: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Default)]
 pub(super) struct Pages {
+    /// Drops the pages that are kept while hidden, once a room is shown.
+    hidden: Option<Task<()>>,
     /// Kept while hidden, so looking at a room does not lose the search.
     explore: Option<Entity<ExploreView>>,
     /// The lobby of the last space opened; another space starts afresh.
@@ -65,6 +73,29 @@ impl Workspace {
         }
         self.sync_message_search(page.as_ref(), window, cx);
         self.sync_inbox(page.as_ref(), cx);
+        self.drop_hidden_pages_later(page.is_some(), cx);
+    }
+
+    fn drop_hidden_pages_later(&mut self, page_shown: bool, cx: &mut Context<Self>) {
+        let pages = &mut self.pages;
+        let kept = pages.explore.is_some()
+            || pages.lobby.is_some()
+            || pages.message_search.is_some()
+            || pages.create_chat.is_some();
+        if page_shown || !kept {
+            pages.hidden = None;
+        } else if pages.hidden.is_none() {
+            pages.hidden = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KEEP_HIDDEN).await;
+                this.update(cx, |this, cx| {
+                    if this.pages.lobby.is_some() {
+                        this.state.read(cx).core().close_space_listings();
+                    }
+                    this.pages = Pages::default();
+                })
+                .ok();
+            }));
+        }
     }
 
     /// Creates the Inbox page that is shown and drops the others.

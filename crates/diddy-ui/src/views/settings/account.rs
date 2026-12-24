@@ -37,6 +37,10 @@ pub struct AccountState {
 }
 
 impl AccountState {
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let name = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
         cx.subscribe_in(
