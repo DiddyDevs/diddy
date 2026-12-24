@@ -41,7 +41,7 @@ const WEBRTC_TARGETS: [(&str, &str); 4] = [
 /// lines these files hold (AWS-LC's OpenSSL and SSLeay notices) or the code altogether (FreeType
 /// is listed under the MIT license of its Rust wrapper). A crate or file that is gone fails the
 /// command: update this list then.
-const VENDORED: [Vendored; 3] = [
+const VENDORED: [Vendored; 4] = [
     Vendored {
         package: "aws-lc-sys",
         title: "AWS-LC",
@@ -58,6 +58,12 @@ const VENDORED: [Vendored; 3] = [
             "LICENSE-other-bits",
             "third_party/fiat/LICENSE",
         ],
+    },
+    Vendored {
+        package: "zstd-sys",
+        title: "Zstandard",
+        about: "Compression of the cache of compiled plugins.",
+        files: &["zstd/LICENSE", "LICENSE.BSD-2-Clause"],
     },
     Vendored {
         package: "freetype-sys",

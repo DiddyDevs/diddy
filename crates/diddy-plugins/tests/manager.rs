@@ -137,6 +137,66 @@ fn a_plugin_for_calls_goes_after_the_call_and_comes_back_with_the_next() {
 }
 
 #[test]
+fn a_plugin_is_compiled_once_and_works_without_the_cache_too() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_ECHO_ARGS);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""commands""#, &wasm),
+    );
+    let folder = tmp.path().join("plugins-compiled");
+    let compiled = || {
+        let mut files = Vec::new();
+        let mut folders = vec![folder.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).expect("cache folder").flatten() {
+                match entry.path() {
+                    path if path.is_dir() => folders.push(path),
+                    path => files.push(path),
+                }
+            }
+        }
+        files.retain(|path| path.extension().is_none());
+        files
+    };
+    let echoes = |manager: &PluginManager| {
+        manager.activate();
+        manager.run_command("!r:x", "shrug", "well")
+            == CommandOutcome::Send {
+                body: "well".into(),
+                actions: Vec::new(),
+            }
+    };
+    let first = compiled();
+    assert_eq!(first.len(), 1);
+    assert!(echoes(&manager(tmp.path())));
+    assert_eq!(compiled(), first, "loaded from the cache");
+
+    // A damaged file is compiled again.
+    fs::write(&first[0], b"not a compiled plugin").expect("write");
+    assert!(echoes(&manager(tmp.path())));
+
+    // A folder that cannot be used costs time, not the plugin.
+    fs::remove_dir_all(&folder).expect("remove");
+    fs::write(&folder, b"in the way").expect("write");
+    assert!(echoes(&manager(tmp.path())));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_change_compiled_plugins() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(
+        &manager(tmp.path()),
+        &source(tmp.path(), r#""commands""#, &wasm),
+    );
+    let folder = fs::metadata(tmp.path().join("plugins-compiled")).expect("cache folder");
+    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
 fn a_plugin_with_commands_is_never_idle() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = manager(tmp.path());

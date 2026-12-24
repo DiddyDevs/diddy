@@ -7,12 +7,13 @@
 //! (a sleeping plugin executes no instructions). A plugin that exceeds any limit
 //! gets a [`CallError`]; nothing a plugin does unwinds into the application.
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimitsBuilder, Trap};
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store, StoreLimitsBuilder, Trap};
 
 use crate::api::{
     CallDevice, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent, PageReport,
@@ -30,6 +31,8 @@ const INTERPRET: bool = cfg!(target_os = "macos");
 
 /// How often the epoch ticker advances. Wall-clock limits are rounded up to it.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
+/// Compiled plugins on disk; the ones used longest ago go first.
+const CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_COMMANDS_PER_PLUGIN: usize = 32;
 const MAX_TEXT_BYTES: usize = 256;
 
@@ -114,9 +117,36 @@ pub struct Runtime {
     clock: Arc<Clock>,
 }
 
+/// The compiled plugins in `folder`, which only the user may read and change: what is in there
+/// runs as part of Diddy. Wasmtime names a file after the plugin's bytes, the engine's version
+/// and its settings, so an update never runs old code.
+fn open_cache(folder: &Path) -> Result<Cache> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)?;
+    let mut config = CacheConfig::new();
+    config
+        .with_directory(std::path::absolute(folder)?)
+        .with_files_total_size_soft_limit(CACHE_BYTES);
+    wt(Cache::new(config))
+}
+
 impl Runtime {
     pub fn new(limits: Limits) -> Result<Self> {
+        Self::with_cache(limits, None)
+    }
+
+    /// As [`Runtime::new`]; keeps compiled plugins in the folder `cache`. Without a usable
+    /// folder every start compiles them again.
+    pub fn with_cache(limits: Limits, cache: Option<&Path>) -> Result<Self> {
         let mut config = Config::new();
+        config.cache(cache.and_then(|folder| {
+            open_cache(folder)
+                .inspect_err(|err| tracing::warn!("no cache for compiled plugins: {err:#}"))
+                .ok()
+        }));
         config.consume_fuel(true);
         config.epoch_interruption(true);
         config.wasm_component_model(true);

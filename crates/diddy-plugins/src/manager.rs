@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
@@ -338,9 +338,18 @@ impl PluginManager {
         if let Some(runtime) = running.upgrade() {
             return Ok(runtime);
         }
-        let runtime = Arc::new(Runtime::new(self.inner.limits)?);
+        let runtime = Arc::new(Runtime::with_cache(
+            self.inner.limits,
+            Some(&self.compiled_folder()),
+        )?);
         *running = Arc::downgrade(&runtime);
         Ok(runtime)
+    }
+
+    /// Next to the plugins folder, not in it: plugins and what users put there stay apart from
+    /// code that runs outside the sandbox.
+    fn compiled_folder(&self) -> PathBuf {
+        self.inner.store.root().with_file_name("plugins-compiled")
     }
 
     /// Whether the WebAssembly engine runs, i.e. a plugin is loaded.
