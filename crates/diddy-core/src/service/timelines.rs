@@ -620,7 +620,7 @@ impl Core {
         }
         // Remove the mutex entry even if building is cancelled mid-await.
         struct BuildingGuard<'a> {
-            timelines: &'a TimelineCache,
+            timelines: &'a Timelines,
             room_id: OwnedRoomId,
             building: Arc<tokio::sync::Mutex<()>>,
         }
