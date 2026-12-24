@@ -290,11 +290,11 @@ fn load(
 /// [`sniff_format`] for bytes that go to GPUI as an [`Image`]: GPUI decodes
 /// them without limits, every frame of an animation included, so a picture
 /// that would take more than [`diddy_core::image_limits::MAX_DECODED_BYTES`]
-/// is refused here like a file that is no picture.
+/// or that its decoder would never finish is refused here like a file that is
+/// no picture. Decodes a GIF once: call it off the UI thread.
 pub(crate) fn decodable_format(bytes: &[u8]) -> Option<ImageFormat> {
     let format = sniff_format(bytes)?;
-    diddy_core::image_limits::fits(bytes, diddy_core::image_limits::MAX_DECODED_BYTES)
-        .then_some(format)
+    diddy_core::image_limits::gpui_may_decode(bytes).then_some(format)
 }
 
 /// `bytes` as a picture for GPUI, if it can decode them or they are a HEIC,

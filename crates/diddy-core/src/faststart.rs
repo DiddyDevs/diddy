@@ -62,14 +62,20 @@ fn shift_offsets(moov: &mut [u8], moved: std::ops::Range<u64>, shift: i64) -> Op
         to: usize,
         moved: &std::ops::Range<u64>,
         shift: i64,
+        depth: usize,
     ) -> Option<usize> {
+        // Each container has its level: a file that nests them deeper would
+        // only overflow the stack.
+        if depth > CONTAINERS.len() {
+            return None;
+        }
         let mut tables = 0;
         for atom in atoms(bytes, from, to)? {
             let body = atom.start + atom.header;
             let end = atom.start + atom.len;
             match &atom.kind {
                 kind if CONTAINERS.contains(&kind) => {
-                    let found = walk(bytes, body, end, moved, shift)?;
+                    let found = walk(bytes, body, end, moved, shift, depth + 1)?;
                     // Every track must have its offsets moved.
                     if kind == b"trak" && found == 0 {
                         return None;
@@ -113,7 +119,7 @@ fn shift_offsets(moov: &mut [u8], moved: std::ops::Range<u64>, shift: i64) -> Op
         Some(tables)
     }
     let len = moov.len();
-    walk(moov, 0, len, &moved, shift).map(|_| ())
+    walk(moov, 0, len, &moved, shift, 0).map(|_| ())
 }
 
 /// The file with its header moved in front of its samples, or `None` when
@@ -303,5 +309,17 @@ mod tests {
         let mut cut = slow_file();
         cut.truncate(cut.len() - 10);
         assert_eq!(faststart(&cut), None);
+    }
+
+    #[test]
+    fn boxes_nested_without_end_are_left_alone() {
+        const DEPTH: usize = 100_000;
+        let mut header = Vec::new();
+        for level in 0..DEPTH {
+            header.extend_from_slice(&(((DEPTH - level) * 8) as u32).to_be_bytes());
+            header.extend_from_slice(if level == 0 { b"moov" } else { b"trak" });
+        }
+        let file = [atom(b"ftyp", b"isom"), atom(b"mdat", b"x"), header].concat();
+        assert_eq!(faststart(&file), None);
     }
 }
