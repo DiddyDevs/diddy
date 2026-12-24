@@ -10,6 +10,7 @@ use super::layout;
 use crate::components::motion::{self, From};
 use crate::components::{Tooltip, close_on_escape, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::state::on_phone;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// The colours of a soft button.
@@ -67,33 +68,65 @@ pub fn control_button(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (bg, fg) = soft(theme, tone);
+    let phone = on_phone(cx);
+    let (bg, fg) = if phone {
+        round_colours(theme, filled)
+    } else {
+        soft(theme, tone)
+    };
     let tip: SharedString = tip.into();
     let button = div()
         .id(id)
         .relative()
-        .size(px(layout::BUTTON))
+        .size(px(if phone {
+            layout::PHONE_BUTTON
+        } else {
+            layout::BUTTON
+        }))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(radius::ROW)
+        .map(|el| {
+            if phone {
+                el.rounded_full()
+            } else {
+                el.rounded(radius::ROW)
+            }
+        })
         .bg(bg)
         .text_color(fg);
     focus::control(button, theme)
         .cursor_pointer()
         .hover(move |el| el.bg(hovered(bg, fg)))
         .active(move |el| el.bg(hovered(bg, fg).blend(fg.opacity(0.05))))
-        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-        .child(icon(glyph, px(24.)).filled(filled))
+        .when(!phone, |el| {
+            el.tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+        })
+        .child(icon(glyph, px(if phone { 26. } else { 24. })).filled(filled || phone))
 }
 
-/// A button and its chevron as one rounded unit.
+/// The round buttons of a call on a phone: inverted while what they stand for is on, as in the
+/// system's own calls.
+pub fn round_colours(theme: &Theme, on: bool) -> (Hsla, Hsla) {
+    if on {
+        (theme.foreground, theme.background)
+    } else {
+        (theme.secondary, theme.foreground)
+    }
+}
+
+/// A button and its chevron as one rounded unit. A phone chooses its devices itself, so there
+/// it is only the button.
 pub fn split(
     id: impl Into<ElementId>,
     main: Stateful<Div>,
     chevron: Stateful<Div>,
+    cx: &App,
 ) -> Stateful<Div> {
+    if on_phone(cx) {
+        return div().id(id).flex_none().child(main);
+    }
     div()
         .id(id)
         .flex()

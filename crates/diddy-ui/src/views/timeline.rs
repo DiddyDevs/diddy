@@ -59,7 +59,7 @@ use crate::timeline_model::{
 
 mod cover;
 mod left_rooms;
-mod phone;
+pub(super) mod phone;
 mod retention;
 mod state_rows;
 mod typing;
@@ -1565,29 +1565,6 @@ impl TimelineView {
         }
     }
 
-    /// Where a message stands on a phone; `None` on wider screens.
-    fn phone_place(
-        &self,
-        ix: usize,
-        event: &EventItem,
-        first: bool,
-        cx: &App,
-    ) -> Option<phone::Place> {
-        let state = self.state.read(cx);
-        if !state.phone {
-            return None;
-        }
-        let next = (ix + 1..self.items.len()).find(
-            |&next| !matches!(&self.items[next].kind, ItemKind::Event(e) if !self.filter.shows(e)),
-        );
-        Some(phone::Place {
-            own: state.own_user_id() == Some(event.sender.id.as_str()),
-            first,
-            last: next.is_none_or(|next| is_group_start(&self.items, next, &self.filter)),
-            names: !state.selected_room().is_some_and(|room| room.is_direct),
-        })
-    }
-
     fn render_event(
         &mut self,
         ix: usize,
@@ -1601,7 +1578,7 @@ impl TimelineView {
             let content = content.clone();
             return self.render_state_event(ix, event, &content, cx);
         }
-        let place = self.phone_place(ix, &event, group_start, cx);
+        let place = phone::Place::of(ix, &event, group_start, &self.items, &self.filter, cx);
         // The colours of the text: those of the user's own bubble are others.
         let ink = match place {
             Some(place) if place.own => phone::own_colours(&theme),

@@ -140,6 +140,8 @@ const FIRST_TO_GO: [BarItem; 5] = [
 
 pub const BUTTON: f32 = 44.;
 pub const CHEVRON: f32 = 24.;
+/// The round buttons of a phone.
+pub const PHONE_BUTTON: f32 = 58.;
 /// Between two buttons.
 pub const BAR_GAP: f32 = 8.;
 /// Around the bar's buttons, its border included.
@@ -197,6 +199,27 @@ pub fn bar_layout(width: f32, label: f32) -> BarLayout {
         bar.in_more.push(item);
     }
     bar
+}
+
+/// A phone has room for what one needs without looking; the rest is in the "More" menu.
+pub fn phone_bar_layout() -> BarLayout {
+    BarLayout {
+        leave_label: false,
+        in_more: vec![
+            BarItem::Activities,
+            BarItem::Chat,
+            BarItem::Reactions,
+            BarItem::Share,
+        ],
+    }
+}
+
+/// How wide the bar of a phone is.
+#[cfg(test)]
+fn phone_bar_width(bar: &BarLayout) -> f32 {
+    // Microphone, camera, "More" and the red button.
+    let shown = FIRST_TO_GO.iter().filter(|item| bar.shows(**item)).count() + 4;
+    shown as f32 * (PHONE_BUTTON + BAR_GAP) - BAR_GAP + 2. * BAR_PADDING
 }
 
 #[cfg(test)]
@@ -295,6 +318,12 @@ mod tests {
         assert!(!tile_look(1100., 620.).small);
         let strip = tile_look(150., 84.);
         assert!(strip.small && strip.avatar < 40.);
+    }
+
+    #[test]
+    fn the_bar_fits_the_narrowest_phone() {
+        // The bar has 12 px on either side.
+        assert!(phone_bar_width(&phone_bar_layout()) <= 375. - 24.);
     }
 
     #[test]
