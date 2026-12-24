@@ -30,7 +30,8 @@ impl Core {
             }
             if let Some(raw) = room
                 .get_state_event_static::<RoomCreateEventContent>()
-                .await?
+                .await
+                .map_err(crate::tasks::error)?
                 && let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event))) =
                     raw.deserialize()
             {

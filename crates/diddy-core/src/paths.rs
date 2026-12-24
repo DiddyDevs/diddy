@@ -46,6 +46,17 @@ impl AppPaths {
         }
     }
 
+    pub(crate) fn has_session(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.session_file().exists()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            crate::browser_storage::read(self.session_file()).is_ok()
+        }
+    }
+
     /// The id of the account these paths belong to.
     pub fn account_id(&self) -> &str {
         &self.account

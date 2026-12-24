@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use diddy_core::MediaSourceRef;
@@ -245,7 +245,7 @@ fn start(mxc: &str, cx: &mut App) {
     let spawned = std::thread::Builder::new()
         .name("diddy-nameplate-open".into())
         .spawn(move || {
-            let _ = sender.send_blocking(open(&reading));
+            let _ = sender.try_send(open(&reading));
         });
     let mxc = mxc.to_owned();
     cx.spawn(async move |cx| {

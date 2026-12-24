@@ -255,7 +255,10 @@ impl LoginView {
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
-                .default_value("matrix.org")
+                .default_value(
+                    cx.try_global::<crate::DefaultHomeserver>()
+                        .map_or_else(|| "matrix.org".to_owned(), |server| server.0.clone()),
+                )
                 .bare(true)
                 .text_size(15.)
         });

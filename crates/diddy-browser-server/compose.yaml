@@ -1,0 +1,19 @@
+# A minimal deployment. Browsers only give the client what it needs (secure context) over HTTPS:
+# anywhere but on localhost, put a reverse proxy with TLS in front.
+services:
+  diddy-browser:
+    image: diddy-browser
+    build:
+      context: ../..
+      dockerfile: crates/diddy-browser-server/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      # Preset on the sign-in page: a server name or an http(s) URL. Leave empty to ask.
+      DIDDY_HOMESERVER: "example.org"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

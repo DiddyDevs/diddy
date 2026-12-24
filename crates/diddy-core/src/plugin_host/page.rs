@@ -1,3 +1,4 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 //! The page of a plugin (permission `page`), served by Diddy itself on 127.0.0.1.
 //!
 //! GPUI cannot show web pages, and embedded players need a real http origin, so the page the
@@ -26,19 +27,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+#[cfg(not(target_family = "wasm"))]
 use http_body_util::{BodyExt as _, Full, Limited};
+#[cfg(not(target_family = "wasm"))]
 use hyper::body::Incoming;
+#[cfg(not(target_family = "wasm"))]
 use hyper::header::{self, HeaderValue};
+#[cfg(not(target_family = "wasm"))]
 use hyper::server::conn::http1;
+#[cfg(not(target_family = "wasm"))]
 use hyper::service::service_fn;
+#[cfg(not(target_family = "wasm"))]
 use hyper::{Method, Request, Response, StatusCode};
+#[cfg(not(target_family = "wasm"))]
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rand::Rng as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
+#[cfg(not(target_family = "wasm"))]
 use tokio::task::{JoinHandle, JoinSet};
 
 const SCRIPT: &str = include_str!("page.js");
@@ -138,6 +148,7 @@ enum Route {
 }
 
 /// `None` for everything that is not ours: a wrong token, an unknown path or method.
+#[cfg(not(target_family = "wasm"))]
 fn route(method: &Method, path: &str, query: Option<&str>, token: &str) -> Option<Route> {
     let (given, rest) = path.strip_prefix('/')?.split_once('/')?;
     if !same_token(given, token) {
@@ -175,6 +186,7 @@ struct ServerState {
     reports: async_channel::Sender<PageReport>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl ServerState {
     fn push(&self, item: Value) {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
@@ -300,12 +312,14 @@ impl ServerState {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn status(code: StatusCode) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::default());
     *response.status_mut() = code;
     response
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn json_response(value: &Value) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(value.to_string())));
     response.headers_mut().insert(
@@ -316,6 +330,7 @@ fn json_response(value: &Value) -> Response<Full<Bytes>> {
 }
 
 /// The running server. Dropping it stops it, and the connections with it.
+#[cfg(not(target_family = "wasm"))]
 pub struct PageServer {
     url: String,
     origin: String,
@@ -323,6 +338,7 @@ pub struct PageServer {
     task: JoinHandle<()>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl PageServer {
     /// Starts listening on a free port of 127.0.0.1 (and nothing else). The receiver gets what
     /// the page reports.
@@ -393,6 +409,7 @@ impl PageServer {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Drop for PageServer {
     fn drop(&mut self) {
         // Ends the accept loop; its connections go with its `JoinSet`.
@@ -400,6 +417,7 @@ impl Drop for PageServer {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn serve(listener: TcpListener, state: Arc<ServerState>) {
     let mut connections = JoinSet::new();
     loop {
@@ -645,5 +663,23 @@ mod tests {
         drop(server);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(reqwest::get(&base).await.is_err());
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub enum PageServer {}
+#[cfg(target_family = "wasm")]
+impl PageServer {
+    pub fn url(&self) -> &str {
+        match *self {}
+    }
+    pub fn origin(&self) -> &str {
+        match *self {}
+    }
+    pub fn set_document(&self, _: Option<PageDocument>) {
+        match *self {}
+    }
+    pub fn post(&self, _: String) {
+        match *self {}
     }
 }

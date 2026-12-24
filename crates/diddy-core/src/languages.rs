@@ -93,7 +93,7 @@ impl Core {
     pub fn export_translation_template(&self, path: PathBuf) -> CoreFuture<()> {
         let text = template(&diddy_i18n::active_language());
         self.run(async move {
-            tokio::fs::write(&path, text)
+            crate::tasks::fs::write(&path, text)
                 .await
                 .with_context(|| format!("Could not save {}", path.display()))
         })
@@ -105,20 +105,20 @@ impl Core {
         let dir = self.languages_dir();
         self.run(async move {
             let name = file_name(&path);
-            let size = tokio::fs::metadata(&path)
+            let size = crate::tasks::fs::metadata(&path)
                 .await
                 .with_context(|| format!("Could not open {name}"))?
                 .len();
             if size > MAX_FILE_BYTES {
                 bail!("{name} is too big for a language file (at most 2 MB).");
             }
-            let text = tokio::fs::read_to_string(&path)
+            let text = crate::tasks::fs::read_to_string(&path)
                 .await
                 .with_context(|| format!("Could not read {name}"))?;
             let file = read_file(&text, &name)?;
             let code = file.meta.code.clone();
-            tokio::fs::create_dir_all(&dir).await?;
-            tokio::fs::write(stored_path(&dir, &code), file::write(&file))
+            crate::tasks::fs::create_dir_all(&dir).await?;
+            crate::tasks::fs::write(stored_path(&dir, &code), file::write(&file))
                 .await
                 .context("Could not keep a copy of the language file")?;
             diddy_i18n::add_language(file);
@@ -134,7 +134,7 @@ impl Core {
     pub fn remove_language_file(&self, code: String) -> CoreFuture<()> {
         let path = stored_path(&self.languages_dir(), &code);
         self.run(async move {
-            match tokio::fs::remove_file(&path).await {
+            match crate::tasks::fs::remove_file(&path).await {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err).context("Could not remove the language file"),

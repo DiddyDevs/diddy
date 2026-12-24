@@ -6,7 +6,7 @@
 //! A child module of `service` like `membership`, to reach `Core`'s internals.
 
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, TimelineEvent};
@@ -132,15 +132,18 @@ impl Core {
                     uri
                 }
                 RoomAvatar::File(path) => {
-                    let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
-                        .await
-                        .context("reading the picture was interrupted")?
-                        .map_err(anyhow::Error::msg)?;
+                    let image =
+                        crate::tasks::task::spawn_blocking(move || ImageUpload::read(&path))
+                            .await
+                            .map_err(crate::tasks::error)
+                            .context("reading the picture was interrupted")?
+                            .map_err(anyhow::Error::msg)?;
                     let mime: mime::Mime = image.mime.parse().context("invalid image type")?;
                     client
                         .media()
                         .upload(&mime, image.data, None)
                         .await
+                        .map_err(crate::tasks::error)
                         .context(diddy_i18n::t!("Could not upload the picture."))?
                         .content_uri
                 }
@@ -149,6 +152,7 @@ impl Core {
             content.avatar_url = Some(uri);
             room.send_state_event_for_key(room.own_user_id(), content)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change your picture in this room"))?;
             core.reload_members(&room_id);
             Ok(())
@@ -169,6 +173,7 @@ impl Core {
                 let members = room
                     .members(RoomMemberships::empty())
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not read the members of the room."))?;
                 let facts: Vec<MemberFacts> = members
                     .iter()
@@ -260,7 +265,10 @@ impl Core {
             }
             let mut users = targets.users;
             if !targets.servers.is_empty() {
-                let known = room.members(RoomMemberships::empty()).await?;
+                let known = room
+                    .members(RoomMemberships::empty())
+                    .await
+                    .map_err(crate::tasks::error)?;
                 let known = known.iter().map(|member| member.user_id().as_str());
                 users.extend(users_on_servers(known, &targets.servers));
                 users.sort();
@@ -285,6 +293,7 @@ impl Core {
                 let page = room
                     .messages(options)
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not read the history of the room."))?;
                 let events: Vec<PastEvent> = page.chunk.iter().filter_map(past_event).collect();
                 let selection = select_for_redaction(&events, &filter);
@@ -358,7 +367,8 @@ impl Core {
             let room = joined_room(&client, &room_id)?;
             let events = room
                 .get_state_events(StateEventType::from(COMMANDS_EVENT))
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             let mut lists = Vec::new();
             for event in events {
                 let raw = match &event {
@@ -435,6 +445,7 @@ async fn people_on_servers(
     let members = room
         .members(RoomMemberships::empty())
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not read the members of the room."))?;
     let own = room.own_user_id();
     let wanted: Vec<&str> = members
@@ -462,7 +473,8 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
     let own = room.own_user_id();
     let event = room
         .get_state_event_static_for_key::<RoomMemberEventContent, _>(own)
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     let Some(RawSyncOrStrippedState::Sync(raw)) = event else {
         bail!(diddy_i18n::t!(
             "Your membership of this room is not known yet."
@@ -479,7 +491,8 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
 async fn read_acl(room: &Room) -> Result<Option<ServerAcl>> {
     let Some(event) = room
         .get_state_event_static::<RoomServerAclEventContent>()
-        .await?
+        .await
+        .map_err(crate::tasks::error)?
     else {
         return Ok(None);
     };
@@ -500,7 +513,8 @@ async fn direct_map(client: &Client) -> Result<DirectMap> {
     let content = client
         .account()
         .account_data::<DirectEventContent>()
-        .await?
+        .await
+        .map_err(crate::tasks::error)?
         .map(|raw| raw.deserialize())
         .transpose()?
         .unwrap_or_default();
@@ -529,6 +543,7 @@ async fn save_direct_map(client: &Client, map: &DirectMap) -> Result<()> {
         .account()
         .set_account_data(content)
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not save the list of direct chats."))?;
     Ok(())
 }
@@ -539,7 +554,7 @@ async fn wait_for_direct(room: &Room, direct: bool) {
         if room.is_direct().await.ok() == Some(direct) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        crate::tasks::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -585,7 +600,7 @@ where
             return Err(err);
         }
         attempt += 1;
-        tokio::time::sleep(Duration::from_secs(u64::from(attempt) * 2)).await;
+        crate::tasks::time::sleep(Duration::from_secs(u64::from(attempt) * 2)).await;
     }
 }
 

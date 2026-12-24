@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::attachment::{AttachmentInfo, BaseAudioInfo};
@@ -230,7 +230,8 @@ impl Core {
                     config,
                 )
                 .use_send_queue()
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
@@ -17,7 +18,6 @@ use matrix_sdk::{Client, Room};
 use reqwest::{Method, StatusCode, Url};
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, watch};
-use tokio::time::Instant;
 use tracing::warn;
 
 use super::Core;
@@ -270,7 +270,8 @@ impl Core {
             known = stored(&room).await;
         }
         if known.is_none()
-            && let Ok(Ok(content)) = tokio::time::timeout(FIRST_ANSWER, fetch(&cache, &room)).await
+            && let Ok(Ok(content)) =
+                crate::tasks::time::timeout(FIRST_ANSWER, fetch(&cache, &room)).await
         {
             known = Some(content);
             ask = false;
@@ -284,7 +285,7 @@ impl Core {
                     // Until the event may have changed, or it is time to ask.
                     loop {
                         tokio::select! {
-                            _ = tokio::time::sleep_until(next) => break,
+                            _ = crate::tasks::time::sleep_until(next) => break,
                             update = updates.recv() => {
                                 if matches!(update, Err(RecvError::Closed)) {
                                     return;

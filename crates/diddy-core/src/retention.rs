@@ -124,8 +124,8 @@ pub fn all_expired(sent_ms: impl IntoIterator<Item = u64>, cutoff: Option<u64>) 
 
 /// Now, for [`cutoff`].
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })

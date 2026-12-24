@@ -168,9 +168,9 @@ impl Core {
         }
         let path = self.scheduled_file();
         let user_for_read = user_id.clone();
-        let (mut records, set_aside) = tokio::task::spawn_blocking(move || {
+        let (mut records, set_aside) = crate::tasks::task::spawn_blocking(move || {
             let mut set_aside = None;
-            let records = match std::fs::read(&path) {
+            let records = match crate::private_file::read(&path) {
                 Ok(bytes) => match StoredSchedule::decode(&bytes, &user_for_read) {
                     Ok(records) => records,
                     Err(err) => {
@@ -188,6 +188,7 @@ impl Core {
             Ok((records, set_aside))
         })
         .await
+        .map_err(crate::tasks::error)
         .context("reading the scheduled messages was interrupted")??;
         settle_interrupted(&mut records);
         {
@@ -230,8 +231,9 @@ impl Core {
     ) -> Result<()> {
         let text = StoredSchedule::encode(user_id, records)?;
         let path = self.scheduled_file();
-        tokio::task::spawn_blocking(move || crate::private_file::write(&path, text))
+        crate::tasks::task::spawn_blocking(move || crate::private_file::write(&path, text))
             .await
+            .map_err(crate::tasks::error)
             .context("saving the scheduled messages was interrupted")??;
         Ok(())
     }
@@ -461,7 +463,7 @@ impl Core {
             let mut delay_id = None;
             if route == Route::Server {
                 // The SDK encrypts the event now if the room is encrypted.
-                let scheduled = tokio::time::timeout(
+                let scheduled = crate::tasks::time::timeout(
                     SCHEDULE_TIMEOUT,
                     room.send_raw("m.room.message", content.clone())
                         .into_delayed(Duration::from_millis(delay_ms)),
@@ -693,7 +695,8 @@ impl Core {
     async fn read_server_list(&self, client: &Client) -> Result<Vec<ServerDelayed>> {
         let response = client
             .send(get_all_delayed_events::msc4140::Request::new())
-            .await?;
+            .await
+            .map_err(crate::tasks::error)?;
         let list: Vec<Value> = response
             .delayed_events
             .iter()
@@ -810,18 +813,18 @@ impl Core {
     /// due (on start the overdue ones) and keeps the list in line with the
     /// server's.
     pub(super) async fn watch_scheduled(self, client: Client) {
-        let mut next_server_sync = tokio::time::Instant::now();
+        let mut next_server_sync = crate::tasks::time::Instant::now();
         loop {
             // A no-op once the file was read.
             if let Err(err) = self.load_scheduled(&client).await {
                 warn!("{err:#}");
-                tokio::time::sleep(MAX_WAIT).await;
+                crate::tasks::time::sleep(MAX_WAIT).await;
                 continue;
             }
             let held_back = self.send_due_scheduled(&client).await.is_err();
-            if tokio::time::Instant::now() >= next_server_sync {
+            if crate::tasks::time::Instant::now() >= next_server_sync {
                 self.sync_scheduled_with_server(&client).await;
-                next_server_sync = tokio::time::Instant::now() + SERVER_SYNC;
+                next_server_sync = crate::tasks::time::Instant::now() + SERVER_SYNC;
             }
             let wait = {
                 let data = self.inner.scheduled.data();
@@ -831,12 +834,12 @@ impl Core {
                     .map_or(MAX_WAIT, |ms| Duration::from_millis(ms.saturating_add(50)))
             }
             .min(MAX_WAIT)
-            .min(next_server_sync.saturating_duration_since(tokio::time::Instant::now()))
+            .min(next_server_sync.saturating_duration_since(crate::tasks::time::Instant::now()))
             // Never spin: a message due now has just been sent or is waiting
             // for the first sync.
             .max(Duration::from_millis(250));
             tokio::select! {
-                () = tokio::time::sleep(wait) => {}
+                () = crate::tasks::time::sleep(wait) => {}
                 () = self.inner.scheduled.wake.notified() => {}
             }
         }

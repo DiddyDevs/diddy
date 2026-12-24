@@ -62,8 +62,8 @@ pub(crate) async fn watch(client: Client) {
                     let delay = retry_delay(failures.failed(&error.room_id));
                     debug!(room = %error.room_id, ?delay, "sending failed, trying again");
                     let client = client.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(delay).await;
+                    crate::tasks::spawn(async move {
+                        crate::tasks::time::sleep(delay).await;
                         if let Some(room) = client.get_room(&error.room_id) {
                             room.send_queue().set_enabled(true);
                         }

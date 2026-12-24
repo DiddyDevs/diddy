@@ -1,8 +1,10 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result};
+#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::{
     EVENT_CACHE_STORE_DATABASE_NAME, MEDIA_STORE_DATABASE_NAME, STATE_STORE_DATABASE_NAME,
 };
@@ -13,6 +15,7 @@ use crate::events::{CoreEvent, SessionState};
 
 /// The SQLite databases that hold data the server can send again. The crypto
 /// store sits in the same directory and is not among them.
+#[cfg(not(target_family = "wasm"))]
 const CACHE_DATABASES: [&str; 3] = [
     STATE_STORE_DATABASE_NAME,
     EVENT_CACHE_STORE_DATABASE_NAME,
@@ -21,6 +24,7 @@ const CACHE_DATABASES: [&str; 3] = [
 
 /// The files to delete in a login's store directory: each cache database with
 /// its write-ahead log and shared-memory file.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn cache_files(store_dir: &Path) -> Vec<PathBuf> {
     CACHE_DATABASES
         .iter()
@@ -31,6 +35,7 @@ pub(crate) fn cache_files(store_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Deletes [`cache_files`]; a file that is not there counts as deleted.
+#[cfg(not(target_family = "wasm"))]
 fn remove_cache_files(store_dir: &Path) -> Result<()> {
     for file in cache_files(store_dir) {
         match std::fs::remove_file(&file) {
@@ -53,6 +58,7 @@ impl Drop for ClearingGuard<'_> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Core {
     /// Deletes the local copy of the account's data and syncs again (#86).
     ///
@@ -88,7 +94,7 @@ impl Core {
         let store_dir = active.stored.store_dir.clone();
         drop(active);
 
-        let removed = tokio::task::spawn_blocking(move || remove_cache_files(&store_dir))
+        let removed = crate::tasks::task::spawn_blocking(move || remove_cache_files(&store_dir))
             .await
             .context("core task aborted")
             .and_then(|result| result);
@@ -176,5 +182,12 @@ mod tests {
             assert!(dir.join(name).exists(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl Core {
+    pub fn clear_cache(&self) -> CoreFuture<()> {
+        self.run(async { anyhow::bail!("Clearing the IndexedDB cache is unavailable") })
     }
 }

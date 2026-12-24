@@ -9,6 +9,9 @@
 //! account's core: the one already running in the background, or a fresh one
 //! that then restores that account's session as on start-up.
 
+#[cfg(target_family = "wasm")]
+use crate::browser_storage as fs;
+#[cfg(not(target_family = "wasm"))]
 use std::fs;
 use std::sync::atomic::Ordering;
 
@@ -50,13 +53,12 @@ impl Core {
     pub fn connection_profiles(&self) -> CoreFuture<Vec<ConnectionProfile>> {
         let paths = self.inner.paths.clone();
         self.run(async move {
-            tokio::task::spawn_blocking(move || {
+            crate::tasks::task::spawn_blocking(move || {
                 let registry = accounts::load(&paths.accounts_file());
-                registry.profiles(paths.account_id(), |id| {
-                    paths.for_account(id).session_file().exists()
-                })
+                registry.profiles(paths.account_id(), |id| paths.for_account(id).has_session())
             })
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("The connection list could not be loaded."))
         })
     }
@@ -67,7 +69,7 @@ impl Core {
         let paths = self.inner.paths.clone();
         self.run(async move {
             let server = accounts::normalize_server(&server)?;
-            tokio::task::spawn_blocking(move || {
+            crate::tasks::task::spawn_blocking(move || {
                 let id = accounts::new_id();
                 // The directory marks the account as present for the next start.
                 fs::create_dir_all(paths.for_account(&id).data_dir())
@@ -77,7 +79,8 @@ impl Core {
                     Ok(entry.profile(paths.account_id(), false))
                 })
             })
-            .await?
+            .await
+            .map_err(crate::tasks::error)?
         })
     }
 
@@ -114,10 +117,11 @@ impl Core {
             let file = core.inner.paths.accounts_file();
             let check_file = file.clone();
             let check_id = id.clone();
-            let exists = tokio::task::spawn_blocking(move || {
+            let exists = crate::tasks::task::spawn_blocking(move || {
                 accounts::load(&check_file).get(&check_id).is_some()
             })
             .await
+            .map_err(crate::tasks::error)
             .context("reading the connection list was interrupted")?;
             if !exists {
                 bail!(diddy_i18n::t!("This connection does not exist (any more)."));
@@ -148,8 +152,8 @@ impl Core {
             let paths = core.inner.paths.clone();
             let update_id = id.clone();
             let update_current = current.clone();
-            let updated = tokio::task::spawn_blocking(move || {
-                let has_session = paths.session_file().exists();
+            let updated = crate::tasks::task::spawn_blocking(move || {
+                let has_session = paths.has_session();
                 let (profile, abandoned) = accounts::update(&file, |registry| {
                     registry.set_active(&update_id)?;
                     let abandoned = registry
@@ -165,10 +169,11 @@ impl Core {
                     Ok((profile, abandoned))
                 })?;
                 let next_paths = paths.for_account(&update_id);
-                let signed_in = next_paths.session_file().exists();
+                let signed_in = next_paths.has_session();
                 anyhow::Ok((profile, abandoned, next_paths, signed_in))
             })
             .await
+            .map_err(crate::tasks::error)
             .context("updating the account registry was interrupted")?;
             let switched = updated.map(|(profile, abandoned, next_paths, signed_in)| {
                 let (new_core, events) = match running {
@@ -198,7 +203,7 @@ impl Core {
                     if abandoned {
                         info!(account = current, "dropping an account never signed in to");
                         let dir = core.inner.paths.data_dir().to_path_buf();
-                        if let Err(err) = tokio::fs::remove_dir_all(&dir).await
+                        if let Err(err) = crate::tasks::fs::remove_dir_all(&dir).await
                             && err.kind() != std::io::ErrorKind::NotFound
                         {
                             warn!("failed to delete {}: {err}", dir.display());
@@ -236,12 +241,13 @@ impl Core {
             if id == paths.account_id() || !accounts::is_valid_id(&id) {
                 bail!(diddy_i18n::t!("Invalid connection id."));
             }
-            let paths = tokio::task::spawn_blocking(move || {
+            let paths = crate::tasks::task::spawn_blocking(move || {
                 accounts::load(&paths.accounts_file())
                     .get(&id)
                     .map(|_| paths.for_account(&id))
             })
-            .await?
+            .await
+            .map_err(crate::tasks::error)?
             .context(diddy_i18n::t!("This connection does not exist (any more)."))?;
             let (core, events) = Core::with_shared_runtime(paths, runtime, false);
             core.set_update_checks(false);
@@ -298,7 +304,7 @@ impl Core {
             if !accounts::is_valid_id(&id) {
                 bail!(diddy_i18n::t!("Invalid connection id."));
             }
-            tokio::task::spawn_blocking(move || {
+            crate::tasks::task::spawn_blocking(move || {
                 accounts::update(&paths.accounts_file(), |registry| {
                     registry.remove(&id).map(drop)
                 })?;
@@ -306,6 +312,10 @@ impl Core {
                 let account = paths.for_account(&id);
                 // Reads the file to find the keychain entry, so before the
                 // directory goes.
+                #[cfg(target_family = "wasm")]
+                if let Ok(Some(stored)) = session::load(&account.session_file()) {
+                    fs::remove_dir_all(stored.store_dir)?;
+                }
                 if let Err(err) = session::remove(&account.session_file()) {
                     warn!("failed to remove the session of {id}: {err:#}");
                 }
@@ -318,7 +328,8 @@ impl Core {
                     _ => Ok(()),
                 }
             })
-            .await?
+            .await
+            .map_err(crate::tasks::error)?
         })
     }
 
@@ -336,7 +347,7 @@ impl Core {
             )
         };
         let paths = self.inner.paths.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let result = crate::tasks::task::spawn_blocking(move || {
             accounts::update(&paths.accounts_file(), |registry| {
                 registry.record_login(paths.account_id(), &user_id, &server);
                 Ok(())

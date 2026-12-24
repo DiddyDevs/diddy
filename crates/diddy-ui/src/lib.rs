@@ -43,7 +43,20 @@ mod load_more_model;
 pub mod lobby_model;
 mod media_budget;
 mod media_cache;
+#[cfg(not(target_family = "wasm"))]
 mod media_decoder;
+#[cfg(target_family = "wasm")]
+mod media_decoder {
+    pub struct Decoder;
+    impl Decoder {
+        pub async fn acquire() -> Option<Self> {
+            Some(Self)
+        }
+        pub async fn run<T>(self, decode: impl FnOnce() -> Option<T>) -> Option<T> {
+            decode()
+        }
+    }
+}
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;
@@ -349,6 +362,32 @@ pub(crate) fn apply_settings_to_core(
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
     if let Some(audio) = cx.try_global::<audio::Audio>() {
         audio.player.set_config(audio::config_for(settings));
+    }
+}
+
+/// Optional initial value for the editable server field.
+pub struct DefaultHomeserver(pub String);
+impl gpui::Global for DefaultHomeserver {}
+
+// Browser SDK futures hold JavaScript objects and can only run on this thread.
+#[cfg(target_family = "wasm")]
+trait SendOutsideWasm {}
+#[cfg(target_family = "wasm")]
+impl<T> SendOutsideWasm for T {}
+#[cfg(not(target_family = "wasm"))]
+use std::marker::Send as SendOutsideWasm;
+
+fn spawn_request<T: Send + 'static>(
+    cx: &App,
+    request: impl Future<Output = T> + SendOutsideWasm + 'static,
+) -> gpui::Task<T> {
+    #[cfg(target_family = "wasm")]
+    {
+        cx.spawn(async move |_| request.await)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cx.background_spawn(request)
     }
 }
 

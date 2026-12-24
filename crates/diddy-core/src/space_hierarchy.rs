@@ -115,6 +115,7 @@ enum Failure {
     /// the first time.
     TimedOut,
     /// No connection to the homeserver.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     Unreachable,
     Other(String),
 }
@@ -135,6 +136,7 @@ impl Failure {
         };
         match network {
             Some(network) if network.is_timeout() => Self::TimedOut,
+            #[cfg(not(target_family = "wasm"))]
             Some(network) if network.is_connect() => Self::Unreachable,
             _ => Self::Other(err.to_string()),
         }
@@ -199,7 +201,7 @@ impl Core {
                 let Some(delay) = retry_delay(attempt, &failure) else {
                     return Err(anyhow!(failure.message()));
                 };
-                tokio::time::sleep(delay).await;
+                crate::tasks::time::sleep(delay).await;
                 attempt += 1;
             }
             let rooms = listing.list.rooms().await;

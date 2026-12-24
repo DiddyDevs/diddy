@@ -504,10 +504,10 @@ impl ThreadPanel {
 
     fn detach<T: Send + 'static>(
         cx: &mut Context<Self>,
-        request: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        request: impl Future<Output = anyhow::Result<T>> + crate::SendOutsideWasm + 'static,
         what: &'static str,
     ) {
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("{what} failed: {err:#}");
             }

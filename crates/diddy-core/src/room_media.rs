@@ -178,6 +178,7 @@ async fn load_page(
         let Messages { end, chunk, .. } = room
             .messages(options)
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not load older messages."))?;
         let events: Vec<Value> = chunk
             .iter()

@@ -230,7 +230,7 @@ impl ResetPasswordView {
         }
         if matches!(self.stage, Stage::EmailSent { .. }) {
             let cancel = AppState::global(cx).read(cx).core().cancel_password_reset();
-            cx.background_spawn(async move {
+            crate::spawn_request(cx, async move {
                 if let Err(err) = cancel.await {
                     tracing::warn!("cancelling the password reset failed: {err:#}");
                 }

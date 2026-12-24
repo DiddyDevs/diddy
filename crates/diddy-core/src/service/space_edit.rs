@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use anyhow::{Context as _, anyhow, bail};
+use anyhow::{Context as _, bail};
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::{OwnedServerName, RoomId};
@@ -55,6 +55,7 @@ async fn child_content(space: &Room, child: &str) -> anyhow::Result<Option<Value
     let event = space
         .get_state_event(StateEventType::SpaceChild, child)
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not read the space"))?;
     Ok(match event {
         Some(RawAnySyncOrStrippedState::Sync(raw)) => raw.get_field("content")?,
@@ -76,6 +77,7 @@ async fn listed_children(space: &Room) -> anyhow::Result<Vec<ChildOrder>> {
     let events = space
         .get_state_events(StateEventType::SpaceChild)
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not read the space"))?;
     Ok(events
         .into_iter()
@@ -104,6 +106,7 @@ async fn join_rules(room: &Room) -> anyhow::Result<Option<Value>> {
     let event = room
         .get_state_event(StateEventType::RoomJoinRules, "")
         .await
+        .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not read the room"))?;
     Ok(match event {
         Some(RawAnySyncOrStrippedState::Sync(raw)) => raw.get_field("content")?,
@@ -121,17 +124,19 @@ async fn wait_for_order(space: &Room, child: &str, order: &str) {
             if content.is_some_and(|content| content["order"] == order) {
                 break;
             }
-            tokio::time::sleep(SYNC_POLL).await;
+            crate::tasks::time::sleep(SYNC_POLL).await;
         }
     };
-    let _ = tokio::time::timeout(SYNC_WAIT, arrived).await;
+    let _ = crate::tasks::time::timeout(SYNC_WAIT, arrived).await;
 }
 
 async fn send_child(space: &Room, child: &str, content: Value) -> anyhow::Result<()> {
     space
         .send_state_event_raw(SPACE_CHILD, child, content)
         .await
-        .map_err(|err| anyhow!(err).context(diddy_i18n::t!("Could not change the space")))?;
+        .map_err(|err| {
+            crate::tasks::error(err).context(diddy_i18n::t!("Could not change the space"))
+        })?;
     Ok(())
 }
 
@@ -236,7 +241,8 @@ impl Core {
                     room.send_state_event_raw("m.room.join_rules", "", rules)
                         .await
                         .map_err(|err| {
-                            anyhow!(err).context(diddy_i18n::t!("Could not change who may join"))
+                            crate::tasks::error(err)
+                                .context(diddy_i18n::t!("Could not change who may join"))
                         })?;
                 }
             }

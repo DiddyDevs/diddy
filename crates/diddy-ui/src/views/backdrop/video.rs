@@ -2,7 +2,7 @@
 //! only the backdrop is invalidated when a new frame is due.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use diddy_audio::{PcmFeed, TrackHandle};

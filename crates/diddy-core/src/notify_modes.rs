@@ -273,6 +273,7 @@ impl Core {
                     change.actions,
                 ))
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change the notification setting."))?;
             if change.enable {
                 client
@@ -281,6 +282,7 @@ impl Core {
                         change.rule_id,
                     ))
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not change the notification setting."))?;
             }
         }

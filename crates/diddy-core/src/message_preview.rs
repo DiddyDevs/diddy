@@ -66,7 +66,7 @@ impl Core {
                 {
                     return Ok(MessagePreview::Gone);
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(crate::tasks::error(err)),
             };
             let json: Value = event.raw().deserialize_as_unchecked()?;
             if is_redacted(&json) {

@@ -157,7 +157,7 @@ pub(super) fn start_sso<V: 'static>(
 /// Ends the wait of [`start`] or [`start_sso`]; its `done` callback then gets `Ok(false)`.
 pub(super) fn cancel(cx: &mut App) {
     let cancel = AppState::global(cx).read(cx).core().oauth_cancel();
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         if let Err(err) = cancel.await {
             tracing::warn!("cancelling the browser login failed: {err:#}");
         }

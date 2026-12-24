@@ -533,17 +533,19 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let mut pack = tokio::task::spawn_blocking(move || {
+            let mut pack = crate::tasks::task::spawn_blocking(move || {
                 let bytes = limited(std::fs::File::open(path)?, PACK_MAX)?;
                 Pack::read(slot, bytes)
             })
-            .await??;
+            .await
+            .map_err(crate::tasks::error)??;
             let mut uris = Vec::new();
             for picture in std::mem::take(&mut pack.images) {
                 let uploaded = client
                     .media()
                     .upload(&picture.mime.parse()?, picture.data, None)
-                    .await?;
+                    .await
+                    .map_err(crate::tasks::error)?;
                 uris.push(uploaded.content_uri.to_string());
             }
             let mut video_uri = None;
@@ -553,7 +555,8 @@ impl Core {
                 let uploaded = client
                     .media()
                     .upload(&video.mime.parse()?, video.data, None)
-                    .await?;
+                    .await
+                    .map_err(crate::tasks::error)?;
                 video_uri = Some(uploaded.content_uri.to_string());
             }
             Ok(ImportedDecoration {

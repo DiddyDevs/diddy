@@ -24,9 +24,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::task::JoinHandle;
+use crate::tasks::time::Instant;
+use futures_util::StreamExt as _;
+#[cfg(not(target_family = "wasm"))]
 use futures_util::future::BoxFuture;
+#[cfg(target_family = "wasm")]
+use futures_util::future::LocalBoxFuture as BoxFuture;
 use futures_util::stream::{BoxStream, SelectAll};
-use futures_util::{FutureExt as _, StreamExt as _};
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::event_cache::{RoomEventCache, ThreadEventCache};
@@ -44,8 +49,6 @@ use matrix_sdk_ui::timeline::thread_list_service::{
 use matrix_sdk_ui::timeline::{Timeline, TimelineDetails, TimelineItem, TimelineItemContent};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
 use tracing::warn;
 
 use super::{Core, CoreEvent, CoreFuture};
@@ -72,8 +75,8 @@ const THREAD_LIST_TTL: Duration = Duration::from_secs(5 * 60);
 
 struct CachedThreadList {
     list: Arc<ThreadListService>,
-    loaded_at: Option<std::time::Instant>,
-    last_used: std::time::Instant,
+    loaded_at: Option<web_time::Instant>,
+    last_used: web_time::Instant,
 }
 
 /// The way to the watchers of the open rooms. One entry per room, so that a
@@ -110,7 +113,7 @@ impl ThreadWatch {
     /// first page is still fresh and whether an existing list needs a reset
     /// before reloading.
     fn get_or_create_list(&self, room: &Room) -> (Arc<ThreadListService>, bool, bool) {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let mut lists = self.lists();
         if let Some(entry) = lists.get_mut(room.room_id()) {
             entry.last_used = now;
@@ -140,7 +143,7 @@ impl ThreadWatch {
     }
 
     fn mark_loaded(&self, room_id: &RoomId) {
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         if let Some(entry) = self.lists().get_mut(room_id) {
             entry.loaded_at = Some(now);
             entry.last_used = now;
@@ -311,8 +314,8 @@ impl Core {
                     }
                     error = result.err();
                 }
-                () = tokio::time::sleep(EXPIRY_CHECK), if expiring => {}
-                () = tokio::time::sleep_until(update_at.unwrap_or_else(Instant::now)),
+                () = crate::tasks::time::sleep(EXPIRY_CHECK), if expiring => {}
+                () = crate::tasks::time::sleep_until(update_at.unwrap_or_else(Instant::now)),
                     if update_at.is_some() =>
                 {
                     update_at = None;
@@ -366,7 +369,7 @@ fn load_page(
     list: Arc<ThreadListService>,
     from_start: bool,
 ) -> BoxFuture<'static, Result<(), String>> {
-    async move {
+    Box::pin(async move {
         if from_start {
             list.reset().await;
         }
@@ -374,8 +377,7 @@ fn load_page(
             warn!("loading the thread list failed: {err:#}");
             err.to_string()
         })
-    }
-    .boxed()
+    })
 }
 
 /// The items a diff adds or replaces.

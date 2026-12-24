@@ -4,6 +4,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result};
 use matrix_sdk::ruma::RoomId;
 use matrix_sdk::sync::RoomUpdate;
@@ -13,7 +14,6 @@ use tokio::sync::{
     broadcast::{Receiver, error::RecvError},
     watch,
 };
-use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::membership::power_level;
@@ -199,7 +199,7 @@ impl MemberUpdates {
                 }
             }
         }
-        tokio::time::sleep(SETTLE).await;
+        crate::tasks::time::sleep(SETTLE).await;
         self.room = self.room.resubscribe();
         true
     }
@@ -224,7 +224,12 @@ async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMember
             Ok(members) => Ok((members, false)),
             Err(err) => {
                 warn!("fetching the members failed: {err:#}");
-                Ok::<_, anyhow::Error>((room.members_no_sync(memberships).await?, true))
+                Ok::<_, anyhow::Error>((
+                    room.members_no_sync(memberships)
+                        .await
+                        .map_err(crate::tasks::error)?,
+                    true,
+                ))
             }
         }
     };

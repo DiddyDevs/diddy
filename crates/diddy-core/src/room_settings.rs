@@ -7,7 +7,7 @@ pub use developer::EditableState;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use diddy_i18n::t;
@@ -452,7 +452,7 @@ async fn server_content(client: &Client, room: &Room, event_type: &str) -> Resul
             Ok(serde_json::from_str(content.json().get())?)
         }
         Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
-        Err(err) => Err(err.into()),
+        Err(err) => Err(crate::tasks::error(err)),
     }
 }
 
@@ -559,7 +559,7 @@ pub(crate) async fn watch_role_tags(cache: &RoleTagCache, room: &Room) -> watch:
     let (tx, rx) = watch::channel(initial);
     let room = room.clone();
     let cache = cache.clone();
-    tokio::spawn(async move {
+    crate::tasks::spawn(async move {
         let refresh = async {
             loop {
                 if !current {
@@ -704,7 +704,12 @@ async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Re
         StateEventType::RoomPowerLevels,
         String::new(),
     );
-    let raw = client.send(request).await.context(failed)?.into_content();
+    let raw = client
+        .send(request)
+        .await
+        .map_err(crate::tasks::error)
+        .context(failed)?
+        .into_content();
     let mut content: serde_json::Value = serde_json::from_str(raw.json().get()).context(failed)?;
     let current: RoomPowerLevelsEventContent =
         serde_json::from_value(content.clone()).context(failed)?;
@@ -730,6 +735,7 @@ async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Re
     apply_level_changes(&mut content, &changes);
     room.send_state_event_raw("m.room.power_levels", "", content)
         .await
+        .map_err(crate::tasks::error)
         .context(failed)?;
     Ok(())
 }
@@ -755,6 +761,7 @@ async fn set_permissions(
     if next != content {
         room.send_state_event_raw(POWER_LEVELS_EVENT, "", next)
             .await
+            .map_err(crate::tasks::error)
             .context(failed)?;
     }
     Ok(())
@@ -773,13 +780,14 @@ async fn add_role(
     let next = with_role(&tags, role);
     room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", next.clone())
         .await
+        .map_err(crate::tasks::error)
         .context(failed)?;
     cache.insert(room.room_id().to_owned(), next, Instant::now());
     Ok(())
 }
 
 /// Keeps [`CoreEvent::RoomSettings`] coming until dropped.
-pub struct RoomSettingsWatch(tokio::task::AbortHandle);
+pub struct RoomSettingsWatch(crate::tasks::task::AbortHandle);
 
 impl Drop for RoomSettingsWatch {
     fn drop(&mut self) {
@@ -850,6 +858,7 @@ impl Core {
                 .privacy_settings()
                 .get_room_visibility()
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not read the directory listing."))?;
             Ok(visibility == Visibility::Public)
         })
@@ -872,39 +881,54 @@ impl Core {
                 RoomChange::Name(name) => {
                     room.set_name(name.trim().to_owned())
                         .await
+                        .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
                 RoomChange::Topic(topic) => {
-                    room.set_room_topic(topic.trim()).await.context(failed)?;
+                    room.set_room_topic(topic.trim())
+                        .await
+                        .map_err(crate::tasks::error)
+                        .context(failed)?;
                 }
                 RoomChange::Avatar(path) => {
                     let max = core.max_upload_size().await.ok().flatten();
-                    let avatar = tokio::task::spawn_blocking(move || read_avatar(&path, max))
-                        .await
-                        .context("reading the picture was interrupted")??;
+                    let avatar =
+                        crate::tasks::task::spawn_blocking(move || read_avatar(&path, max))
+                            .await
+                            .map_err(crate::tasks::error)
+                            .context("reading the picture was interrupted")??;
                     room.upload_avatar(&avatar.mime, avatar.bytes, Some(avatar.info))
                         .await
+                        .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
                 RoomChange::RemoveAvatar => {
-                    room.remove_avatar().await.context(failed)?;
+                    room.remove_avatar()
+                        .await
+                        .map_err(crate::tasks::error)
+                        .context(failed)?;
                 }
                 RoomChange::Addresses(change) => {
                     change_published(&client, &room, &change).await?;
                 }
                 RoomChange::EnableEncryption => {
-                    room.enable_encryption().await.context(failed)?;
+                    room.enable_encryption()
+                        .await
+                        .map_err(crate::tasks::error)
+                        .context(failed)?;
                 }
                 RoomChange::JoinRule(rule) => {
                     room.privacy_settings()
                         .update_join_rule(rule.to_sdk()?)
                         .await
+                        .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
                 RoomChange::History(history) => {
                     room.privacy_settings()
                         .update_room_history_visibility(history.to_sdk()?)
                         .await
+                        .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
                 RoomChange::EverybodyMayCall(allow) => {
@@ -914,6 +938,7 @@ impl Core {
                     room.privacy_settings()
                         .update_room_visibility(visibility_for(listed))
                         .await
+                        .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
                 RoomChange::Permissions(changes) => {

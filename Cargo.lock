@@ -2229,6 +2229,34 @@ dependencies = [
  "tempfile",
  "tracing",
  "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "diddy-browser"
+version = "0.1.0"
+dependencies = [
+ "diddy-core",
+ "diddy-ui",
+ "gpui_platform",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "diddy-browser-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "brotli 9.1.5",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2293,6 +2321,7 @@ dependencies = [
  "matrix-rtc-call",
  "matrix-sdk 0.20.0",
  "matrix-sdk-base",
+ "matrix-sdk-common",
  "matrix-sdk-ui 0.20.0",
  "mime",
  "mime_guess",
@@ -2309,6 +2338,8 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-segmentation",
+ "web-sys",
+ "web-time",
  "zip",
 ]
 
@@ -2368,6 +2399,7 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+ "web-time",
  "zip",
 ]
 
@@ -2427,6 +2459,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "unicode-segmentation",
+ "web-time",
  "wry",
  "zbus 5.19.0",
 ]
@@ -2439,6 +2472,7 @@ dependencies = [
  "mp4",
  "openh264",
  "tracing",
+ "web-time",
 ]
 
 [[package]]
@@ -5002,10 +5036,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -6209,6 +6245,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "gloo-utils",
+ "growable-bloom-filter",
  "hkdf",
  "itertools 0.15.0",
  "js-sys",

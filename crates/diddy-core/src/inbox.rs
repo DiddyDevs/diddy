@@ -58,7 +58,7 @@ impl Core {
             request.from = from;
             request.limit = Some(PAGE_SIZE.into());
             request.only = only_highlight.then(|| "highlight".to_owned());
-            let response = client.send(request).await?;
+            let response = client.send(request).await.map_err(crate::tasks::error)?;
 
             // Decrypting may ask the key backup, so one slow event must not
             // hold up the others; their order stays.

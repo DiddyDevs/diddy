@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
@@ -635,7 +635,7 @@ impl Workspace {
 
     fn send_typing(&self, room_id: String, typing: bool, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().set_typing(room_id, typing);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("sending the typing notice failed: {err:#}");
             }
@@ -672,7 +672,7 @@ impl Workspace {
         self.stop_typing(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = send.await {
                 tracing::warn!("sending failed: {err:#}");
             }

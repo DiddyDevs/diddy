@@ -10,7 +10,7 @@
 //! Everything here is plain data and clocks handed in; sending, receiving and
 //! timers are in `companion_service`.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use serde_json::{Value, json};
 

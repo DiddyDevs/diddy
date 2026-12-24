@@ -1,3 +1,5 @@
+// The SDK exposes Arc on all targets. Browser objects stay on the single web thread.
+#![cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
 //! Matrix logic without any UI dependency.
 //!
 //! The UI talks to [`Core`] through commands (futures) and receives
@@ -228,3 +230,7 @@ pub use voice::{
 
 /// Shown in the user's device list on the homeserver.
 pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
+
+#[cfg(target_family = "wasm")]
+pub mod browser_storage;
+mod tasks;

@@ -158,3 +158,10 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
 matrix-sdk = { path = "vendor/matrix-sdk" }
 matrix-sdk-ui = { path = "vendor/matrix-sdk-ui" }
+
+# Keep code generation parallel for the full UI and Matrix SDK on wasm.
+[profile.browser]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = "s"

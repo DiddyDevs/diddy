@@ -49,6 +49,9 @@ const RETRIES: [Duration; 4] = [
 
 /// A change to a content: the content afterwards, or `None` when it has the
 /// change already. It may be made more than once, on different contents.
+#[cfg(target_family = "wasm")]
+pub(crate) type Change = Arc<dyn Fn(&Value) -> Result<Option<Value>>>;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) type Change = Arc<dyn Fn(&Value) -> Result<Option<Value>> + Send + Sync>;
 
 /// The changes this device made to one list a moment ago.
@@ -180,7 +183,8 @@ pub(crate) async fn fetch(client: &Client, event_type: &str) -> Result<Value> {
     let raw = client
         .account()
         .fetch_account_data(event_type.into())
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(match raw {
         Some(raw) => raw.deserialize_as_unchecked()?,
         None => Value::Null,
@@ -195,7 +199,10 @@ impl Core {
         &self,
         client: &Client,
         event_type: &str,
-        change: impl Fn(&Value) -> Result<Option<Value>> + Send + Sync + 'static,
+        change: impl Fn(&Value) -> Result<Option<Value>>
+        + crate::tasks::SendOutsideWasm
+        + crate::tasks::SyncOutsideWasm
+        + 'static,
     ) -> Result<Option<Value>> {
         self.write_account_list(client, event_type, Some(Arc::new(change)))
             .await
@@ -236,6 +243,7 @@ impl Core {
             .account()
             .set_account_data_raw(event_type.into(), raw)
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not save the change on the server."))?;
         let content = write.content.clone();
         journal.wrote(write);
@@ -267,7 +275,7 @@ impl Core {
 
     async fn find_lost_changes(&self, client: &Client, event_type: &str) {
         for delay in RETRIES {
-            tokio::time::sleep(delay).await;
+            crate::tasks::time::sleep(delay).await;
             // The event may be older than our write: this asks the server.
             match self.write_account_list(client, event_type, None).await {
                 Ok(_) => return,

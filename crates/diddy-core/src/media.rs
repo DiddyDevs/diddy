@@ -14,9 +14,9 @@ use std::{
         Arc, Mutex as StdMutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 use tokio::sync::watch;
+use web_time::{Duration, Instant};
 
 // The SDK keeps downloads on disk, and the UI keeps the pictures it shows
 // decoded. This holds the files of Matrix media and link cards that were used
@@ -240,9 +240,9 @@ pub(crate) fn cache(key: String, bytes: Arc<Vec<u8>>) {
         return;
     }
     drop(cache);
-    tokio::spawn(async {
+    crate::tasks::spawn(async {
         loop {
-            tokio::time::sleep(CACHE_AGE / 2).await;
+            crate::tasks::time::sleep(CACHE_AGE / 2).await;
             let mut cache = media_cache().lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(limit) = Instant::now().checked_sub(CACHE_AGE) {
                 cache.drop_unused_since(limit);
@@ -435,7 +435,7 @@ impl Core {
                 .get_media_content(&request, true)
                 .await
                 .map(Arc::new)
-                .map_err(anyhow::Error::from),
+                .map_err(crate::tasks::error),
             Err(err) => Err(err),
         };
 

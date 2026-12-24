@@ -116,7 +116,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let response = client.devices().await?;
+            let response = client.devices().await.map_err(crate::tasks::error)?;
             let current = client.device_id().map(ToOwned::to_owned);
             let user = client.user_id().map(ToOwned::to_owned);
             let encryption = client.encryption();
@@ -153,7 +153,8 @@ impl Core {
             let client = core.client().await?;
             client
                 .rename_device(&OwnedDeviceId::from(device_id.trim()), &name)
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -188,7 +189,7 @@ impl Core {
                 Err(err) => err,
             };
             let Some(info) = err.as_uiaa_response() else {
-                return Err(err.into());
+                return Err(crate::tasks::error(err));
             };
             if !password_flow_offered(info) {
                 bail!(diddy_i18n::text(UNSUPPORTED_AUTH));
@@ -208,7 +209,7 @@ impl Core {
                         ))),
                         None => Err(anyhow!(diddy_i18n::text(UNSUPPORTED_AUTH))),
                     },
-                    None => Err(err.into()),
+                    None => Err(crate::tasks::error(err)),
                 },
             }
         })

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
@@ -18,7 +19,6 @@ use matrix_sdk_ui::timeline::{
     TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tokio::task::JoinHandle;
 use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
@@ -414,7 +414,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let timeline = core.shown_timeline(&RoomId::parse(&room_id)?).await?;
-            Ok(timeline.paginate_backwards(count).await?)
+            timeline
+                .paginate_backwards(count)
+                .await
+                .map_err(crate::tasks::error)
         })
     }
 
@@ -425,7 +428,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let timeline = core.shown_timeline(&RoomId::parse(&room_id)?).await?;
-            Ok(timeline.paginate_forwards(count).await?)
+            timeline
+                .paginate_forwards(count)
+                .await
+                .map_err(crate::tasks::error)
         })
     }
 
@@ -456,13 +462,14 @@ impl Core {
         }
         let core = self.clone();
         self.run(async move {
-            tokio::time::sleep(READ_RECEIPT_DEBOUNCE).await;
+            crate::tasks::time::sleep(READ_RECEIPT_DEBOUNCE).await;
             let _guard = reads.sending.lock().await;
             if let Some(target) = reads.take() {
                 let public = core.inner.public_receipts.load(Ordering::Relaxed);
                 timeline
                     .send_multiple_receipts(read_receipts(target, public))
-                    .await?;
+                    .await
+                    .map_err(crate::tasks::error)?;
             }
             Ok(())
         })
@@ -518,7 +525,9 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .filter(|room| room.state() == RoomState::Joined)
                 .context("room is not joined")?;
-            room.typing_notice(typing).await?;
+            room.typing_notice(typing)
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -537,7 +546,10 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
-            timeline.retry_send(&id, SendTarget::Event).await?;
+            timeline
+                .retry_send(&id, SendTarget::Event)
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -556,7 +568,10 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let id = TimelineEventItemId::TransactionId(OwnedTransactionId::from(transaction_id));
-            timeline.abort_send(&id, SendTarget::Event).await?;
+            timeline
+                .abort_send(&id, SendTarget::Event)
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -576,7 +591,10 @@ impl Core {
         content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent,
     ) -> Result<()> {
         let (timeline, _) = self.timeline_for(room_id).await?;
-        timeline.send(content.into()).await?;
+        timeline
+            .send(content.into())
+            .await
+            .map_err(crate::tasks::error)?;
         Ok(())
     }
 
@@ -623,7 +641,7 @@ impl Core {
     /// [`Self::prepare_room`] for the rooms people go to first after a start,
     /// once the start is over.
     pub(super) async fn prepare_first_rooms(self) {
-        tokio::time::sleep(PREPARE_AFTER).await;
+        crate::tasks::time::sleep(PREPARE_AFTER).await;
         if !self.is_on_screen() {
             return;
         }
@@ -658,7 +676,8 @@ impl Core {
                     })
                     .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
                     .build()
-                    .await?,
+                    .await
+                    .map_err(crate::tasks::error)?,
             )),
             None => None,
         };
@@ -712,7 +731,7 @@ impl Core {
             let wanted = self.inner.timelines.take_left(&room_id);
             let restore = self.spawn(restore_history(timeline.clone(), wanted));
             // Too slow: it goes on, and what it finds arrives as older messages do.
-            let _ = tokio::time::timeout(RESTORE_WAIT, restore).await;
+            let _ = crate::tasks::time::timeout(RESTORE_WAIT, restore).await;
         }
         let count = |items: usize| {
             if let Some(counter) = &counter {
@@ -854,8 +873,7 @@ async fn restore_history(timeline: Arc<Timeline>, wanted: usize) {
 
 /// The room's main timeline as the room view shows it.
 async fn build_timeline(room: &Room) -> Result<Timeline> {
-    Ok(room
-        .timeline_builder()
+    room.timeline_builder()
         .with_focus(TimelineFocus::Live {
             hide_threaded_events: false,
         })
@@ -871,7 +889,8 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         })
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
         .build()
-        .await?)
+        .await
+        .map_err(crate::tasks::error)
 }
 
 /// One Matrix request keeps the notification count and the divider on the
@@ -896,9 +915,14 @@ async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
     if let Some(target) = timeline.latest_event_id().await {
         timeline
             .send_multiple_receipts(read_receipts(target, public))
-            .await?;
+            .await
+            .map_err(crate::tasks::error)?;
     } else {
-        timeline.room().set_unread_flag(false).await?;
+        timeline
+            .room()
+            .set_unread_flag(false)
+            .await
+            .map_err(crate::tasks::error)?;
     }
     Ok(())
 }

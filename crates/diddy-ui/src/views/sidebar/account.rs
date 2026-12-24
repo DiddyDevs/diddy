@@ -137,7 +137,7 @@ impl Sidebar {
         let presence = presence.unwrap_or(own.presence);
         let message = message.or_else(|| own.status_message.clone());
         let request = state.core().set_presence(presence, message);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("setting the presence failed: {err:#}");
             }

@@ -460,6 +460,7 @@ impl Core {
             timeline
                 .send(AnyMessageLikeEventContent::UnstablePollStart(content))
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not send the poll. Please try again."))?;
             Ok(())
         })
@@ -495,7 +496,7 @@ impl Core {
                     UnstablePollResponseEventContent::new(answers, event_id),
                 )
             };
-            timeline.send(content).await?;
+            timeline.send(content).await.map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -530,6 +531,7 @@ impl Core {
                         PollEndEventContent::with_plain_text(text, event_id),
                     ))
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not end the poll."))?;
                 return Ok(());
             }
@@ -544,6 +546,7 @@ impl Core {
                     UnstablePollEndEventContent::new(text, event_id),
                 ))
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not end the poll."))?;
             Ok(())
         })

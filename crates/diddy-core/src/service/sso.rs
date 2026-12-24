@@ -8,6 +8,7 @@
 //! ever in progress.
 
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -59,6 +60,7 @@ fn redirect_url(listener: &LoopbackListener, state: &str) -> String {
 
 /// Largest provider logo we load; a button icon is a few kilobytes.
 const MAX_ICON_BYTES: usize = 512 * 1024;
+#[cfg(not(target_family = "wasm"))]
 const ICON_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Core {
@@ -74,15 +76,12 @@ impl Core {
                 matches!(url.scheme(), "http" | "https"),
                 "not a web address"
             );
-            let mut response = reqwest::Client::builder()
-                .timeout(ICON_TIMEOUT)
-                .build()?
-                .get(url)
-                .send()
-                .await?
-                .error_for_status()?;
+            let builder = reqwest::Client::builder();
+            #[cfg(not(target_family = "wasm"))]
+            let builder = builder.timeout(ICON_TIMEOUT);
+            let response = builder.build()?.get(url).send().await?.error_for_status()?;
             let mut bytes = Vec::new();
-            crate::media_fetch::read_capped(&mut response, MAX_ICON_BYTES as u64, |chunk| {
+            crate::media_fetch::read_capped(response, MAX_ICON_BYTES as u64, |chunk| {
                 bytes.extend_from_slice(chunk);
                 Ok(())
             })
@@ -159,6 +158,7 @@ impl Core {
                 request.provider.as_deref(),
             )
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not start signing in."))?;
 
         let mut pending = self.inner.sso.lock().await;
@@ -189,7 +189,7 @@ impl Core {
         let redirect = tokio::select! {
             biased;
             () = self.oauth_superseded(attempt) => return Ok(false),
-            redirect = tokio::time::timeout(
+            redirect = crate::tasks::time::timeout(
                 LOGIN_TIMEOUT,
                 listener.wait_with(&state, oauth::parse_sso_redirect),
             ) => redirect,
@@ -218,6 +218,7 @@ impl Core {
             .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
             .request_refresh_token()
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Signing in failed."))?;
         let session = client
             .matrix_auth()

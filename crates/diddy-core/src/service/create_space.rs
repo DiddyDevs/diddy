@@ -55,7 +55,8 @@ impl Core {
                     bail!(diddy_i18n::t!("That address is already taken."))
                 }
                 Err(err) => {
-                    return Err(anyhow!(err).context(diddy_i18n::t!("Could not create the space.")));
+                    return Err(crate::tasks::error(err)
+                        .context(diddy_i18n::t!("Could not create the space.")));
                 }
             };
             // The space exists from here on, so a failure is only reported.

@@ -1,7 +1,8 @@
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use matrix_sdk::Client;
@@ -12,6 +13,7 @@ use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
 use reqwest::Url;
+#[cfg(not(target_family = "wasm"))]
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -272,6 +274,7 @@ fn checked_public_addrs(
 /// check therefore cannot swap in a local address.
 pub(crate) struct PublicDnsResolver;
 
+#[cfg(not(target_family = "wasm"))]
 impl Resolve for PublicDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
@@ -854,10 +857,15 @@ async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> 
     let bytes = fetch_web_image(url).await?;
     if let Some(client) = client {
         let stored = async {
-            let store = client.media_store().lock().await?;
+            let store = client
+                .media_store()
+                .lock()
+                .await
+                .map_err(crate::tasks::error)?;
             store
                 .add_media_content(&request, bytes.clone(), IgnoreMediaRetentionPolicy::No)
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             anyhow::Ok(())
         };
         if let Err(err) = stored.await {
@@ -992,6 +1000,7 @@ fn cache_key(url: &str, encrypted: bool) -> String {
     format!("{}{url}", if encrypted { "e:" } else { "p:" })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn web_client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -1016,6 +1025,7 @@ fn web_client() -> Result<&'static reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client))
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn post_client() -> Result<&'static reqwest::Client> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if let Some(client) = CLIENT.get() {
@@ -1031,12 +1041,14 @@ fn post_client() -> Result<&'static reqwest::Client> {
 
 /// Reads at most `limit` bytes of the body, stopping early when `done` says so.
 async fn read_limited(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
     done: impl Fn(&[u8], usize) -> bool,
 ) -> Result<Vec<u8>> {
     let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    use futures_util::TryStreamExt as _;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.try_next().await? {
         let searched_from = body.len().saturating_sub(7);
         body.extend_from_slice(&chunk);
         if body.len() >= limit {
@@ -1257,7 +1269,7 @@ impl Core {
                         .unwrap_or_else(PoisonError::into_inner)
                         .mark(server, Instant::now());
                 }
-                Err(err.into())
+                Err(crate::tasks::error(err))
             }
         }
     }
@@ -1687,4 +1699,14 @@ mod tests {
         assert_eq!(display_host("https://www.youtube.com/x"), "youtube.com");
         assert_eq!(display_host("nonsense"), "nonsense");
     }
+}
+
+#[cfg(target_family = "wasm")]
+fn web_client() -> Result<&'static reqwest::Client> {
+    anyhow::bail!("Direct third-party requests require the desktop app")
+}
+
+#[cfg(target_family = "wasm")]
+fn post_client() -> Result<&'static reqwest::Client> {
+    anyhow::bail!("Direct third-party requests require the desktop app")
 }

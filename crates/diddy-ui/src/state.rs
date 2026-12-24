@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
@@ -613,7 +613,7 @@ impl AppState {
             .map(|index| self.background.remove(index).core);
         let core = self.core.clone();
         cx.notify();
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Some(stopped) = stopped {
                 if let Err(err) = stopped.shut_down().await {
                     tracing::warn!("stopping the account before deleting it failed: {err:#}");
@@ -628,7 +628,7 @@ impl AppState {
     fn restore(core: &Core, cx: &mut Context<Self>) {
         // Failures arrive as `SessionState::LoggedOut`.
         let restore = core.restore();
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             let _ = restore.await;
         })
         .detach();
@@ -937,7 +937,7 @@ impl AppState {
     /// Loads a profile; `force` skips the core's cache.
     pub fn request_profile(&self, user_id: String, force: bool, cx: &mut Context<Self>) {
         let request = self.core.request_profile(user_id, force);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("loading a profile failed: {err:#}");
             }
@@ -958,7 +958,7 @@ impl AppState {
         }
         self.presence_requests.extend(new.iter().cloned());
         let requests = self.core.request_presences(new);
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = requests.await {
                 tracing::debug!("asking for presences failed: {err:#}");
             }
@@ -1036,7 +1036,7 @@ impl AppState {
         };
         room.is_closed = false;
         let request = self.core.reopen_dm(room_id.to_owned());
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("opening a closed direct chat again failed: {err:#}");
             }
@@ -1331,7 +1331,7 @@ impl AppState {
             );
             for core in cores {
                 let request = core.set_idle(idle);
-                cx.background_spawn(async move {
+                crate::spawn_request(cx, async move {
                     if let Err(err) = request.await {
                         tracing::warn!("updating the idle presence failed: {err:#}");
                     }

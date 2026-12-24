@@ -12,7 +12,7 @@ use diddy_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
@@ -243,12 +243,18 @@ impl Core {
         self.run(self.fetch_presence(user_id))
     }
 
-    fn fetch_presence(&self, user_id: String) -> impl Future<Output = Result<()>> + Send + use<> {
+    fn fetch_presence(
+        &self,
+        user_id: String,
+    ) -> impl Future<Output = Result<()>> + crate::tasks::SendOutsideWasm + use<> {
         let core = self.clone();
         async move {
             let client = core.client().await?;
             let user = UserId::parse(&user_id).context("not a Matrix ID")?;
-            let response = client.send(get_presence::v3::Request::new(user)).await?;
+            let response = client
+                .send(get_presence::v3::Request::new(user))
+                .await
+                .map_err(crate::tasks::error)?;
             core.emit(CoreEvent::Presence(UserPresence {
                 user_id,
                 state: Presence::from_matrix(response.presence, false),
@@ -314,8 +320,9 @@ impl Core {
     pub fn set_avatar(&self, path: PathBuf) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let image = tokio::task::spawn_blocking(move || ImageUpload::read(&path))
-                .await?
+            let image = crate::tasks::task::spawn_blocking(move || ImageUpload::read(&path))
+                .await
+                .map_err(crate::tasks::error)?
                 .map_err(anyhow::Error::msg)?;
             core.change_profile(ProfileUpdate {
                 avatar: Some(AvatarUpdate::Set(image)),
@@ -386,6 +393,7 @@ impl Core {
             let room = client
                 .create_room(options_room_request(&name)?)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not create the room."))?;
             match stored {
                 Ok(Some(profile)) => {
@@ -624,6 +632,7 @@ impl Core {
             account
                 .set_display_name((!name.is_empty()).then_some(name))
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change the display name."))?;
         }
         match update.avatar {
@@ -632,11 +641,13 @@ impl Core {
                 account
                     .upload_avatar(&mime, avatar.data)
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not upload the profile picture."))?;
             }
             Some(AvatarUpdate::Remove) => account
                 .set_avatar_url(None)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not remove the profile picture."))?,
             None => {}
         }
@@ -651,6 +662,7 @@ impl Core {
                 .media()
                 .upload(&mime, banner.data, None)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not upload the banner."))?;
             diddy
                 .get_or_insert_with(DiddyProfile::default)
@@ -728,7 +740,7 @@ async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
         Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
             Ok(OwnProfile::default())
         }
-        Err(err) => Err(err.into()),
+        Err(err) => Err(crate::tasks::error(err)),
     }
 }
 
@@ -767,7 +779,8 @@ async fn read_backup(client: &Client) -> Result<Option<profile::StoredProfile>> 
     let Some(raw) = client
         .account()
         .fetch_account_data(OWN_PROFILE_EVENT.into())
-        .await?
+        .await
+        .map_err(crate::tasks::error)?
     else {
         return Ok(None);
     };
@@ -848,7 +861,8 @@ async fn scan_events(
         filter.types = Some(types.iter().map(|t| (*t).to_owned()).collect());
         filter.senders = senders.clone();
         options.filter = filter;
-        let Messages { end, chunk, .. } = room.messages(options).await?;
+        let Messages { end, chunk, .. } =
+            room.messages(options).await.map_err(crate::tasks::error)?;
         let now = now_ms();
         for event in &chunk {
             let Ok(value) = serde_json::from_str::<Value>(event.raw().json().get()) else {
@@ -916,14 +930,16 @@ async fn write_options_event(
             Err(err) if err.client_api_error_kind() == Some(&ErrorKind::Forbidden) => {
                 debug!(room_id = %room.room_id(), "state writes refused, using message mode");
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => return Err(crate::tasks::error(err)),
         }
     }
     let mut message = content.clone();
     if let Some(map) = message.as_object_mut() {
         map.insert(KEY_FIELD.into(), json!(key));
     }
-    room.send_raw(event_type, message).await?;
+    room.send_raw(event_type, message)
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 

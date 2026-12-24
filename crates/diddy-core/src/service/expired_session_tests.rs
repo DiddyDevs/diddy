@@ -2,7 +2,7 @@
 //! the refresh token, and goes on answering `/versions`. The app has to say so,
 //! stop asking, and still be able to sign out.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use super::oauth::tests::{MockServer, query_of, quit, redirect, wait};
 use super::*;

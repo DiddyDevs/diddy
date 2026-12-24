@@ -70,7 +70,7 @@ impl ThreadList {
 
     fn load_more(&self, cx: &mut Context<Self>) {
         let request = self.core.load_more_threads(self.room_id.clone());
-        cx.background_spawn(async move {
+        crate::spawn_request(cx, async move {
             if let Err(err) = request.await {
                 tracing::warn!("loading more threads failed: {err:#}");
             }

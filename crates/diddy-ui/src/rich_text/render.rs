@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
+use web_time::Instant;
 
 use gpui::prelude::*;
 use gpui::{

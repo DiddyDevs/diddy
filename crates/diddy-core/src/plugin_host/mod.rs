@@ -11,8 +11,8 @@ pub mod call_people;
 pub mod http;
 pub mod page;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::Context as _;
-use tokio::task::JoinHandle;
 
 pub use call_messages::{CallDevice, CallMessage, SendMode};
 pub use call_people::{CallPeople, DeviceKeyChanges};
@@ -108,7 +108,13 @@ impl Core {
     pub fn plugin_page_server(
         &self,
     ) -> anyhow::Result<(PageServer, async_channel::Receiver<PageReport>)> {
-        PageServer::start(&self.runtime_handle()).context("cannot start the page's local server")
+        #[cfg(not(target_family = "wasm"))]
+        {
+            PageServer::start(&self.runtime_handle())
+                .context("cannot start the page's local server")
+        }
+        #[cfg(target_family = "wasm")]
+        anyhow::bail!("Plugin pages require the desktop app")
     }
 
     /// An HTTPS GET for a plugin that may fetch from `hosts` (see [`http::get`]).

@@ -8,7 +8,7 @@
 //! [`MEMORY_REFRESH`].
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_core::settings::Settings;
 use gpui::{App, AppContext as _, Entity, Global, SharedString};
@@ -183,6 +183,11 @@ pub fn shown_text(cx: &mut App) -> Option<SharedString> {
 }
 
 /// This process's resident memory in bytes, on Linux, macOS and Windows.
+#[cfg(target_family = "wasm")]
+fn resident_memory() -> Option<u64> {
+    None
+}
+#[cfg(not(target_family = "wasm"))]
 fn resident_memory() -> Option<u64> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 

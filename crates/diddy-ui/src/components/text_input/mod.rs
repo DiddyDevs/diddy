@@ -951,8 +951,31 @@ impl TextInput {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
+        self.paste_item(item, window, cx);
+    }
+
+    /// In a browser the clipboard can only be read later (the web client
+    /// builds this file too).
+    #[cfg(target_family = "wasm")]
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let read = cx.read_from_clipboard_async();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(item) = read.await {
+                let _ = this.update_in(cx, |this, window, cx| this.paste_item(item, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn paste_item(
+        &mut self,
+        item: Option<ClipboardItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.accepts_attachments
             && let Some(item) = &item
             && holds_attachments(item)
@@ -1224,10 +1247,12 @@ impl TextInput {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> ContextMenu {
-        let can_paste = cx.read_from_clipboard().is_some_and(|item| {
-            item.text().is_some_and(|text| !text.is_empty())
-                || (self.accepts_attachments && holds_attachments(&item))
-        });
+        // A browser cannot say what is on the clipboard without reading it.
+        let can_paste = cfg!(target_family = "wasm")
+            || cx.read_from_clipboard().is_some_and(|item| {
+                item.text().is_some_and(|text| !text.is_empty())
+                    || (self.accepts_attachments && holds_attachments(&item))
+            });
         let keys = |action: &dyn Action| shortcut(action, &self.focus_handle, window, cx);
         let this = cx.entity().downgrade();
         let mut menu = ContextMenu::new(position, move |_, cx| {

@@ -20,6 +20,7 @@ livekit = ["diddy-call/livekit"]
 test-control = ["livekit", "diddy-call/test-control"]
 
 [dependencies]
+web-time = "1"
 diddy-call.workspace = true
 # Encrypted to-device messages that survive an expired token (#839).
 diddy-to-device.workspace = true
@@ -29,14 +30,6 @@ diddy-i18n.workspace = true
 diddy-video.workspace = true
 # Constants of the call protocol: event types and ring lifetimes.
 matrix-rtc-call.workspace = true
-# livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
-# so one has to be installed explicitly before the first TLS connection.
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-# Encrypting a to-device message for chosen devices (plugins in calls).
-matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
-matrix-sdk-base.workspace = true
-matrix-sdk-ui.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "process"] }
 async-channel.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true
@@ -46,13 +39,7 @@ directories.workspace = true
 rand.workspace = true
 tracing.workspace = true
 unicode-segmentation.workspace = true
-keyring.workspace = true
-# The local server of a plugin's page: the versions diddy-web uses.
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
 bytes = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
 semver = "1"
 sha2 = "0.11"
 # Decrypting media while it downloads (#640), as the SDK does it.
@@ -75,6 +62,46 @@ mime = "0.3"
 mime_guess = "2"
 # Read profile decoration packs in memory. Only stored and deflated entries are needed.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# livekit (ring) and matrix-sdk (aws-lc-rs) put two rustls providers in the tree,
+# so one has to be installed explicitly before the first TLS connection.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+# Encrypting a to-device message for chosen devices (plugins in calls).
+matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
+matrix-sdk-base.workspace = true
+matrix-sdk-ui.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
+keyring.workspace = true
+# The local server of a plugin's page: the versions diddy-web uses.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "indexeddb",
+    "e2e-encryption",
+    "automatic-room-key-forwarding",
+    "markdown",
+    "qrcode",
+    "experimental-send-custom-to-device",
+] }
+matrix-sdk-ui = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "unstable-msc4354",
+] }
+# Only for `UtdCause`, which matrix-sdk does not re-export.
+matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "e2e-encryption",
+] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt", "io-util"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
+matrix-sdk-common = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["js"] }
+web-sys = { version = "0.3", features = ["Window", "Storage", "IdbFactory", "IdbOpenDbRequest"] }
 
 [dev-dependencies]
 diddy-spec.workspace = true

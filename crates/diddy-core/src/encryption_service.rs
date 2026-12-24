@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Client;
@@ -25,7 +26,6 @@ use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificatio
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
 use matrix_sdk::ruma::{DeviceId, MilliSecondsSinceUnixEpoch};
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::encryption::{
@@ -123,7 +123,7 @@ impl Core {
                 update = recovery.next() => if update.is_none() { break },
                 update = backup.next() => if update.is_none() { break },
                 () = self.encryption_runtime().refresh.notified() => {},
-                () = tokio::time::sleep(STATUS_POLL) => {},
+                () = crate::tasks::time::sleep(STATUS_POLL) => {},
             }
         }
     }
@@ -161,7 +161,11 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let user = client.user_id().context("not logged in")?;
-            client.encryption().request_user_identity(user).await?;
+            client
+                .encryption()
+                .request_user_identity(user)
+                .await
+                .map_err(crate::tasks::error)?;
             core.refresh_encryption();
             Ok(())
         })
@@ -176,15 +180,23 @@ impl Core {
             let client = core.client().await?;
             let user_id = client.user_id().context("not logged in")?.to_owned();
             let encryption = client.encryption();
-            let identity = encryption.request_user_identity(&user_id).await?;
+            let identity = encryption
+                .request_user_identity(&user_id)
+                .await
+                .map_err(crate::tasks::error)?;
             core.refresh_encryption();
             let identity = identity.context(diddy_i18n::t!(
                 "This account has no cross-signing identity yet. Set up recovery first."
             ))?;
-            if encryption.has_devices_to_verify_against().await? {
+            if encryption
+                .has_devices_to_verify_against()
+                .await
+                .map_err(crate::tasks::error)?
+            {
                 let request = identity
                     .request_verification_with_methods(our_methods())
-                    .await?;
+                    .await
+                    .map_err(crate::tasks::error)?;
                 core.track_request(request);
                 return Ok(());
             }
@@ -261,7 +273,10 @@ impl Core {
             let user = client.user_id().context("not logged in")?;
             let target = <&DeviceId>::from(device_id.as_str());
             let encryption = client.encryption();
-            encryption.request_user_identity(user).await?;
+            encryption
+                .request_user_identity(user)
+                .await
+                .map_err(crate::tasks::error)?;
             let status = status_snapshot(&client).await;
             if !status.can_verify_another_device() {
                 bail!(diddy_i18n::t!(
@@ -281,7 +296,8 @@ impl Core {
             }
             let request = device
                 .request_verification_with_methods(our_methods())
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             core.track_request(request);
             Ok(())
         })
@@ -292,7 +308,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
-            request.accept_with_methods(our_methods()).await?;
+            request
+                .accept_with_methods(our_methods())
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -302,9 +321,13 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
-            request.start_sas().await?.context(diddy_i18n::t!(
-                "Emoji verification is not available for this request."
-            ))?;
+            request
+                .start_sas()
+                .await
+                .map_err(crate::tasks::error)?
+                .context(diddy_i18n::t!(
+                    "Emoji verification is not available for this request."
+                ))?;
             Ok(())
         })
     }
@@ -314,8 +337,8 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             match core.live_verification(&flow_id).await? {
-                Verification::SasV1(sas) => sas.confirm().await?,
-                Verification::QrV1(qr) => qr.confirm().await?,
+                Verification::SasV1(sas) => sas.confirm().await.map_err(crate::tasks::error)?,
+                Verification::QrV1(qr) => qr.confirm().await.map_err(crate::tasks::error)?,
                 _ => bail!("nothing to confirm"),
             }
             Ok(())
@@ -327,7 +350,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             match core.live_verification(&flow_id).await? {
-                Verification::SasV1(sas) => sas.mismatch().await?,
+                Verification::SasV1(sas) => sas.mismatch().await.map_err(crate::tasks::error)?,
                 _ => bail!("not an emoji verification"),
             }
             Ok(())
@@ -339,7 +362,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
-            request.cancel().await?;
+            request.cancel().await.map_err(crate::tasks::error)?;
             Ok(())
         })
     }
@@ -844,7 +867,11 @@ fn device_can_receive_request(client: &Client, device: &Device) -> bool {
 /// The other sessions of this account that can be sent a verification request.
 async fn requestable_devices(client: &Client) -> Result<Vec<Device>> {
     let user = client.user_id().context("not logged in")?;
-    let devices = client.encryption().get_user_devices(user).await?;
+    let devices = client
+        .encryption()
+        .get_user_devices(user)
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(devices
         .devices()
         .filter(|device| device_can_receive_request(client, device))
@@ -902,7 +929,7 @@ async fn ensure_cross_signing(client: &Client, password: Option<String>) -> Resu
         Err(err) => err,
     };
     let Some(info) = err.as_uiaa_response() else {
-        return Err(err.into());
+        return Err(crate::tasks::error(err));
     };
     let Some(password) = password.filter(|p| !p.is_empty()) else {
         return Err(PasswordRequired.into());
@@ -923,12 +950,11 @@ fn password_auth(client: &Client, session: String, password: String) -> Result<A
 }
 
 /// A wrong password comes back as a fresh UIAA challenge with an error in it.
-fn uiaa_failure(err: impl Into<anyhow::Error>) -> anyhow::Error {
-    let err: anyhow::Error = err.into();
-    let sdk_error = match err.downcast_ref::<RecoveryError>() {
-        Some(RecoveryError::Sdk(sdk)) => Some(sdk),
-        Some(_) => None,
-        None => err.downcast_ref::<matrix_sdk::Error>(),
+fn uiaa_failure(err: impl Into<RecoveryError>) -> anyhow::Error {
+    let err = err.into();
+    let sdk_error = match &err {
+        RecoveryError::Sdk(sdk) => Some(sdk),
+        _ => None,
     };
     let info: Option<&UiaaInfo> = sdk_error.and_then(|err| err.as_uiaa_response());
     match info.and_then(|info| info.auth_error.as_ref()) {
@@ -936,7 +962,7 @@ fn uiaa_failure(err: impl Into<anyhow::Error>) -> anyhow::Error {
             "The server did not accept the password: {{reason}}",
             reason = body.message
         )),
-        None => err,
+        None => crate::tasks::error(err),
     }
 }
 
@@ -970,7 +996,7 @@ fn recovery_error(err: RecoveryError) -> anyhow::Error {
             "This account already has a key backup that this session cannot use. Verify this \
              session with another session, enter the recovery key, or reset the identity."
         )),
-        other => other.into(),
+        other => crate::tasks::error(other),
     }
 }
 

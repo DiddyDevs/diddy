@@ -4,13 +4,13 @@
 
 use std::collections::HashSet;
 
+use crate::tasks::task::JoinHandle;
 use anyhow::Context as _;
 use futures_util::StreamExt as _;
 use matrix_sdk::{
     Client,
     ruma::{DeviceId, RoomId, UserId},
 };
-use tokio::task::JoinHandle;
 use tracing::warn;
 
 use super::CallDevice;

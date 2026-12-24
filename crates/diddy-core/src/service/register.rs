@@ -316,15 +316,19 @@ impl PendingRegistration {
         let username = normalize_registration_username(&username)?;
         let store = LoginStore::create(stores_dir)?;
         let passphrase = session::random_string(32);
-        let client = Client::builder()
-            .server_name_or_homeserver_url(homeserver)
-            .sqlite_store_with_config_and_cache_path(
-                super::store_config(store.path(), &passphrase),
-                None::<std::path::PathBuf>,
-            )
+        let client = Client::builder().server_name_or_homeserver_url(homeserver);
+        #[cfg(not(target_family = "wasm"))]
+        let client = client.sqlite_store_with_config_and_cache_path(
+            super::store_config(store.path(), &passphrase),
+            None::<std::path::PathBuf>,
+        );
+        #[cfg(target_family = "wasm")]
+        let client = client.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
+        let client = client
             .handle_refresh_tokens()
             .build()
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Homeserver not found."))?;
 
         // Some homeservers omit the endpoint. Registration is authoritative.

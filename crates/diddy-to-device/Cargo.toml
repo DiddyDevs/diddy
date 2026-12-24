@@ -12,10 +12,27 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+tracing.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
 # Only to name `crypto::CollectStrategy`, which matrix-sdk does not re-export.
 matrix-sdk-base = { workspace = true, features = ["e2e-encryption"] }
-tracing.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "indexeddb",
+    "e2e-encryption",
+    "automatic-room-key-forwarding",
+    "markdown",
+    "qrcode",
+    "experimental-send-custom-to-device",
+] }
+matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "e2e-encryption",
+] }
 
 [dev-dependencies]
 serde_json = "1"

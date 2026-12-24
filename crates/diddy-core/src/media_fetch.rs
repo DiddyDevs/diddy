@@ -75,7 +75,7 @@ pub fn within_cap(received: u64, announced: Option<u64>, cap: u64) -> bool {
 /// an error once more than `cap` bytes were announced or have arrived, or
 /// when no byte arrives for [`STALL`]. Returns the number of bytes read.
 pub async fn read_capped(
-    response: &mut reqwest::Response,
+    response: reqwest::Response,
     cap: u64,
     mut sink: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u64> {
@@ -84,8 +84,10 @@ pub async fn read_capped(
         bail!(too_large(cap));
     }
     let mut received = 0u64;
+    use futures_util::TryStreamExt as _;
+    let mut stream = response.bytes_stream();
     loop {
-        let chunk = tokio::time::timeout(STALL, response.chunk())
+        let chunk = crate::tasks::time::timeout(STALL, stream.try_next())
             .await
             .map_err(|_| anyhow!("the download stalled"))??;
         let Some(chunk) = chunk else {
@@ -170,7 +172,10 @@ pub(crate) async fn get_media(
 
 /// Whether the homeserver has the authenticated media endpoints.
 pub(crate) async fn uses_authenticated_media(client: &Client) -> Result<bool> {
-    let versions = client.supported_versions().await?;
+    let versions = client
+        .supported_versions()
+        .await
+        .map_err(crate::tasks::error)?;
     Ok(authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions))
 }
 
@@ -216,7 +221,7 @@ async fn fetch(client: &Client, request: &MediaRequestParameters) -> Result<Vec<
         };
     }
     let mut bytes = Vec::new();
-    read_capped(&mut response, cap, |chunk| {
+    read_capped(response, cap, |chunk| {
         bytes.extend_from_slice(chunk);
         Ok(())
     })
@@ -233,7 +238,9 @@ async fn fetch(client: &Client, request: &MediaRequestParameters) -> Result<Vec<
         Ok(bytes)
     };
     let decrypted = if bytes_len >= DECRYPT_ELSEWHERE_BYTES {
-        tokio::task::spawn_blocking(decrypt).await?
+        crate::tasks::task::spawn_blocking(decrypt)
+            .await
+            .map_err(crate::tasks::error)?
     } else {
         decrypt()
     };

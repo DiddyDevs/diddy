@@ -2018,10 +2018,10 @@ pub(super) fn load_failure_notice(
 /// Runs a core command to completion and logs a failure.
 fn detach_logged<T: Send + 'static>(
     cx: &mut Context<TimelineView>,
-    request: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+    request: impl Future<Output = anyhow::Result<T>> + crate::SendOutsideWasm + 'static,
     what: &'static str,
 ) {
-    cx.background_spawn(async move {
+    crate::spawn_request(cx, async move {
         if let Err(err) = request.await {
             tracing::warn!("{what} failed: {err:#}");
         }

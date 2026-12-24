@@ -17,8 +17,11 @@ workspace = true
 test-control = ["diddy-core/test-control"]
 
 [dependencies]
+# The push-to-talk key while Diddy is in the background (#84): Windows, macOS
+# and X11; Wayland has no global keys for apps.
+global-hotkey = "0.11"
+web-time = "1"
 diddy-audio.workspace = true
-diddy-core.workspace = true
 # The interface languages (#82): `t!` and the language on screen.
 diddy-i18n.workspace = true
 diddy-plugins.workspace = true
@@ -49,12 +52,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 hayro = "0.10"
 # Blurhash placeholders while an image loads.
 blurhash = "0.2"
-# The process's own resident memory for the startup indicator (#484), on all
-# three platforms without unsafe code. Already in the tree through zed-scap.
-sysinfo = { version = "0.31", default-features = false, features = ["system"] }
-# The push-to-talk key while Diddy is in the background (#84): Windows, macOS
-# and X11; Wayland has no global keys for apps.
-global-hotkey = "0.11"
 
 # System notifications that can be taken back (#283): GPUI's own crate to show
 # them and the session bus to close them. Both are already built for GPUI, the
@@ -69,6 +66,16 @@ zbus = { version = "5.19.0", default-features = false, features = ["async-io", "
 # default features nothing of GTK is built on any platform.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+diddy-core.workspace = true
+# The process's own resident memory for the startup indicator (#484), on all
+# three platforms without unsafe code. Already in the tree through zed-scap.
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+diddy-core = { path = "../diddy-core", default-features = false }
 
 [dev-dependencies]
 diddy-spec.workspace = true

@@ -142,7 +142,8 @@ async fn stored(client: &Client) -> Result<Value> {
         match client
             .account()
             .account_data_raw(SPACE_ORDER_TYPE.into())
-            .await?
+            .await
+            .map_err(crate::tasks::error)?
         {
             Some(raw) => raw.deserialize_as_unchecked()?,
             None => Value::Null,
@@ -171,7 +172,8 @@ impl Core {
             let current = match client
                 .account()
                 .fetch_account_data(SPACE_ORDER_TYPE.into())
-                .await?
+                .await
+                .map_err(crate::tasks::error)?
             {
                 Some(raw) => raw.deserialize_as_unchecked()?,
                 None => Value::Null,
@@ -181,7 +183,8 @@ impl Core {
             client
                 .account()
                 .set_account_data_raw(SPACE_ORDER_TYPE.into(), raw)
-                .await?;
+                .await
+                .map_err(crate::tasks::error)?;
             Ok(())
         })
     }

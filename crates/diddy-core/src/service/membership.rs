@@ -6,7 +6,7 @@
 //! have to wait for the next sync.
 
 use diddy_i18n::t;
-use std::time::{Duration, SystemTime};
+use web_time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
@@ -72,6 +72,7 @@ impl Core {
                 let details = room
                     .invite_details()
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not tell who sent the invite."))?;
                 Some(details.inviter_id)
             } else {
@@ -79,6 +80,7 @@ impl Core {
             };
             room.leave()
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not decline the invite."))?;
             core.emit_room_state(&client).await;
             if let Some(inviter) = inviter {
@@ -86,6 +88,7 @@ impl Core {
                     .account()
                     .ignore_user(&inviter)
                     .await
+                    .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!(
                         "The invite was declined, but the sender could not be ignored."
                     ))?;
@@ -150,7 +153,10 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
-            let members = room.members(RoomMemberships::ACTIVE).await?;
+            let members = room
+                .members(RoomMemberships::ACTIVE)
+                .await
+                .map_err(crate::tasks::error)?;
             let levels = room.power_levels_or_default().await;
             let own = room.own_user_id();
             let facts = LeaveFacts {
@@ -181,6 +187,7 @@ impl Core {
             core.leave_call_in(&room_id).await;
             room.leave()
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not leave the room."))?;
             // Left on purpose: no device joins it by itself again.
             if options_room
@@ -203,6 +210,7 @@ impl Core {
             let room = find_room(&client, &room_id)?;
             room.set_is_favourite(favourite, None)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change the favourites."))?;
             Ok(())
         })
@@ -216,6 +224,7 @@ impl Core {
             let room = find_room(&client, &room_id)?;
             room.forget()
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not forget the room."))?;
             core.emit_room_state(&client).await;
             Ok(())
@@ -241,6 +250,7 @@ impl Core {
                 .homeserver_capabilities()
                 .room_versions()
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not ask for the room versions"))?;
             let mut available: Vec<String> =
                 versions.available.keys().map(ToString::to_string).collect();
@@ -264,6 +274,7 @@ impl Core {
             client
                 .is_room_alias_available(&alias)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not check the address"))
         })
     }
@@ -366,7 +377,8 @@ impl Core {
                     bail!(diddy_i18n::t!("That address is already taken."))
                 }
                 Err(err) => {
-                    return Err(anyhow!(err).context(diddy_i18n::t!("Could not create the room.")));
+                    return Err(crate::tasks::error(err)
+                        .context(diddy_i18n::t!("Could not create the room.")));
                 }
             };
 
@@ -425,6 +437,7 @@ impl Core {
                 reason,
             )
             .await
+            .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not send the invite"))?;
             core.reload_members(&room_id);
             Ok(())
@@ -440,6 +453,7 @@ impl Core {
             let response = client
                 .search_users(&term, crate::user_directory::SUGGESTIONS)
                 .await
+                .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not search the user directory"))?;
             Ok(response
                 .results
@@ -504,7 +518,7 @@ pub(super) async fn create_dm(
             };
             return anyhow!(rate_limited_message(wait));
         }
-        anyhow::Error::new(err).context(diddy_i18n::t!("Could not create the chat."))
+        crate::tasks::error(err).context(diddy_i18n::t!("Could not create the chat."))
     })
 }
 
@@ -547,8 +561,8 @@ pub(super) async fn wait_for_room(client: &Client, room_id: &RoomId, direct: boo
         while !client.get_room(room_id).is_some_and(|room| {
             room.create_content().is_some() && (!direct || room.direct_targets_length() > 0)
         }) {
-            tokio::time::sleep(SYNC_POLL).await;
+            crate::tasks::time::sleep(SYNC_POLL).await;
         }
     };
-    let _ = tokio::time::timeout(SYNC_WAIT, described).await;
+    let _ = crate::tasks::time::timeout(SYNC_WAIT, described).await;
 }
