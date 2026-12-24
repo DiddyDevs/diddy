@@ -12,6 +12,7 @@ pub mod http;
 pub mod page;
 
 use crate::tasks::task::JoinHandle;
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 
 pub use call_messages::{CallDevice, CallMessage, SendMode};
@@ -40,8 +41,8 @@ impl Drop for CallMessages {
 }
 
 impl Core {
-    /// Listens for to-device messages of `event_types` (none of the `m.` namespace, which the
-    /// plugin host never lets a plugin list).
+    /// Listens for to-device messages of `event_types`; those that are no plugin's are never
+    /// handed on (see [`call_messages::parse_event`]).
     pub fn call_messages(&self, event_types: Vec<String>) -> CallMessages {
         let (sender, receiver) = async_channel::bounded(64);
         let core = self.clone();
@@ -90,13 +91,7 @@ impl Core {
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            anyhow::ensure!(
-                !event_type.starts_with("m."),
-                "plugins cannot send Matrix protocol messages"
-            );
-            let content: serde_json::Value =
-                serde_json::from_str(&content).context("the content is no JSON")?;
-            anyhow::ensure!(content.is_object(), "the content is no JSON object");
+            let content = call_messages::outgoing(&event_type, &content)?;
             let client = core.client().await?;
             call_messages::send(&client, &event_type, &content, &to, mode).await;
             Ok(())

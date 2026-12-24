@@ -2306,6 +2306,7 @@ dependencies = [
  "ctr",
  "diddy-call",
  "diddy-i18n",
+ "diddy-plugins",
  "diddy-spec",
  "diddy-to-device",
  "diddy-video",

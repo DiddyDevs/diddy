@@ -1,10 +1,13 @@
 //! Call messages of plugins: to-device events of the types a plugin's manifest lists
-//! (`call-events`, e.g. `app.diddy.watch_together`) to and from the devices of the call,
+//! (`call-events`, e.g. `app.diddy.watch_together`; only plugin types, see
+//! [`is_plugin_event_type`]) to and from the devices of the call,
 //! encrypted for the devices whose keys we know and in the clear for the rest, as the previous
 //! client did, or only encrypted ([`SendMode`]). Thin glue; what may be sent to whom is checked by `diddy-plugins`.
 
 use std::collections::{BTreeMap, HashSet};
 
+use anyhow::Context as _;
+use diddy_plugins::manifest::is_plugin_event_type;
 use matrix_sdk::{
     Client,
     event_handler::EventHandlerDropGuard,
@@ -49,11 +52,11 @@ impl std::fmt::Debug for CallMessage {
     }
 }
 
-/// Reads a to-device event; `None` unless its type is one of `types` and it has a sender and
-/// an object as content.
+/// Reads a to-device event; `None` unless its type is a plugin's and one of `types`, and it has
+/// a sender and an object as content.
 pub(crate) fn parse_event(event: &Value, types: &[String]) -> Option<CallMessage> {
     let event_type = event.get("type")?.as_str()?;
-    if !types.iter().any(|wanted| wanted == event_type) {
+    if !is_plugin_event_type(event_type) || !types.iter().any(|wanted| wanted == event_type) {
         return None;
     }
     let sender = event.get("sender")?.as_str()?;
@@ -63,6 +66,18 @@ pub(crate) fn parse_event(event: &Value, types: &[String]) -> Option<CallMessage
         sender: sender.to_owned(),
         content,
     })
+}
+
+/// The content of a message a plugin sends, which must be a JSON object; an error unless
+/// `event_type` is a plugin's (see [`is_plugin_event_type`]).
+pub(crate) fn outgoing(event_type: &str, content: &str) -> anyhow::Result<Value> {
+    anyhow::ensure!(
+        is_plugin_event_type(event_type),
+        "{event_type} is not a plugin's event type"
+    );
+    let content: Value = serde_json::from_str(content).context("the content is no JSON")?;
+    anyhow::ensure!(content.is_object(), "the content is no JSON object");
+    Ok(content)
 }
 
 /// Whether a message may reach a device in plain text.
@@ -227,6 +242,30 @@ mod tests {
         assert!(parse_event(&json!({"type": WATCH, "content": {}}), &types).is_none());
         let big = json!({"a": "x".repeat(MAX_CONTENT_BYTES)});
         assert!(parse_event(&event(WATCH, big), &types).is_none());
+    }
+
+    #[test]
+    fn only_plugin_types_go_in_or_out_whatever_was_listed() {
+        for kind in [
+            // The media keys of a call (`matrix-rtc-core`), room history keys, pushed secrets
+            // and Diddy's companion devices.
+            "io.element.call.encryption_keys",
+            "io.element.msc4268.room_key_bundle",
+            "io.element.msc4385.secret.push",
+            "app.diddy.call.companion.control",
+            "m.room_key",
+        ] {
+            let event = json!({"type": kind, "sender": "@a:x", "content": {}});
+            assert!(parse_event(&event, &[kind.to_owned()]).is_none(), "{kind}");
+            assert!(outgoing(kind, "{}").is_err(), "{kind}");
+        }
+        for kind in [WATCH, "app.diddy.games", "app.diddy.plugin.hello.state"] {
+            let event = json!({"type": kind, "sender": "@a:x", "content": {}});
+            assert!(parse_event(&event, &[kind.to_owned()]).is_some(), "{kind}");
+            assert_eq!(outgoing(kind, "{}").expect(kind), json!({}));
+        }
+        assert!(outgoing(WATCH, "[]").is_err());
+        assert!(outgoing(WATCH, "no").is_err());
     }
 
     fn three() -> [CallDevice; 3] {
