@@ -9,6 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::TextureFormat;
 
+/// Diddy patch: the size of the memory blocks that small textures share.
+const SHARED_BLOCK: u64 = 4 << 20;
+
 #[derive(Clone)]
 pub struct WgpuContext {
     pub instance: wgpu::Instance,
@@ -624,7 +627,14 @@ impl WgpuContext {
                 label: Some("gpui_device"),
                 required_features,
                 required_limits,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                // Diddy patch: every texture and buffer above 4 MB gets memory
+                // of its own and gives it back. The blocks shared by smaller
+                // ones stay at 4 MB instead of doubling up to 64: the
+                // allocator always keeps one, and a picture that comes and
+                // goes (video) must not leave a large one behind.
+                memory_hints: wgpu::MemoryHints::Manual {
+                    suballocated_device_memory_block_size: SHARED_BLOCK..SHARED_BLOCK,
+                },
                 trace: wgpu::Trace::Off,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 default_queue: wgpu::QueueDescriptor::default(),

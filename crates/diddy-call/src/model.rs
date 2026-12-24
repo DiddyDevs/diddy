@@ -14,9 +14,7 @@ use matrix_rtc_call::{
 };
 use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
 use matrix_rtc_core::KeyRejection;
-use matrix_rtc_transport::{
-    ConnectionState, FrameEncryptionState, MediaConstraints, MediaStreamKind, VideoDetail,
-};
+use matrix_rtc_transport::{ConnectionState, FrameEncryptionState, MediaStreamKind};
 
 use crate::failure::{CallFailure, CallNotice};
 use crate::reactions::Reactions;
@@ -45,17 +43,6 @@ pub struct Capturing {
 /// alone is ahead of the roster while a stream is still being published.
 pub fn own_media_on(in_roster: bool, capturing: bool) -> bool {
     in_roster && capturing
-}
-
-/// What we ask of every remote video stream. The SDK starts each one paused
-/// and only the host's constraints start it, so without this a screen share or
-/// camera stays at its first, blank frame.
-pub fn remote_video_constraints() -> MediaConstraints {
-    MediaConstraints {
-        enabled: true,
-        visible: true,
-        detail: VideoDetail::Auto,
-    }
 }
 
 /// What a join asks the SDK to tell the room: starting a call rings the other
@@ -381,17 +368,6 @@ mod tests {
     use matrix_rtc_call_sdk::{StreamState, UnableToDecrypt};
 
     use super::*;
-    use matrix_rtc_transport::StreamDemand;
-
-    #[test]
-    fn remote_video_is_asked_for() {
-        for kind in [MediaStreamKind::Camera, MediaStreamKind::ScreenShare] {
-            assert_eq!(
-                remote_video_constraints().resolve(kind).demand,
-                StreamDemand::Active
-            );
-        }
-    }
 
     #[test]
     fn only_starting_a_call_rings_or_notifies() {

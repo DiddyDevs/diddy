@@ -388,8 +388,8 @@ impl CallView {
             // The workspace keeps this entity even while another room is
             // open. In that case render() never gets to retire old images.
             if !session.is_some_and(|s| Some(&s.room_id) == state.selected_room.as_ref()) {
-                // Nobody paints the streams now: the call stops converting
-                // frames for them and the last one is not kept.
+                // Nobody paints the streams now: the call stops receiving
+                // them after a moment, and the last frame is not kept.
                 for stream in session.iter().flat_map(|s| &s.video) {
                     stream.slot.release();
                 }

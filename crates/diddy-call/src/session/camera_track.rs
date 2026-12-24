@@ -13,10 +13,8 @@ use super::{convert, retract};
 use crate::camera::CameraInput;
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::failure::CallFailure;
-use crate::share_quality::max_frame_width;
-use crate::video::FRAME_INTERVAL_MS;
+use crate::video::{FRAME_INTERVAL_MS, picture_size};
 use crate::view::FrameSlot;
-use crate::view::VideoSource;
 
 /// Time between two pictures at the lowest rate a camera is published at.
 const CAMERA_FRAME_TIME: Duration = Duration::from_millis(1000 / 15);
@@ -90,9 +88,12 @@ async fn pump(
     let watchers = Watchers::follow(track.clone());
     let mut last = None;
     let result = loop {
-        if preview.requested() && last_preview.elapsed() >= interval {
+        if let Some(request) = preview.request_waiting()
+            && last_preview.elapsed() >= interval
+        {
             last_preview = Instant::now();
-            if let Some(bgra) = convert(&frame.buffer, max_frame_width(VideoSource::Camera)) {
+            let size = picture_size(frame.buffer.width, frame.buffer.height, request.drawn);
+            if let Some(bgra) = convert(&frame.buffer, size) {
                 preview.publish(bgra);
             }
         }

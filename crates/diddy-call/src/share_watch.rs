@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use matrix_rtc_transport::{MediaConstraints, MediaStreamKind, QualityLimit, VideoDetail};
+use matrix_rtc_transport::{MediaConstraints, MediaStreamKind};
 
 /// A share missing this long has ended; a shorter gap is a reconnect.
 const GONE_AFTER: Duration = Duration::from_secs(5);
@@ -63,20 +63,20 @@ pub fn receives(kind: MediaStreamKind, watched: bool) -> bool {
     }
 }
 
-/// What we ask the server about a screen share's picture and sound. Released,
-/// it sends nothing. Watched, the picture is asked for at its full size: with
-/// no explicit request the SFU is free to settle on a lower simulcast layer,
-/// and the text of a share is unreadable there.
-pub fn share_constraints(watched: bool) -> MediaConstraints {
-    MediaConstraints {
+/// What we ask the server about a screen share, when we start or stop watching
+/// it. Released, it sends nothing. The picture of a share we watch starts when
+/// it is on the screen (see [`crate::video_demand`]); its sound plays anyway.
+pub fn share_constraints(watched: bool) -> Vec<(MediaStreamKind, MediaConstraints)> {
+    let constraints = MediaConstraints {
         enabled: watched,
         visible: watched,
-        detail: if watched {
-            VideoDetail::Quality(QualityLimit::High)
-        } else {
-            VideoDetail::Auto
-        },
+        ..MediaConstraints::default()
+    };
+    let mut asked = vec![(MediaStreamKind::ScreenShareAudio, constraints)];
+    if !watched {
+        asked.push((MediaStreamKind::ScreenShare, constraints));
     }
+    asked
 }
 
 #[cfg(test)]
@@ -90,32 +90,28 @@ mod tests {
     }
 
     #[test]
-    fn a_watched_share_is_asked_for_in_full_quality() {
-        assert_eq!(
-            share_constraints(true)
-                .resolve(MediaStreamKind::ScreenShare)
-                .detail,
-            VideoDetail::Quality(QualityLimit::High)
-        );
-    }
-
-    #[test]
     fn a_share_is_only_received_once_we_watch_it() {
-        for kind in [
-            MediaStreamKind::ScreenShare,
+        let demand = |watched| {
+            let mut asked: Vec<_> = share_constraints(watched)
+                .into_iter()
+                .map(|(kind, constraints)| (kind, constraints.resolve(kind).demand))
+                .collect();
+            asked.sort_by_key(|(kind, _)| *kind == MediaStreamKind::ScreenShare);
+            asked
+        };
+        let (sound, picture) = (
             MediaStreamKind::ScreenShareAudio,
-        ] {
+            MediaStreamKind::ScreenShare,
+        );
+        for kind in [sound, picture] {
             assert!(!receives(kind, false));
             assert!(receives(kind, true));
-            assert_eq!(
-                share_constraints(false).resolve(kind).demand,
-                StreamDemand::Off
-            );
-            assert_eq!(
-                share_constraints(true).resolve(kind).demand,
-                StreamDemand::Active
-            );
         }
+        assert_eq!(
+            demand(false),
+            [(sound, StreamDemand::Off), (picture, StreamDemand::Off)]
+        );
+        assert_eq!(demand(true), [(sound, StreamDemand::Active)]);
         // Voices and cameras need no opening.
         assert!(receives(MediaStreamKind::Microphone, false));
         assert!(receives(MediaStreamKind::Camera, false));

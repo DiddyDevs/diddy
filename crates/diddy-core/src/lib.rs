@@ -121,9 +121,9 @@ pub use diddy_call::meter;
 pub use diddy_call::reactions::KNOWN_REACTIONS as CALL_REACTIONS;
 pub use diddy_call::{
     AudioDevice, AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure,
-    CallNotice, CallParticipant, CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem,
-    MediaDevice, MicProblem, ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream,
-    VoiceSettings,
+    CallNotice, CallParticipant, CallSessionView, CallStatus, ClipAudio, Drawn, FrameSlot,
+    KeyProblem, MediaDevice, MicProblem, ShareSource, SystemSoundState, VideoFrame, VideoSource,
+    VideoStream, VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
 pub use diddy_rooms::DiddyRoom;

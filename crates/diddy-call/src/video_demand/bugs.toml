@@ -1,0 +1,50 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "video-never-pauses"
+file = "video_demand.rs"
+find = "now.saturating_duration_since(looked) >= HIDDEN_AFTER"
+plant = "false"
+rule = "a share nobody has looked at for a while is not sent"
+
+[[bug]]
+name = "video-pauses-at-once"
+file = "video_demand.rs"
+find = "now.saturating_duration_since(looked) >= HIDDEN_AFTER"
+plant = "now > looked"
+rule = "a short look elsewhere does not stop the share"
+
+[[bug]]
+name = "video-pause-has-no-timer"
+file = "video_demand.rs"
+find = "self.looked.map(|looked| looked + HIDDEN_AFTER)"
+plant = "None"
+rule = "a share nobody has looked at for a while is not sent"
+
+[[bug]]
+name = "video-frame-not-kept-for-a-closer-look"
+file = "video_demand.rs"
+find = "self.source == VideoSource::ScreenShare && size != whole"
+plant = "false"
+rule = "whoever looks sees the newest frame, as sharp as their screen shows it"
+
+[[bug]]
+name = "video-new-viewer-gets-nothing"
+file = "video_demand.rs"
+find = "self.given == Some((size, request.viewer))"
+plant = "self.given.is_some_and(|given| given.0 == size)"
+rule = "whoever looks sees the newest frame, as sharp as their screen shows it"
+
+[[bug]]
+name = "video-newer-frame-not-shown"
+file = "video_demand.rs"
+find = "self.given = None"
+plant = "()"
+rule = "whoever looks sees the newest frame, as sharp as their screen shows it"
+
+[[bug]]
+name = "video-hidden-frame-kept"
+file = "video_demand.rs"
+find = "self.held = false"
+plant = "()"
+rule = "nothing is kept of a share nobody looks at"

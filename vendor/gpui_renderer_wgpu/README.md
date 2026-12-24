@@ -22,6 +22,9 @@ The changes, each marked "Diddy patch":
   `crates/diddy/tests/graphics_adapter.rs`.
 - `src/wgpu_context.rs`, `instance`: no validation of indirect draws. The
   renderer has none, and the validation keeps compute pipelines.
+- `src/wgpu_context.rs`, `SHARED_BLOCK`: the memory blocks that small textures
+  share stay at 4 MB instead of growing from 8 to 64 MB. The allocator always
+  keeps one, and video must not leave a large one behind.
 - `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next

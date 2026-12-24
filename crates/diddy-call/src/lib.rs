@@ -33,6 +33,8 @@ mod soundboard;
 #[cfg(feature = "test-control")]
 mod test_wav;
 pub mod video;
+#[cfg(any(feature = "livekit", test))]
+mod video_demand;
 pub mod view;
 
 #[cfg(feature = "livekit")]
@@ -83,7 +85,7 @@ pub fn system_audio_supported() -> bool {
 pub use failure::{CallBlock, CallFailure, CallNotice};
 pub use view::{
     AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallMember, CallParticipant,
-    CallSessionView, CallStatus, ClipAudio, FrameSlot, KeyProblem, MediaDevice, MicProblem,
+    CallSessionView, CallStatus, ClipAudio, Drawn, FrameSlot, KeyProblem, MediaDevice, MicProblem,
     NoiseSuppressionLevel, ProcessingConfig, ShareSource, SystemSoundState, VideoFrame,
     VideoSource, VideoStream, VoiceSettings,
 };

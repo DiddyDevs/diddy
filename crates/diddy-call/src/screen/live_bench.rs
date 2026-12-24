@@ -33,7 +33,8 @@ use livekit::webrtc::video_stream::native::NativeVideoStream;
 
 use crate::share_quality::{self, SHARE_FPS};
 use crate::video::FRAME_INTERVAL_MS;
-use crate::view::{FrameSlot, VideoSource};
+use crate::video_demand::Wanted;
+use crate::view::{Drawn, FrameSlot, VideoSource};
 
 /// Counts the bytes Rust code holds, so the rest of the resident memory can be
 /// attributed to libwebrtc and the system libraries (they use `malloc`).
@@ -335,22 +336,33 @@ async fn share_memory() {
             }
         }
         let track = subscribed.unwrap();
-        let max_width = std::env::var("LK_VIEW_WIDTH")
+        // How wide the share is on the screen: all of it, unless told otherwise.
+        let width = std::env::var("LK_VIEW_WIDTH")
             .ok()
             .and_then(|w| w.parse().ok())
-            .unwrap_or_else(|| share_quality::max_frame_width(VideoSource::ScreenShare));
-        let frames = NativeVideoStream::new(track.rtc_track()).map(|frame| {
-            matrix_rtc_transport::VideoFrame {
-                buffer: media_frame(&frame),
-                rotation: matrix_rtc_transport::VideoRotation::Deg0,
-                timestamp_us: frame.timestamp_us,
-            }
-        });
-        // The session's own loop: it converts only while the slot is polled.
-        tokio::spawn(crate::session::pump_video(
-            frames.boxed(),
+            .unwrap_or(2560);
+        let drawn = Drawn {
+            width,
+            height: width * 9 / 16,
+            fills: false,
+        };
+        let open = move || {
+            let frames = NativeVideoStream::new(track.rtc_track()).map(|frame| {
+                matrix_rtc_transport::VideoFrame {
+                    buffer: media_frame(&frame),
+                    rotation: matrix_rtc_transport::VideoRotation::Deg0,
+                    timestamp_us: frame.timestamp_us,
+                }
+            });
+            Some(frames.boxed())
+        };
+        // The session's own loop: it converts only while the slot is asked for frames.
+        tokio::spawn(crate::session::receive_video(
+            open,
             task_slot,
-            max_width,
+            VideoSource::ScreenShare,
+            tokio::sync::watch::channel(Wanted::Paused).0,
+            Arc::default(),
         ));
         // The painting side: keeps the last picture, as the call view's image.
         let poll_slot = slot.clone();
@@ -362,6 +374,7 @@ async fn share_memory() {
                     std::thread::sleep(Duration::from_millis(FRAME_INTERVAL_MS));
                     continue;
                 }
+                poll_slot.request(drawn);
                 if let Some(frame) = poll_slot.take_latest() {
                     painted = Some(frame);
                     shown.fetch_add(1, Ordering::Relaxed);
