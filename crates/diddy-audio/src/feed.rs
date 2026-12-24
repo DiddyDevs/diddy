@@ -958,6 +958,52 @@ mod tests {
     }
 
     #[test]
+    fn a_wav_with_ftyp_in_its_sound_plays_in_a_clip_in_a_whole_file_and_while_streamed() {
+        let mut bytes = wav(300);
+        bytes[44..48].copy_from_slice(b"ftyp");
+        let clip = crate::decode::decode(bytes.clone(), "wav").expect("clip");
+        assert_eq!(clip.samples.len(), 300);
+        let whole = crate::track::decode_track(Arc::new(bytes.clone()), "wav").expect("whole file");
+        assert_eq!(whole.samples.len(), 300);
+        let len = bytes.len() as u64;
+        let feed = PcmFeed::decode(Cursor::new(bytes), Some(len), "wav");
+        wait_until(|| feed.finished());
+        assert_eq!(feed.error(), None);
+        let mut source = feed.source(Duration::ZERO).unwrap();
+        let played: Vec<f32> = std::iter::from_fn(|| source.next()).collect();
+        assert_eq!(played.len(), 300);
+    }
+
+    #[test]
+    fn a_wav_of_which_only_the_beginning_has_arrived_plays_already() {
+        let bytes = wav(20_000);
+        let len = bytes.len() as u64;
+        // A few packets of the 40 044 bytes.
+        let partial = Partial {
+            bytes: Cursor::new(bytes),
+            arrived: 44 + 8_000,
+        };
+        let feed = PcmFeed::decode(partial, Some(len), "wav");
+        wait_until(|| feed.finished());
+        assert!(feed.duration() > Duration::ZERO, "nothing played");
+        assert!(feed.error().is_some(), "the rest has not arrived");
+    }
+
+    #[test]
+    fn an_mp3_of_which_only_the_beginning_has_arrived_plays_already() {
+        let bytes = include_bytes!("fixtures/silence.mp3").to_vec();
+        let len = bytes.len() as u64;
+        let partial = Partial {
+            bytes: Cursor::new(bytes),
+            arrived: 400,
+        };
+        let feed = PcmFeed::decode(partial, Some(len), "mp3");
+        wait_until(|| feed.finished());
+        assert!(feed.duration() > Duration::ZERO, "nothing played");
+        assert!(feed.error().is_some(), "the rest has not arrived");
+    }
+
+    #[test]
     fn a_voice_message_decodes_in_the_background() {
         let mut stream = crate::voice_encode::OggOpusStream::new().expect("encoder");
         let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
