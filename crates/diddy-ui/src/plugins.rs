@@ -14,7 +14,7 @@ use diddy_core::{
     CoreEvent, EventContent, ItemKind, MessageStyle, SendState, SessionState, TimelineDiff,
     TimelineItem, TimelineUpdate,
 };
-use diddy_plugins::manager::{Action, CommandOutcome, PluginManager, PluginSummary};
+use diddy_plugins::manager::{Action, CommandOutcome, PluginManager, PluginSummary, RELEASE_AFTER};
 use diddy_plugins::manifest::validate_command_name;
 use diddy_plugins::{Builtin, Effect, Limits, MessageEvent, Permission};
 use gpui::prelude::*;
@@ -66,6 +66,8 @@ pub(crate) struct Plugins {
     summaries: Vec<PluginSummary>,
     feed: MessageFeed,
     queue: async_channel::Sender<MessageEvent>,
+    /// Unloads the plugins that nothing needs any more.
+    release: Option<Task<()>>,
 }
 
 /// Loads the plugins in `root`. Call once, after [`AppState`] exists.
@@ -122,6 +124,7 @@ impl Plugins {
             manager,
             feed: MessageFeed::new(now_ms()),
             queue,
+            release: None,
         }
     }
 
@@ -145,6 +148,16 @@ impl Plugins {
 
     /// Picks up changes to the plugins, e.g. one that crashed.
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.release = self.manager.has_idle().then(|| {
+            let manager = self.manager.clone();
+            cx.background_spawn({
+                let wait = cx.background_executor().timer(RELEASE_AFTER);
+                async move {
+                    wait.await;
+                    manager.release_idle();
+                }
+            })
+        });
         let summaries = self.manager.summaries();
         if summaries != self.summaries {
             self.summaries = summaries;

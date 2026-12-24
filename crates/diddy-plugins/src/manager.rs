@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -24,6 +24,7 @@ use crate::api::{
     PluginEvent,
 };
 use crate::host::{HostConfig, RateLimiter};
+use crate::life::Life;
 use crate::manifest::Permission;
 use crate::runtime::{Limits, LoadedPlugin, Runtime};
 use crate::settings::{self, SettingSpec, SettingValue};
@@ -32,6 +33,10 @@ use crate::store::{Builtin, Candidate, InstalledPlugin, MAX_WASM_BYTES, PluginSt
 /// After this many failed calls in a row a plugin is switched off until the
 /// user enables it again, so a broken plugin cannot crash on every message.
 pub const MAX_CONSECUTIVE_FAULTS: u32 = 3;
+
+/// How long a plugin that nothing needs any more stays loaded: people leave a
+/// call and join the next one, and starting a plugin compiles it.
+pub const RELEASE_AFTER: Duration = Duration::from_secs(60);
 
 const SEND_BURST: usize = 10;
 const SEND_WINDOW: Duration = Duration::from_secs(10);
@@ -144,8 +149,7 @@ struct EntryInfo {
     commands: Vec<CommandSpec>,
     consecutive_faults: u32,
     last_fault: Option<String>,
-    /// The running instance was told about the current call.
-    told_call: bool,
+    life: Life,
 }
 
 impl EntryInfo {
@@ -154,7 +158,13 @@ impl EntryInfo {
         self.commands.clear();
         self.consecutive_faults = 0;
         self.last_fault = None;
-        self.told_call = false;
+        self.life.stopped();
+    }
+
+    /// Commands are registered by running the plugin, and one that reads messages may remember
+    /// them: such a plugin runs from the start and stays.
+    fn resident(&self) -> bool {
+        self.may(Permission::Commands) || self.may(Permission::ReadMessages)
     }
 
     fn may(&self, permission: Permission) -> bool {
@@ -162,10 +172,18 @@ impl EntryInfo {
     }
 }
 
+/// A plugin that is loaded, with the engine it runs on: the engine lives as long as the last
+/// plugin.
+struct Instance {
+    plugin: LoadedPlugin,
+    _engine: Arc<Runtime>,
+}
+
 struct Entry {
     info: Mutex<EntryInfo>,
-    /// Held for the duration of a call; `None` until loaded and after a crash.
-    instance: Mutex<Option<LoadedPlugin>>,
+    /// Held for the duration of a call; `None` until loaded, after a crash and
+    /// while nothing needs the plugin, see [`PluginManager::release_idle`].
+    instance: Mutex<Option<Instance>>,
     send_limit: Arc<Mutex<RateLimiter>>,
     notify_limit: Arc<Mutex<RateLimiter>>,
     call_limit: Arc<Mutex<RateLimiter>>,
@@ -184,7 +202,7 @@ impl Entry {
                 commands: Vec::new(),
                 consecutive_faults: 0,
                 last_fault: None,
-                told_call: false,
+                life: Life::default(),
             }),
             instance: Mutex::new(None),
             send_limit: Arc::new(Mutex::new(RateLimiter::new(SEND_BURST, SEND_WINDOW))),
@@ -271,9 +289,10 @@ struct Inner {
     /// Serialises changes to the plugins folder and `state.json`.
     store_lock: Mutex<()>,
     limits: Limits,
-    /// The WebAssembly engine, started by the first plugin that is loaded: it
-    /// costs threads and time that nobody without a running plugin needs.
-    runtime: OnceLock<Runtime>,
+    /// The WebAssembly engine, started by the first plugin that is loaded and
+    /// gone with the last: it costs threads, memory and time that nobody
+    /// without a running plugin needs.
+    runtime: Mutex<Weak<Runtime>>,
     user_id: Arc<Mutex<Option<String>>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     /// The user's call, shared with every instance's host state.
@@ -301,7 +320,7 @@ impl PluginManager {
                 store: PluginStore::with_builtins(root.as_ref(), builtins),
                 store_lock: Mutex::new(()),
                 limits,
-                runtime: OnceLock::new(),
+                runtime: Mutex::new(Weak::new()),
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
                 call: Arc::new(Mutex::new(None)),
@@ -314,19 +333,49 @@ impl PluginManager {
 
     /// The engine, started on first use. A failure is not remembered: the next
     /// plugin that is loaded tries again.
-    fn runtime(&self) -> Result<&Runtime> {
-        if let Some(runtime) = self.inner.runtime.get() {
+    fn runtime(&self) -> Result<Arc<Runtime>> {
+        let mut running = lock(&self.inner.runtime);
+        if let Some(runtime) = running.upgrade() {
             return Ok(runtime);
         }
-        // Two plugins loaded at the same time may both start one; the engine
-        // that comes second is dropped before it ran anything.
-        let runtime = Runtime::new(self.inner.limits)?;
-        Ok(self.inner.runtime.get_or_init(|| runtime))
+        let runtime = Arc::new(Runtime::new(self.inner.limits)?);
+        *running = Arc::downgrade(&runtime);
+        Ok(runtime)
     }
 
-    /// Whether the WebAssembly engine runs, i.e. a plugin was loaded.
+    /// Whether the WebAssembly engine runs, i.e. a plugin is loaded.
     pub fn engine_started(&self) -> bool {
-        self.inner.runtime.get().is_some()
+        lock(&self.inner.runtime).strong_count() > 0
+    }
+
+    /// Whether a plugin runs that nothing needs now. The application then
+    /// calls [`PluginManager::release_idle`] after [`RELEASE_AFTER`] without
+    /// another event for a plugin.
+    pub fn has_idle(&self) -> bool {
+        let in_call = lock(&self.inner.call).is_some();
+        self.entries().iter().any(|entry| {
+            let info = entry.info();
+            info.life.idle(info.resident(), in_call)
+        })
+    }
+
+    /// Unloads the plugins that nothing needs now; with the last one goes the
+    /// engine. Such a plugin only has something to do in a call, and the next
+    /// call starts it again. What it wants to keep is in its storage and its
+    /// settings.
+    pub fn release_idle(&self) {
+        for entry in self.entries() {
+            let mut instance = lock(&entry.instance);
+            // Looked at with the instance lock: a call that starts now waits
+            // for it and then loads the plugin again.
+            let in_call = lock(&self.inner.call).is_some();
+            let mut info = entry.info();
+            if info.life.idle(info.resident(), in_call) {
+                info.life.stopped();
+                drop(info);
+                *instance = None;
+            }
+        }
     }
 
     /// The Matrix id plugins with the `user-id` permission see.
@@ -387,11 +436,7 @@ impl PluginManager {
     /// plugin that fails to load is marked crashed; the others are unaffected.
     pub fn activate(&self) {
         for entry in self.entries() {
-            let wanted = {
-                let info = entry.info();
-                info.may(Permission::Commands) || info.may(Permission::ReadMessages)
-            };
-            if !wanted {
+            if !entry.info().resident() {
                 continue;
             }
             let mut instance = lock(&entry.instance);
@@ -495,7 +540,7 @@ impl PluginManager {
             }
         } else {
             *instance = None;
-            entry.info().told_call = false;
+            entry.info().life.stopped();
         }
         Ok(())
     }
@@ -540,7 +585,10 @@ impl PluginManager {
             .ensure_loaded(&entry, &mut instance)
             .map_err(|err| format!("{err:#}"))
             .and_then(|()| match instance.as_mut() {
-                Some(plugin) => plugin.on_command(&invocation).map_err(|e| e.to_string()),
+                Some(running) => running
+                    .plugin
+                    .on_command(&invocation)
+                    .map_err(|e| e.to_string()),
                 None => Err("the plugin is not running".into()),
             });
         match result {
@@ -597,7 +645,7 @@ impl PluginManager {
                 .ensure_loaded(&entry, &mut instance)
                 .map_err(|err| format!("{err:#}"))
                 .and_then(|()| match instance.as_mut() {
-                    Some(plugin) => plugin.on_message(event).map_err(|e| e.to_string()),
+                    Some(running) => running.plugin.on_message(event).map_err(|e| e.to_string()),
                     None => Err("the plugin is not running".into()),
                 });
             match result {
@@ -637,15 +685,16 @@ impl PluginManager {
             let changed = previous.as_ref().is_some_and(|p| p.devices != devices);
             *lock(&self.inner.call) = call;
             if changed {
-                dispatch.extend(
-                    self.deliver(&PluginEvent::CallDevices(devices), |info| info.told_call),
-                );
+                dispatch.extend(self.deliver(&PluginEvent::CallDevices(devices), |info| {
+                    info.life.told_call()
+                }));
             }
         } else {
             if previous.is_some() {
-                dispatch.extend(self.deliver(&PluginEvent::CallEnded, |info| info.told_call));
+                dispatch
+                    .extend(self.deliver(&PluginEvent::CallEnded, |info| info.life.told_call()));
                 for entry in self.entries() {
-                    entry.info().told_call = false;
+                    entry.info().life.call_ended();
                 }
             }
             *lock(&self.inner.call) = call;
@@ -670,10 +719,10 @@ impl PluginManager {
             if !entry.info().may(Permission::Call) {
                 continue;
             }
-            // Looked at with the instance lock: a `call-started` in flight has then set
-            // `told_call`, and it may have asked before the change.
+            // Looked at with the instance lock: a `call-started` in flight has then been
+            // noted, and it may have asked before the change.
             let mut instance = lock(&entry.instance);
-            if !entry.info().told_call {
+            if !entry.info().life.told_call() {
                 continue;
             }
             let Some(call) = lock(&self.inner.call).clone() else {
@@ -703,7 +752,7 @@ impl PluginManager {
     }
 
     /// Sets the user's value of the plugin's setting `key` and tells the plugin when it
-    /// changed. Fails for a setting the manifest does not declare or a value of the wrong kind.
+    /// changed and the plugin runs. Fails for a setting the manifest does not declare or a value of the wrong kind.
     pub fn set_setting(&self, plugin_id: &str, key: &str, value: SettingValue) -> Result<Dispatch> {
         let entry = self.entry(plugin_id).context("plugin is not installed")?;
         let (stored, changed) = {
@@ -740,7 +789,14 @@ impl PluginManager {
         let mut dispatch = Dispatch::default();
         if changed && entry.info().plugin.state.enabled {
             let mut instance = lock(&entry.instance);
-            dispatch.extend(self.call_entry(&entry, &mut instance, &PluginEvent::SettingsChanged));
+            // One that is loaded later reads its settings itself.
+            if instance.is_some() {
+                dispatch.extend(self.call_entry(
+                    &entry,
+                    &mut instance,
+                    &PluginEvent::SettingsChanged,
+                ));
+            }
         }
         Ok(dispatch)
     }
@@ -756,7 +812,7 @@ impl PluginManager {
         for entry in self.entries() {
             let wants = {
                 let info = entry.info();
-                info.may(Permission::Call) && !info.told_call
+                info.may(Permission::Call) && !info.life.told_call()
             };
             if !wants {
                 continue;
@@ -766,7 +822,7 @@ impl PluginManager {
             dispatch.extend(self.call_entry(&entry, &mut instance, &event));
             // Also after a failure: the next instance is told again.
             if instance.is_some() {
-                entry.info().told_call = true;
+                entry.info().life.call_started();
             }
         }
         dispatch
@@ -779,7 +835,7 @@ impl PluginManager {
         match event {
             PluginEvent::CallMessage(message) => {
                 dispatch.extend(self.deliver(event, |info| {
-                    info.told_call
+                    info.life.told_call()
                         && info.may(Permission::Call)
                         && info
                             .plugin
@@ -824,8 +880,10 @@ impl PluginManager {
                 return dispatch;
             }
             let mut instance = lock(&entry.instance);
-            // A tick for an instance that crashed since: the next one asks again.
-            if permission == Permission::Call && instance.is_none() {
+            // A tick or an answer for an instance that is gone: the next one asks again.
+            if matches!(event, PluginEvent::Tick | PluginEvent::HttpResponse { .. })
+                && instance.is_none()
+            {
                 return dispatch;
             }
             dispatch.extend(self.call_entry(&entry, &mut instance, event));
@@ -850,7 +908,7 @@ impl PluginManager {
     fn call_entry(
         &self,
         entry: &Entry,
-        instance: &mut MutexGuard<'_, Option<LoadedPlugin>>,
+        instance: &mut MutexGuard<'_, Option<Instance>>,
         event: &PluginEvent,
     ) -> Dispatch {
         let name = entry.info().plugin.manifest.name.clone();
@@ -863,7 +921,7 @@ impl PluginManager {
             .ensure_loaded(entry, instance)
             .map_err(|err| format!("{err:#}"))
             .and_then(|()| match instance.as_mut() {
-                Some(plugin) => plugin.on_event(event).map_err(|e| e.to_string()),
+                Some(running) => running.plugin.on_event(event).map_err(|e| e.to_string()),
                 None => Err("the plugin is not running".into()),
             });
         match result {
@@ -889,7 +947,7 @@ impl PluginManager {
     fn ensure_loaded(
         &self,
         entry: &Entry,
-        instance: &mut MutexGuard<'_, Option<LoadedPlugin>>,
+        instance: &mut MutexGuard<'_, Option<Instance>>,
     ) -> Result<()> {
         if instance.is_some() {
             return Ok(());
@@ -926,13 +984,17 @@ impl PluginManager {
             next_request: entry.next_request.clone(),
             settings: entry.settings.clone(),
         };
-        let loaded = self.runtime()?.load(&wasm, config)?;
+        let engine = self.runtime()?;
+        let loaded = engine.load(&wasm, config)?;
         {
             let mut info = entry.info();
             info.commands = loaded.commands().to_vec();
-            info.told_call = false;
+            info.life.started();
         }
-        **instance = Some(loaded);
+        **instance = Some(Instance {
+            plugin: loaded,
+            _engine: engine,
+        });
         Ok(())
     }
 
@@ -946,13 +1008,13 @@ impl PluginManager {
     fn record_fault(
         &self,
         entry: &Entry,
-        instance: &mut MutexGuard<'_, Option<LoadedPlugin>>,
+        instance: &mut MutexGuard<'_, Option<Instance>>,
         reason: String,
     ) {
         **instance = None;
         let (id, switch_off) = {
             let mut info = entry.info();
-            info.told_call = false;
+            info.life.stopped();
             info.consecutive_faults += 1;
             info.last_fault = Some(reason.clone());
             (

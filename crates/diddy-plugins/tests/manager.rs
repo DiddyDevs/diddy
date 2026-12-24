@@ -106,6 +106,48 @@ fn the_engine_starts_only_for_a_plugin_that_has_something_to_do() {
 }
 
 #[test]
+fn a_plugin_for_calls_goes_after_the_call_and_comes_back_with_the_next() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let wasm = component(INIT_EMPTY, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    let sources = tmp.path().join("call");
+    install(&manager(tmp.path()), &source(&sources, r#""call""#, &wasm));
+    let manager = manager(tmp.path());
+    let call = || {
+        Some(CallInfo {
+            room_id: "!r:x".into(),
+            own_user_id: "@me:x".into(),
+            own_device_id: "ME".into(),
+            devices: Vec::new(),
+        })
+    };
+
+    assert_eq!(manager.set_call(call()).replies.len(), 1);
+    assert!(!manager.has_idle());
+    manager.release_idle();
+    assert!(manager.engine_started(), "the call needs it");
+
+    manager.set_call(None);
+    assert!(manager.has_idle());
+    manager.release_idle();
+    assert!(!manager.engine_started() && !manager.has_idle());
+
+    // The next call loads it again and tells it.
+    assert_eq!(manager.set_call(call()).replies.len(), 1);
+    assert!(manager.engine_started());
+}
+
+#[test]
+fn a_plugin_with_commands_is_never_idle() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let manager = manager(tmp.path());
+    let wasm = component(INIT_SHRUG, ON_MESSAGE_NOP, ON_COMMAND_HANDLED);
+    install(&manager, &source(tmp.path(), r#""commands""#, &wasm));
+    assert!(!manager.has_idle());
+    manager.release_idle();
+    assert!(manager.engine_started());
+}
+
+#[test]
 fn messages_only_reach_plugins_that_may_read_them() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = manager(tmp.path());
