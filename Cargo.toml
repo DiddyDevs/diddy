@@ -152,6 +152,10 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 # GPUI 0.3.0's Linux text system with one fix: fallback fonts may lack Latin
 # glyphs, so Noto Color Emoji can draw emoji (#644). Drop once upstream has it.
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# Stops building the tree of a message whose formatting tags multiply in every
+# paragraph: 35 KB of them took 2.6 GB (#870). Frees trees without recursion.
+# Drop once upstream bounds what it builds; see its README.
+ruma-html = { path = "vendor/ruma-html" }
 
 # MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
 # source with another revision of itself, so forward its two SDK imports.

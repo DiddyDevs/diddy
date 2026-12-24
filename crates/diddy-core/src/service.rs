@@ -131,12 +131,12 @@ impl WeakCore {
     }
 }
 
-/// The stack of every runtime thread (workers and blocking). The SDK sanitizes
-/// message HTML on them: ruma-html keeps only 100 levels but parses all of them
-/// into a tree that it drops by recursion, and a stack overflow aborts the
-/// process, again after every restart. 64 KiB of `<b>` (a full event) needs
-/// 5.7 MiB in an unoptimised build. Only address space: pages are used when the
-/// stack gets that deep.
+/// The stack of every runtime thread (workers and blocking). Message HTML is
+/// sanitized on them: ruma-html (vendor/ruma-html) bounds the tree it builds and
+/// frees it without recursion, and keeps only 100 levels for what recurses
+/// afterwards. The rest is margin for recursion over what a server sends: a
+/// stack overflow aborts the process, again after every restart. Only address
+/// space: pages are used when the stack gets that deep.
 #[cfg(not(target_family = "wasm"))]
 const RUNTIME_THREAD_STACK: usize = 16 << 20;
 
@@ -1709,14 +1709,24 @@ mod tests {
         use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 
         let runtime = SharedRuntime::new(Some(1)).unwrap();
-        // As the timeline does it. Too little stack aborts the test run.
-        let sanitize = runtime.spawn(async {
-            let mut body = FormattedBody::html("<b>".repeat((64 << 10) / 3));
-            body.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
-            body.body
-        });
-        let body = runtime.handle().block_on(sanitize).unwrap();
-        assert!(body.starts_with("<b><b>"));
+        // A full event, and far more than a server may send. Fewer `<ul>`: the
+        // parser takes quadratic time for them.
+        for (open, count) in [
+            ("<b>", (64 << 10) / 3),
+            ("<b>", (10 << 20) / 3),
+            ("<blockquote>", (10 << 20) / 12),
+            ("<ul>", 5_000),
+        ] {
+            // As the timeline does it. Too little stack aborts the test run.
+            let sanitize = runtime.spawn(async move {
+                let mut body = FormattedBody::html(open.repeat(count));
+                body.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
+                body.body
+            });
+            let body = runtime.handle().block_on(sanitize).unwrap();
+            assert!(body.starts_with(&open.repeat(2)), "{open}");
+            assert!(body.len() < 4 << 10, "{open}: {}", body.len());
+        }
     }
 
     #[test]

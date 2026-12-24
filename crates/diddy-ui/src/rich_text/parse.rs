@@ -1,7 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
-use html5ever::{parse_document, tendril::TendrilSink};
-use markup5ever_rcdom::{Handle, NodeData, RcDom};
+use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,29 +108,19 @@ impl Inherited {
 }
 
 /// How deeply elements may be nested in a message: what the Matrix spec suggests
-/// and the SDK's sanitizer keeps. Captions come without that sanitizer.
-const MAX_NESTING: usize = 100;
+/// and the SDK's sanitizer keeps. Everything that reads the tree and its blocks
+/// may recurse because of it.
+const MAX_NESTING: u32 = 100;
 
-/// Removes what is nested deeper than [`MAX_NESTING`], so that everything that
-/// reads the tree and its blocks afterwards may recurse. Without recursion
-/// itself: the tree can be as deep as the message is long.
-fn cut_deep_nesting(document: &Handle) {
-    let mut open = vec![(document.clone(), 0)];
-    while let Some((node, depth)) = open.pop() {
-        let mut children = node.children.borrow_mut();
-        // `<html>` and `<body>` around the message are the parser's.
-        if depth == MAX_NESTING + 2 {
-            children.retain(|child| !matches!(child.data, NodeData::Element { .. }));
-        }
-        open.extend(children.iter().map(|child| (child.clone(), depth + 1)));
-    }
-}
-
+/// The blocks of sanitized message HTML. Being sanitized does not bound what a
+/// parser makes of it: without the `<button>` that kept a paragraph open, every
+/// block after it may open the same formatting tags again. So this parses with
+/// the same bounded parser as the sanitizer (vendor/ruma-html).
 pub fn from_html(html: &str) -> Document {
-    let dom = parse_document(RcDom::default(), Default::default()).one(html);
-    cut_deep_nesting(&dom.document);
+    let html = Html::parse(html);
+    html.sanitize_with(&SanitizerConfig::new().max_depth(MAX_NESTING));
     let mut blocks = Vec::new();
-    parse_block_children(&dom.document, &mut blocks);
+    parse_block_children(html.children(), &mut blocks);
     trim_block_edges(&mut blocks);
     let emoji_only = emoji_only(&blocks_text(&blocks));
     Document { blocks, emoji_only }
@@ -175,23 +164,18 @@ fn compact_plain_lines(text: &str) -> Cow<'_, str> {
     Cow::Owned(compact)
 }
 
-fn attr(node: &Handle, name: &str) -> Option<String> {
-    let NodeData::Element { attrs, .. } = &node.data else {
-        return None;
-    };
-    attrs
+fn attr(node: &NodeRef, name: &str) -> Option<String> {
+    node.as_element()?
+        .attrs
         .borrow()
         .iter()
         .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
         .map(|a| a.value.to_string())
 }
 
-fn tag(node: &Handle) -> Option<String> {
-    if let NodeData::Element { name, .. } = &node.data {
-        Some(name.local.to_string().to_ascii_lowercase())
-    } else {
-        None
-    }
+fn tag(node: &NodeRef) -> Option<String> {
+    let element = node.as_element()?;
+    Some(element.name.local.to_string().to_ascii_lowercase())
 }
 
 /// Elements that start a block of their own; everything else is inline.
@@ -210,12 +194,13 @@ fn flush_inlines(inline: &mut Vec<InlineRun>, out: &mut Vec<Block>) {
     }
 }
 
-fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
+fn parse_block_children(children: impl Iterator<Item = NodeRef>, out: &mut Vec<Block>) {
     // Consecutive inline nodes (text, `<strong>`, `<a>`, …) outside any block
     // are one paragraph. That is what a Markdown message without `<p>` looks
     // like, e.g. `<strong>bold</strong> <em>italic</em>`.
     let mut inline = Vec::new();
-    for child in parent.children.borrow().iter() {
+    for child in children {
+        let child = &child;
         let name = tag(child);
         match name.as_deref() {
             Some("script" | "style" | "iframe" | "object" | "svg" | "math" | "mx-reply") => {
@@ -245,7 +230,7 @@ fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
             }
             Some("blockquote") => {
                 let mut nested = Vec::new();
-                parse_block_children(child, &mut nested);
+                parse_block_children(child.children(), &mut nested);
                 if nested.is_empty() {
                     nested.push(Block::Paragraph(parse_inlines(child, Inherited::default())));
                 }
@@ -254,24 +239,22 @@ fn parse_block_children(parent: &Handle, out: &mut Vec<Block>) {
             Some("ul" | "ol") => out.push(parse_list(child)),
             Some("hr") => out.push(Block::HorizontalRule),
             Some("table") => out.push(parse_table(child)),
-            Some("div" | "html" | "body") => parse_block_children(child, out),
+            Some("div" | "html" | "body") => parse_block_children(child.children(), out),
             _ => {}
         }
     }
     flush_inlines(&mut inline, out);
 }
 
-fn parse_list(node: &Handle) -> Block {
+fn parse_list(node: &NodeRef) -> Block {
     let ordered = tag(node).as_deref() == Some("ol");
     let start = attr(node, "start")
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
     let items = node
-        .children
-        .borrow()
-        .iter()
+        .children()
         .filter(|n| tag(n).as_deref() == Some("li"))
-        .map(parse_list_item)
+        .map(|item| parse_list_item(&item))
         .collect();
     Block::List {
         ordered,
@@ -281,26 +264,24 @@ fn parse_list(node: &Handle) -> Block {
 }
 
 /// The blocks of a list item: its text, then any nested lists.
-fn parse_list_item(node: &Handle) -> Vec<Block> {
+fn parse_list_item(node: &NodeRef) -> Vec<Block> {
     let mut blocks = Vec::new();
-    parse_block_children(node, &mut blocks);
+    parse_block_children(node.children(), &mut blocks);
     blocks
 }
 
-fn parse_table(node: &Handle) -> Block {
-    fn rows(node: &Handle, result: &mut Vec<Vec<Vec<InlineRun>>>) {
-        for child in node.children.borrow().iter() {
-            match tag(child).as_deref() {
+fn parse_table(node: &NodeRef) -> Block {
+    fn rows(node: &NodeRef, result: &mut Vec<Vec<Vec<InlineRun>>>) {
+        for child in node.children() {
+            match tag(&child).as_deref() {
                 Some("tr") => result.push(
                     child
-                        .children
-                        .borrow()
-                        .iter()
+                        .children()
                         .filter(|c| matches!(tag(c).as_deref(), Some("td" | "th")))
-                        .map(|c| parse_inlines(c, Inherited::default()))
+                        .map(|c| parse_inlines(&c, Inherited::default()))
                         .collect(),
                 ),
-                Some("thead" | "tbody" | "tfoot") => rows(child, result),
+                Some("thead" | "tbody" | "tfoot") => rows(&child, result),
                 _ => {}
             }
         }
@@ -310,7 +291,7 @@ fn parse_table(node: &Handle) -> Block {
     Block::Table(result)
 }
 
-fn find_code_class(node: &Handle) -> Option<String> {
+fn find_code_class(node: &NodeRef) -> Option<String> {
     if tag(node).as_deref() == Some("code")
         && let Some(class) = attr(node, "class")
     {
@@ -320,10 +301,10 @@ fn find_code_class(node: &Handle) -> Option<String> {
                 .map(str::to_owned)
         });
     }
-    node.children.borrow().iter().find_map(find_code_class)
+    node.children().find_map(|child| find_code_class(&child))
 }
 
-fn parse_inlines(node: &Handle, inherited: Inherited) -> Vec<InlineRun> {
+fn parse_inlines(node: &NodeRef, inherited: Inherited) -> Vec<InlineRun> {
     let mut runs = Vec::new();
     parse_inline_node(node, inherited, None, None, &mut runs);
     normalize_html_inlines(runs)
@@ -377,18 +358,18 @@ fn trim_line_end(runs: &mut Vec<InlineRun>) {
 }
 
 fn parse_inline_node(
-    node: &Handle,
+    node: &NodeRef,
     mut inherited: Inherited,
     color: Option<String>,
     background: Option<String>,
     out: &mut Vec<InlineRun>,
 ) {
-    match &node.data {
-        NodeData::Text { contents } => {
+    match node.data() {
+        NodeData::Text(contents) => {
             let text = contents.borrow().replace(['\t', '\n', '\r', '\x0c'], " ");
             out.extend(inherited_with_colors(inherited, color, background).runs(&text));
         }
-        NodeData::Element { .. } => {
+        NodeData::Element(_) => {
             let t = tag(node).unwrap_or_default();
             if matches!(
                 t.as_str(),
@@ -463,9 +444,9 @@ fn parse_inline_node(
             } else {
                 None
             };
-            for child in node.children.borrow().iter() {
+            for child in node.children() {
                 let before = out.len();
-                parse_inline_node(child, inherited, fg.clone(), bg.clone(), out);
+                parse_inline_node(&child, inherited, fg.clone(), bg.clone(), out);
                 if let Some(target) = link.as_ref() {
                     for run in &mut out[before..] {
                         if run.link.is_none() {
@@ -684,11 +665,11 @@ fn trim_url_punctuation(token: &str) -> &str {
     &token[..end]
 }
 
-fn text_content(node: &Handle) -> String {
-    match &node.data {
-        NodeData::Text { contents } => contents.borrow().to_string(),
-        NodeData::Element { .. } | NodeData::Document => {
-            node.children.borrow().iter().map(text_content).collect()
+fn text_content(node: &NodeRef) -> String {
+    match node.data() {
+        NodeData::Text(contents) => contents.borrow().to_string(),
+        NodeData::Element(_) | NodeData::Document => {
+            node.children().map(|child| text_content(&child)).collect()
         }
         _ => String::new(),
     }
@@ -1023,7 +1004,7 @@ mod tests {
 
     #[test]
     fn deeply_nested_html_fits_on_a_small_stack() {
-        // Captions are not sanitized by the SDK; a stack overflow aborts Diddy.
+        // A second line behind the sanitizer; a stack overflow aborts Diddy.
         std::thread::Builder::new()
             .stack_size(512 << 10)
             .spawn(|| {
@@ -1050,8 +1031,30 @@ mod tests {
     }
 
     #[test]
+    fn sanitized_html_that_multiplies_on_reparsing_stays_small() {
+        // What the sanitizer makes of `<p><button><code …>…<div>x</div>…`,
+        // 64 KiB of it: every <div> would open all 90 <code> again.
+        let codes: String = (0..90)
+            .map(|i| format!("<code class=\"language-{i}\">"))
+            .collect();
+        let html = format!("<p>{codes}{}", "<div>x</div>".repeat(5_000));
+        let document = from_html(&html);
+        let runs: usize = document
+            .blocks
+            .iter()
+            .map(|block| match block {
+                Block::Paragraph(runs) => runs.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(document.blocks.len() + runs < 2_000, "{runs}");
+        assert!(!document.blocks.is_empty());
+    }
+
+    #[test]
     fn nesting_up_to_the_limit_is_kept() {
-        let nested = |levels: usize| {
+        let nested = |levels: u32| {
+            let levels = levels as usize;
             text(&from_html(&format!(
                 "a {}deep{} z",
                 "<x>".repeat(levels),
