@@ -176,10 +176,15 @@ fn a_plugin_is_compiled_once_and_works_without_the_cache_too() {
     fs::write(&first[0], b"not a compiled plugin").expect("write");
     assert!(echoes(&manager(tmp.path())));
 
-    // A folder that cannot be used costs time, not the plugin.
-    fs::remove_dir_all(&folder).expect("remove");
-    fs::write(&folder, b"in the way").expect("write");
-    assert!(echoes(&manager(tmp.path())));
+    // A folder that cannot be used costs time, not the plugin. In another profile: wasmtime
+    // still writes to this one in the background.
+    let other = tempfile::tempdir().expect("tempdir");
+    fs::write(other.path().join("plugins-compiled"), b"in the way").expect("write");
+    install(
+        &manager(other.path()),
+        &source(other.path(), r#""commands""#, &wasm),
+    );
+    assert!(echoes(&manager(other.path())));
 }
 
 #[cfg(unix)]
