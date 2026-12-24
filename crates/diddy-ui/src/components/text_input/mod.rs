@@ -1794,11 +1794,21 @@ impl TextInput {
         if !checks_spelling(self.spell_check, self.masked, &self.content) {
             return (Rc::default(), None);
         }
-        let Some(checker) = spelling::checker(cx) else {
-            return (Rc::default(), None);
-        };
         let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
         let mut slot = self.spelling_cache.borrow_mut();
+        let Some(checker) = spelling::checker(cx) else {
+            // The lines stay while the dictionaries load again.
+            let known = slot.as_ref().filter(|cache| {
+                cache.content_version == Some(self.content_version)
+                    && spelling::reloading(cx) == Some(cache.generation)
+            });
+            return (
+                known.map_or_else(Rc::default, |cache| {
+                    filter_cursor_word(&cache.all_misspelled, cursor)
+                }),
+                None,
+            );
+        };
         if let Some(cache) = slot.as_ref()
             && cache.content_version == Some(self.content_version)
             && cache.generation == checker.generation
