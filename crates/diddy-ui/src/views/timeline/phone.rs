@@ -95,6 +95,8 @@ pub(in crate::views) struct Parts {
     pub chips: Option<AnyElement>,
     pub thread: Option<AnyElement>,
     pub not_sent: Option<AnyElement>,
+    /// Beside the bubble, on the side towards the middle.
+    pub mark: Option<AnyElement>,
     pub time: String,
 }
 
@@ -132,6 +134,20 @@ pub(in crate::views) fn message<V: EventEmitter<MessageIntent>>(
             .into_any_element()
     } else {
         parts.body
+    };
+    let body = match parts.mark {
+        Some(mark) => {
+            let body = v_flex().min_w_0().child(body).into_any_element();
+            let pair = if own { [mark, body] } else { [body, mark] };
+            h_flex()
+                .items_center()
+                .max_w_full()
+                .min_w_0()
+                .gap(px(4.))
+                .children(pair)
+                .into_any_element()
+        }
+        None => body,
     };
     let name = (names && !own && place.first).then(|| {
         div()

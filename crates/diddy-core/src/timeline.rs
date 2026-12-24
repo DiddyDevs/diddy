@@ -11,14 +11,15 @@ use std::sync::Arc;
 use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
+use crate::trust::{self, TrustWarning};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType, Relation};
 use matrix_sdk::ruma::events::{
-    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventType,
-    SyncStateEvent,
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, StateEventContentChange,
+    StateEventType, SyncStateEvent,
 };
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
@@ -174,6 +175,11 @@ pub struct EventItem {
     /// A command a bot card's button sent (`!pause`): hidden in the timeline,
     /// the card itself changes instead.
     pub card_action: bool,
+    /// What the message's encryption does not vouch for; see
+    /// [`trust::warning_at`] before showing it.
+    pub trust: Option<TrustWarning>,
+    /// The state event that first turned on the room's encryption.
+    pub turns_on_encryption: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
 }
@@ -828,6 +834,10 @@ impl NameCache {
             );
         }
 
+        let is_state = call_membership.is_some() || is_state_content(event.content());
+        // Lax mode: no warning for people we never tried to verify.
+        let trust = trust::warning(event.get_shield(false), is_state, &content);
+
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
             transaction_id: event.transaction_id().map(ToString::to_string),
@@ -843,7 +853,7 @@ impl NameCache {
                 .map_or(SendState::Sent, |state| map_send_state(state, &content)),
             read_receipts: receipts.into_iter().map(|(_, user)| user).collect(),
             content,
-            is_state: call_membership.is_some() || is_state_content(event.content()),
+            is_state,
             category: if call_membership.is_some() {
                 EventCategory::Call
             } else if stable_poll.is_some() {
@@ -854,6 +864,8 @@ impl NameCache {
             mentions_me: mentions_me(event.content(), &self.own_user_id),
             card: card.map(Arc::new),
             card_action,
+            trust,
+            turns_on_encryption: turns_on_encryption(event.content()),
             relations: message_actions::map_relations(
                 event,
                 &self.own_user_id,
@@ -998,6 +1010,21 @@ fn is_state_content(content: &TimelineItemContent) -> bool {
             | TimelineItemContent::ProfileChange(_)
             | TimelineItemContent::OtherState(_)
             | TimelineItemContent::FailedToParseState { .. }
+    )
+}
+
+/// Whether this is the event that turned encryption on, not a later change of
+/// its settings.
+fn turns_on_encryption(content: &TimelineItemContent) -> bool {
+    matches!(
+        content,
+        TimelineItemContent::OtherState(state) if matches!(
+            state.content(),
+            AnyOtherStateEventContentChange::RoomEncryption(StateEventContentChange::Original {
+                prev_content: None,
+                ..
+            })
+        )
     )
 }
 
@@ -1403,6 +1430,8 @@ mod tests {
             mentions_me: false,
             card: None,
             card_action: false,
+            trust: None,
+            turns_on_encryption: false,
             relations: Default::default(),
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
@@ -1466,6 +1495,8 @@ mod tests {
             mentions_me: false,
             card: None,
             card_action: false,
+            trust: None,
+            turns_on_encryption: false,
             relations: Default::default(),
         };
         let filter = TimelineFilter {
