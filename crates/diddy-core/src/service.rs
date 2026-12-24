@@ -128,6 +128,14 @@ impl WeakCore {
     }
 }
 
+/// The stack of every runtime thread (workers and blocking). The SDK sanitizes
+/// message HTML on them: ruma-html keeps only 100 levels but parses all of them
+/// into a tree that it drops by recursion, and a stack overflow aborts the
+/// process, again after every restart. 64 KiB of `<b>` (a full event) needs
+/// 5.7 MiB in an unoptimised build. Only address space: pages are used when the
+/// stack gets that deep.
+const RUNTIME_THREAD_STACK: usize = 16 << 20;
+
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
 pub(crate) struct SharedRuntime {
@@ -143,6 +151,7 @@ impl SharedRuntime {
         }
         let runtime = builder
             .max_blocking_threads(32)
+            .thread_stack_size(RUNTIME_THREAD_STACK)
             .thread_name("diddy-core")
             .enable_all()
             .build()
@@ -1635,6 +1644,22 @@ mod tests {
             .unwrap();
         assert!(open_stores(dir.path(), "right", true).await.is_ok());
         assert!(open_stores(dir.path(), "wrong", true).await.is_err());
+    }
+
+    #[test]
+    fn a_full_event_of_nested_html_is_sanitized_on_the_runtime() {
+        use matrix_sdk::ruma::events::room::message::FormattedBody;
+        use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
+
+        let runtime = SharedRuntime::new(Some(1)).unwrap();
+        // As the timeline does it. Too little stack aborts the test run.
+        let sanitize = runtime.spawn(async {
+            let mut body = FormattedBody::html("<b>".repeat((64 << 10) / 3));
+            body.sanitize_html(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
+            body.body
+        });
+        let body = runtime.handle().block_on(sanitize).unwrap();
+        assert!(body.starts_with("<b><b>"));
     }
 
     #[test]

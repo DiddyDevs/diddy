@@ -105,27 +105,28 @@ impl RichText {
     }
 
     fn collect_mentions(&self) -> Vec<Mention> {
-        fn runs_of(block: &Block, out: &mut Vec<Mention>) {
-            let mut take = |runs: &[InlineRun]| {
-                for run in runs {
-                    if let Some(LinkTarget::Mention(mention)) = &run.link
-                        && !out.contains(mention)
-                    {
-                        out.push(mention.clone());
-                    }
-                }
-            };
+        fn runs_of<'a>(block: &'a Block, take: &mut impl FnMut(&'a [InlineRun])) {
             match block {
                 Block::Paragraph(runs) | Block::Heading { content: runs, .. } => take(runs),
                 Block::Table(rows) => rows.iter().flatten().for_each(|cell| take(cell)),
-                Block::BlockQuote(blocks) => blocks.iter().for_each(|b| runs_of(b, out)),
-                Block::List { items, .. } => items.iter().flatten().for_each(|b| runs_of(b, out)),
+                Block::BlockQuote(blocks) => blocks.iter().for_each(|b| runs_of(b, take)),
+                Block::List { items, .. } => items.iter().flatten().for_each(|b| runs_of(b, take)),
                 Block::CodeBlock { .. } | Block::HorizontalRule => {}
             }
         }
         let mut out = Vec::new();
+        // Not `out.contains`: one message can name thousands.
+        let mut seen = HashSet::new();
         for block in &self.document.blocks {
-            runs_of(block, &mut out);
+            runs_of(block, &mut |runs| {
+                for run in runs {
+                    if let Some(LinkTarget::Mention(mention)) = &run.link
+                        && seen.insert(mention)
+                    {
+                        out.push(mention.clone());
+                    }
+                }
+            });
         }
         out
     }
@@ -823,6 +824,15 @@ mod tests {
                 Mention::Room("#room:x".into())
             ]
         );
+    }
+
+    #[test]
+    fn thousands_of_mentions_are_collected_quickly() {
+        let body: String = (0..30_000).map(|n| format!("@{n}:x ")).collect();
+        let rich = RichText::from_plain(&body);
+        let started = Instant::now();
+        assert_eq!(rich.mentions().len(), 30_000);
+        assert!(started.elapsed().as_secs() < 2, "{:?}", started.elapsed());
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub struct RunStyle {
     pub background: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mention {
     User(String),
     Room(String),
@@ -108,8 +108,28 @@ impl Inherited {
     }
 }
 
+/// How deeply elements may be nested in a message: what the Matrix spec suggests
+/// and the SDK's sanitizer keeps. Captions come without that sanitizer.
+const MAX_NESTING: usize = 100;
+
+/// Removes what is nested deeper than [`MAX_NESTING`], so that everything that
+/// reads the tree and its blocks afterwards may recurse. Without recursion
+/// itself: the tree can be as deep as the message is long.
+fn cut_deep_nesting(document: &Handle) {
+    let mut open = vec![(document.clone(), 0)];
+    while let Some((node, depth)) = open.pop() {
+        let mut children = node.children.borrow_mut();
+        // `<html>` and `<body>` around the message are the parser's.
+        if depth == MAX_NESTING + 2 {
+            children.retain(|child| !matches!(child.data, NodeData::Element { .. }));
+        }
+        open.extend(children.iter().map(|child| (child.clone(), depth + 1)));
+    }
+}
+
 pub fn from_html(html: &str) -> Document {
     let dom = parse_document(RcDom::default(), Default::default()).one(html);
+    cut_deep_nesting(&dom.document);
     let mut blocks = Vec::new();
     parse_block_children(&dom.document, &mut blocks);
     trim_block_edges(&mut blocks);
@@ -491,7 +511,14 @@ fn valid_color(s: &str) -> bool {
     matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Longer than any link worth having; above it there is no link. It bounds what
+/// trimming a token costs, and a target is copied to every run of its `<a>`.
+const MAX_LINK_LEN: usize = 2048;
+
 fn safe_link(s: &str) -> Option<LinkTarget> {
+    if s.len() > MAX_LINK_LEN {
+        return None;
+    }
     if let Some(id) = matrix_uri_mention(s) {
         return Some(LinkTarget::Mention(id));
     }
@@ -580,33 +607,37 @@ fn run(text: &str, i: Inherited) -> InlineRun {
 
 fn detect_links(text: &str) -> Vec<(Range<usize>, LinkTarget)> {
     let mut found = Vec::new();
-    let bytes = text.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        if !is_token_boundary(text, i) {
-            i += char_len_at(text, i);
-            continue;
+    // Where the run of non-whitespace around `i` ends. Looked up once per run:
+    // searching it again from every position is quadratic.
+    let mut end = 0;
+    while i < text.len() {
+        if i >= end {
+            end = text[i..]
+                .find(char::is_whitespace)
+                .map_or(text.len(), |n| i + n);
         }
-        let rest = &text[i..];
-        let end = rest
-            .find(char::is_whitespace)
-            .map(|n| i + n)
-            .unwrap_or(text.len());
         let token = &text[i..end];
-        let candidate = trim_url_punctuation(token);
-        let target = if candidate.starts_with("http://") || candidate.starts_with("https://") {
-            Some(LinkTarget::Url(candidate.to_owned()))
-        } else if candidate.starts_with('@')
-            || candidate.starts_with('!')
-            || candidate.starts_with('#')
+        // Cheap checks first: trimming reads the whole token.
+        if token.len() <= MAX_LINK_LEN
+            && ["http://", "https://", "@", "!", "#"]
+                .iter()
+                .any(|start| token.starts_with(start))
+            && is_token_boundary(text, i)
         {
-            mention_from_identifier(candidate).map(LinkTarget::Mention)
-        } else {
-            None
-        };
-        if let Some(target) = target {
-            let n = candidate.len();
-            if n > 0 {
+            let candidate = trim_url_punctuation(token);
+            let target = if candidate.starts_with("http://") || candidate.starts_with("https://") {
+                Some(LinkTarget::Url(candidate.to_owned()))
+            } else if candidate.starts_with('@')
+                || candidate.starts_with('!')
+                || candidate.starts_with('#')
+            {
+                mention_from_identifier(candidate).map(LinkTarget::Mention)
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                let n = candidate.len();
                 found.push((i..i + n, target));
                 i += n;
                 continue;
@@ -629,25 +660,26 @@ fn char_len_at(text: &str, i: usize) -> usize {
     text[i..].chars().next().map(char::len_utf8).unwrap_or(1)
 }
 fn trim_url_punctuation(token: &str) -> &str {
+    // How many closing brackets have no opening one. Counted once: recounting
+    // for every trimmed character is quadratic.
+    let surplus = |open: char, close: char| {
+        token.chars().fold(0isize, |n, c| {
+            n + isize::from(c == close) - isize::from(c == open)
+        })
+    };
+    let mut round = surplus('(', ')');
+    let mut square = surplus('[', ']');
+    let mut curly = surplus('{', '}');
     let mut end = token.len();
     while let Some(c) = token[..end].chars().next_back() {
-        if matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'') {
-            end -= c.len_utf8();
-            continue;
-        }
-        let (open, close) = match c {
-            ')' => ('(', ')'),
-            ']' => ('[', ']'),
-            '}' => ('{', '}'),
+        match c {
+            '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' => {}
+            ')' if round > 0 => round -= 1,
+            ']' if square > 0 => square -= 1,
+            '}' if curly > 0 => curly -= 1,
             _ => break,
-        };
-        let opens = token[..end].chars().filter(|&x| x == open).count();
-        let closes = token[..end].chars().filter(|&x| x == close).count();
-        if closes > opens {
-            end -= c.len_utf8();
-        } else {
-            break;
         }
+        end -= c.len_utf8();
     }
     &token[..end]
 }
@@ -945,5 +977,88 @@ mod tests {
         assert!(!from_plain("😀 hello").emoji_only);
         assert!(!from_plain("😀 😎 😁 😍").emoji_only);
         assert!(!from_plain("😀😎😁😍").emoji_only);
+    }
+
+    #[test]
+    fn hostile_plain_text_is_linked_in_linear_time() {
+        // Each of these took from seconds to hours before (cubic).
+        for body in [
+            ["(".repeat(30_000), ")".repeat(30_000)].concat(),
+            "'!".repeat(30_000),
+            format!("http://a{}", ")".repeat(60_000)),
+            "(http://a".repeat(6_000),
+            "(@".repeat(30_000),
+            "(#".repeat(30_000),
+            "(!".repeat(30_000),
+            "[<(\"'".repeat(12_000),
+        ] {
+            let started = std::time::Instant::now();
+            let document = from_plain(&body);
+            let took = started.elapsed();
+            assert!(took.as_secs() < 2, "{:?} took {took:?}", &body[..12]);
+            assert_eq!(text(&document), body);
+        }
+    }
+
+    #[test]
+    fn only_links_of_a_sane_length_are_links() {
+        let urls = |d: &Document| {
+            all_runs(&d.blocks)
+                .iter()
+                .filter(|r| r.link.is_some())
+                .count()
+        };
+        let fits = format!("https://e.test/{}", "a".repeat(2_000));
+        let long = format!("https://e.test/{}", "a".repeat(2_100));
+        assert_eq!(urls(&from_plain(&fits)), 1);
+        assert_eq!(urls(&from_plain(&long)), 0);
+        assert_eq!(urls(&from_html(&format!("<a href='{fits}'>x</a>"))), 1);
+        assert_eq!(urls(&from_html(&format!("<a href='{long}'>x</a>"))), 0);
+        // Surplus brackets and punctuation still come off, matched ones stay.
+        assert_eq!(
+            trim_url_punctuation("https://e.test/[a]_{b}_(c))]}.!"),
+            "https://e.test/[a]_{b}_(c)"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_html_fits_on_a_small_stack() {
+        // Captions are not sanitized by the SDK; a stack overflow aborts Diddy.
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn(|| {
+                // The parser itself is quadratic for block tags: fewer of them,
+                // still far more than fit on this stack without the limit.
+                for (open, levels) in [
+                    ("<x>", 20_000),
+                    ("<b>", 20_000),
+                    ("<span>", 20_000),
+                    ("<table><tr><td><x>", 20_000),
+                    ("<blockquote>", 5_000),
+                    ("<ul><li>", 5_000),
+                    ("<div>", 5_000),
+                    ("<pre><x>", 5_000),
+                    ("<a href='https://e.test'>a<table>", 5_000),
+                ] {
+                    let document = from_html(&format!("before {}", open.repeat(levels)));
+                    assert!(!document.blocks.is_empty(), "{open}");
+                }
+            })
+            .expect("a thread")
+            .join()
+            .expect("no panic");
+    }
+
+    #[test]
+    fn nesting_up_to_the_limit_is_kept() {
+        let nested = |levels: usize| {
+            text(&from_html(&format!(
+                "a {}deep{} z",
+                "<x>".repeat(levels),
+                "</x>".repeat(levels)
+            )))
+        };
+        assert_eq!(nested(MAX_NESTING), "a deep z");
+        assert_eq!(nested(MAX_NESTING + 1), "a z");
     }
 }

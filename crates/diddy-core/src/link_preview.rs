@@ -106,33 +106,20 @@ pub fn extract_urls(body: &str) -> Vec<String> {
     let lower = body.to_ascii_lowercase();
     let mut found: Vec<String> = Vec::new();
     let mut from = 0;
-    while from < body.len() {
-        let next = [
-            lower[from..].find("http://"),
-            lower[from..].find("https://"),
-        ]
-        .into_iter()
-        .flatten()
-        .min();
-        let Some(offset) = next else { break };
-        let start = from + offset;
+    // One pass: looking for each scheme from every link on is quadratic.
+    for (start, _) in lower.match_indices("http") {
+        let rest = &lower[start..];
+        if start < from || !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            continue;
+        }
         let end = body[start..]
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
             .map_or(body.len(), |i| start + i);
-        from = end.max(start + 1);
-        // Markdown and prose put brackets and punctuation around a link.
-        let mut candidate = &body[start..end];
-        loop {
-            let trimmed = candidate.trim_end_matches(['.', ',', ':', ';', '!', '?', ']', '[']);
-            let trimmed = match trimmed.strip_suffix(')') {
-                // A bracket pair that belongs to the link stays.
-                Some(rest) if trimmed.matches('(').count() < trimmed.matches(')').count() => rest,
-                _ => trimmed,
-            };
-            if trimmed.len() == candidate.len() {
-                break;
-            }
-            candidate = trimmed;
+        from = end;
+        let candidate = trim_link(&body[start..end]);
+        // Parsing a very long host name is slow, and the text does not link it either.
+        if candidate.len() > MAX_LINK_LEN {
+            continue;
         }
         let Ok(url) = Url::parse(candidate) else {
             continue;
@@ -149,6 +136,28 @@ pub fn extract_urls(body: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// The longest link that gets a card, as long as the longest the text links.
+const MAX_LINK_LEN: usize = 2048;
+
+/// Markdown and prose put brackets and punctuation around a link.
+fn trim_link(mut link: &str) -> &str {
+    // Counted once and kept up to date: recounting for every trimmed bracket
+    // is quadratic.
+    let opens = link.matches('(').count();
+    let mut closes = link.matches(')').count();
+    loop {
+        link = link.trim_end_matches(['.', ',', ':', ';', '!', '?', ']', '[']);
+        match link.strip_suffix(')') {
+            // A bracket pair that belongs to the link stays.
+            Some(rest) if opens < closes => {
+                link = rest;
+                closes -= 1;
+            }
+            _ => return link,
+        }
+    }
 }
 
 fn is_matrix_to(url: &Url) -> bool {
@@ -358,9 +367,11 @@ pub fn decode_entities(text: &str) -> String {
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
+        // Not `find`: a page of nothing but `&` would be searched over and over.
         let decoded = after
-            .find(';')
-            .filter(|end| *end <= 10)
+            .bytes()
+            .take(11)
+            .position(|b| b == b';')
             .and_then(|end| decode_entity(&after[..end]).map(|c| (c, end)));
         match decoded {
             Some((text, end)) => {
@@ -1429,6 +1440,30 @@ mod tests {
         assert!(!previews_enabled(false, false, true));
         assert!(previews_enabled(true, false, true));
         assert!(!previews_enabled(true, true, false));
+    }
+
+    #[test]
+    fn hostile_text_is_read_in_linear_time() {
+        // Trimming recounted the brackets for every character, and each link
+        // searched the rest of the body for the scheme it does not use.
+        for body in [
+            format!("http://a.test/{}", ")".repeat(200_000)),
+            "http://a.test ".repeat(40_000),
+        ] {
+            let started = std::time::Instant::now();
+            extract_urls(&body);
+            assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+        }
+        assert_eq!(
+            extract_urls("(https://a.test/x_(y)) https://a.test/))."),
+            ["https://a.test/x_(y)", "https://a.test/"]
+        );
+        assert!(extract_urls(&format!("https://a.test/{}", "a".repeat(2_100))).is_empty());
+
+        let ampersands = "&".repeat(2_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(decode_entities(&ampersands), ampersands);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]
