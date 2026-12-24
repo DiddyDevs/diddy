@@ -137,9 +137,10 @@ impl Default for TrackUi {
 /// Drops a paused (or finished) audio track when the app is unwatched (tray or
 /// idle), freeing its decoded PCM buffer, decoder thread and OS audio stream.
 pub(crate) fn release_paused(cx: &mut App) {
-    let Some(ui) = cx.try_global_mut::<TrackUi>() else {
+    if !cx.has_global::<TrackUi>() {
         return;
-    };
+    }
+    let ui = cx.global_mut::<TrackUi>();
     let should_release = ui
         .current
         .as_ref()
@@ -157,9 +158,10 @@ pub(crate) fn release_paused(cx: &mut App) {
 /// Stops and drops the active track on sign-out so no account data or PCM stays
 /// pinned.
 pub(crate) fn stop_all(cx: &mut App) {
-    let Some(ui) = cx.try_global_mut::<TrackUi>() else {
+    if !cx.has_global::<TrackUi>() {
         return;
-    };
+    }
+    let ui = cx.global_mut::<TrackUi>();
     if let Some(current) = ui.current.take() {
         current.handle.stop();
     }
@@ -381,7 +383,6 @@ fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, c
     let core = AppState::global(cx).read(cx).core();
     let hint = track.hint.clone();
     let length = track.length;
-    cx.default_global::<TrackUi>().putting_away = None;
     // A message's file plays while it downloads; a preview from the web is
     // short and comes whole.
     let opened: anyhow::Result<(Option<_>, Option<_>)> = match &source {
@@ -396,6 +397,7 @@ fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, c
         TrackKey::Media(_) => None,
     };
     let ui = cx.default_global::<TrackUi>();
+    ui.putting_away = None;
     ui.failed.remove(&source);
     let (download, feed) = match opened {
         Ok(opened) => opened,

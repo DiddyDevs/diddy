@@ -67,7 +67,8 @@ impl Global for Originals {}
 /// Drops any hover-prepared original (e.g. when the window is hidden or closed
 /// to the tray).
 pub(crate) fn clear(cx: &mut App) {
-    if let Some(originals) = cx.try_global_mut::<Originals>() {
+    if cx.has_global::<Originals>() {
+        let originals = cx.global_mut::<Originals>();
         originals.held = None;
         originals.timer = None;
     }

@@ -132,10 +132,11 @@ impl VideoUi {
 /// Drops a paused (or finished) video player when the app is unwatched (tray or
 /// idle), releasing its OpenH264 decoder, audio feed and last frame immediately.
 pub(crate) fn release_paused(cx: &mut App) {
+    if !cx.has_global::<VideoUi>() {
+        return;
+    }
     let stale = {
-        let Some(ui) = cx.try_global_mut::<VideoUi>() else {
-            return;
-        };
+        let ui = cx.global_mut::<VideoUi>();
         let paused = ui.current.as_ref().is_some_and(|c| c.paused);
         if paused {
             if let Some(current) = &ui.current {

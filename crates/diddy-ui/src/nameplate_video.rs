@@ -293,10 +293,11 @@ fn start(mxc: &str, cx: &mut App) {
 /// the window is hidden or closed to the tray). Rows reopen them on demand once
 /// visible again.
 pub(crate) fn release(cx: &mut App) {
+    if !cx.has_global::<Nameplates>() {
+        return;
+    }
     let stale = {
-        let Some(ui) = cx.try_global_mut::<Nameplates>() else {
-            return;
-        };
+        let ui = cx.global_mut::<Nameplates>();
         let mut stale = std::mem::take(&mut ui.stale);
         for (_, entry) in ui.entries.drain() {
             stale.extend(entry.frame);
