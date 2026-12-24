@@ -1,0 +1,23 @@
+# Upstream's manifest without its integration tests (see README.md).
+[package]
+name = "ruma-html"
+version = "0.10.0"
+edition = "2024"
+description = "Opinionated HTML parsing and manipulating."
+license = "MIT"
+repository = "https://github.com/ruma/ruma"
+publish = false
+
+[features]
+matrix = ["dep:ruma-common"]
+unstable-msc4286 = []
+
+[dependencies]
+as_variant = "1.2.0"
+html5ever = "0.39.0"
+ruma-common = { version = "0.21.0", optional = true }
+tracing = { version = "0.1.37", default-features = false, features = ["std", "attributes"] }
+wildmatch = "2.6.1"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
