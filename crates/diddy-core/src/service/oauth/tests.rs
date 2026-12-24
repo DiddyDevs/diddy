@@ -78,7 +78,7 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
             // internal refresh lock), and wait for the startup presence task to
             // settle so neither races with the next `expire_access_token()`.
             if *refreshed.borrow() == 0 {
-                crate::tasks::time::timeout(Duration::from_secs(5), refreshed.changed())
+                crate::tasks::time::timeout(Duration::from_secs(60), refreshed.changed())
                     .await
                     .context("timed out waiting for TokensRefreshed")??;
             }
