@@ -77,7 +77,9 @@ interface types {
     }
 
     /// A to-device message of one of the types the manifest lists under
-    /// `call-events`, from somebody in the call.
+    /// `call-events`, from somebody in the call. A plugin may list
+    /// `app.diddy.plugin.<its id>` and names below it, such as
+    /// `app.diddy.plugin.<its id>.state`, and nothing else.
     record call-message {
         event-type: string,
         /// Matrix user id of the sender (the verified sender for an encrypted

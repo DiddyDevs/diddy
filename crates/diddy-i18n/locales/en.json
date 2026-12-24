@@ -2614,6 +2614,7 @@
     "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.": "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.",
     "Switched off after repeated failures: {{reason}}": "Switched off after repeated failures: {{reason}}",
     "Last run failed: {{reason}}": "Last run failed: {{reason}}",
+    "This plugin cannot run: {{reason}}": "This plugin cannot run: {{reason}}",
     "Remove the plugin and its data?": "Remove the plugin and its data?",
     "Uninstall": "Uninstall",
     "Ships with Diddy": "Ships with Diddy",

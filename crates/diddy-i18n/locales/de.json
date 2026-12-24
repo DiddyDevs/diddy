@@ -1673,6 +1673,7 @@
     "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.": "Ein Plugin ist eine WebAssembly-Komponente. Es läuft isoliert von der App und kann nur tun, was du ihm beim Installieren erlaubst. Installiere Plugins nur von Menschen, denen du vertraust.",
     "Switched off after repeated failures: {{reason}}": "Nach wiederholten Fehlschlägen abgeschaltet: {{reason}}",
     "Last run failed: {{reason}}": "Letzter Lauf fehlgeschlagen: {{reason}}",
+    "This plugin cannot run: {{reason}}": "Dieses Plugin kann nicht laufen: {{reason}}",
     "Remove the plugin and its data?": "Plugin und seine Daten entfernen?",
     "Uninstall": "Entfernen",
     "Ships with Diddy": "Liefert Diddy mit",

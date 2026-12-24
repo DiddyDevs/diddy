@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, Permission, validate_id};
+use crate::manifest::{
+    MANIFEST_FILE, MAX_MANIFEST_BYTES, Manifest, ManifestError, Permission, validate_id,
+};
 use crate::storage::{read_json, write_atomic};
 
 /// A single wasm file larger than this is refused.
@@ -102,6 +104,9 @@ pub struct InstalledPlugin {
     /// The component of a plugin that ships with Diddy; such a plugin has no
     /// code on disk and cannot be removed.
     pub builtin: Option<&'static [u8]>,
+    /// Why it cannot run, for one that is installed but whose manifest is no longer accepted.
+    /// It is listed, never enabled, and can be removed or updated.
+    pub broken: Option<String>,
 }
 
 /// A plugin that ships with Diddy: always installed, granted what its
@@ -185,7 +190,9 @@ impl PluginStore {
     }
 
     /// All installed plugins, sorted by id. Folders without a valid manifest
-    /// are skipped (and logged) so one broken plugin hides nothing else.
+    /// are skipped (and logged) so one broken plugin hides nothing else; those
+    /// whose manifest only names call events that are not theirs are listed
+    /// as broken (see [`Manifest::parse_installed`]).
     pub fn list(&self) -> Vec<InstalledPlugin> {
         let state = self.load_state().unwrap_or_else(|err| {
             tracing::warn!("{err:#}");
@@ -207,8 +214,8 @@ impl PluginStore {
                     return None;
                 }
                 match read_installed_manifest(&dir, &name) {
-                    Ok(manifest) => {
-                        let plugin_state = state
+                    Ok((manifest, problem)) => {
+                        let mut plugin_state = state
                             .plugins
                             .get(&manifest.id)
                             .cloned()
@@ -219,11 +226,14 @@ impl PluginStore {
                                 granted: Vec::new(),
                                 settings: BTreeMap::new(),
                             });
+                        // Only as listed: the saved choice stays, for an update that fixes it.
+                        plugin_state.enabled &= problem.is_none();
                         Some(InstalledPlugin {
                             manifest,
                             state: plugin_state,
                             dir,
                             builtin: None,
+                            broken: problem.map(|problem| problem.to_string()),
                         })
                     }
                     Err(err) => {
@@ -243,6 +253,7 @@ impl PluginStore {
                 },
                 dir: self.root.join(&builtin.manifest.id),
                 builtin: Some(builtin.wasm),
+                broken: None,
                 manifest: builtin.manifest.clone(),
             }
         }));
@@ -335,6 +346,7 @@ impl PluginStore {
             state: plugin_state,
             dir: target,
             builtin: None,
+            broken: None,
         })
     }
 
@@ -342,6 +354,9 @@ impl PluginStore {
         let plugin = self
             .get(id)
             .with_context(|| format!("plugin {id} is not installed"))?;
+        if enabled && let Some(problem) = &plugin.broken {
+            bail!("{problem}");
+        }
         let mut state = self.load_state()?;
         let entry = state
             .plugins
@@ -404,16 +419,19 @@ fn tempdir_in(root: &Path) -> Result<PathBuf> {
     bail!("could not create a staging folder")
 }
 
-fn read_installed_manifest(dir: &Path, folder_name: &str) -> Result<Manifest> {
+fn read_installed_manifest(
+    dir: &Path,
+    folder_name: &str,
+) -> Result<(Manifest, Option<ManifestError>)> {
     let bytes = read_limited(&dir.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?;
-    let manifest = Manifest::parse(&bytes)?;
+    let (manifest, problem) = Manifest::parse_installed(&bytes)?;
     if manifest.id != folder_name {
         bail!(
             "the folder is named {folder_name} but the plugin id is {}",
             manifest.id
         );
     }
-    Ok(manifest)
+    Ok((manifest, problem))
 }
 
 /// Reads a regular file (not a symlink) of at most `limit` bytes.
@@ -748,6 +766,45 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_plugin_with_another_plugins_call_events_is_listed_as_broken() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let root = tmp.path().join("plugins");
+        let store = PluginStore::new(&root);
+        for id in ["hello", "other"] {
+            let source = write_folder(tmp.path(), id, r#""call""#);
+            store
+                .install(&store.inspect(&source).expect("inspect"))
+                .expect("install");
+        }
+        // As a version before the rule installed it.
+        let manifest = manifest_json("hello", r#""call""#).replace(
+            r#""permissions""#,
+            r#""call-events":["io.element.call.encryption_keys"],"permissions""#,
+        );
+        fs::write(root.join("hello").join(MANIFEST_FILE), manifest).expect("write");
+
+        let listed = store.list();
+        assert_eq!(listed.len(), 2);
+        let broken = &listed[0];
+        assert_eq!(broken.manifest.id, "hello");
+        assert!(broken.manifest.call_events.is_empty());
+        assert!(!broken.state.enabled);
+        let problem = broken.broken.as_deref().expect("says why");
+        assert!(problem.contains("app.diddy.plugin.hello"), "{problem}");
+        assert!(listed[1].state.enabled && listed[1].broken.is_none());
+        assert!(store.set_enabled("hello", true).is_err());
+
+        // An update that fixes it brings it back as the user had it, and it can be removed.
+        let fixed = write_folder(tmp.path(), "hello", r#""call""#);
+        store
+            .install(&store.inspect(&fixed).expect("inspect"))
+            .expect("update");
+        assert!(store.get("hello").expect("installed").state.enabled);
+        store.uninstall("hello").expect("uninstall");
+        assert_eq!(store.list().len(), 1);
+    }
+
+    #[test]
     fn missing_entry_and_invalid_manifest_are_rejected() {
         let tmp = tempfile::tempdir().expect("tmp");
         let store = PluginStore::new(tmp.path().join("plugins"));
@@ -863,6 +920,7 @@ mod tests {
                 .expect("manifest");
         let plugin = InstalledPlugin {
             builtin: None,
+            broken: None,
             manifest,
             state: PluginState {
                 enabled: true,

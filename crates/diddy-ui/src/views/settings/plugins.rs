@@ -264,6 +264,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let this = cx.entity();
         let id = plugin.id.clone();
+        let broken = matches!(plugin.status, PluginStatus::Broken { .. });
         let toggle = switch(cx, ("plugin-enabled", index), plugin.enabled, {
             move |enabled, _, cx| {
                 let id = id.clone();
@@ -288,6 +289,10 @@ impl SettingsView {
             } else {
                 diddy_i18n::t!("Last run failed: {{reason}}", reason = reason)
             }),
+            PluginStatus::Broken { reason } => Some(diddy_i18n::t!(
+                "This plugin cannot run: {{reason}}",
+                reason = reason
+            )),
             PluginStatus::Enabled | PluginStatus::Disabled => None,
         };
 
@@ -409,7 +414,8 @@ impl SettingsView {
             cx,
             format!("{} {}", plugin.name, plugin.version),
             Some(description.into()),
-            Some(toggle),
+            // Nothing to switch on: it can only be removed or updated.
+            (!broken).then_some(toggle),
             below,
         )
     }

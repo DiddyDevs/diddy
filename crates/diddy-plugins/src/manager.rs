@@ -94,6 +94,10 @@ pub enum PluginStatus {
         reason: String,
         disabled: bool,
     },
+    /// Its manifest is no longer accepted: it does not run until an update fixes it.
+    Broken {
+        reason: String,
+    },
 }
 
 /// A plugin as the settings view shows it.
@@ -231,13 +235,16 @@ impl Entry {
         let info = self.info();
         let manifest = &info.plugin.manifest;
         let enabled = info.plugin.state.enabled;
-        let status = match (&info.last_fault, enabled) {
-            (Some(reason), _) => PluginStatus::Crashed {
+        let status = match (&info.plugin.broken, &info.last_fault, enabled) {
+            (Some(reason), _, _) => PluginStatus::Broken {
+                reason: reason.clone(),
+            },
+            (None, Some(reason), _) => PluginStatus::Crashed {
                 reason: reason.clone(),
                 disabled: !enabled,
             },
-            (None, true) => PluginStatus::Enabled,
-            (None, false) => PluginStatus::Disabled,
+            (None, None, true) => PluginStatus::Enabled,
+            (None, None, false) => PluginStatus::Disabled,
         };
         let permissions = info.plugin.effective_permissions();
         let listed = |permission, list: &Vec<String>| {

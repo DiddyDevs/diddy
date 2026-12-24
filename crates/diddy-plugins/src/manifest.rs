@@ -26,6 +26,16 @@ const MAX_AUTHOR_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 280;
 const MAX_ENTRY_LEN: usize = 128;
 
+/// A plugin's call events are this followed by its id, or names below that.
+const EVENT_NAMESPACE: &str = "app.diddy.plugin.";
+
+/// The built-in plugins and the names they had before [`EVENT_NAMESPACE`]; installed clients
+/// speak them.
+const BUILTIN_EVENT_TYPES: [(&str, &str); 2] = [
+    ("games", "app.diddy.games"),
+    ("watch-together", "app.diddy.watch_together"),
+];
+
 /// Names Windows refuses for files and folders, whatever the extension.
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
@@ -128,8 +138,8 @@ pub struct Manifest {
     /// Version of the host API the plugin was built against.
     #[serde(default = "default_api_version")]
     pub api_version: u32,
-    /// To-device event types the plugin sends and receives in calls
-    /// (permission `call`), e.g. `app.diddy.watch_together`.
+    /// To-device event types the plugin sends and receives in calls (permission `call`):
+    /// `app.diddy.plugin.<id>` and names below it (see [`may_use_event_type`]).
     #[serde(default, rename = "call-events", skip_serializing_if = "Vec::is_empty")]
     pub call_events: Vec<String>,
     /// Host names the plugin may fetch from (permission `network`).
@@ -198,6 +208,27 @@ impl Manifest {
         Ok(manifest)
     }
 
+    /// As [`Manifest::parse`], for a plugin that is installed already: one whose only fault is
+    /// its call events is still read, without them and with what is wrong, so that it shows as
+    /// broken instead of vanishing.
+    pub fn parse_installed(bytes: &[u8]) -> Result<(Self, Option<ManifestError>), ManifestError> {
+        match Self::parse(bytes) {
+            Err(
+                problem @ ManifestError::InvalidField {
+                    field: "call-events",
+                    ..
+                },
+            ) => {
+                let mut manifest: Manifest = serde_json::from_slice(bytes)
+                    .map_err(|err| ManifestError::Malformed(err.to_string()))?;
+                manifest.call_events.clear();
+                manifest.validate()?;
+                Ok((manifest, Some(problem)))
+            }
+            parsed => parsed.map(|manifest| (manifest, None)),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ManifestError> {
         validate_id(&self.id)?;
         validate_text("name", &self.name, MAX_NAME_CHARS, true)?;
@@ -220,6 +251,20 @@ impl Manifest {
         }
         if self.api_version != API_VERSION {
             return Err(ManifestError::UnsupportedApi(self.api_version));
+        }
+        if let Some(other) = self
+            .call_events
+            .iter()
+            .find(|event_type| !may_use_event_type(&self.id, event_type))
+        {
+            return Err(ManifestError::InvalidField {
+                field: "call-events",
+                reason: format!(
+                    "{other:?} is not allowed: this plugin may use \"{EVENT_NAMESPACE}{}\" \
+                     and names below it",
+                    self.id
+                ),
+            });
         }
         validate_list("call-events", &self.call_events, validate_event_type)?;
         validate_list("hosts", &self.hosts, validate_host)?;
@@ -332,10 +377,30 @@ fn validate_list(
     Ok(())
 }
 
-/// A namespaced event type of the plugin's own (`com.example.thing`): lower
-/// case, with a dot, and nothing of the Matrix specification (`m.`), so a
-/// plugin cannot read or forge room keys, verification or other protocol
-/// messages.
+/// Whether the plugin `id` may send and receive `event_type` in calls: a name in its own part of
+/// [`EVENT_NAMESPACE`], or the older one of a built-in plugin. An allow list, because room keys,
+/// call media keys and Diddy's own protocols travel as to-device messages too, under more names
+/// than a list of refused ones would keep up with.
+pub fn may_use_event_type(id: &str, event_type: &str) -> bool {
+    BUILTIN_EVENT_TYPES.contains(&(id, event_type))
+        || event_type
+            .strip_prefix(EVENT_NAMESPACE)
+            .and_then(|rest| rest.strip_prefix(id))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Whether `event_type` is one that some plugin may use, for the checks that do not know which
+/// plugin asks.
+pub fn is_plugin_event_type(event_type: &str) -> bool {
+    validate_event_type(event_type)
+        && (event_type.starts_with(EVENT_NAMESPACE)
+            || BUILTIN_EVENT_TYPES
+                .iter()
+                .any(|(_, builtin)| *builtin == event_type))
+}
+
+/// The syntax of an event type: lower case, with a dot, and no `m.` name. Whose it may be is
+/// [`may_use_event_type`]'s to say.
 pub fn validate_event_type(event_type: &str) -> bool {
     (3..=128).contains(&event_type.len())
         && event_type.contains('.')
@@ -569,10 +634,104 @@ mod tests {
         assert_eq!(parse(&big), Err(ManifestError::TooLarge));
     }
 
+    fn with_call_events(id: &str, event_type: &str) -> String {
+        json(&format!(r#","call-events":["{event_type}"]"#))
+            .replace(r#""id":"hello""#, &format!(r#""id":"{id}""#))
+    }
+
+    #[test]
+    fn a_plugin_gets_the_names_under_its_own_id() {
+        for (id, event_type) in [
+            ("hello", "app.diddy.plugin.hello"),
+            ("hello", "app.diddy.plugin.hello.state"),
+            ("hello", "app.diddy.plugin.hello.a_b.c-d"),
+            ("my_plugin-2", "app.diddy.plugin.my_plugin-2"),
+        ] {
+            let manifest = parse(&with_call_events(id, event_type)).expect(event_type);
+            assert_eq!(manifest.call_events, [event_type]);
+            assert!(is_plugin_event_type(event_type), "{event_type}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_gets_no_other_name() {
+        for (id, event_type) in [
+            // The media keys of a call, the keys of a room's history and pushed secrets.
+            ("hello", "io.element.call.encryption_keys"),
+            ("hello", "io.element.msc4268.room_key_bundle"),
+            ("hello", "io.element.msc4385.secret.push"),
+            // Diddy's own protocols.
+            ("hello", "app.diddy.call.companion.control"),
+            ("hello", "app.diddy.hello"),
+            // The built-in names belong to the built-in ids, each to its own.
+            ("hello", "app.diddy.games"),
+            ("watch-together", "app.diddy.games"),
+            ("games", "app.diddy.watch_together"),
+            ("games", "app.diddy.games.more"),
+            // Another plugin's, also where one id is the start of the other.
+            ("a", "app.diddy.plugin.ab"),
+            ("a", "app.diddy.plugin.ab.state"),
+            ("a", "app.diddy.plugin.a-b"),
+            ("ab", "app.diddy.plugin.a"),
+            ("hello", "app.diddy.plugin"),
+            ("hello", "com.example.hello"),
+        ] {
+            assert!(!may_use_event_type(id, event_type), "{id} {event_type}");
+            let error = parse(&with_call_events(id, event_type)).expect_err(event_type);
+            let text = error.to_string();
+            assert!(
+                text.contains(event_type) && text.contains(&format!("\"app.diddy.plugin.{id}\"")),
+                "{text}"
+            );
+        }
+        for other in [
+            "io.element.call.encryption_keys",
+            "app.diddy.call.companion.control",
+            "app.diddy.pluginx",
+            "app.diddy.plugin.",
+        ] {
+            assert!(!is_plugin_event_type(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_plugins_keep_their_wire_names() {
+        for (manifest, event_type) in [
+            (
+                include_str!("../../diddy-games-plugin/plugin.json"),
+                "app.diddy.games",
+            ),
+            (
+                include_str!("../../diddy-watch-together-plugin/plugin.json"),
+                "app.diddy.watch_together",
+            ),
+        ] {
+            let manifest = parse(manifest).expect("shipped manifest");
+            assert_eq!(manifest.call_events, [event_type]);
+            assert!(is_plugin_event_type(event_type));
+        }
+    }
+
+    #[test]
+    fn an_installed_plugin_with_another_name_is_read_as_broken() {
+        let bytes = with_call_events("hello", "io.element.call.encryption_keys");
+        let (manifest, problem) = Manifest::parse_installed(bytes.as_bytes()).expect("still read");
+        assert!(manifest.call_events.is_empty());
+        assert_eq!(problem, parse(&bytes).err());
+
+        let fine = with_call_events("hello", "app.diddy.plugin.hello");
+        let (_, problem) = Manifest::parse_installed(fine.as_bytes()).expect("valid");
+        assert_eq!(problem, None);
+        // Anything else wrong with it is wrong as before.
+        let worse = bytes.replace("hello.wasm", "../hello.wasm");
+        assert!(matches!(
+            Manifest::parse_installed(worse.as_bytes()),
+            Err(ManifestError::InvalidEntry(_))
+        ));
+    }
+
     #[test]
     fn call_events_must_be_namespaced_and_not_matrix_ones() {
-        let manifest = parse(&json(r#","call-events":["app.diddy.watch_together"]"#)).unwrap();
-        assert_eq!(manifest.call_events, ["app.diddy.watch_together"]);
         for bad in [
             "m.room_key",
             "m.key.verification.start",
@@ -586,10 +745,12 @@ mod tests {
             assert!(!validate_event_type(bad), "{bad}");
             assert!(parse(&json(&format!(r#","call-events":["{bad}"]"#))).is_err());
         }
-        assert!(
-            parse(&json(r#","call-events":["a.b","a.b"]"#)).is_err(),
-            "listed twice"
-        );
+        // The syntax also counts inside the plugin's own names.
+        for bad in ["app.diddy.plugin.hello.", "app.diddy.plugin.hello..b"] {
+            assert!(parse(&with_call_events("hello", bad)).is_err(), "{bad}");
+        }
+        let twice = r#","call-events":["app.diddy.plugin.hello","app.diddy.plugin.hello"]"#;
+        assert!(parse(&json(twice)).is_err(), "listed twice");
     }
 
     #[test]
