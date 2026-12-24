@@ -332,6 +332,14 @@ fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
         .map(|picture| std::sync::Arc::new(picture.into_rgba8()))
 }
 
+/// Tells `apply` whether the theme is dark, now and whenever another one is chosen: for the parts
+/// of the screen that the system draws.
+pub fn follow_theme(cx: &mut App, apply: impl Fn(bool) + 'static) {
+    apply(cx.global::<theme::Theme>().dark);
+    cx.observe_global::<theme::Theme>(move |cx| apply(cx.global::<theme::Theme>().dark))
+        .detach();
+}
+
 pub fn show_main_window(cx: &mut App) {
     if let Some(window) = cx.windows().first() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -376,6 +384,13 @@ fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) 
 /// by the app; without it sharing the screen starts by itself.
 pub struct AskForScreen(pub fn());
 impl gpui::Global for AskForScreen {}
+
+/// What a dialog for files answers: the paths, or `None` when nothing was chosen.
+pub type PickedFiles = anyhow::Result<Option<Vec<std::path::PathBuf>>>;
+
+/// Opens the photo library, where photos are not files (iOS). Set by the app.
+pub struct PhotoLibrary(pub fn() -> std::pin::Pin<Box<dyn Future<Output = PickedFiles>>>);
+impl gpui::Global for PhotoLibrary {}
 
 /// Optional initial value for the editable server field.
 pub struct DefaultHomeserver(pub String);

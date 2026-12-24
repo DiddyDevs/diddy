@@ -1,5 +1,6 @@
 use diddy_core::{AppPaths, Core};
 use gpui::AppLifecyclePhase;
+use gpui_platform_ios::StatusBarContentStyle;
 
 use crate::system;
 
@@ -28,6 +29,10 @@ pub fn run() {
         .run(move |cx| {
             cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
             cx.set_global(diddy_ui::AskForScreen(system::ask_for_screen));
+            cx.set_global(diddy_ui::PhotoLibrary(|| {
+                let picked = gpui_platform_ios::ios::pick_photos();
+                Box::pin(async move { picked.await.unwrap_or(Ok(None)) })
+            }));
             let phone = core.clone();
             cx.on_app_lifecycle(move |phase, _| {
                 // The camera pauses there; the computer this phone works for shows it.
@@ -42,5 +47,12 @@ pub fn run() {
                 cx,
             );
             diddy_ui::open_main_window(cx);
+            diddy_ui::follow_theme(cx, |dark| {
+                gpui_platform_ios::ios::set_status_bar_style(if dark {
+                    StatusBarContentStyle::Light
+                } else {
+                    StatusBarContentStyle::Dark
+                });
+            });
         });
 }

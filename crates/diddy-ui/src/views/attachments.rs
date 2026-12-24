@@ -190,18 +190,35 @@ impl Attachments {
             multiple: true,
             prompt: Some(diddy_i18n::t!("Attach").into()),
         });
+        // A dialog that went away without an answer is one that was closed.
+        self.stage_picked(async move { picked.await.unwrap_or(Ok(None)) }, cx);
+    }
+
+    /// Opens the photo library and stages what the user picks.
+    pub fn pick_photos(&mut self, cx: &mut Context<Self>) {
+        if let Some(library) = cx.try_global::<crate::PhotoLibrary>() {
+            let picked = (library.0)();
+            self.stage_picked(picked, cx);
+        }
+    }
+
+    fn stage_picked(
+        &self,
+        picked: impl Future<Output = crate::PickedFiles> + 'static,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => this.stage_paths(&paths, cx),
-                Ok(Err(err)) => {
+                Ok(Some(paths)) => this.stage_paths(&paths, cx),
+                Err(err) => {
                     this.notice = Some(diddy_i18n::t!(
                         "Could not open the file dialog: {{error}}",
                         error = format!("{err:#}")
                     ));
                     cx.notify();
                 }
-                _ => {}
+                Ok(None) => {}
             })
             .ok();
         })

@@ -27,6 +27,8 @@ path = "src/main.rs"
 diddy-core.workspace = true
 diddy-ui.workspace = true
 gpui_platform.workspace = true
+# The photo library and the status bar, which `gpui_platform` does not pass on.
+gpui_platform_ios = "0.3.0"
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

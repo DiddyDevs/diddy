@@ -1184,6 +1184,20 @@ impl Workspace {
         } else {
             menu
         };
+        let photos = self.attachments.clone();
+        let photo_view = view.clone();
+        let menu = if cx.has_global::<crate::PhotoLibrary>() {
+            menu.item_with_icon(
+                diddy_i18n::t!("Photos & Videos"),
+                Icon::Photo,
+                move |_, _, cx| {
+                    close(photo_view.clone(), cx);
+                    photos.update(cx, |attachments, cx| attachments.pick_photos(cx));
+                },
+            )
+        } else {
+            menu
+        };
         Some(
             menu.item_with_icon(
                 diddy_i18n::t!("Attach file"),

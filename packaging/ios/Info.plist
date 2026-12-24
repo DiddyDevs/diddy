@@ -89,6 +89,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<!-- What the user saves is in Diddy's folder of the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<!-- A call goes on with the screen locked or another app in front. -->
 	<key>UIBackgroundModes</key>
 	<array>

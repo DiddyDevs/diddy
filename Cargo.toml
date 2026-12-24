@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "vendor/*"]
 # Upstream code with its own lints and test fonts; see its README.
-exclude = ["vendor/gpui_renderer_wgpu"]
+exclude = ["vendor/gpui_platform_ios", "vendor/gpui_renderer_wgpu"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -152,6 +152,8 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 # GPUI 0.3.0's Linux text system with one fix: fallback fonts may lack Latin
 # glyphs, so Noto Color Emoji can draw emoji (#644). Drop once upstream has it.
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+# GPUI 0.3.0 for iOS with dialogs for files and photos. Drop once upstream has them.
+gpui_platform_ios = { path = "vendor/gpui_platform_ios" }
 
 # MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
 # source with another revision of itself, so forward its two SDK imports.
