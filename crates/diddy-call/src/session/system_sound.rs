@@ -20,11 +20,18 @@ pub(super) struct SystemSound {
 }
 
 impl SystemSound {
-    pub async fn start(call: &LiveKitCall) -> Result<Self> {
+    /// `from_phone`: what a phone's screen recording brings along. Otherwise the system's sound.
+    pub async fn start(
+        call: &LiveKitCall,
+        from_phone: Option<async_channel::Receiver<Vec<i16>>>,
+    ) -> Result<Self> {
         // The capture first: where it cannot run, nothing is published.
-        let capture = tokio::task::spawn_blocking(system_audio::start)
-            .await
-            .context("the sound capture stopped unexpectedly")??;
+        let capture: Box<dyn SystemAudioCapture> = match from_phone {
+            Some(blocks) => Box::new(PhoneSound(blocks)),
+            None => tokio::task::spawn_blocking(system_audio::start)
+                .await
+                .context("the sound capture stopped unexpectedly")??,
+        };
         let track = call
             .publish(PublishOptions {
                 kind: MediaStreamKind::ScreenShareAudio,
@@ -50,6 +57,19 @@ impl SystemSound {
     /// For a task the actor has already joined.
     pub async fn finish(self, call: Option<&LiveKitCall>) {
         retract(call, MediaStreamKind::ScreenShareAudio, "the system sound").await;
+    }
+}
+
+/// The sound of the other apps on a phone, see `broadcast`.
+struct PhoneSound(async_channel::Receiver<Vec<i16>>);
+
+impl SystemAudioCapture for PhoneSound {
+    fn blocks(&self) -> async_channel::Receiver<Vec<i16>> {
+        self.0.clone()
+    }
+
+    fn failure(&self) -> Option<String> {
+        None
     }
 }
 

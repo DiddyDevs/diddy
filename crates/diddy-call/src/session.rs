@@ -306,6 +306,26 @@ pub async fn list_camera_devices() -> Result<Vec<MediaDevice>> {
     camera::list_devices().await
 }
 
+async fn start_capture(
+    track: Arc<dyn matrix_rtc_transport::LocalTrackHandle>,
+    source: Option<ShareSource>,
+) -> Result<ScreenCapture> {
+    #[cfg(target_os = "ios")]
+    {
+        let _ = source;
+        ScreenCapture::of_this_phone(track)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // Lets a test play the extension of a phone, see crates/diddy/TEST_CONTROL.md.
+        #[cfg(feature = "test-control")]
+        if std::env::var_os("DIDDY_TEST_PHONE_SCREEN").is_some() {
+            return ScreenCapture::of_this_phone(track);
+        }
+        ScreenCapture::start(track, source).await
+    }
+}
+
 /// Screens and windows that can be shared; call from a blocking thread.
 pub fn list_share_sources() -> Vec<ShareSource> {
     screen::list_sources()
@@ -1162,7 +1182,7 @@ impl Actor {
             .publish(share_quality::share_publish_options())
             .await
             .context(CallFailure::PublishScreenShare)?;
-        match ScreenCapture::start(track.clone(), source).await {
+        match start_capture(track.clone(), source).await {
             Ok(capture) => {
                 self.screen = Some(Screen { capture });
                 self.sync_system_sound().await;
@@ -1191,8 +1211,13 @@ impl Actor {
     /// Publishes or retracts the system sound to match the switch and the
     /// share. A failure leaves the share without sound.
     async fn sync_system_sound(&mut self) {
-        let wanted =
-            self.share_system_sound && self.screen.is_some() && crate::system_audio_supported();
+        let from_phone = self
+            .screen
+            .as_ref()
+            .and_then(|screen| screen.capture.sound());
+        let wanted = self.share_system_sound
+            && self.screen.is_some()
+            && (from_phone.is_some() || crate::system_audio_supported());
         if !wanted {
             self.system_sound_error = None;
             if let Some(sound) = self.system_sound.take() {
@@ -1206,7 +1231,7 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        match SystemSound::start(call).await {
+        match SystemSound::start(call, from_phone).await {
             Ok(sound) => {
                 self.system_sound = Some(sound);
                 self.system_sound_error = None;

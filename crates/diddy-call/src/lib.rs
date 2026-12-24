@@ -39,6 +39,11 @@ pub mod view;
 
 #[cfg(feature = "livekit")]
 pub mod audio;
+#[cfg(all(
+    feature = "livekit",
+    any(target_os = "ios", feature = "test-control", test)
+))]
+mod broadcast;
 #[cfg(feature = "livekit")]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
