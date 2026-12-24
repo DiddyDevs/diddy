@@ -321,16 +321,15 @@ impl CompanionDialog {
 
     fn connected(&self, view: &CompanionView, cx: &mut Context<Self>) -> AnyElement {
         let switches = [Part::Camera, Part::Microphone].map(|part| {
-            let core = self.state.read(cx).core().clone();
             h_flex()
                 .gap(px(12.))
                 .child(icon(part_icon(part), px(18.)))
                 .child(div().flex_1().child(part.label()))
                 .child(
                     Toggle::new(("companion-switch", part as usize), part.of(view.sends))
-                        .on_change(move |on, _, _| match part {
-                            Part::Microphone => core.switch_companion(Some(on), None),
-                            _ => core.switch_companion(None, Some(on)),
+                        .on_change(move |on, _, cx| match part {
+                            Part::Microphone => crate::companion::switch(Some(on), None, cx),
+                            _ => crate::companion::switch(None, Some(on), cx),
                         }),
                 )
         });

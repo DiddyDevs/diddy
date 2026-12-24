@@ -27,3 +27,24 @@ file = "companion_model.rs"
 find = "session.deafened && !session.muted && std::mem::take(&mut self.returned)"
 plant = "false"
 rule = "deafened, no microphone is open"
+
+[[bug]]
+name = "phone-old-report-reopens-microphone"
+file = "companion_model.rs"
+find = "owed.open &= !owed.microphone_off_here"
+plant = "()"
+rule = "switched off, no microphone opens by itself"
+
+[[bug]]
+name = "phone-leaves-and-a-switched-off-camera-opens"
+file = "companion_model.rs"
+find = "owed.camera && owed.camera_open"
+plant = "owed.camera"
+rule = "switched off, no camera opens by itself"
+
+[[bug]]
+name = "phone-old-report-reopens-camera"
+file = "companion_model.rs"
+find = "owed.camera_open &= !owed.camera_off_here"
+plant = "()"
+rule = "switched off, no camera opens by itself"

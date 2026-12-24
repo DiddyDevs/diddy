@@ -205,7 +205,7 @@ fn set_muted(muted: bool, cx: &mut App) {
     }
     let state = AppState::global(cx).read(cx);
     if state.calls.phone_microphone().is_some() {
-        state.core().switch_companion(Some(!muted), None);
+        crate::companion::switch(Some(!muted), None, cx);
         return;
     }
     let future = state.core().set_call_muted(muted);

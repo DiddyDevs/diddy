@@ -44,12 +44,18 @@ pub enum Action {
 
 /// Keeps the call in step with the phone. Two microphones of one person
 /// would echo, so this computer's own microphone and camera are off while the
-/// phone sends, and come back once it is gone.
+/// phone sends. Once it is gone, what was on there last comes back here.
 #[derive(Clone, Debug, Default)]
 pub struct Follow {
     /// We switched our microphone off and owe it back.
     microphone: bool,
     camera: bool,
+    /// The phone's camera was on last. Only then ours opens again.
+    camera_open: bool,
+    /// A button here switched the phone's microphone or camera off. A report
+    /// the phone sent before it heard of that can still say "on".
+    microphone_off_here: bool,
+    camera_off_here: bool,
     /// The deafen here switched the phone's microphone off.
     deafened: bool,
     /// The microphone button was on: the phone's microphone is, or would be
@@ -62,6 +68,17 @@ pub struct Follow {
 }
 
 impl Follow {
+    /// A button here switched the phone's microphone or camera. The deafen's
+    /// own switching is not a press.
+    pub fn pressed(&mut self, microphone: Option<bool>, camera: Option<bool>) {
+        if let Some(on) = microphone {
+            self.microphone_off_here = !on;
+        }
+        if let Some(on) = camera {
+            self.camera_off_here = !on;
+        }
+    }
+
     /// `key_decides`: with push to talk the key opens the microphone, not
     /// what it was before.
     pub fn step(
@@ -76,7 +93,18 @@ impl Follow {
         };
         let mut actions = Vec::new();
         let Some(view) = connected(view).filter(|view| view.room_id == session.room_id) else {
-            let owed = std::mem::take(self);
+            // What says that the phone is gone also has what it sent last,
+            // which can be news: both can arrive at once.
+            if let Some(last) = view
+                .filter(|view| matches!(view.phase, CompanionPhase::Left | CompanionPhase::Lost))
+            {
+                self.open = last.sends.microphone || self.deafened;
+                self.camera_open = last.sends.camera;
+            }
+            let mut owed = std::mem::take(self);
+            // The press here has the last word over what the phone sent.
+            owed.open &= !owed.microphone_off_here;
+            owed.camera_open &= !owed.camera_off_here;
             self.returned = owed.returned;
             if owed.microphone && owed.open && !session.deafened && !key_decides {
                 self.returned = true;
@@ -84,7 +112,7 @@ impl Follow {
             } else if session.deafened && !session.muted && std::mem::take(&mut self.returned) {
                 actions.push(Action::OwnMicrophone(false));
             }
-            if owed.camera {
+            if owed.camera && owed.camera_open {
                 actions.push(Action::OwnCamera(true));
             }
             return actions;
@@ -108,6 +136,7 @@ impl Follow {
             actions.push(Action::PhoneMicrophone(true));
         }
         self.open = view.sends.microphone || self.deafened;
+        self.camera_open = view.sends.camera;
         if let Some(phone) = member_of_phone(view, session)
             && self.silenced.as_deref() != Some(phone)
         {
@@ -379,6 +408,76 @@ mod tests {
             [Action::OwnMicrophone(true), Action::OwnCamera(true)]
         );
         assert_eq!(follow.step(None, Some(&paused), false), []);
+    }
+
+    #[test]
+    fn a_camera_switched_off_stays_off_when_the_phone_is_gone() {
+        let on = view(CompanionPhase::Connected);
+        let mut off = on.clone();
+        off.sends.camera = false;
+        let mut lost = view(CompanionPhase::Lost);
+        let handed_over = session(true, false, false);
+        // Whether our camera comes back after the phone takes it over, `steps`
+        // happen and `gone` is what says that it is not there any more.
+        let back = |steps: &dyn Fn(&mut Follow), gone: Option<&CompanionView>| {
+            let mut follow = Follow::default();
+            let _ = follow.step(Some(&on), Some(&session(false, true, false)), false);
+            steps(&mut follow);
+            follow
+                .step(gone, Some(&handed_over), false)
+                .contains(&Action::OwnCamera(true))
+        };
+        let step = |follow: &mut Follow, view| {
+            let _ = follow.step(Some(view), Some(&handed_over), false);
+        };
+        assert!(back(&|_| {}, Some(&lost)));
+        assert!(back(&|_| {}, None));
+        // Switched off here, and the report arrives or not.
+        assert!(!back(
+            &|f| {
+                f.pressed(None, Some(false));
+                step(f, &off);
+            },
+            None
+        ));
+        assert!(!back(&|f| f.pressed(None, Some(false)), Some(&lost)));
+        // A report from before the press still says "on".
+        assert!(!back(
+            &|f| {
+                f.pressed(None, Some(false));
+                step(f, &off);
+                step(f, &on);
+            },
+            Some(&lost)
+        ));
+        // Switched off on the phone, also when that comes with the loss.
+        assert!(!back(&|f| step(f, &off), None));
+        lost.sends.camera = false;
+        assert!(!back(&|_| {}, Some(&lost)));
+        // Switched on again. A phone that has not started its camera yet says
+        // "off" first; that counts no longer once it says "on".
+        lost.sends.camera = true;
+        assert!(back(
+            &|f| {
+                step(f, &off);
+                f.pressed(None, Some(false));
+                f.pressed(None, Some(true));
+                step(f, &on);
+            },
+            Some(&lost)
+        ));
+    }
+
+    #[test]
+    fn an_old_report_does_not_reopen_a_microphone_switched_off() {
+        let mut follow = Follow::default();
+        let phone = view(CompanionPhase::Connected);
+        let handed_over = session(true, false, false);
+        let _ = follow.step(Some(&phone), Some(&session(false, false, false)), false);
+        // Sent before the phone heard of the press, so it still says "on".
+        follow.pressed(Some(false), None);
+        let _ = follow.step(Some(&phone), Some(&handed_over), false);
+        assert_eq!(follow.step(None, Some(&handed_over), false), []);
     }
 
     #[test]
