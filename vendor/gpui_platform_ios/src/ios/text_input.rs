@@ -857,7 +857,9 @@ impl TextInputView {
             gpui::size(px(1.), field.size.height),
         );
         self.ivars().menu_target.set(native_rect(line));
-        self.present_edit_menu();
+        // Not from within the app's own event: UIKit asks at once what can be done with the text,
+        // and the window that knows is still busy with the finger.
+        self.present_edit_menu_after(0.);
     }
 
     fn present_edit_menu(&self) {
@@ -874,8 +876,12 @@ impl TextInputView {
 
     /// After selecting something the menu offers what one can do with it.
     fn reopen_edit_menu(&self) {
+        self.present_edit_menu_after(0.25);
+    }
+
+    fn present_edit_menu_after(&self, seconds: f64) {
         unsafe {
-            self.performSelector_withObject_afterDelay(sel!(presentEditMenu), None, 0.25);
+            self.performSelector_withObject_afterDelay(sel!(presentEditMenu), None, seconds);
         }
     }
 
