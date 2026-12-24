@@ -65,7 +65,6 @@ pub(crate) type Output<'a> = &'a mut dyn FnMut(u32, u16, Vec<i16>) -> Result<()>
 /// find the format; the content decides. Ogg Opus, the format of voice
 /// messages, is tried first, then everything symphonia reads.
 pub fn decode_track(bytes: Arc<Vec<u8>>, extension: &str) -> Result<TrackPcm> {
-    crate::mp4::check(&bytes)?;
     if bytes.starts_with(b"OggS") {
         match collect(|out| drain(&mut OpusPackets::new(Cursor::new(bytes.as_slice()))?, out)) {
             Ok(track) => return Ok(track),
@@ -313,17 +312,33 @@ pub(crate) fn decode_symphonia(
 
 /// Reads the header of a file, up to where its samples start.
 pub(crate) fn open_symphonia(
-    mut source: Box<dyn symphonia::core::io::MediaSource>,
+    source: Box<dyn symphonia::core::io::MediaSource>,
     extension: &str,
 ) -> Result<Box<dyn FormatReader>> {
     let streamed = !source.is_seekable();
     let len = source.byte_len();
-    crate::mp4::check_source(&mut *source, streamed, len, MAX_TRACK_SAMPLES as u64)?;
     let input = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
         hint.with_extension(extension);
     }
+    let format = get_probe()
+        .probe(
+            &hint,
+            input,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .context("this audio format is not supported")?;
+    if format.format_info().short_name != "isomp4" {
+        return Ok(format);
+    }
+    // Opening the MP4 reader does not read its fragments. Check the fragment runs
+    // before its first packet, and rewind before reading it again.
+    let mut input = format.into_inner();
+    input.seek(std::io::SeekFrom::Start(0))?;
+    crate::mp4::check_source(&mut input, streamed, len, MAX_TRACK_SAMPLES as u64)?;
+    input.seek(std::io::SeekFrom::Start(0))?;
     get_probe()
         .probe(
             &hint,

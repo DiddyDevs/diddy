@@ -18,6 +18,10 @@ struct Header {
     end: usize,
 }
 
+/// An MP4 is checked from its first box. Symphonia also finds `ftyp` behind other bytes and
+/// metadata; following it there would mean repeating its search, so such a file is refused.
+const NOT_AT_START: &str = "mp4 does not start with ftyp";
+
 /// Bits in a `trun` that make the size or duration of each sample listed.
 const PER_SAMPLE: u32 = 0x100 | 0x200 | 0x400 | 0x800;
 
@@ -79,10 +83,10 @@ fn header(bytes: &[u8], pos: usize, end: usize) -> Result<Header> {
 
 /// Checks the top-level boxes for fragmented tracks whose runs cannot fit.
 ///
-/// Only files starting with `ftyp` are looked at. Anything else is left to symphonia.
+/// Only for what Symphonia opened with its MP4 reader.
 pub(crate) fn check(bytes: &[u8]) -> Result<()> {
     if bytes.get(4..8) != Some(b"ftyp") {
-        return Ok(());
+        bail!(NOT_AT_START);
     }
     let mut pos = 0;
     let mut trexs = Vec::new();
@@ -117,25 +121,80 @@ fn parse_moov(bytes: &[u8], moov: Header, trexs: &mut Vec<(u32, u32)>) -> Result
     let mut pos = moov.body;
     while pos < moov.end {
         let box_ = header(bytes, pos, moov.end)?;
-        if box_.kind == *b"mvex" {
-            let mut m = box_.body;
-            while m < box_.end {
-                let inner = header(bytes, m, box_.end)?;
-                if inner.kind == *b"trex" {
-                    if inner.end - inner.body < 24 {
-                        bail!("mp4 trex too short");
+        match &box_.kind {
+            b"mvex" => {
+                let mut m = box_.body;
+                while m < box_.end {
+                    let inner = header(bytes, m, box_.end)?;
+                    if inner.kind == *b"trex" {
+                        if inner.end - inner.body < 24 {
+                            bail!("mp4 trex too short");
+                        }
+                        // The extended header, then track_id, sample description index,
+                        // sample duration and sample size.
+                        trexs.push((
+                            read_u32(bytes, inner.body + 4)?,
+                            read_u32(bytes, inner.body + 16)?,
+                        ));
                     }
-                    // The extended header, then track_id, sample description index,
-                    // sample duration and sample size.
-                    trexs.push((
-                        read_u32(bytes, inner.body + 4)?,
-                        read_u32(bytes, inner.body + 16)?,
-                    ));
+                    m = inner.end;
                 }
-                m = inner.end;
             }
+            b"udta" => parse_udta(bytes, box_)?,
+            _ => {}
         }
         pos = box_.end;
+    }
+    Ok(())
+}
+
+/// A box header in metadata, where lying about a length is refused right away.
+fn tag_header(bytes: &[u8], pos: usize, end: usize) -> Result<Header> {
+    header(bytes, pos, end).map_err(|_| anyhow::anyhow!("declared length is too large"))
+}
+
+/// The `udta` of a movie, looking for its metadata.
+fn parse_udta(bytes: &[u8], udta: Header) -> Result<()> {
+    let mut pos = udta.body;
+    while pos < udta.end {
+        let box_ = tag_header(bytes, pos, udta.end)?;
+        if box_.kind == *b"meta" {
+            parse_meta(bytes, box_)?;
+        }
+        pos = box_.end;
+    }
+    Ok(())
+}
+
+/// The `meta` box of a movie, after its 4-byte header, looking for `ilst`.
+fn parse_meta(bytes: &[u8], meta: Header) -> Result<()> {
+    if meta.body + 4 > meta.end {
+        bail!("mp4 meta too short");
+    }
+    let mut pos = meta.body + 4;
+    while pos < meta.end {
+        let box_ = tag_header(bytes, pos, meta.end)?;
+        if box_.kind == *b"ilst" {
+            parse_ilst(bytes, box_)?;
+        }
+        pos = box_.end;
+    }
+    Ok(())
+}
+
+/// Every tag in `ilst`, and every child of a tag, must fit in the box that holds it.
+fn parse_ilst(bytes: &[u8], ilst: Header) -> Result<()> {
+    let mut pos = ilst.body;
+    while pos < ilst.end {
+        let tag = tag_header(bytes, pos, ilst.end)?;
+        if tag.kind != *b"mean" && tag.kind != *b"name" {
+            let mut at = tag.body;
+            while at < tag.end {
+                let child = tag_header(bytes, at, tag.end)?;
+                at = child.end;
+            }
+        }
+        pos = tag.end;
     }
     Ok(())
 }
@@ -474,10 +533,99 @@ fn scan_moov<R: Read + Seek + ?Sized>(
                 inner = end;
             }
         }
+        if header.kind == *b"udta" {
+            scan_udta(reader, header, file_len)?;
+        }
         let Some(end) = header.end else { break };
         pos = end;
     }
     Ok(fragmented)
+}
+
+fn scan_tag_header<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    parent_end: Option<u64>,
+    file_len: Option<u64>,
+) -> Result<Option<StreamHeader>> {
+    read_header(reader, parent_end, file_len)
+        .map_err(|_| anyhow::anyhow!("declared length is too large"))
+}
+
+fn scan_udta<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    udta: StreamHeader,
+    file_len: Option<u64>,
+) -> Result<()> {
+    let Some(end) = udta.end else { return Ok(()) };
+    let mut pos = udta.body;
+    while pos < end {
+        seek_to(reader, pos)?;
+        let Some(box_) = scan_tag_header(reader, Some(end), file_len)? else {
+            break;
+        };
+        if box_.kind == *b"meta" {
+            scan_meta(reader, box_, file_len)?;
+        }
+        let Some(next) = box_.end else { break };
+        pos = next;
+    }
+    Ok(())
+}
+
+fn scan_meta<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    meta: StreamHeader,
+    file_len: Option<u64>,
+) -> Result<()> {
+    let Some(end) = meta.end else {
+        return Ok(());
+    };
+    if meta.body + 4 > end {
+        bail!("mp4 meta too short");
+    }
+    let mut pos = meta.body + 4;
+    while pos < end {
+        seek_to(reader, pos)?;
+        let Some(box_) = scan_tag_header(reader, Some(end), file_len)? else {
+            break;
+        };
+        if box_.kind == *b"ilst" {
+            scan_ilst(reader, box_, file_len)?;
+        }
+        let Some(next) = box_.end else { break };
+        pos = next;
+    }
+    Ok(())
+}
+
+fn scan_ilst<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    ilst: StreamHeader,
+    file_len: Option<u64>,
+) -> Result<()> {
+    let Some(end) = ilst.end else { return Ok(()) };
+    let mut pos = ilst.body;
+    while pos < end {
+        seek_to(reader, pos)?;
+        let Some(tag) = scan_tag_header(reader, Some(end), file_len)? else {
+            break;
+        };
+        if tag.kind != *b"mean" && tag.kind != *b"name" {
+            let Some(tag_end) = tag.end else { break };
+            let mut at = tag.body;
+            while at < tag_end {
+                seek_to(reader, at)?;
+                let Some(child) = scan_tag_header(reader, Some(tag_end), file_len)? else {
+                    break;
+                };
+                let Some(next) = child.end else { break };
+                at = next;
+            }
+        }
+        let Some(next) = tag.end else { break };
+        pos = next;
+    }
+    Ok(())
 }
 
 /// Checks a `moof`'s runs against its `tfhd` and the `mvex`'s `trex`, adding their claims to
@@ -591,7 +739,8 @@ fn scan_moof<R: Read + Seek + ?Sized>(
     Ok(())
 }
 
-/// Checks the boxes of an MP4 that a reader brings, before symphonia reads it.
+/// Checks the boxes of an MP4 that a reader brings, after symphonia has chosen its MP4
+/// reader and before its track reads packets.
 ///
 /// While streamed, stopped before the media data, a fragmented MP4 is refused: the
 /// caller then opens the whole file instead, where every run is checked. A complete
@@ -617,7 +766,7 @@ fn check_at<R: Read + Seek + ?Sized>(
     seek_to(reader, 0)?;
     let mut head = [0u8; 8];
     if read_some(reader, &mut head)? < 8 || head[4..8] != *b"ftyp" {
-        return Ok(());
+        bail!(NOT_AT_START);
     }
     let mut pos = 0;
     let mut trexs = Vec::new();

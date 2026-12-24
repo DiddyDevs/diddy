@@ -80,8 +80,7 @@ fn read(
     max_seconds: usize,
     mode: Mode,
 ) -> Result<(PcmClip, bool)> {
-    crate::mp4::check(&bytes)?;
-    let input = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+    let input = MediaSourceStream::new(Box::new(Cursor::new(bytes.as_slice())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(extension);
     let mut format = get_probe().probe(
@@ -90,6 +89,9 @@ fn read(
         FormatOptions::default(),
         MetadataOptions::default(),
     )?;
+    if format.format_info().short_name == "isomp4" {
+        crate::mp4::check(&bytes)?;
+    }
     let track = format
         .default_track(TrackType::Audio)
         .context("no audio track")?;

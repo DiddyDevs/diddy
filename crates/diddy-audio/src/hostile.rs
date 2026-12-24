@@ -2,9 +2,13 @@
 //! answered by aborting the process, running for hours or allocating gigabytes. A file that
 //! declares more than it can hold is refused.
 
+use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use crate::decode::decode;
+use crate::feed::PcmFeed;
 use crate::track::decode_track;
 
 /// What both ways of decoding say when they refuse `bytes`.
@@ -14,9 +18,11 @@ fn refusals(bytes: Vec<u8>, extension: &str) -> [String; 2] {
     [clip, track].map(|result| format!("{:#}", result.expect_err("the file is hostile")))
 }
 
-fn assert_refused(bytes: Vec<u8>, extension: &str) {
-    let [clip, track] = refusals(bytes, extension);
-    assert!(!clip.is_empty() && !track.is_empty());
+fn assert_refused(bytes: Vec<u8>, extension: &str, why: &str) {
+    let messages = refusals(bytes, extension);
+    for message in messages {
+        assert!(message.contains(why), "{message}");
+    }
 }
 
 fn joined(parts: &[&[u8]]) -> Vec<u8> {
@@ -175,8 +181,67 @@ fn a_tag_that_claims_terabytes_is_refused() {
     ]);
     let hdlr = joined(&[&[0; 4], b"mdir", &[0; 13]]);
     let meta = full(b"meta", 0, &joined(&[&full(b"hdlr", 0, &hdlr), &list]));
-    let file = joined(&[&ftyp(), &boxed(b"moov", &boxed(b"udta", &meta))]);
-    assert_refused(file, "m4a");
+    let udta = boxed(b"udta", &meta);
+    let tables = Tables::of(16);
+    let moov = tables.moov(0, &udta);
+    let offset = (ftyp().len() + moov.len() + 8) as u32;
+    let file = joined(&[
+        &ftyp(),
+        &tables.moov(offset, &udta),
+        &boxed(b"mdat", &[1; 32]),
+    ]);
+    assert_refused(file, "m4a", "declared length is too large");
+}
+
+/// Things Symphonia's probe skips on its way to the `ftyp` of an MP4.
+const LEADING: [&[u8]; 3] = [
+    // A wrong MP3 sync that does not score.
+    &[0xff, 0xfa, 0x00, 0x00, 0x01, 0x02, 0x03],
+    // ID3 tags whose size is not written as ID3 says, which Symphonia reads all the same.
+    b"ID3\x04\x00\x00\x80\x00\x00\x00",
+    b"ID3\x03\x00\x00\x80\x00\x00\x00",
+];
+
+const NOT_AT_START: &str = "mp4 does not start with ftyp";
+
+/// Runs a decoding call and returns what it says, but panics if it hangs.
+fn within<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(what());
+    });
+    wait.recv_timeout(Duration::from_secs(5))
+        .expect("the hostile file was never refused")
+}
+
+#[test]
+fn a_fragment_after_leading_bytes_is_refused_in_a_clip_and_a_track() {
+    for leading in LEADING {
+        let bytes = joined(&[leading, &fragmented(8, 2)]);
+        for message in within(move || refusals(bytes, "m4a")) {
+            assert!(message.contains(NOT_AT_START), "{message}");
+        }
+    }
+}
+
+#[test]
+fn a_fragment_after_leading_bytes_is_refused_while_streaming() {
+    for leading in LEADING {
+        let bytes = joined(&[leading, &fragmented(8, 2)]);
+        let len = bytes.len() as u64;
+        let feed = PcmFeed::decode(Cursor::new(bytes), Some(len), "m4a");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !feed.finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the streamed file was never refused"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let error = feed.error().expect("the stream refuses it");
+        assert!(error.contains(NOT_AT_START), "{error}");
+        assert!(feed.source(Duration::ZERO).is_none());
+    }
 }
 
 #[test]
@@ -204,7 +269,11 @@ fn tables_that_claim_billions_of_entries_are_refused() {
         tables
     };
     for claim in [stts, stsc, stsz, stco, co64] {
-        refusals(claim(Tables::of(16)).file(), "m4a");
+        assert_refused(
+            claim(Tables::of(16)).file(),
+            "m4a",
+            "unexpected end of atom",
+        );
     }
 }
 
@@ -212,14 +281,14 @@ fn tables_that_claim_billions_of_entries_are_refused() {
 fn a_sample_of_four_gigabytes_is_refused() {
     let mut tables = Tables::of(16);
     tables.size = u32::MAX;
-    assert_refused(tables.file(), "m4a");
+    assert_refused(tables.file(), "m4a", "has no samples");
 }
 
 #[test]
 fn a_packet_of_billions_of_frames_is_refused() {
     let mut tables = Tables::of(16);
     tables.entry = lpcm_entry(u32::MAX);
-    assert_refused(tables.file(), "m4a");
+    assert_refused(tables.file(), "m4a", "has no samples");
 }
 
 /// A fragmented MP4 whose fragment has `runs` runs that each claim four billion samples of
@@ -252,8 +321,8 @@ fn fragmented(runs: u32, sample_size: u32) -> Vec<u8> {
 #[test]
 fn runs_of_billions_of_samples_are_refused() {
     // Walked one by one, eight of these would take minutes.
-    assert_refused(fragmented(8, 2), "m4a");
-    assert_refused(fragmented(1, 0), "m4a");
+    assert_refused(fragmented(8, 2), "m4a", "more samples than the file holds");
+    assert_refused(fragmented(1, 0), "m4a", "empty samples");
 }
 
 #[test]
@@ -270,7 +339,7 @@ fn a_wav_tag_that_claims_gigabytes_is_refused() {
         &le(u32::MAX - 64),
         b"short",
     ]);
-    assert_refused(file, "wav");
+    assert_refused(file, "wav", "unexpected end of file");
 }
 
 /// A WAV of one channel of 16-bit silence that claims `rate`.
@@ -296,7 +365,7 @@ fn wav(rate: u32) -> Vec<u8> {
 #[test]
 fn a_rate_no_recording_has_is_refused() {
     assert!(decode(wav(384_000), "wav").is_ok());
-    assert_refused(wav(4_000_000_000), "wav");
+    assert_refused(wav(4_000_000_000), "wav", "invalid audio format");
 }
 
 #[test]
@@ -309,7 +378,7 @@ fn an_id3_picture_that_claims_gigabytes_is_refused() {
         &[0; 2],
         b"short",
     ]);
-    assert_refused(tag, "mp3");
+    assert_refused(tag, "mp3", "unexpected end of file");
 }
 
 /// A FLAC file with one more metadata block of `kind` after the stream information.
@@ -338,7 +407,7 @@ fn flac_lengths_of_gigabytes_are_refused() {
     let media_type = joined(&[&be32(3), &be32(GIGABYTES)]);
     let description = joined(&[&be32(3), &be32(0), &be32(GIGABYTES)]);
     for (kind, block) in [(4, comment), (6, media_type), (6, description)] {
-        assert_refused(flac(kind, &block), "flac");
+        assert_refused(flac(kind, &block), "flac", "out of bounds");
     }
 }
 
@@ -415,5 +484,5 @@ fn a_vorbis_codebook_of_millions_of_values_is_refused() {
         &ogg_page(0, 2, &setup),
         &ogg_page(4, 3, &[0]),
     ]);
-    assert_refused(file, "ogg");
+    assert_refused(file, "ogg", "unexpected end of bitstream");
 }
