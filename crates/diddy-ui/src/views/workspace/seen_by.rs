@@ -338,6 +338,8 @@ mod tests {
                 category: Default::default(),
                 card: None,
                 card_action: false,
+                trust: None,
+                turns_on_encryption: false,
                 is_state: false,
                 mentions_me: false,
             }),

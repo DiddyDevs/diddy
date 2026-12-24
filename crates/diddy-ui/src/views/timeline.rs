@@ -29,9 +29,10 @@ use super::message_actions::{
 };
 use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
-use super::message_menu::message_menu;
+use super::message_menu::{MenuSubject, message_menu};
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::trust_mark;
 use crate::media_model::IMAGE_MAX;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
@@ -1828,6 +1829,18 @@ impl TimelineView {
             model::row_padding(group_start, for_me)
         };
 
+        let mark = {
+            let event = event.clone();
+            trust_mark::mark(
+                ElementId::named_usize("trust-mark", ix),
+                diddy_core::warning_at(&self.items, ix),
+                place.is_some(),
+                &theme,
+                cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.open_menu(click.position(), event.clone(), cx)
+                }),
+            )
+        };
         let inner = match place {
             Some(place) => {
                 let parts = phone::Parts {
@@ -1838,6 +1851,7 @@ impl TimelineView {
                     chips,
                     thread,
                     not_sent,
+                    mark,
                     time: self.time_labels.clock_label(event.timestamp_ms).to_string(),
                 };
                 phone::message(ix, &event, place, parts, &theme, cx)
@@ -1852,7 +1866,10 @@ impl TimelineView {
                             .flex_1()
                             .min_w_0()
                             .children(header)
-                            .child(bubble(shape, &theme, content, link_cards))
+                            .child(trust_mark::beside(
+                                bubble(shape, &theme, content, link_cards),
+                                mark,
+                            ))
                             .children(chips)
                             .children(thread)
                             .children(not_sent),
@@ -2164,7 +2181,14 @@ impl Render for TimelineView {
             message_menu(
                 position,
                 available,
-                !event.relations.reactions.is_empty(),
+                MenuSubject {
+                    has_reactions: !event.relations.reactions.is_empty(),
+                    trust: event
+                        .event_id
+                        .as_deref()
+                        .and_then(|id| self.index.event_at(id))
+                        .and_then(|ix| diddy_core::warning_at(&self.items, ix)),
+                },
                 &self.menu_recents,
                 &handler,
                 &theme,

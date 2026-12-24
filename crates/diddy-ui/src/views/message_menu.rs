@@ -1,10 +1,12 @@
 use std::rc::Rc;
 
+use diddy_core::TrustWarning;
 use gpui::prelude::*;
 use gpui::{App, Pixels, Point, Window, div, px};
 
 use super::message_actions::{ActionHandler, MessageAction};
-use crate::components::{ContextMenu, Tooltip, h_flex};
+use super::trust_mark;
+use crate::components::{ContextMenu, Tooltip, h_flex, v_flex};
 use crate::message_menu_model::{MenuItem, menu_groups, quick_reactions};
 use crate::message_model::Available;
 use crate::theme::{Theme, fs};
@@ -34,12 +36,19 @@ impl MenuItem {
     }
 }
 
+/// What the menu is about, besides what may be done.
+pub struct MenuSubject {
+    pub has_reactions: bool,
+    /// Explained at the top.
+    pub trust: Option<TrustWarning>,
+}
+
 /// The menu of a message at `position`. `recent_emojis` are the most used
 /// emojis, best first, of which the first few become the quick reactions.
 pub fn message_menu(
     position: Point<Pixels>,
     available: Available,
-    has_reactions: bool,
+    subject: MenuSubject,
     recent_emojis: &[String],
     handler: &ActionHandler,
     theme: &Theme,
@@ -50,13 +59,16 @@ pub fn message_menu(
     let mut menu = ContextMenu::new(position, move |window, cx| dismiss(window, cx));
 
     let quick = quick_reactions(recent_emojis, available.react);
-    if !quick.is_empty() {
-        let handler = handler.clone();
-        let dismiss = on_dismiss.clone();
-        menu = menu.header(quick_reaction_row(quick, handler, dismiss, theme));
+    let quick = (!quick.is_empty())
+        .then(|| quick_reaction_row(quick, handler.clone(), on_dismiss.clone(), theme));
+    let note = subject
+        .trust
+        .map(|warning| trust_mark::menu_note(warning, theme));
+    if quick.is_some() || note.is_some() {
+        menu = menu.header(v_flex().children(note).children(quick));
     }
 
-    for (ix, group) in menu_groups(available, has_reactions)
+    for (ix, group) in menu_groups(available, subject.has_reactions)
         .into_iter()
         .enumerate()
     {
