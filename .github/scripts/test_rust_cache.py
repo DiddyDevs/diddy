@@ -66,6 +66,18 @@ class RustCache(unittest.TestCase):
         left = {path.name for path in (self.workspace / build).iterdir()}
         self.assertEqual(left, {"scratch", "sdk", "webrtc-sys"})
 
+    def test_the_code_for_phones_is_treated_the_same(self):
+        build = "target/aarch64-apple-ios/ci/build"
+        self.write(f"{build}/scratch/1a/out/livekit_webrtc/livekit/include/a.h", "")
+        for crate in ("diddy-ui", "sdk"):
+            self.write(f"{build}/{crate}/1a/out/lib.rmeta", "")
+        self.assertEqual(
+            save(self.workspace, self.sources),
+            [f"{build}/diddy-ui", f"{build}/scratch/1a/out/livekit_webrtc"],
+        )
+        left = {path.name for path in (self.workspace / build).iterdir()}
+        self.assertEqual(left, {"scratch", "sdk"})
+
 
 if __name__ == "__main__":
     unittest.main()

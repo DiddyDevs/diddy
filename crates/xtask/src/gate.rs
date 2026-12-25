@@ -40,6 +40,28 @@ pub fn is_documentation(path: &str) -> bool {
     path.ends_with(".md") || path.starts_with("docs/") || path == "LICENSE"
 }
 
+/// Files of this repository that are in no app and no installer: the website, the prototype for
+/// browsers, the checks and this tool. main still checks them, but nobody has to install a
+/// nightly for them. What builds the installers is not among them.
+pub fn is_beside_the_apps(path: &str) -> bool {
+    let installers = path.starts_with(".github/workflows/release")
+        || path.starts_with(".github/actions/")
+        || path.starts_with("crates/xtask/src/notices");
+    let beside = [
+        ".github/",
+        "crates/diddy-browser-server/",
+        "crates/diddy-web/",
+        "crates/xtask/",
+        "packaging/ios/simulator/",
+        "scripts/",
+        "deny.toml",
+        "rustfmt.toml",
+    ];
+    is_documentation(path)
+        || (!installers && beside.iter().any(|start| path.starts_with(start)))
+        || matches!(path.rsplit('/').next(), Some("spec.rs" | "bugs.toml"))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Gate {
     pub release: bool,
@@ -47,7 +69,7 @@ pub struct Gate {
 }
 
 /// Whether an automatic run publishes a nightly: only when `main` moved since the last one by
-/// more than documentation, and that one is at least six hours old. `compare` compares the
+/// something in the app or its installers, and that one is at least six hours old. `compare` compares the
 /// last nightly's tag with the candidate commit; it is only asked for when the age allows a
 /// release.
 pub fn nightly_gate(
@@ -77,11 +99,11 @@ pub fn nightly_gate(
         }
     } else if !files.is_empty()
         && files.len() < COMPARE_FILE_LIMIT
-        && files.iter().all(|file| is_documentation(file))
+        && files.iter().all(|file| is_beside_the_apps(file))
     {
         Gate {
             release: false,
-            reason: format!("Only documentation changed since {}.", last.tag),
+            reason: format!("Nothing of the apps changed since {}.", last.tag),
         }
     } else {
         Gate {
@@ -283,6 +305,32 @@ mod tests {
         assert!(gate_with_files(Some(&old), "ahead", &[]).release);
         let many = vec!["docs/page.md"; COMPARE_FILE_LIMIT];
         assert!(gate_with_files(Some(&old), "ahead", &many).release);
+    }
+
+    #[test]
+    fn what_no_app_contains_makes_no_nightly() {
+        let old = last(7);
+        let beside = [
+            "crates/diddy-web/src/main.rs",
+            "crates/diddy-ui/src/phone_model/nav/spec.rs",
+            "crates/xtask/src/claims.rs",
+            ".github/workflows/ci.yml",
+        ];
+        assert!(!gate_with_files(Some(&old), "ahead", &beside).release);
+        for part in [
+            "Cargo.lock",
+            "crates/diddy/src/main.rs",
+            "packaging/linux/build-deb.sh",
+            ".github/workflows/release-windows.yml",
+            ".github/actions/linux-deps/action.yml",
+            "crates/xtask/src/notices.rs",
+            "flake.nix",
+        ] {
+            assert!(
+                gate_with_files(Some(&old), "ahead", &[beside[0], part]).release,
+                "{part}"
+            );
+        }
     }
 
     #[test]

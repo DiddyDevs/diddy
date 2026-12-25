@@ -27,6 +27,8 @@ pub enum Scope {
     /// packaging of Linux, macOS and Flatpak, which only the release workflows read): every
     /// check on Linux, none on macOS and Windows.
     Linux,
+    /// Code only the app for iPhone and iPad has: every check on Linux and macOS, none on Windows.
+    Apple,
     /// Everything else: every check on Linux, macOS and Windows.
     All,
 }
@@ -37,16 +39,20 @@ impl Scope {
             Scope::Nothing => "nothing",
             Scope::Workflows => "workflows",
             Scope::Linux => "linux",
+            Scope::Apple => "apple",
             Scope::All => "all",
         }
     }
 
-    /// The runners of `checks.yml`'s matrix, as a JSON list.
+    /// The runners of `checks.yml`'s matrix, as a JSON list. macOS by its version: in December
+    /// 2026 GitHub had no runner for 35 of 96 jobs on `macos-latest` and for 3 of 20 on
+    /// `macos-26`, and each miss cost the run half an hour.
     pub fn runners(self) -> &'static str {
         match self {
             Scope::Nothing | Scope::Workflows => "[]",
             Scope::Linux => r#"["ubuntu-latest"]"#,
-            Scope::All => r#"["ubuntu-latest", "macos-latest", "windows-latest"]"#,
+            Scope::Apple => r#"["ubuntu-latest", "macos-26"]"#,
+            Scope::All => r#"["ubuntu-latest", "macos-26", "windows-latest"]"#,
         }
     }
 }
@@ -79,6 +85,9 @@ pub fn file_scope(path: &str) -> Scope {
     {
         return Scope::Linux;
     }
+    if path.starts_with("crates/diddy-ios/") || path.starts_with("vendor/gpui_platform_ios/") {
+        return Scope::Apple;
+    }
     Scope::All
 }
 
@@ -98,7 +107,7 @@ pub fn pull_request_scope(files: &[String]) -> Scope {
 /// Whether a pull request has to check the code for iPhone and iPad, by the same rule about its
 /// list of files. That check runs on macOS.
 pub fn checks_ios(files: &[String]) -> bool {
-    pull_request_scope(files) == Scope::All
+    pull_request_scope(files) >= Scope::Apple
         && (files.is_empty()
             || files.len() >= PULL_REQUEST_FILE_LIMIT
             || files
@@ -106,14 +115,42 @@ pub fn checks_ios(files: &[String]) -> bool {
                 .any(|file| ios::is_part(file) || file == ".github/workflows/checks.yml"))
 }
 
+/// Whether the release's notices, its Windows icon or the policy for dependencies can come out
+/// differently: they depend on the dependencies, the fonts and icons, and the tools themselves.
+fn is_dependency_input(path: &str) -> bool {
+    let starts = [
+        ".github/actions/",
+        "about.",
+        "assets/",
+        "crates/xtask/",
+        "packaging/licenses/",
+        "packaging/windows/",
+        "vendor/",
+    ];
+    path == "Cargo.lock"
+        || path == "deny.toml"
+        || path == "rust-toolchain.toml"
+        || path == ".github/workflows/ci.yml"
+        || path == ".github/workflows/release-inputs.yml"
+        || path.ends_with("Cargo.toml")
+        || (!is_documentation(path) && starts.iter().any(|start| path.starts_with(start)))
+}
+
+/// Whether a pull request needs those checks (`release-inputs` and `deny`).
+pub fn checks_dependencies(files: &[String]) -> bool {
+    files.is_empty()
+        || files.len() >= PULL_REQUEST_FILE_LIMIT
+        || files.iter().any(|file| is_dependency_input(file))
+}
+
 /// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches, which check everything)
-/// and writes `scope`, `rust` (fmt, plugins, release inputs, cargo-deny), `runners` (the
+/// and writes `scope`, `rust` (fmt, plugins), `dependencies` (release inputs, cargo-deny), `runners` (the
 /// matrix of the OS checks), `ios` (the lints of the iOS code) and `workflows` (actionlint) to
 /// `$GITHUB_OUTPUT`.
 pub fn run() -> Result<()> {
     let number = env::var("PR_NUMBER").unwrap_or_default();
-    let (scope, ios) = if number.trim().is_empty() {
-        (Scope::All, true)
+    let (scope, ios, dependencies) = if number.trim().is_empty() {
+        (Scope::All, true, true)
     } else {
         let repo = env::var("GH_REPO").context("Missing environment variable GH_REPO")?;
         let listing = gh(&[
@@ -130,7 +167,11 @@ pub fn run() -> Result<()> {
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect();
-        (pull_request_scope(&files), checks_ios(&files))
+        (
+            pull_request_scope(&files),
+            checks_ios(&files),
+            checks_dependencies(&files),
+        )
     };
     println!("Checks needed: {}.", scope.name());
     output(&[
@@ -138,6 +179,7 @@ pub fn run() -> Result<()> {
         ("rust", (scope >= Scope::Linux).to_string()),
         ("runners", scope.runners().to_owned()),
         ("ios", ios.to_string()),
+        ("dependencies", dependencies.to_string()),
         ("workflows", (scope >= Scope::Workflows).to_string()),
     ])
 }
@@ -182,6 +224,18 @@ mod tests {
     }
 
     #[test]
+    fn code_for_phones_alone_needs_no_windows() {
+        let phone = [
+            "crates/diddy-ios/src/app.rs",
+            "vendor/gpui_platform_ios/src/ios.rs",
+        ];
+        assert_eq!(scope(&phone), Scope::Apple);
+        assert!(!Scope::Apple.runners().contains("windows"));
+        assert!(checks_ios(&phone.map(str::to_owned)));
+        assert_eq!(scope(&[phone[0], "crates/diddy-ui/src/lib.rs"]), Scope::All);
+    }
+
+    #[test]
     fn the_app_and_the_checks_themselves_need_everything() {
         assert_eq!(
             scope(&[
@@ -213,6 +267,27 @@ mod tests {
         assert!(!ios(&["crates/diddy-web/src/main.rs", "README.md"]));
         // Without a macOS runner there is nowhere to check it.
         assert!(!ios(&["packaging/ios/build-ipa.sh"]));
+    }
+
+    #[test]
+    fn the_policy_for_dependencies_is_checked_when_they_change() {
+        let checks = |files: &[&str]| {
+            checks_dependencies(&files.iter().map(|&f| f.to_owned()).collect::<Vec<_>>())
+        };
+        for input in [
+            "Cargo.lock",
+            "crates/diddy-ui/Cargo.toml",
+            "assets/fonts/Inter.ttf",
+            "vendor/ruma-html/src/lib.rs",
+            "crates/xtask/src/notices.rs",
+            "deny.toml",
+            ".github/workflows/release-inputs.yml",
+        ] {
+            assert!(checks(&["crates/diddy-ui/src/state.rs", input]), "{input}");
+        }
+        assert!(!checks(&["crates/diddy-ui/src/state.rs", "README.md"]));
+        assert!(!checks(&["crates/diddy-i18n/locales/de.json"]));
+        assert!(checks(&[]));
     }
 
     #[test]

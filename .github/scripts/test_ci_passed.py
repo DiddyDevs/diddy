@@ -3,11 +3,11 @@ import unittest
 from ci_passed import problems
 
 
-def needs(rust="true", lint="true", changes="success", **results):
+def needs(rust="true", lint="true", dependencies="true", changes="success", **results):
     jobs = {
         "changes": {
             "result": changes,
-            "outputs": {"rust": rust, "workflows": lint},
+            "outputs": {"rust": rust, "workflows": lint, "dependencies": dependencies},
         }
     }
     for job in ("checks", "workflows", "release-inputs", "deny"):
@@ -29,7 +29,10 @@ class CiPassed(unittest.TestCase):
                 )
 
     def test_jobs_the_pull_request_does_not_need_may_be_skipped(self):
-        skipped = {"checks": "skipped", "release_inputs": "skipped", "deny": "skipped"}
+        same = {"release_inputs": "skipped", "deny": "skipped"}
+        self.assertEqual(problems(needs(dependencies="false", **same)), [])
+        self.assertEqual(len(problems(needs(**same))), 2)
+        skipped = {"checks": "skipped", "dependencies": "false", **same}
         self.assertEqual(problems(needs(rust="false", **skipped)), [])
         documentation = needs(rust="false", lint="false", workflows="skipped", **skipped)
         self.assertEqual(problems(documentation), [])

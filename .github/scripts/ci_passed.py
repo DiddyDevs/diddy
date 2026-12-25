@@ -13,8 +13,8 @@ import sys
 # has to succeed.
 NEEDED_BY = {
     "checks": "rust",
-    "release-inputs": "rust",
-    "deny": "rust",
+    "release-inputs": "dependencies",
+    "deny": "dependencies",
     "workflows": "workflows",
 }
 

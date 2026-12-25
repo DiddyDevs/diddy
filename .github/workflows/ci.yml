@@ -43,6 +43,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       runners: ${{ steps.scope.outputs.runners }}
       ios: ${{ steps.scope.outputs.ios }}
+      dependencies: ${{ steps.scope.outputs.dependencies }}
       workflows: ${{ steps.scope.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -129,7 +130,7 @@ jobs:
   release-inputs:
     name: Release inputs
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.dependencies == 'true'
     uses: ./.github/workflows/release-inputs.yml
 
   # Dependency policy: licenses (must stay shippable under AGPL-3.0-only),
@@ -139,7 +140,7 @@ jobs:
   deny:
     name: Dependency policy (cargo-deny)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.dependencies == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

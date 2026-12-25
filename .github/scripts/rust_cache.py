@@ -54,12 +54,16 @@ def restored(workspace, sources):
 
 
 def save(workspace, sources):
-    """Prepares target/ci for the cache; returns the directories it removed."""
+    """Prepares target/ci, and that of every other target, for the cache; returns the directories
+    it removed."""
     lines = [f"{digest} {name}\n" for name, digest in contents(workspace).items()]
     sources.write_text("".join(lines), "utf-8", newline="\n")
-    build = workspace / "target/ci/build"
-    unused = [build / crate.name for crate in sorted((workspace / "crates").iterdir())]
-    unused += sorted(build.glob("scratch/*/out/livekit_webrtc"))
+    crates = sorted((workspace / "crates").iterdir())
+    target = workspace / "target"
+    unused = []
+    for build in [target / "ci/build", *sorted(target.glob("*/ci/build"))]:
+        unused += [build / crate.name for crate in crates]
+        unused += sorted(build.glob("scratch/*/out/livekit_webrtc"))
     removed = [path for path in unused if path.is_dir()]
     for path in removed:
         shutil.rmtree(path, ignore_errors=True)  # what is left only makes the cache larger

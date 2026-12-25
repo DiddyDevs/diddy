@@ -1,9 +1,7 @@
 name: Browser client
 
-# The client that runs in a browser (crates/diddy-browser) and its container image
-# (crates/diddy-browser-server). Build the prototype only when its inputs change.
-# Download the artifact to try a pull request without publishing to a registry.
-#   gunzip -c diddy-browser.tar.gz | docker load && docker run --rm -p 8080:8080 diddy-browser
+# The client that runs in a browser (crates/diddy-browser) shares most of its code with the app, so
+# whatever changes that is linted for it. browser-image.yml builds its container image.
 
 on:
   pull_request:
@@ -15,7 +13,6 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/browser.yml
-  # By hand, e.g. for an image of a branch without a pull request.
   workflow_dispatch:
 
 concurrency:
@@ -30,7 +27,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
 
-# Neither job keeps a cache: the repository's 10 GB are already taken by those of checks.yml.
+# No cache: the repository's 10 GB are already taken by those of checks.yml.
 jobs:
   # The workspace checks build for the host only, so they never compile the wasm part.
   clippy:
@@ -45,62 +42,3 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - run: cargo clippy -p diddy-browser --target wasm32-unknown-unknown --locked --profile ci -- -D warnings
-
-  # amd64 only: the client is the same for arm64.
-  image:
-    name: Container image
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build
-        run: docker buildx build --load --progress=plain -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
-      - name: Serves the client
-        run: |
-          # A short interval, so the first health check does not take 30 s.
-          docker run -d --name diddy-browser --read-only --cap-drop ALL \
-            --security-opt no-new-privileges --health-interval 2s \
-            -e DIDDY_HOMESERVER=example.org -p 127.0.0.1:8080:8080 diddy-browser
-          for attempt in $(seq 30); do
-            status="$(docker inspect --format '{{.State.Health.Status}}' diddy-browser)"
-            [ "$status" = healthy ] && break
-            if [ "$attempt" = 30 ]; then
-              echo "::error::The container is $status, not healthy."
-              docker logs diddy-browser
-              exit 1
-            fi
-            sleep 2
-          done
-          url=http://127.0.0.1:8080
-          # What curl's -w reports for one file, asked for as a browser does.
-          ask() {
-            curl -fsS -o /dev/null -H 'Accept-Encoding: br, gzip' \
-              -w '%{content_type} %header{content-encoding}' "$url$1"
-          }
-          expect() {
-            actual="$(ask "$1")"
-            echo "$1: $actual"
-            if ! [[ "$actual" =~ $2 ]]; then
-              echo "::error::$1 is served as '$actual', not '$2'."
-              exit 1
-            fi
-          }
-          expect / '^text/html'
-          expect /diddy.js '^text/javascript.* br$'
-          expect /diddy_bg.wasm '^application/wasm br$'
-          config="$(curl -fsS "$url/config.json")"
-          echo "/config.json: $config"
-          [ "$config" = '{"homeserver":"example.org"}' ]
-          docker stop diddy-browser
-      - name: Save the image
-        run: docker save diddy-browser | gzip > diddy-browser.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diddy-browser-image
-          path: diddy-browser.tar.gz
-          # Compressed already.
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error

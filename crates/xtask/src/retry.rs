@@ -236,7 +236,7 @@ mod tests {
     fn the_summary_job_failing_with_a_job_without_a_runner_is_retried() {
         let jobs = [
             job("Changes", "success", &[]),
-            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job("Checks / macos-26", "cancelled", &[NO_RUNNER]),
             job("Checks / ubuntu-latest", "success", &[]),
             job(
                 SUMMARY_JOB,
@@ -247,7 +247,7 @@ mod tests {
         assert!(retry_decision(1, &jobs).retry);
         // A real failure next to it still stops the retry.
         let real = [
-            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job("Checks / macos-26", "cancelled", &[NO_RUNNER]),
             job(
                 "Checks / fmt",
                 "failure",
@@ -265,12 +265,12 @@ mod tests {
     #[test]
     fn an_abandoned_job_did_not_pass() {
         // Run 50958458614: `needs` called the macOS job without a runner `abandoned`.
-        let no_runner = job("Checks / macos-latest", "abandoned", &[NO_RUNNER]);
+        let no_runner = job("Checks / macos-26", "abandoned", &[NO_RUNNER]);
         let summary = job(SUMMARY_JOB, "failure", &[]);
         assert!(retry_decision(1, &[no_runner, summary]).retry);
         // Without the runner message a conclusion nobody knows may be a failure of its own.
         let unknown = [
-            job("Checks / macos-latest", "cancelled", &[NO_RUNNER]),
+            job("Checks / macos-26", "cancelled", &[NO_RUNNER]),
             job("Checks / windows-latest", "abandoned", &[]),
         ];
         assert!(!retry_decision(1, &unknown).retry);
