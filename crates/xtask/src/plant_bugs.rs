@@ -18,7 +18,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, File},
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -316,6 +316,25 @@ fn copy_sources(root: &Path, copy: &Path) -> Result<()> {
         if !planted.contains(&file) {
             write_if_changed(&copy.join(&file), &fs::read(root.join(&file))?)?;
         }
+        if file.starts_with("vendor") {
+            same_age(&root.join(&file), &copy.join(&file))?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives the copy of a file the modification time of the original. Cargo takes the vendored crates
+/// of the copy for those of the workspace, which are built already, unless a file of theirs is
+/// newer than that build: then it compiles them again, and everything above them, such as the whole
+/// Matrix SDK. Our own crates have another version in the copy and are built in any case.
+fn same_age(original: &Path, copy: &Path) -> Result<()> {
+    let modified = fs::metadata(original)?.modified()?;
+    if fs::metadata(copy)?.modified()? != modified {
+        File::options()
+            .write(true)
+            .open(copy)
+            .and_then(|file| file.set_modified(modified))
+            .with_context(|| format!("cannot set the time of {}", copy.display()))?;
     }
     Ok(())
 }
@@ -397,6 +416,8 @@ fn build(copy: &Path, target: &Path) -> Result<BTreeMap<String, PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
 
     fn bug(name: &str, find: &str, plant: &str) -> Bug {
@@ -471,6 +492,22 @@ mod tests {
     fn reads_the_broken_rules() {
         let output = "ok\n✗ b\n    □ b\n✗ a\n    1. x\n✗ b\n";
         assert_eq!(broken_rules(output), ["a", "b"]);
+    }
+
+    /// Or Cargo builds the vendored crates again, and everything that depends on them.
+    #[test]
+    fn a_copied_file_is_as_old_as_the_original() {
+        let directory = std::env::temp_dir().join(format!("diddy-same-age-{}", std::process::id()));
+        let (original, copy) = (directory.join("original.rs"), directory.join("copy.rs"));
+        write_if_changed(&original, b"a").unwrap();
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        let file = File::options().write(true).open(&original).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        write_if_changed(&copy, b"a").unwrap();
+        same_age(&original, &copy).unwrap();
+        assert_eq!(fs::metadata(&copy).unwrap().modified().unwrap(), old);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     /// Without building: a changed source file must not leave a bug without its place.
