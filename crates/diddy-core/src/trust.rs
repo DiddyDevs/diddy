@@ -18,7 +18,8 @@
 //!    be backdated, so it gets a grey warning that says so, without a mark.
 //!
 //! A message shown away from its timeline (a quote of one that is not loaded, a
-//! pin, a search result, a notification, …) has only its time ([`of_event`]).
+//! pin, a search result, the last message in the room list, …) has only its
+//! time ([`of_event`]).
 
 pub(crate) mod refresh;
 
@@ -224,14 +225,19 @@ pub(crate) async fn known(room: &Room, event: &TimelineEvent) -> Known {
     }
 }
 
+impl Known {
+    /// The warning by now.
+    pub(crate) async fn ask(&self, room: &Room) -> Option<TrustWarning> {
+        match self {
+            Self::Marked(key) => refresh::ask(room, key).await.unwrap_or(Some(key.came_with)),
+            Self::Fixed(warning) => *warning,
+        }
+    }
+}
+
 /// The warning of a message outside of a timeline.
 pub(crate) async fn of_event(room: &Room, event: &TimelineEvent) -> Option<TrustWarning> {
-    match known(room, event).await {
-        Known::Marked(key) => refresh::ask(room, &key)
-            .await
-            .unwrap_or(Some(key.came_with)),
-        Known::Fixed(warning) => warning,
-    }
+    known(room, event).await.ask(room).await
 }
 
 /// Whether `shield` is the SDK's "sent in clear".
@@ -260,6 +266,17 @@ pub(crate) fn clear_warning(sent: Sent) -> Option<TrustWarning> {
         Sent::Unknown => (TrustSeverity::Grey, TrustReason::MaybeBeforeEncryption),
     };
     Some(TrustWarning { severity, reason })
+}
+
+/// The warning of a message that came after an encrypted one: without
+/// encryption it was sent in clear, whatever time it claims.
+pub(crate) fn after_encrypted(warning: TrustWarning) -> TrustWarning {
+    match warning.reason {
+        TrustReason::MaybeBeforeEncryption => {
+            clear_warning(Sent::SinceEncryption).unwrap_or(warning)
+        }
+        _ => warning,
+    }
 }
 
 /// When the messages of the room's main timeline were sent, by their place.
@@ -332,7 +349,7 @@ pub fn warning_at(items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
 }
 
 #[cfg(test)]
-mod server_tests;
+pub(crate) mod server_tests;
 
 #[cfg(test)]
 mod tests {
@@ -524,6 +541,18 @@ mod tests {
         // An encrypted message below says nothing: it may be years younger.
         assert_eq!(reasons(&[Clear(Unknown), Encrypted]), [MAYBE, None]);
         assert!(!clear_warning(Unknown).unwrap().marks_message());
+    }
+
+    #[test]
+    fn a_reply_to_an_encrypted_message_can_not_claim_to_be_older() {
+        let warning = |sent| after_encrypted(clear_warning(sent).unwrap()).reason;
+        assert_eq!(warning(Sent::Unknown), TrustReason::SentInClear);
+        assert_eq!(warning(Sent::SinceEncryption), TrustReason::SentInClear);
+        let unsigned = TrustWarning {
+            severity: TrustSeverity::Red,
+            reason: TrustReason::UnsignedDevice,
+        };
+        assert_eq!(after_encrypted(unsigned), unsigned);
     }
 
     #[test]

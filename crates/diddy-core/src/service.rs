@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt as _;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::config::StoreConfig;
 #[cfg(not(target_family = "wasm"))]
@@ -67,6 +68,8 @@ mod expired_session_tests;
 mod failing_sync_tests;
 #[cfg(test)]
 mod held_media_tests;
+#[cfg(test)]
+mod trust_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
@@ -1316,6 +1319,8 @@ impl Core {
         // once the event cache has processed a sync response, which is after
         // the response went out as a room update.
         let mut infos = client.room_info_notable_update_receiver();
+        // Before the last messages are read, or a change in between is lost.
+        let mut trust_changes = std::pin::pin!(crate::trust::refresh::changes(&client).await);
         self.emit_room_state(&client).await;
         loop {
             tokio::select! {
@@ -1352,6 +1357,11 @@ impl Core {
                     Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
                     Err(RecvError::Closed) => break,
                 },
+                Some(changed) = trust_changes.next() => {
+                    if !self.inner.room_reads.lock().await.trust_changed(&changed) {
+                        continue;
+                    }
+                }
             }
             // A sync response updates many rooms and their counts in a row,
             // and the first sync brings hundreds of responses: the room list

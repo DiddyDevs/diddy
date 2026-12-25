@@ -520,16 +520,29 @@ impl NameCache {
         let Some(original) = self.original(event)? else {
             return Some(ReplyState::Unavailable);
         };
-        let trust = match &original.trust {
-            trust::Known::Marked(key) => self.marks.warning(key),
-            trust::Known::Fixed(warning) => *warning,
-        };
         Some(message_actions::quoted(
             &original.event,
-            trust,
+            self.warning_of(&original.trust),
             &|user| self.cached(user).name,
             &|user| self.cached(user).avatar_url,
         ))
+    }
+
+    fn warning_of(&self, known: &trust::Known) -> Option<TrustWarning> {
+        match known {
+            trust::Known::Marked(key) => self.marks.warning(key),
+            trust::Known::Fixed(warning) => *warning,
+        }
+    }
+
+    /// The warning by now of a message that is not in the timeline.
+    pub(crate) async fn look_up_warning(&mut self, known: &trust::Known) -> Option<TrustWarning> {
+        if let trust::Known::Marked(key) = known {
+            for key in self.marks.unknown([key.clone()]) {
+                self.ask_about(&key).await;
+            }
+        }
+        self.warning_of(known)
     }
 
     pub(crate) async fn resolve(&mut self, user_id: &UserId) -> String {
@@ -716,6 +729,18 @@ impl NameCache {
         }
     }
 
+    /// The keys whose messages get another mark, or none, now that something
+    /// `changed`.
+    pub(crate) async fn changed_marks(&mut self, changed: &Changed) -> Vec<Key> {
+        let mut redraw = Vec::new();
+        for key in self.marks.concerned(changed) {
+            if self.ask_about(&key).await {
+                redraw.push(key);
+            }
+        }
+        redraw
+    }
+
     /// `Set` diffs for the messages in `items` that get another mark, or none,
     /// now that something `changed`: the SDK does not update all their items.
     pub(crate) async fn refresh_marks(
@@ -723,12 +748,7 @@ impl NameCache {
         items: &Vector<Arc<SdkItem>>,
         changed: &Changed,
     ) -> Vec<TimelineDiff> {
-        let mut redraw = Vec::new();
-        for key in self.marks.concerned(changed) {
-            if self.ask_about(&key).await {
-                redraw.push(key);
-            }
-        }
+        let redraw = self.changed_marks(changed).await;
         if redraw.is_empty() {
             return Vec::new();
         }
@@ -877,7 +897,7 @@ impl NameCache {
             .collect()
     }
 
-    fn cached(&self, user_id: &UserId) -> UserRef {
+    pub(crate) fn cached(&self, user_id: &UserId) -> UserRef {
         UserRef {
             id: user_id.to_string(),
             name: self

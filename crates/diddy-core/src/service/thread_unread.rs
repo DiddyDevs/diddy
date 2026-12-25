@@ -3,8 +3,8 @@
 //! the "Threads" button.
 //!
 //! Threads are found in three places: roots in the room's timeline, replies
-//! arriving with sync and the server's thread list (`/threads`, through the
-//! SDK's `ThreadListService`). How far each one is read comes from the SDK's
+//! arriving with sync and the server's thread list (`/threads`, see
+//! [`ThreadList`]). How far each one is read comes from the SDK's
 //! event cache and our receipts; the rules are in [`crate::threads`].
 //!
 //! The room's badge (see `room_state::select_counts`) is not made of these
@@ -34,7 +34,7 @@ use futures_util::future::LocalBoxFuture as BoxFuture;
 use futures_util::stream::{BoxStream, SelectAll};
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use matrix_sdk::event_cache::{RoomEventCache, ThreadEventCache};
+use matrix_sdk::event_cache::{RoomEventCache, RoomEventCacheUpdate, ThreadEventCache};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::RelationType;
@@ -43,10 +43,7 @@ use matrix_sdk::serde_helpers::extract_thread_root;
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk_base::serde_helpers::extract_relation;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
-use matrix_sdk_ui::timeline::thread_list_service::{
-    ThreadListItem, ThreadListItemEvent, ThreadListPaginationState, ThreadListService,
-};
-use matrix_sdk_ui::timeline::{Timeline, TimelineDetails, TimelineItem, TimelineItemContent};
+use matrix_sdk_ui::timeline::{Timeline, TimelineItem, TimelineItemContent};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -61,6 +58,10 @@ use crate::threads::{
     thread_unread,
 };
 use crate::timeline::{NameCache, distinct_users};
+use crate::trust;
+use list::{Message, Thread, ThreadList};
+
+mod list;
 
 /// How often the list of a room with a retention time is looked over.
 const EXPIRY_CHECK: Duration = Duration::from_secs(60);
@@ -74,7 +75,7 @@ const THREAD_LIST_CACHE_LIMIT: usize = 10;
 const THREAD_LIST_TTL: Duration = Duration::from_secs(5 * 60);
 
 struct CachedThreadList {
-    list: Arc<ThreadListService>,
+    list: Arc<ThreadList>,
     loaded_at: Option<web_time::Instant>,
     last_used: web_time::Instant,
 }
@@ -125,10 +126,9 @@ impl ThreadWatch {
         }
     }
 
-    /// Returns a cached [`ThreadListService`] for `room` along with whether its
-    /// first page is still fresh and whether an existing list needs a reset
-    /// before reloading.
-    fn get_or_create_list(&self, room: &Room) -> (Arc<ThreadListService>, bool, bool) {
+    /// Returns a cached [`ThreadList`] for `room` along with whether its first
+    /// page is still fresh.
+    fn get_or_create_list(&self, room: &Room) -> (Arc<ThreadList>, bool) {
         let now = web_time::Instant::now();
         let mut lists = self.lists();
         if let Some(entry) = lists.get_mut(room.room_id()) {
@@ -136,7 +136,7 @@ impl ThreadWatch {
             let fresh = entry
                 .loaded_at
                 .is_some_and(|at| now.saturating_duration_since(at) < THREAD_LIST_TTL);
-            return (entry.list.clone(), fresh, !fresh);
+            return (entry.list.clone(), fresh);
         }
         if lists.len() >= THREAD_LIST_CACHE_LIMIT
             && let Some(oldest) = lists
@@ -146,7 +146,7 @@ impl ThreadWatch {
         {
             lists.remove(&oldest);
         }
-        let list = Arc::new(ThreadListService::new(room.clone()));
+        let list = Arc::new(ThreadList::new(room.clone()));
         lists.insert(
             room.room_id().to_owned(),
             CachedThreadList {
@@ -155,7 +155,7 @@ impl ThreadWatch {
                 last_used: now,
             },
         );
-        (list, false, false)
+        (list, false)
     }
 
     fn mark_loaded(&self, room_id: &RoomId) {
@@ -265,11 +265,18 @@ impl Core {
         let Some(mut watch) = Watch::new(room).await else {
             return;
         };
-        let (list, list_fresh, reset_first) =
-            self.inner.thread_watch.get_or_create_list(&watch.room);
-        let (_, list_changes) = list.subscribe_to_items_updates();
-        let mut list_changes = Box::pin(list_changes);
-        let mut page_changes = list.subscribe_to_pagination_state_updates();
+        let (list, list_fresh) = self.inner.thread_watch.get_or_create_list(&watch.room);
+        // The same for how the messages of the list are encrypted.
+        let mut trust_changes = std::pin::pin!(trust::refresh::changes(&client).await);
+        let (events, mut event_changes) = match watch.room_cache.subscribe().await {
+            Ok(subscription) => subscription,
+            Err(err) => {
+                warn!("watching the threads failed: {err:#}");
+                return;
+            }
+        };
+        // Some may have been decrypted or deleted since the list was open.
+        list.hear(events, false).await;
 
         let (items, timeline_changes) = timeline.subscribe().await;
         let mut timeline_changes = Box::pin(timeline_changes);
@@ -280,7 +287,7 @@ impl Core {
         // The first page, so the "Threads" button knows about unread threads
         // whose root is not loaded in the timeline. Skip re-fetching when the
         // room's list was already loaded recently and no thread reply arrived.
-        let mut loading = (!list_fresh).then(|| load_page(list.clone(), reset_first));
+        let mut loading = (!list_fresh).then(|| load_page(list.clone(), true));
         let mut error = None;
         // Threads that got a reply; the list may not have them yet.
         let mut replied = BTreeSet::new();
@@ -295,8 +302,20 @@ impl Core {
 
         loop {
             tokio::select! {
-                Some(_) = list_changes.next() => {}
-                Some(_) = page_changes.next() => {}
+                update = event_changes.recv() => match update {
+                    Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                        if !list.update(update).await {
+                            continue;
+                        }
+                    }
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                },
+                Some(changed) = trust_changes.next() => {
+                    if watch.names.changed_marks(&changed).await.is_empty() {
+                        continue;
+                    }
+                }
                 Some(diffs) = timeline_changes.next() => {
                     for root in diffs.iter().flat_map(new_items).filter_map(|i| thread_root_of(i)) {
                         watch.track(&root).await;
@@ -359,8 +378,8 @@ impl Core {
                 {
                     update_at = None;
                     if loading.is_none() && error.is_none() && !replied.is_empty() {
-                        for item in list.items() {
-                            replied.remove(&item.root_event.event_id);
+                        for thread in list.threads() {
+                            replied.remove(&thread.root.event_id);
                         }
                         // A thread is missing. Starting over puts it on the
                         // first page.
@@ -371,7 +390,7 @@ impl Core {
                     let cutoff = self.retention_cutoff(&watch.room).await;
                     expiring = cutoff.is_some();
                     let threads = watch
-                        .snapshot(&list, &shown, loading.is_some(), error.as_deref(), cutoff)
+                        .snapshot(&list, loading.is_some(), error.as_deref(), cutoff)
                         .await;
                     // While the list is loading, unread threads may be missing.
                     if loading.is_none() && threads.unread.is_empty() {
@@ -404,15 +423,9 @@ impl Core {
     }
 }
 
-fn load_page(
-    list: Arc<ThreadListService>,
-    from_start: bool,
-) -> BoxFuture<'static, Result<(), String>> {
+fn load_page(list: Arc<ThreadList>, from_start: bool) -> BoxFuture<'static, Result<(), String>> {
     Box::pin(async move {
-        if from_start {
-            list.reset().await;
-        }
-        list.paginate().await.map_err(|err| {
+        list.load(from_start).await.map_err(|err| {
             warn!("loading the thread list failed: {err:#}");
             err.to_string()
         })
@@ -778,20 +791,19 @@ impl Watch {
 
     async fn snapshot(
         &mut self,
-        list: &ThreadListService,
-        previous: &RoomThreads,
+        list: &ThreadList,
         loading: bool,
         error: Option<&str>,
         cutoff: Option<u64>,
     ) -> RoomThreads {
-        let items = list.items();
-        for item in &items {
-            let root = &item.root_event.event_id;
-            match &item.latest_event {
+        let threads = list.threads();
+        for thread in &threads {
+            let root = &thread.root.event_id;
+            match &thread.latest {
                 Some(latest) => {
                     let reply = ReplyInfo {
-                        timestamp_ms: latest.timestamp.0.into(),
-                        is_own: latest.is_own,
+                        timestamp_ms: latest.sent_ms,
+                        is_own: latest.sender == self.room.own_user_id(),
                         is_mention: false,
                     };
                     self.saw_reply(root, reply).await;
@@ -815,38 +827,27 @@ impl Watch {
             unread.extend(batch.into_iter().flatten());
         }
 
-        let unnamed = items
+        let senders = threads
             .iter()
-            .flat_map(|item| std::iter::once(&item.root_event).chain(&item.latest_event))
-            .filter(|event| sdk_name(event).is_none())
-            .map(|event| &*event.sender);
-        self.names.prefetch(&distinct_users(unnamed)).await;
-        let mut entries = Vec::with_capacity(items.len());
-        for item in &items {
-            let mut entry = self.entry(item, cutoff).await;
+            .flat_map(|thread| std::iter::once(&thread.root).chain(&thread.latest))
+            .map(|message| &*message.sender);
+        self.names.prefetch(&distinct_users(senders)).await;
+        let mut entries = Vec::with_capacity(threads.len());
+        for thread in &threads {
+            let mut entry = self.entry(thread, cutoff).await;
             entry.unread = unread.get(&entry.root_event_id).copied();
             entries.push(entry);
-        }
-        // Starting over empties the SDK's list for a moment; keep showing the
-        // old one.
-        if loading && entries.is_empty() {
-            entries = previous.list.clone();
-            for entry in &mut entries {
-                entry.unread = unread.get(&entry.root_event_id).copied();
-            }
         }
         // Nothing is left of a thread whose latest message has expired.
         entries.retain(|entry| !is_expired(entry.last_activity_ms, cutoff));
         sort_threads(&mut entries);
 
-        let list_state = match (error, list.pagination_state()) {
-            (Some(error), _) => ThreadListState::Failed(error.to_owned()),
-            (None, ThreadListPaginationState::Idle { end_reached }) if !loading => {
-                ThreadListState::Ready {
-                    has_more: !end_reached,
-                }
-            }
-            _ => ThreadListState::Loading,
+        let list_state = match error {
+            Some(error) => ThreadListState::Failed(error.to_owned()),
+            None if loading => ThreadListState::Loading,
+            None => ThreadListState::Ready {
+                has_more: list.has_more(),
+            },
         };
         RoomThreads {
             unread,
@@ -855,64 +856,55 @@ impl Watch {
         }
     }
 
-    async fn name_of(&mut self, event: &ThreadListItemEvent) -> String {
-        match sdk_name(event) {
-            Some(name) => name,
-            None => self.names.resolve(&event.sender).await,
-        }
-    }
-
-    async fn entry(&mut self, item: &ThreadListItem, cutoff: Option<u64>) -> ThreadListEntry {
-        let snippet = |event: &ThreadListItemEvent| {
-            event
+    async fn entry(&mut self, thread: &Thread, cutoff: Option<u64>) -> ThreadListEntry {
+        let Thread {
+            root,
+            latest,
+            replies,
+        } = thread;
+        let snippet = |message: &Message| {
+            message
                 .content
                 .as_ref()
                 .map_or_else(|| t!("Unsupported message").to_owned(), content_snippet)
         };
-        let latest = match &item.latest_event {
-            Some(latest) => Some(ThreadReply {
-                sender: self.name_of(latest).await,
-                sender_id: latest.sender.to_string(),
-                sender_avatar: match &latest.sender_profile {
-                    TimelineDetails::Ready(profile) => {
-                        profile.avatar_url.as_ref().map(ToString::to_string)
-                    }
-                    _ => None,
-                },
-                sent_ms: latest.timestamp.0.into(),
-                snippet: snippet(latest),
-            }),
+        let (root_snippet, root_trust) = if is_expired(root.sent_ms, cutoff) {
+            (t!("Original message not available").to_owned(), None)
+        } else {
+            let trust = self.names.look_up_warning(&root.trust).await;
+            (snippet(root), trust)
+        };
+        let latest_trust = match latest {
+            Some(latest) => self.names.look_up_warning(&latest.trust).await,
             None => None,
         };
-        let last = item.latest_event.as_ref().unwrap_or(&item.root_event);
+        let latest_reply = latest.as_ref().map(|latest| {
+            let sender = self.names.cached(&latest.sender);
+            ThreadReply {
+                sender: sender.name,
+                sender_id: sender.id,
+                sender_avatar: sender.avatar_url,
+                sent_ms: latest.sent_ms,
+                snippet: snippet(latest),
+            }
+        });
         ThreadListEntry {
-            root_event_id: item.root_event.event_id.to_string(),
-            root_sender: self.name_of(&item.root_event).await,
-            root_sender_id: item.root_event.sender.to_string(),
-            latest_sender_id: item
-                .latest_event
-                .as_ref()
-                .map(|latest| latest.sender.to_string()),
-            root_snippet: if is_expired(item.root_event.timestamp.0.into(), cutoff) {
-                diddy_i18n::t!("Original message not available").to_owned()
+            root_event_id: root.event_id.to_string(),
+            root_sender: self.names.cached(&root.sender).name,
+            root_sender_id: root.sender.to_string(),
+            root_snippet,
+            root_trust,
+            reply_count: *replies,
+            latest: latest_reply,
+            latest_trust: if root.encrypted {
+                latest_trust.map(trust::after_encrypted)
             } else {
-                snippet(&item.root_event)
+                latest_trust
             },
-            reply_count: item.num_replies,
-            latest,
-            last_activity_ms: last.timestamp.0.into(),
+            latest_sender_id: latest.as_ref().map(|latest| latest.sender.to_string()),
+            last_activity_ms: latest.as_ref().unwrap_or(root).sent_ms,
             unread: None,
         }
-    }
-}
-
-/// The sender's name as the SDK loaded it with the event, if it did.
-fn sdk_name(event: &ThreadListItemEvent) -> Option<String> {
-    match &event.sender_profile {
-        TimelineDetails::Ready(profile) => {
-            crate::visible_text::clean_name(profile.display_name.as_deref())
-        }
-        _ => None,
     }
 }
 

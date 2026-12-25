@@ -88,6 +88,7 @@ mod tests {
             at_ms: 0,
             text,
             failed: false,
+            trust: None,
         }
     }
 

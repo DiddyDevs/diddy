@@ -14,6 +14,7 @@ use gpui::{
 
 use super::room_dialogs::RoomDialogs;
 use super::sidebar::Sidebar;
+use super::trust_mark;
 use crate::components::{Avatar, Button, focus, h_flex, icon, skeleton, unread_badge, v_flex};
 use crate::home_model::{self as model, HomeState};
 use crate::icons::Icon;
@@ -369,6 +370,7 @@ impl HomePage {
             .as_deref()
             .map(preview_line)
             .or_else(|| room.topic.clone());
+        let warning = room.latest.as_ref().and_then(|latest| latest.trust);
         let time = room.latest.as_ref().map(|latest| clock.label(latest.at_ms));
         let quiet = theme
             .foreground
@@ -413,7 +415,12 @@ impl HomePage {
                                 row_line(space).flex_1().text_color(theme.muted_foreground)
                             })),
                     )
-                    .children(line.map(|line| row_line(line).text_color(quiet))),
+                    .children(line.map(|line| {
+                        h_flex()
+                            .gap(px(6.))
+                            .children(trust_mark::sign("latest-trust".into(), warning, theme))
+                            .child(row_line(line).flex_1().text_color(quiet))
+                    })),
             )
             .child(
                 v_flex()

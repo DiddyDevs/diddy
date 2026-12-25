@@ -12,7 +12,7 @@ use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, RoomId, UserId, event_id, user_id};
 use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
 use matrix_sdk::test_utils::wiremock::matchers::path_regex;
-use matrix_sdk::test_utils::wiremock::{Mock, MockGuard, ResponseTemplate};
+use matrix_sdk::test_utils::wiremock::{Mock, MockGuard, MockServer, ResponseTemplate};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventFocusThreadMode, TimelineFocus,
 };
@@ -24,11 +24,11 @@ use crate::notifications::Notifications;
 use crate::timeline::{NameCache, TimelineDiff};
 use crate::{CoreEvent, quotes};
 
-const ROOM: &str = "!room:example.org";
+pub(crate) const ROOM: &str = "!room:example.org";
 /// When encryption was turned on in [`ROOM`].
-const ENCRYPTED_SINCE: u64 = 2_000;
+pub(crate) const ENCRYPTED_SINCE: u64 = 2_000;
 
-fn message(id: &str, sent_ms: u64) -> Value {
+pub(crate) fn message(id: &str, sent_ms: u64) -> Value {
     json!({
         "type": "m.room.message",
         "event_id": id,
@@ -39,7 +39,12 @@ fn message(id: &str, sent_ms: u64) -> Value {
 }
 
 /// Syncs [`ROOM`], which is encrypted, with `events` as its newest ones.
-async fn sync_room(server: &MatrixMockServer, client: &Client, batch: &str, events: &[Value]) {
+pub(crate) async fn sync_room(
+    server: &MatrixMockServer,
+    client: &Client,
+    batch: &str,
+    events: &[Value],
+) {
     let _guard = server
         .mock_sync()
         .ok_json(json!({
@@ -63,7 +68,7 @@ async fn sync_room(server: &MatrixMockServer, client: &Client, batch: &str, even
 
 /// Has the server answer with `body` whatever is asked of `path`. The mocks of
 /// the SDK that take a body answer every GET, not only the one they are for.
-async fn answer(server: &MatrixMockServer, path: &str, body: Value) {
+pub(crate) async fn answer(server: &MatrixMockServer, path: &str, body: Value) {
     Mock::given(path_regex(path))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .mount(server.server())
@@ -201,16 +206,18 @@ async fn an_encrypted_reply_tells_the_age_of_the_replies_below_it() {
 }
 
 /// Bob reads what Alice writes in [`ROOM`], from any of her devices.
-struct Talk {
-    server: MatrixMockServer,
-    bob: Client,
+pub(crate) struct Talk {
+    pub(crate) server: MatrixMockServer,
+    pub(crate) bob: Client,
     to_device: Arc<Mutex<PendingToDeviceMessages>>,
     _traffic: MockGuard,
 }
 
 impl Talk {
-    async fn new() -> Self {
-        let server = MatrixMockServer::new().await;
+    pub(crate) async fn new() -> Self {
+        // A server of its own. The shared ones are used again, and a late request of
+        // the test before, with a token this one does not know, breaks the mock.
+        let server = MatrixMockServer::from_server(MockServer::builder().start().await);
         server.mock_crypto_endpoints_preset().await;
         let to_device = Arc::default();
         let traffic = server
@@ -245,7 +252,7 @@ impl Talk {
     }
 
     /// Signs Alice in on a device, which nobody vouches for yet.
-    async fn device_of_alice(&self, id: &str) -> Client {
+    pub(crate) async fn device_of_alice(&self, id: &str) -> Client {
         let device = self
             .server
             .client_builder_for_crypto_end_to_end(alice(), id.into())
@@ -260,7 +267,7 @@ impl Talk {
     }
 
     /// Bob's client hears that something changed about Alice.
-    async fn bob_asks_for_her_keys(&self) {
+    pub(crate) async fn bob_asks_for_her_keys(&self) {
         let sync = self.server.mock_sync();
         sync.ok_and_run(&self.bob, |sync| {
             sync.add_change_device(alice());
@@ -270,7 +277,7 @@ impl Talk {
 
     /// Alice writes a message on `device`. Bob gets the key if it is a new one,
     /// and what is returned is the message as the server has it.
-    async fn write(&self, device: &Client, id: &str) -> Value {
+    pub(crate) async fn write(&self, device: &Client, id: &str) -> Value {
         let (event, mock) = self
             .server
             .mock_room_send()
@@ -305,7 +312,7 @@ fn alice() -> &'static UserId {
     user_id!("@alice:example.org")
 }
 
-fn joined_room(client: &Client) -> Room {
+pub(crate) fn joined_room(client: &Client) -> Room {
     client.get_room(<&RoomId>::try_from(ROOM).unwrap()).unwrap()
 }
 

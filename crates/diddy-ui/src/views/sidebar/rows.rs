@@ -24,6 +24,7 @@ use crate::room_list_rows::{Add, Header, Row};
 use crate::room_preview::preview_line;
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::views::trust_mark;
 
 /// How long the pointer has to rest on a room before it is prepared: longer
 /// than it takes to pass a row, shorter than it takes to click it.
@@ -521,6 +522,10 @@ impl Sidebar {
                 (preview_line(latest), color)
             })
         };
+        let warning = room
+            .latest
+            .as_ref()
+            .and_then(|latest| latest.trust.filter(|_| !typing));
         let has_time = time.is_some();
         let first_line = h_flex()
             .gap(px(6.))
@@ -542,6 +547,7 @@ impl Sidebar {
                     h_flex()
                         .h(fs(18.))
                         .gap(px(6.))
+                        .children(trust_mark::sign("latest-trust".into(), warning, theme))
                         .child(
                             div()
                                 .flex_1()

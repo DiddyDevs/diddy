@@ -137,7 +137,9 @@ pub struct ThreadReply {
 pub struct ThreadSummary {
     /// Replies in the thread, not counting the root.
     pub reply_count: u32,
-    /// `None` while it is loading or if the thread has no visible reply.
+    /// `None` while it is loading or if the thread has no visible reply. The
+    /// SDK does not tell how it was encrypted, so its words are not for
+    /// showing: there would be no mark on them.
     pub latest: Option<ThreadReply>,
 }
 

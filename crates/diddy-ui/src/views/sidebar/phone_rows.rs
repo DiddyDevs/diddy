@@ -22,6 +22,7 @@ use crate::room_preview::preview_line;
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, fs};
 use crate::views::phone::{self, count_badge};
+use crate::views::trust_mark;
 
 const PICTURE: f32 = 48.;
 
@@ -246,6 +247,10 @@ impl Sidebar {
             Some(space) => format!("{} · {line}", space.name),
             None => line,
         };
+        let warning = room
+            .latest
+            .as_ref()
+            .and_then(|latest| latest.trust.filter(|_| !typing));
         let time = room
             .latest
             .as_ref()
@@ -290,6 +295,7 @@ impl Sidebar {
         let second = h_flex()
             .gap(px(6.))
             .h(fs(20.))
+            .children(trust_mark::sign("latest-trust".into(), warning, &theme))
             .child(
                 div()
                     .flex_1()
