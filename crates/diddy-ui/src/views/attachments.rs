@@ -461,6 +461,7 @@ impl Attachments {
             return;
         }
         let core = self.state.read(cx).core().clone();
+        let plain = !crate::settings::markdown(cx);
         let (names, requests): (Vec<_>, Vec<_>) = std::mem::take(&mut self.staged)
             .into_iter()
             .enumerate()
@@ -473,6 +474,7 @@ impl Attachments {
                     AttachmentRequest {
                         source: staged.source,
                         caption: caption.clone().filter(|_| index == 0),
+                        plain,
                         mentions: if index == 0 {
                             mentions.clone()
                         } else {

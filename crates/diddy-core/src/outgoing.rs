@@ -299,13 +299,18 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
     }
 }
 
+/// Whether text sent without Markdown needs HTML all the same: for a link to a
+/// person or room, or a custom emoji.
+fn needs_html(body: &str, mentions: &[Mention]) -> bool {
+    find_mentions(body, mentions)
+        .iter()
+        .any(|(_, mention)| mention.target != ROOM_MENTION)
+}
+
 /// A message sent as typed: HTML only where it names someone.
 fn plain_content(body: String, kind: TextKind, mentions: &[Mention]) -> RoomMessageEventContent {
     let named = mentions_of(&body, mentions);
-    let linked = find_mentions(&body, mentions)
-        .iter()
-        .any(|(_, mention)| mention.target != ROOM_MENTION);
-    let content = if !linked {
+    let content = if !needs_html(&body, mentions) {
         match kind {
             TextKind::Emote => RoomMessageEventContent::emote_plain(body),
             TextKind::Notice => RoomMessageEventContent::notice_plain(body),
@@ -325,14 +330,25 @@ fn plain_content(body: String, kind: TextKind, mentions: &[Mention]) -> RoomMess
     }
 }
 
-/// The caption of an attachment, with the people named in it.
+/// The caption of an attachment, with the people named in it. `plain` as in
+/// [`Outgoing::plain`].
 pub(crate) fn caption_content(
     caption: String,
     mentions: &[Mention],
+    plain: bool,
 ) -> (TextMessageEventContent, Option<Mentions>) {
+    let named = mentions_of(&caption, mentions);
+    if plain {
+        let content = if needs_html(&caption, mentions) {
+            let html = plain_html(&caption, mentions);
+            TextMessageEventContent::html(caption, html)
+        } else {
+            TextMessageEventContent::plain(caption)
+        };
+        return (content, named);
+    }
     let mut content =
         TextMessageEventContent::markdown(spoiler_markup(&link_mentions(&caption, mentions)));
-    let named = mentions_of(&caption, mentions);
     if !mentions.is_empty() {
         content.body = caption;
     }
@@ -533,10 +549,34 @@ mod tests {
     #[test]
     fn captions_notify_the_people_named() {
         let (caption, mentions) =
-            caption_content("for @Alice".into(), &[mention("@Alice", "@alice:x")]);
+            caption_content("for @Alice".into(), &[mention("@Alice", "@alice:x")], false);
         assert_eq!(caption.body, "for @Alice");
         assert!(caption.formatted.is_some());
         assert_eq!(mentions.unwrap().user_ids.len(), 1);
+    }
+
+    #[test]
+    fn without_markdown_a_caption_is_sent_as_typed() {
+        let (caption, named) = caption_content("a *b* ||c||".into(), &[], true);
+        assert_eq!(caption.body, "a *b* ||c||");
+        assert!(caption.formatted.is_none());
+        assert!(named.is_none());
+
+        let (caption, named) = caption_content(
+            "*for* @Alice".into(),
+            &[mention("@Alice", "@alice:x")],
+            true,
+        );
+        assert_eq!(caption.body, "*for* @Alice");
+        assert_eq!(
+            caption.formatted.unwrap().body,
+            "*for* <a href=\"https://matrix.to/#/@alice:x\">@Alice</a>"
+        );
+        assert_eq!(named.unwrap().user_ids.len(), 1);
+
+        // With it, the same caption is formatted.
+        let (caption, _) = caption_content("a *b*".into(), &[], false);
+        assert_eq!(caption.formatted.unwrap().body, "a <em>b</em>");
     }
 
     #[test]
