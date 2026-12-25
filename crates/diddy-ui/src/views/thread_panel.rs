@@ -27,6 +27,7 @@ use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu}
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
+use super::timeline::reveal::{reveal_row, shows_end};
 use super::timeline::{self, sender};
 use super::trust_mark;
 use crate::components::bounce::bounce;
@@ -81,6 +82,9 @@ pub struct ThreadPanel {
     /// Why the thread did not open; shown with Retry.
     load_error: Option<String>,
     at_bottom: bool,
+    /// A row was brought on screen: whether the end still shows is known once
+    /// the list was laid out.
+    revealed: bool,
     last_read_event: Option<String>,
     composer: Entity<TextInput>,
     mode: ComposerMode,
@@ -235,6 +239,7 @@ impl ThreadPanel {
             pagination_failed: false,
             load_error: None,
             at_bottom: true,
+            revealed: false,
             last_read_event: None,
             composer,
             mode: ComposerMode::Send,
@@ -442,6 +447,13 @@ impl ThreadPanel {
         if event.visible_range.start <= PAGINATE_WITHIN_ROWS {
             self.paginate(cx);
         }
+        self.mark_read(window_active, cx);
+    }
+
+    /// The list was laid out with a revealed row: this is no scrolling by
+    /// hand, which [`Self::on_scroll`] hears of.
+    fn after_reveal(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        self.at_bottom = shows_end(&self.list);
         self.mark_read(window_active, cx);
     }
 
@@ -884,8 +896,8 @@ impl ThreadPanel {
             }
             MessageAction::ScrollTo(target) => {
                 if let Some(ix) = self.index.event_at(&target) {
-                    self.list.scroll_to_reveal_item(ix);
-                    self.at_bottom = false;
+                    reveal_row(&self.list, ix);
+                    self.revealed = true;
                     cx.notify();
                 }
             }
@@ -1262,6 +1274,11 @@ impl Render for ThreadPanel {
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
+        if std::mem::take(&mut self.revealed) {
+            cx.on_next_frame(window, |this, window, cx| {
+                this.after_reveal(window.is_window_active(), cx)
+            });
+        }
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),
