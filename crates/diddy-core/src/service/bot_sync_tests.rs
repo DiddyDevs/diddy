@@ -44,7 +44,9 @@ impl Homeserver {
             homeserver.set("m.room.member", user, user, json!({"membership": "join"}));
         }
         homeserver.say("hello");
-        let server = MockServer::start().await;
+        // Not from wiremock's pool: the core outlives the test and keeps asking,
+        // and a pooled server's port goes to the next test.
+        let server = MockServer::builder().start().await;
         Mock::given(any())
             .respond_with(homeserver.clone())
             .mount(&server)

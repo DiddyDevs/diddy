@@ -148,7 +148,9 @@ fn in_call(client: &Client) -> Vec<String> {
 
 fn start(runtime: &tokio::runtime::Runtime, homeserver: &Homeserver) -> MockServer {
     runtime.block_on(async {
-        let server = MockServer::start().await;
+        // Not from wiremock's pool: every request counts here, and a client that
+        // another test left running would still ask a pooled server's port.
+        let server = MockServer::builder().start().await;
         Mock::given(any())
             .respond_with(homeserver.clone())
             .mount(&server)
