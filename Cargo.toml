@@ -137,6 +137,8 @@ curve25519-dalek.opt-level = 3
 # Their specs go through a hundred thousand steps.
 diddy-games.opt-level = 2
 diddy-watch-together.opt-level = 2
+# Decoding H.265 in the tests of videos.
+rust_h265.opt-level = 2
 # On macOS, where plugins are interpreted.
 pulley-interpreter.opt-level = 3
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use diddy_video::{VideoDecoder, VideoFile, VideoFrame};
+use diddy_video::{Codec, VideoDecoder, VideoFile, VideoFrame};
 
 use crate::profile::ImageUpload;
 
@@ -64,6 +64,13 @@ impl VideoUpload {
         }
         let data = Arc::new(data);
         let file = VideoFile::open(data.clone())?;
+        // Diddy plays H.265, but many browsers and older versions do not.
+        ensure!(
+            file.codec() == Codec::H264,
+            diddy_i18n::t!(
+                "This video is H.265, which many people’s apps cannot play. Use an H.264 video."
+            )
+        );
         let info = file.info();
         check_length(info.duration)?;
         ensure!(
@@ -310,6 +317,13 @@ pub(super) mod tests {
             Some("This video is 9 MB; the limit is 8 MB.")
         );
         assert!(refusal(MP4, b"\0\0\0\x14ftypisom".to_vec()).is_some());
+    }
+
+    #[test]
+    fn a_nameplate_others_cannot_play_is_refused() {
+        let hevc = include_bytes!("../../../diddy-video/src/fixtures/hevc.mp4");
+        let error = VideoUpload::from_bytes(MP4, hevc.to_vec()).err().unwrap();
+        assert!(error.to_string().contains("H.265"), "{error}");
     }
 
     #[test]

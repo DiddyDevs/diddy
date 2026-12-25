@@ -33,6 +33,7 @@ use crate::phone_model::flick::{
     showing,
 };
 use crate::theme::{ActiveTheme as _, img};
+use crate::video_model::Remedy;
 use crate::video_player;
 use crate::views::phone;
 use crate::views::video_message::{self, Shown, paint_hook, position_bar};
@@ -549,9 +550,16 @@ impl ImageViewer {
         let problem = video.and_then(|video| video.error.clone());
         let note = if let Some(said) = &self.phone.hand_over.said {
             pill().child(line(15., 20., ON_DARK).child(said.clone()))
-        } else if let Some(error) = problem {
-            let text = diddy_i18n::t!("Could not play: {{error}}", error = error);
-            pill().child(div().text_size(px(13.)).child(text))
+        } else if let Some(failure) = problem {
+            let text = failure.title(media_cache::OPENS_OTHER_APPS);
+            pill().child(
+                div()
+                    .min_w_0()
+                    .py(px(8.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .child(text),
+            )
         } else if failed {
             pill()
                 .child(
@@ -602,16 +610,20 @@ impl ImageViewer {
         if runs && !video.loading {
             return None;
         }
+        let sign = match &video.error {
+            Some(failure) => match failure.remedy(media_cache::OPENS_OTHER_APPS)? {
+                Remedy::OtherPlayer => icon(Icon::External, px(28.)),
+                Remedy::TryAgain => icon(Icon::Reload, px(28.)),
+            },
+            None => icon(Icon::Play, px(32.)).filled(true),
+        };
         let glyph = if video.loading {
             Spinner::new()
                 .size(px(28.))
                 .color(ON_DARK)
                 .into_any_element()
         } else {
-            icon(Icon::Play, px(32.))
-                .filled(true)
-                .color(ON_DARK)
-                .into_any_element()
+            sign.color(ON_DARK).into_any_element()
         };
         let button = h_flex()
             .id("viewer-play-big")
@@ -630,8 +642,8 @@ impl ImageViewer {
     fn play_or_pause(&mut self, cx: &mut Context<Self>) {
         let video = video_message::shown(&self.media, Some(cx.entity_id()), cx);
         let runs = video.active && !video.paused;
-        self.phone.flick.show_bars(runs);
-        video_player::toggle(&self.media, cx);
+        self.phone.flick.show_bars(runs || video.error.is_some());
+        video_message::press(&self.media, video.error.as_ref(), cx);
         cx.notify();
     }
 
