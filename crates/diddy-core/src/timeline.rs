@@ -489,6 +489,16 @@ impl NameCache {
         (wanted, self.originals.clone())
     }
 
+    /// Asks again for the quoted messages that did not load.
+    pub(crate) fn want_failed_originals(&mut self) {
+        for id in self.originals.failed() {
+            if !self.wanted_originals.contains(&id) {
+                self.requested_originals.insert(id.clone());
+                self.wanted_originals.push(id);
+            }
+        }
+    }
+
     /// What was loaded of the message `event` quotes.
     fn original(&self, event: &EventTimelineItem) -> Option<Option<Original>> {
         self.originals

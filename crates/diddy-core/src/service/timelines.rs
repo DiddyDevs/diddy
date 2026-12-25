@@ -910,7 +910,9 @@ impl Core {
         let (on_loaded, loaded) = async_channel::unbounded();
         let mut deleted = names.deleted_originals();
         let mut retention = self.watch_retention(room).await;
+        let mut connected = self.inner.connected.subscribe();
         let snapshot = names.map_items(items.iter()).await;
+        names.want_failed_originals();
         self.load_originals(&mut names, &on_loaded);
         let room = room_id.to_string();
         let hide_after = *retention.borrow_and_update();
@@ -951,6 +953,11 @@ impl Core {
                         continue;
                     }
                     TimelineUpdate::Diffs(diffs)
+                }
+                Ok(()) = connected.changed() => {
+                    names.want_failed_originals();
+                    self.load_originals(&mut names, &on_loaded);
+                    continue;
                 }
                 Ok(id) = deleted.recv() => {
                     let diffs = names.show_original(&items, &id).await;

@@ -250,6 +250,9 @@ struct Inner {
     retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
     reply_fetches: Arc<tokio::sync::Semaphore>,
+    /// Changes whenever the sync runs again: what failed without a connection
+    /// can be asked for once more.
+    connected: tokio::sync::watch::Sender<()>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
     /// Cached DM partners and space children shared across sync and ad-hoc
@@ -461,6 +464,7 @@ impl Core {
                 role_tags: Default::default(),
                 retention: Default::default(),
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
+                connected: tokio::sync::watch::Sender::new(()),
                 stale_counts: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
@@ -1417,6 +1421,9 @@ impl Core {
         // Subscribe first, then read: a change in between is still delivered.
         let states = sync.state();
         crate::sync_state::drive(sync, states, requests, |state| {
+            if state == crate::SyncState::Running {
+                self.inner.connected.send_replace(());
+            }
             self.emit(CoreEvent::Sync(state))
         })
         .await;
