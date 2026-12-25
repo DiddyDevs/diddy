@@ -1531,6 +1531,7 @@
     "Sound volume": "Lautstärke der Sounds",
     "App sounds and the soundboard, as you hear them.": "App-Töne und das Soundboard, wie du sie hörst.",
     "{{description}} Own sound: {{name}}": "{{description}} Eigener Ton: {{name}}",
+    "{{name}} can no longer be played, so you hear the built-in sound. {{error}}": "{{name}} lässt sich nicht mehr abspielen, du hörst den eingebauten Ton. {{error}}",
     "Replace": "Ersetzen",
     "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service.": "Karten und Bilder unter Links. In nicht verschlüsselten Räumen lädt dein Homeserver die Seite. Links zu Beiträgen auf X werden von FxTwitter geladen, einem externen Dienst.",
     "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service.": "An, solange du es ausschaltest. Diddy lädt die verlinkte Seite selbst, sodass die Seite die Netzwerkadresse dieses Geräts sieht; der Link wird nicht an deinen Homeserver gesendet. Links zu Beiträgen auf X werden von FxTwitter geladen, einem externen Dienst.",

@@ -876,7 +876,45 @@ fn sound_description(description: &str, custom: Option<String>, error: Option<&s
     }
 }
 
+/// What a row says about an own file that was fine when it was chosen.
+fn unusable_sound(name: &str, error: &str) -> String {
+    diddy_i18n::t!(
+        "{{name}} can no longer be played, so you hear the built-in sound. {{error}}",
+        name = name,
+        error = error
+    )
+}
+
 impl SettingsView {
+    /// Looks whether the own sounds still play and says so where one does not:
+    /// playing falls back to the built-in sound without a word.
+    pub(super) fn check_own_sounds(&mut self, cx: &mut Context<Self>) {
+        let Some(custom) = cx
+            .try_global::<Audio>()
+            .map(|audio| audio.custom_sounds.clone())
+        else {
+            return;
+        };
+        let names = custom.clone();
+        let check = cx.background_spawn(async move { custom.unusable() });
+        cx.spawn(async move |this, cx| {
+            let unusable = check.await;
+            let _ = this.update(cx, |this, cx| {
+                for (sound, error) in unusable {
+                    // Reset meanwhile.
+                    let Some(name) = names.name(sound) else {
+                        continue;
+                    };
+                    this.sound_errors
+                        .entry(sound)
+                        .or_insert_with(|| unusable_sound(&name, &error).into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks for an audio file and plays it in place of `sound` from now on.
     fn replace_sound(&mut self, sound: AppSound, cx: &mut Context<Self>) {
         let Some(custom) = cx
@@ -1038,6 +1076,11 @@ mod tests {
                 Some("This file cannot be used.")
             ),
             "This file cannot be used."
+        );
+        assert_eq!(
+            unusable_sound("ding.mp3", "The file could not be read."),
+            "ding.mp3 can no longer be played, so you hear the built-in sound. \
+             The file could not be read."
         );
     }
 }

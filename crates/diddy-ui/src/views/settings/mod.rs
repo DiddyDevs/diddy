@@ -180,7 +180,8 @@ pub struct SettingsView {
     pub(super) plugins: plugins::PluginsState,
     pub(super) profile: profile::ProfileState,
     pub(super) soundboard: soundboard::SoundboardState,
-    /// Why the last own file for an app sound could not be used.
+    /// Why the last own file for an app sound could not be used, or the one it
+    /// has does not play any more.
     pub(super) sound_errors: std::collections::HashMap<diddy_audio::AppSound, gpui::SharedString>,
 }
 
@@ -359,6 +360,9 @@ impl SettingsView {
         self.jump = false;
         if page == Page::Profile {
             self.refresh_profile(window, cx);
+        }
+        if page == Page::Calls {
+            self.check_own_sounds(cx);
         }
         cx.notify();
     }
