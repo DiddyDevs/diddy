@@ -82,16 +82,28 @@ impl CustomSounds {
     /// any more, so the built-in sound plays.
     pub(crate) fn load(&self, sound: AppSound) -> Option<PcmClip> {
         let path = stored_file(&self.directory, sound)?;
-        let extension = check_extension(&path).ok()?;
-        let result = read_limited(&path)
-            .and_then(|bytes| decode::decode_up_to(bytes, &extension, MAX_SECONDS));
-        match result {
+        match read_sound(&path) {
             Ok(pcm) => Some(pcm),
             Err(error) => {
-                tracing::warn!(%error, sound = sound.id(), "could not read own sound");
+                tracing::warn!("could not read the own sound {}: {error:#}", sound.id());
                 None
             }
         }
+    }
+
+    /// The sounds whose own file does not play any more, and why. Reads and
+    /// decodes all own files.
+    pub fn unusable(&self) -> Vec<(AppSound, String)> {
+        let own: Vec<AppSound> = self.names().keys().copied().collect();
+        own.into_iter()
+            .filter_map(|sound| {
+                let error = match stored_file(&self.directory, sound) {
+                    Some(path) => read_sound(&path).err()?,
+                    None => anyhow!("The file could not be read."),
+                };
+                Some((sound, error.to_string()))
+            })
+            .collect()
     }
 
     fn names(&self) -> std::sync::MutexGuard<'_, HashMap<AppSound, String>> {
@@ -112,6 +124,13 @@ fn check_extension(path: &Path) -> Result<String> {
         Some(extension) => Ok(extension),
         None => bail!("Please choose an audio file (MP3, WAV, OGG, FLAC)."),
     }
+}
+
+fn read_sound(path: &Path) -> Result<PcmClip> {
+    let extension = check_extension(path)?;
+    // It was fine when it was chosen.
+    decode::decode_up_to(read_limited(path)?, &extension, MAX_SECONDS)
+        .context("The file is damaged.")
 }
 
 fn read_limited(path: &Path) -> Result<Vec<u8>> {
@@ -217,6 +236,30 @@ mod tests {
         assert_eq!(CustomSounds::new(dir.path()).name(AppSound::Message), None);
         // Resetting a sound without an own file is no error.
         reopened.reset(AppSound::Mention).unwrap();
+    }
+
+    #[test]
+    fn finds_the_own_sounds_that_do_not_play_any_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = CustomSounds::new(dir.path());
+        let source = dir.path().join("ding.wav");
+        fs::write(&source, wav(8_000, 100)).unwrap();
+        for sound in [AppSound::Message, AppSound::Mention, AppSound::Mute] {
+            custom.set(sound, &source).unwrap();
+        }
+        assert_eq!(custom.unusable(), []);
+
+        let stored = |sound: AppSound| dir.path().join("sounds").join(sound.id()).join("ding.wav");
+        fs::write(stored(AppSound::Mention), b"cut").unwrap();
+        fs::remove_file(stored(AppSound::Mute)).unwrap();
+        let unusable: HashMap<_, _> = custom.unusable().into_iter().collect();
+        let expected = [
+            (AppSound::Mention, "The file is damaged.".to_owned()),
+            (AppSound::Mute, "The file could not be read.".to_owned()),
+        ];
+        assert_eq!(unusable, HashMap::from(expected));
+        assert!(custom.load(AppSound::Message).is_some());
+        assert!(custom.load(AppSound::Mention).is_none());
     }
 
     #[test]

@@ -2484,6 +2484,7 @@
     "Quieter": "Quieter",
     "Louder": "Louder",
     "{{description}} Own sound: {{name}}": "{{description}} Own sound: {{name}}",
+    "{{name}} can no longer be played, so you hear the built-in sound. {{error}}": "{{name}} can no longer be played, so you hear the built-in sound. {{error}}",
     "Replace": "Replace",
     "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service.": "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service.",
     "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service.": "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service.",
