@@ -33,6 +33,8 @@ pub(super) fn entry(name: &str, at: u64, kind: MediaKind, spoiler: bool) -> View
             sender: name.into(),
             timestamp_ms: at,
         },
+        key: name.into(),
+        reply_to: None,
     }
 }
 

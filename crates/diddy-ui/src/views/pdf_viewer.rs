@@ -17,7 +17,8 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use super::image_viewer::{
-    Credit, ON_DARK, STAGE, bar_button, credit_line, credit_parts, save_status, top_bar,
+    Credit, ON_DARK, STAGE, bar_button, credit_line, credit_parts, document_bar, round,
+    save_status, top_bar,
 };
 use super::phone;
 use crate::components::{Button, InputEvent, Spinner, TextInput, Tooltip, focus, h_flex, v_flex};
@@ -28,6 +29,7 @@ use crate::pdf_model::{
     step_page, zoom_in, zoom_label, zoom_out,
 };
 use crate::pdf_render::PdfDocument;
+use crate::phone_model::TOUCH_TARGET;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs, img, radius};
 
@@ -335,6 +337,11 @@ fn too_big_message() -> String {
     )
 }
 
+/// A button of the pill, on a phone as large as a finger.
+fn control(id: &'static str, glyph: Icon, tooltip: &'static str, theme: &Theme) -> Stateful<Div> {
+    bar_button(id, glyph, tooltip, theme).when(theme.cell.is_some(), |el| el.size(px(TOUCH_TARGET)))
+}
+
 /// A dark text button of the pill, such as the page counter.
 fn chip(id: &'static str, text: String, tooltip: &'static str, theme: &Theme) -> Stateful<Div> {
     let chip = h_flex()
@@ -386,7 +393,7 @@ impl PdfViewer {
         let first = self.page == 0;
         let last = self.page + 1 >= count;
         let step = |id: &'static str, glyph: Icon, tooltip: &'static str, off: bool| {
-            bar_button(id, glyph, tooltip, theme).when(off, |el| el.opacity(0.35))
+            control(id, glyph, tooltip, theme).when(off, |el| el.opacity(0.35))
         };
         let divider = div()
             .w(px(1.))
@@ -434,7 +441,7 @@ impl PdfViewer {
                     )
                     .child(divider)
                     .child(
-                        bar_button(
+                        control(
                             "pdf-zoom-out",
                             Icon::Minus,
                             diddy_i18n::t!("Zoom out"),
@@ -457,7 +464,7 @@ impl PdfViewer {
                         })),
                     )
                     .child(
-                        bar_button("pdf-zoom-in", Icon::Plus, diddy_i18n::t!("Zoom in"), theme)
+                        control("pdf-zoom-in", Icon::Plus, diddy_i18n::t!("Zoom in"), theme)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.set_zoom(zoom_in(this.zoom), cx)),
                             ),
@@ -576,30 +583,36 @@ impl Render for PdfViewer {
         };
 
         let (sender, date) = credit_parts(self.credit.as_ref());
-        let save = bar_button(
+        let button = |id: &'static str, glyph: Icon, tooltip: &'static str| {
+            if phone {
+                round(id, glyph, true)
+            } else {
+                bar_button(id, glyph, tooltip, &theme)
+            }
+        };
+        let save = button(
             "pdf-viewer-save",
             Icon::Download,
             diddy_i18n::t!("Download"),
-            &theme,
         )
         .on_click(move |_, _, cx| {
             if !saving {
                 media_cache::save(&media, cx)
             }
         });
-        let close = bar_button(
-            "pdf-viewer-close",
-            Icon::Cross,
-            diddy_i18n::t!("Close"),
-            &theme,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
-        let bar = top_bar(
-            self.media.filename.clone(),
-            credit_line(sender, date.as_deref(), None),
-            status,
-            vec![save.into_any_element(), close.into_any_element()],
-        );
+        let close = button("pdf-viewer-close", Icon::Cross, diddy_i18n::t!("Close"))
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let credit = credit_line(sender, date.as_deref(), None);
+        let bar = if phone {
+            document_bar(self.media.filename.clone(), credit, status, close, save)
+        } else {
+            top_bar(
+                self.media.filename.clone(),
+                credit,
+                status,
+                vec![save.into_any_element(), close.into_any_element()],
+            )
+        };
 
         let root = v_flex()
             .id("pdf-viewer")
@@ -610,14 +623,17 @@ impl Render for PdfViewer {
             .top_0()
             .left_0()
             .size_full()
-            .child(phone::dim(STAGE))
+            .child(phone::dim(if phone { gpui::black() } else { STAGE }))
             .text_color(ON_DARK)
             .occlude()
-            // A click on the dark area around the page closes the viewer.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close(cx)),
-            )
+            // A click on the dark area around the page closes the viewer; a finger that rests there
+            // is not meant to.
+            .when(!phone, |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.close(cx)),
+                )
+            })
             .pt(phone::insets().top)
             .pb(phone::insets().bottom)
             .child(bar)

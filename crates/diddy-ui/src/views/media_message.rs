@@ -33,6 +33,8 @@ use crate::originals;
 use crate::rich_text::{RichText, rich_text_element};
 use crate::settings as prefs;
 use crate::theme::{ActiveTheme as _, fs};
+use crate::viewer_gallery_model::picture_key;
+use crate::views::image_viewer::thumbnails;
 
 /// Asks the workspace to open the full-size viewer for a picture.
 #[derive(Clone, Debug)]
@@ -49,15 +51,7 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
     max_width: f32,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let key = format!(
-        "{}:{}",
-        event
-            .event_id
-            .as_deref()
-            .or(event.transaction_id.as_deref())
-            .unwrap_or("local"),
-        media.source.uri()
-    );
+    let key = picture_key(event, media);
     let body = match media.kind {
         MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, cx),
         MediaKind::Video => video_message::render_video(&key, media, max_width, cx),
@@ -214,6 +208,9 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
                     .justify_center()
                     .child(Spinner::new().size(px(20.))),
             )
+        })
+        .when(theme.cell.is_some(), |el| {
+            el.child(thumbnails::note(key, cx.entity_id()))
         })
         .when(hidden, |el| {
             el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))

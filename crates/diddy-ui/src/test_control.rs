@@ -13,6 +13,7 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -22,13 +23,14 @@ use diddy_core::{
     Outgoing, SessionState, SetupRecovery, SyncState, SystemSoundState, meter,
 };
 use gpui::{
-    App, AsyncApp, BackGestureEvent, BackGesturePhase, PlatformInput, TouchEvent, TouchId,
-    TouchPhase, point, px,
+    App, AsyncApp, BackGestureEvent, BackGesturePhase, Modifiers, PinchEvent, PlatformInput,
+    TouchEvent, TouchId, TouchPhase, point, px,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::call_state::CallPrefs;
+use crate::native::{Handed, Refused, Sharing};
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::views;
@@ -94,6 +96,13 @@ pub(crate) enum Command {
         x: i32,
         y: i32,
     },
+    /// Two fingers around a point that spread to `percent` of their distance since the last step.
+    Pinch {
+        phase: Phase,
+        x: i32,
+        y: i32,
+        percent: u16,
+    },
     /// The swipe from the left edge of a phone: `percent` of the way across.
     BackGesture {
         phase: Phase,
@@ -106,6 +115,8 @@ pub(crate) enum Command {
         #[serde(default)]
         keyboard: u16,
     },
+    /// From now on files can be shared as on a phone. The system is slow and takes them all.
+    Sharing,
     Quit,
 }
 
@@ -116,6 +127,17 @@ pub(crate) enum Phase {
     Moved,
     Ended,
     Cancelled,
+}
+
+impl From<Phase> for TouchPhase {
+    fn from(phase: Phase) -> Self {
+        match phase {
+            Phase::Started => Self::Started,
+            Phase::Moved => Self::Moved,
+            Phase::Ended => Self::Ended,
+            Phase::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -264,15 +286,24 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             let position = point(px(x as f32), px(y as f32));
             let event = PlatformInput::Touch(TouchEvent {
                 id: TouchId(1),
-                phase: match phase {
-                    Phase::Started => TouchPhase::Started,
-                    Phase::Moved => TouchPhase::Moved,
-                    Phase::Ended => TouchPhase::Ended,
-                    Phase::Cancelled => TouchPhase::Cancelled,
-                },
+                phase: phase.into(),
                 position,
                 predicted_position: None,
                 force: None,
+            });
+            dispatch(event, cx)
+        }
+        Command::Pinch {
+            phase,
+            x,
+            y,
+            percent,
+        } => {
+            let event = PlatformInput::Pinch(PinchEvent {
+                position: point(px(x as f32), px(y as f32)),
+                delta: f32::from(percent) / 100. - 1.,
+                modifiers: Modifiers::default(),
+                phase: phase.into(),
             });
             dispatch(event, cx)
         }
@@ -298,12 +329,37 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             cx.refresh_windows();
             Ok(json!({}))
         }),
+        Command::Sharing => cx.update(|cx| {
+            cx.set_global(Sharing {
+                share: |file, _| pretend_to_share(file),
+                save_to_photos: |file, _| pretend_to_share(file),
+            });
+            cx.refresh_windows();
+            Ok(json!({}))
+        }),
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));
             Ok(json!({ "quitting": true }))
         }
     }
+}
+
+/// What the system would do with `file`, which has to be there for as long as it takes.
+fn pretend_to_share(file: &Path) -> Handed {
+    let file = file.to_owned();
+    let (answer, asked) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let there = std::fs::metadata(&file).is_ok_and(|meta| meta.len() > 0);
+        tracing::info!(target: "diddy::test_control", "shared {}: {there}", file.display());
+        let gone = || Refused::Failed("the file is gone".into());
+        let _ = answer.send_blocking(there.then_some(()).ok_or_else(gone));
+    });
+    Box::pin(async move {
+        let gone = |_| Err(Refused::Failed("no answer".into()));
+        asked.recv().await.unwrap_or_else(gone)
+    })
 }
 
 /// Hands `event` to the window as the platform would, and says whether something claimed it.

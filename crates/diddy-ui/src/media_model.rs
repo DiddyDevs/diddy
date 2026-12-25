@@ -24,6 +24,25 @@ pub fn fit_within(natural: (f32, f32), max: (f32, f32)) -> (f32, f32) {
     ((w * scale).round().max(1.), (h * scale).round().max(1.))
 }
 
+/// How often a small picture is enlarged at most, and up to which side it is as tiny as an emoji,
+/// which only gets twice as large.
+const ENLARGED: f32 = 4.;
+const TINY: f32 = 48.;
+const TINY_ENLARGED: f32 = 2.;
+
+/// How large a picture of `pixels` is on a phone: as large as `screen` allows, small ones too, but
+/// not so large that one only sees their pixels.
+pub fn fit_screen(pixels: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    let (w, h) = pixels;
+    if w <= 0. || h <= 0. || screen.0 <= 0. || screen.1 <= 0. {
+        return (0., 0.);
+    }
+    // From twice at `TINY` on evenly to the most, which twice that side has.
+    let most = (w.max(h) / TINY * (ENLARGED - TINY_ENLARGED)).clamp(TINY_ENLARGED, ENLARGED);
+    let scale = (screen.0 / w).min(screen.1 / h).min(most);
+    ((w * scale).round().max(1.), (h * scale).round().max(1.))
+}
+
 /// Biggest original that is downloaded before its picture is clicked.
 const PREPARED_MAX: u64 = 20 * 1024 * 1024;
 
@@ -159,6 +178,30 @@ pub fn safe_file_name(name: &str) -> String {
     } else {
         base.to_owned()
     }
+}
+
+/// The name of a file that is handed to another app, which goes by its extension. Some senders
+/// leave that out.
+pub fn shared_file_name(name: &str, mimetype: Option<&str>, kind: MediaKind) -> String {
+    let name = safe_file_name(name);
+    let has_one = name.rsplit_once('.').is_some_and(|(_, extension)| {
+        (2..=4).contains(&extension.len()) && extension.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if has_one {
+        return name;
+    }
+    let extension = match (mimetype, kind) {
+        (Some("image/png"), _) => "png",
+        (Some("image/gif"), _) => "gif",
+        (Some("image/webp"), _) => "webp",
+        (Some("image/heic"), _) => "heic",
+        (Some("video/quicktime"), _) => "mov",
+        (Some("video/webm"), _) => "webm",
+        (_, MediaKind::Video) => "mp4",
+        (_, MediaKind::Image | MediaKind::Sticker) => "jpg",
+        _ => return name,
+    };
+    format!("{name}.{extension}")
 }
 
 /// Whether Windows takes `name` for a device, with or without an extension.
@@ -408,18 +451,6 @@ pub fn pan_by(pan: (f32, f32), delta: (f32, f32), zoom: f32) -> (f32, f32) {
     }
 }
 
-/// The zoom and place of a picture after two fingers spread by `factor` around a point that is
-/// `at` from the middle of the screen: what is under the fingers stays there.
-pub fn pinch(zoom: f32, pan: (f32, f32), factor: f32, at: (f32, f32)) -> (f32, (f32, f32)) {
-    let next = (zoom * factor.max(0.)).clamp(1., ZOOM_MAX);
-    if is_fitted(next) {
-        return (1., (0., 0.));
-    }
-    let grown = next / zoom;
-    let keep = |pan: f32, at: f32| at + (pan - at) * grown;
-    (next, (keep(pan.0, at.0), keep(pan.1, at.1)))
-}
-
 /// `pan` as far as a picture of `size` can go without a gap at the edge of `area` it could fill.
 pub fn within_edges(pan: (f32, f32), size: (f32, f32), area: (f32, f32)) -> (f32, f32) {
     let within = |pan: f32, size: f32, area: f32| {
@@ -448,14 +479,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_fingers_zoom_around_what_is_between_them() {
-        let (zoom, pan) = pinch(1., (0., 0.), 2., (50., -20.));
-        assert_eq!((zoom, pan), (2., (-50., 20.)));
-        // The point under the fingers is where it was: at + (0 - at) * 2 + at.
-        assert_eq!(pan.0 + 50. * 2., 50.);
-        // No smaller than the screen, no larger than the pixels are worth.
-        assert_eq!(pinch(1.2, (30., 0.), 0.5, (0., 0.)), (1., (0., 0.)));
-        assert_eq!(pinch(4., (0., 0.), 3., (0., 0.)).0, ZOOM_MAX);
+    fn a_shared_file_says_what_it_is() {
+        let name = |name, mimetype| shared_file_name(name, mimetype, MediaKind::Image);
+        assert_eq!(name("a cat.jpeg", Some("image/png")), "a cat.jpeg");
+        assert_eq!(name("image", Some("image/png")), "image.png");
+        assert_eq!(name("image", None), "image.jpg");
+        // No extension, only the end of a sentence.
+        assert_eq!(name("me at 3.5 metres", None), "me at 3.5 metres.jpg");
+        assert_eq!(
+            shared_file_name("clip", Some("video/quicktime"), MediaKind::Video),
+            "clip.mov"
+        );
+        assert_eq!(shared_file_name("notes", None, MediaKind::File), "notes");
+        assert_eq!(name("../../etc/x.png", None), "x.png");
+    }
+
+    #[test]
+    fn on_a_phone_every_picture_fills_the_screen_one_way() {
+        let screen = (393., 852.);
+        // A photo, a panorama, a screenshot, and one that is a little small.
+        assert_eq!(fit_screen((4032., 3024.), screen), (393., 295.));
+        assert_eq!(fit_screen((9000., 1000.), screen), (393., 44.));
+        assert_eq!(fit_screen((1179., 2556.), screen), (393., 852.));
+        assert_eq!(fit_screen((174., 141.), screen), (393., 318.));
+        assert_eq!(fit_screen((100., 80.), screen), (393., 314.));
+        assert_eq!(fit_screen((0., 80.), screen), (0., 0.));
+    }
+
+    #[test]
+    fn tiny_pictures_are_enlarged_less_and_a_larger_one_is_never_shown_smaller() {
+        let screen = (393., 852.);
+        assert_eq!(fit_screen((32., 32.), screen), (64., 64.));
+        assert_eq!(fit_screen((48., 48.), screen), (96., 96.));
+        assert_eq!(fit_screen((1., 1.), screen), (2., 2.));
+        let mut last = 0.;
+        for side in 1..200_u16 {
+            let (width, height) = fit_screen((side.into(), side.into()), screen);
+            assert_eq!(width, height);
+            assert!(width >= last, "{side}");
+            last = width;
+        }
+        assert_eq!(last, 393.);
     }
 
     #[test]

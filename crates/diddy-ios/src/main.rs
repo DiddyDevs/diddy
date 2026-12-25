@@ -3,6 +3,8 @@
 #[cfg(target_os = "ios")]
 mod app;
 #[cfg(target_os = "ios")]
+mod share;
+#[cfg(target_os = "ios")]
 mod system;
 
 fn main() {

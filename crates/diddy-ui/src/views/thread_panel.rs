@@ -744,6 +744,19 @@ impl ThreadPanel {
         }
     }
 
+    /// Begins a reply to one of the messages, as its menu does.
+    pub fn reply_to(&mut self, event_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let event = self.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Event(event) if event.event_id.as_deref() == Some(event_id) => {
+                Some(event.clone())
+            }
+            _ => None,
+        });
+        if let Some(event) = event {
+            self.begin_reply(&event, window, cx);
+        }
+    }
+
     fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode.is_send() {
             return;
@@ -1233,6 +1246,7 @@ pub fn cached(panel: &Entity<ThreadPanel>, width: Pixels) -> impl IntoElement {
 impl Render for ThreadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
         let theme = cx.theme().clone();

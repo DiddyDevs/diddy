@@ -1,6 +1,8 @@
 //! What the system of a phone does for Diddy instead of Diddy itself. The app for that system
 //! sets [`Native`]; everywhere else it is absent, and nothing here does anything.
 
+use std::path::Path;
+
 use gpui::{AnyWindowHandle, App, Bounds, Global, Pixels, Point, WeakEntity};
 
 use crate::components::TextInput;
@@ -87,6 +89,28 @@ pub struct Native {
 }
 
 impl Global for Native {}
+
+/// What came of handing a file to the system.
+pub type Handed = std::pin::Pin<Box<dyn Future<Output = Result<(), Refused>>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The user does not let Diddy do this; they can in the system's settings.
+    NotAllowed,
+    Failed(String),
+}
+
+/// How the system passes files on to its other apps.
+#[derive(Clone, Copy)]
+pub struct Sharing {
+    /// Opens the system's sheet for the file, on a tablet at the button `from`. Answers once the
+    /// sheet is closed, until when the file has to stay.
+    pub share: fn(file: &Path, from: Bounds<Pixels>) -> Handed,
+    /// Adds a picture, or a `video`, to the photo library.
+    pub save_to_photos: fn(file: &Path, video: bool) -> Handed,
+}
+
+impl Global for Sharing {}
 
 /// The fields of a sign-in that were drawn last, for a password manager that fills both.
 #[derive(Default)]

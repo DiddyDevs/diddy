@@ -1,14 +1,18 @@
 //! A picture or video over the whole window.
 
-mod fingers;
+mod hand_over;
+mod on_phone;
+pub(crate) mod thumbnails;
 
 use crate::theme::img;
-use diddy_core::{EventContent, ItemKind, MediaContent, MediaKind, TimelineFilter, TimelineItem};
+use diddy_core::{
+    EventContent, ItemKind, MediaContent, MediaKind, RoomPermissions, TimelineFilter, TimelineItem,
+};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, SharedString, Stateful, Window, div, hsla, px,
+    AnyElement, App, Context, CursorStyle, Div, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, SharedString, Stateful, Window, div, hsla, px,
 };
 
 use super::media_message::play_failure;
@@ -19,18 +23,19 @@ use crate::components::{Button, Spinner, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
-    fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, within_edges, zoom_label,
+    fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
+use crate::message_model::Available;
 use crate::originals::{self, Original};
-use crate::phone_model::flick::Flick;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::{is_shown, local_header_time_label};
 use crate::video_model::{play_label, skip_fraction};
 use crate::video_player;
-use crate::viewer_gallery_model::Gallery;
+use crate::viewer_gallery_model::{Gallery, find, picture_key};
 use crate::views::phone;
 use crate::views::thread_panel::ThreadPanel;
 use crate::views::timeline::TimelineView;
+use on_phone::OnPhone;
 
 pub enum ViewerEvent {
     Closed,
@@ -45,6 +50,8 @@ pub(super) const ON_DARK: Hsla = hsla(0., 0., 1., 0.92);
 pub(super) const ON_DARK_SOFT: Hsla = hsla(0., 0., 1., 0.62);
 /// The dark stage the viewers show their content on.
 pub(super) const STAGE: Hsla = hsla(0., 0., 0.04, 0.93);
+
+pub(super) use on_phone::{document_bar, round};
 
 pub use crate::viewer_gallery_model::{Credit, ViewerEntry, credit_of};
 
@@ -67,6 +74,28 @@ impl ViewerSource {
         match self {
             Self::Room(timeline, room) => room_entries(timeline.read(cx), room.as_deref()),
             Self::Thread(panel) => panel.read(cx).viewer_entries(),
+        }
+    }
+}
+
+impl ViewerSource {
+    /// The view that draws the thumbnails.
+    fn view(&self) -> EntityId {
+        match self {
+            Self::Room(timeline, _) => timeline.entity_id(),
+            Self::Thread(panel) => panel.entity_id(),
+        }
+    }
+
+    /// Begins a reply to the message, if the room is still open.
+    fn reply_to(&self, event_id: &str, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Room(timeline, _) => {
+                timeline.update(cx, |timeline, cx| timeline.reply_to(event_id, cx))
+            }
+            Self::Thread(panel) => {
+                panel.update(cx, |panel, cx| panel.reply_to(event_id, window, cx))
+            }
         }
     }
 }
@@ -97,6 +126,11 @@ pub fn viewer_entries(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<Vi
                     sender: event.sender.name.clone(),
                     timestamp_ms: event.timestamp_ms,
                 },
+                key: picture_key(event, media),
+                reply_to: Available::for_event(event, RoomPermissions::default(), false)
+                    .reply
+                    .then(|| event.event_id.clone())
+                    .flatten(),
             })
         })
         .collect()
@@ -253,9 +287,8 @@ pub struct ImageViewer {
     credit: Option<Credit>,
     /// The pictures the arrows step through.
     gallery: Gallery,
-    /// On a phone the finger moves the picture, and a tap takes the bars off it.
-    flick: Flick,
-    bare: bool,
+    /// What a phone has instead of the zoom, the arrows and the mouse.
+    phone: OnPhone,
 }
 
 impl EventEmitter<ViewerEvent> for ImageViewer {}
@@ -275,6 +308,7 @@ impl ImageViewer {
             if let Some(Ok(original)) = this.original.take() {
                 cx.drop_image(original.image, None);
             }
+            this.phone.forget_before(cx);
         })
         .detach();
         Self {
@@ -288,8 +322,7 @@ impl ImageViewer {
             drag: None,
             credit: None,
             gallery: Gallery::default(),
-            flick: Flick::default(),
-            bare: false,
+            phone: OnPhone::default(),
         }
     }
 
@@ -298,6 +331,7 @@ impl ImageViewer {
     pub fn among(mut self, source: ViewerSource, cx: &mut Context<Self>) -> Self {
         let entries = source.entries(cx);
         self.credit = credit_of(&entries, &self.media);
+        self.phone.opened(find(&entries, &self.media), &source);
         self.gallery = Gallery::open(entries, &self.media);
         match &source {
             ViewerSource::Room(timeline, room) => {
@@ -351,7 +385,11 @@ impl ImageViewer {
         let Some(entry) = self.gallery.step(forward) else {
             return;
         };
-        if let Some(Ok(original)) = self.original.take() {
+        let before = self.original.take().and_then(Result::ok);
+        if crate::state::on_phone(cx) {
+            self.phone
+                .turned(&entry, before.map(|it| (self.media.source.clone(), it)), cx);
+        } else if let Some(original) = before {
             cx.drop_image(original.image, None);
         }
         let (original, task) = load_original(&entry.media, originals::side_in(window), cx);
@@ -375,7 +413,13 @@ impl ImageViewer {
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
-        cx.emit(ViewerEvent::Closed);
+        if crate::state::on_phone(cx) {
+            // It flies back first, see `gone`.
+            self.phone.flick.leave();
+            cx.notify();
+        } else {
+            cx.emit(ViewerEvent::Closed);
+        }
     }
 
     fn is_video(&self) -> bool {
@@ -400,6 +444,15 @@ impl ImageViewer {
                         video_player::seek(&self.media, fraction, cx);
                     }
                 }
+                _ => {}
+            }
+            return;
+        }
+        if crate::state::on_phone(cx) {
+            match event.keystroke.key.as_str() {
+                "escape" => self.close(cx),
+                "left" => self.turn(false, window, cx),
+                "right" => self.turn(true, window, cx),
                 _ => {}
             }
             return;
@@ -480,6 +533,9 @@ impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
+        if theme.cell.is_some() {
+            return self.on_phone(window, cx);
+        }
         let view = Some(cx.entity_id());
         let video = self
             .is_video()
@@ -530,29 +586,14 @@ impl Render for ImageViewer {
         let scale = window.scale_factor();
         let natural = pixels.map(|(w, h)| (w / scale, h / scale));
         let viewport = window.viewport_size();
-        let phone = theme.cell.is_some();
-        let insets = phone::insets();
-        // On a phone it fills the screen, under the bars and the notch.
-        let (side, above, below) = if phone {
-            (0., 0., 0.)
-        } else {
-            (SIDE, TOP, BOTTOM)
-        };
         let area = (
-            f32::from(viewport.width) - 2. * side,
-            f32::from(viewport.height) - above - below,
+            f32::from(viewport.width) - 2. * SIDE,
+            f32::from(viewport.height) - TOP - BOTTOM,
         );
-        let place = self.phone_place(phone, area, window, cx);
         let fitted = natural.map_or(area, |natural| fit_within(natural, area));
         let size = (fitted.0 * self.zoom, fitted.1 * self.zoom);
         self.sharpen(size.0 * scale, cx);
-        if phone {
-            self.pan = within_edges(self.pan, size, area);
-        }
-        let (left, top) = picture_origin((side, above), area, size, self.pan);
-        let (left, top) = (left + place.aside * area.0, top + place.down * area.1);
-        // The bars go with the picture that is pulled away.
-        let bars = !self.bare && place.down < 0.02;
+        let (left, top) = picture_origin((SIDE, TOP), area, size, self.pan);
         let fitted_zoom = is_fitted(self.zoom);
 
         let state = media_cache::save_state(&self.media.source, cx);
@@ -570,7 +611,7 @@ impl Render for ImageViewer {
                 img(image)
                     .size_full()
                     .object_fit(ObjectFit::Contain)
-                    .when(!phone, |el| el.rounded(px(6.)))
+                    .rounded(px(6.))
             });
 
         let root = v_flex()
@@ -585,14 +626,9 @@ impl Render for ImageViewer {
             .top_0()
             .left_0()
             .size_full()
-            .child(phone::dim(if phone {
-                gpui::black().opacity(1. - (place.down * 1.5).clamp(0., 0.8))
-            } else {
-                STAGE
-            }))
+            .child(phone::dim(STAGE))
             .text_color(ON_DARK)
             .occlude()
-            .when(phone, |el| el.child(self.fingers(size, area, cx)))
             .child(
                 // A click on the dark area around a fitted picture closes the
                 // viewer.
@@ -604,8 +640,8 @@ impl Render for ImageViewer {
                     .size_full()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            if is_fitted(this.zoom) && !phone {
+                        cx.listener(|this, _, _, cx| {
+                            if is_fitted(this.zoom) {
                                 this.close(cx);
                             }
                         }),
@@ -630,14 +666,12 @@ impl Render for ImageViewer {
                         })
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                                 // Clicking the picture itself must not close the viewer.
-                                if !phone || this.is_video() {
-                                    cx.stop_propagation();
-                                }
+                                cx.stop_propagation();
                                 if this.is_video() {
                                     video_player::toggle(&this.media, cx);
-                                } else if !is_fitted(this.zoom) && !phone {
+                                } else if !is_fitted(this.zoom) {
                                     this.drag = Some(event.position);
                                     cx.notify();
                                 }
@@ -680,41 +714,36 @@ impl Render for ImageViewer {
                         .child(diddy_i18n::t!("Could not load the full picture.")),
                 )
             })
-            .when(!phone || bars, |el| {
-                el.child({
-                    let (sender, date) = credit_parts(self.credit.as_ref());
-                    let line = credit_line(sender, date.as_deref(), self.gallery.position());
-                    let save = bar_button(
-                        "viewer-save",
-                        Icon::Download,
-                        diddy_i18n::t!("Download"),
-                        &theme,
-                    )
-                    .on_click(move |_, _, cx| {
-                        if !saving {
-                            media_cache::save(&media, cx)
-                        }
-                    });
-                    let close =
-                        bar_button("viewer-close", Icon::Cross, diddy_i18n::t!("Close"), &theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
-                    top_bar(
-                        self.media.filename.clone(),
-                        line,
-                        status,
-                        vec![save.into_any_element(), close.into_any_element()],
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .when(phone, |bar| {
-                        bar.pt(insets.top).bg(gpui::black().opacity(0.6))
-                    })
-                })
+            .child({
+                let (sender, date) = credit_parts(self.credit.as_ref());
+                let line = credit_line(sender, date.as_deref(), self.gallery.position());
+                let save = bar_button(
+                    "viewer-save",
+                    Icon::Download,
+                    diddy_i18n::t!("Download"),
+                    &theme,
+                )
+                .on_click(move |_, _, cx| {
+                    if !saving {
+                        media_cache::save(&media, cx)
+                    }
+                });
+                let close =
+                    bar_button("viewer-close", Icon::Cross, diddy_i18n::t!("Close"), &theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                top_bar(
+                    self.media.filename.clone(),
+                    line,
+                    status,
+                    vec![save.into_any_element(), close.into_any_element()],
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
             })
             .when(
-                !phone && (self.gallery.can_step(false) || self.gallery.can_step(true)),
+                self.gallery.can_step(false) || self.gallery.can_step(true),
                 |el| {
                     let beside = |left: bool, button: Stateful<Div>| {
                         div()
@@ -768,34 +797,31 @@ impl Render for ImageViewer {
                     })
                 },
             )
-            // Two fingers zoom on a phone.
-            .when(!phone || (bars && video.is_some()), |el| {
-                el.child(
-                    h_flex()
-                        .absolute()
-                        .bottom(px(20.) + insets.bottom)
-                        .left_0()
-                        .right_0()
-                        .justify_center()
-                        .child(
-                            h_flex()
-                                .p(px(4.))
-                                .gap(px(2.))
-                                .rounded_full()
-                                .bg(hsla(0., 0., 0.12, 0.72))
-                                .border_1()
-                                .border_color(hsla(0., 0., 1., 0.1))
-                                .shadow_lg()
-                                // Not the dark area: a click here must not close the viewer.
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .map(|el| match &video {
-                                    Some(state) => el.children(self.video_controls(state, cx)),
-                                    None => el.children(self.zoom_controls(cx)),
-                                }),
-                        ),
-                )
-            });
-        focus::trap(root, &self.focus)
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom(px(20.))
+                    .left_0()
+                    .right_0()
+                    .justify_center()
+                    .child(
+                        h_flex()
+                            .p(px(4.))
+                            .gap(px(2.))
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0.12, 0.72))
+                            .border_1()
+                            .border_color(hsla(0., 0., 1., 0.1))
+                            .shadow_lg()
+                            // Not the dark area: a click here must not close the viewer.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .map(|el| match &video {
+                                Some(state) => el.children(self.video_controls(state, cx)),
+                                None => el.children(self.zoom_controls(cx)),
+                            }),
+                    ),
+            );
+        focus::trap(root, &self.focus).into_any_element()
     }
 }
 
@@ -858,11 +884,7 @@ impl ImageViewer {
                 )))
                 .into_any_element(),
             div()
-                .w(px(if cx.theme().cell.is_some() {
-                    150.
-                } else {
-                    240.
-                }))
+                .w(px(240.))
                 .flex()
                 .items_center()
                 .child(position_bar(&self.media, state.fraction))
