@@ -142,12 +142,14 @@ impl Shown {
         match &self.kind {
             Kind::Pane(pane) => {
                 pane.setOverrideUserInterfaceStyle(style);
-                pane.setCornerConfiguration(&match wanted.radius {
-                    Some(radius) => UICornerConfiguration::configurationWithRadius(
-                        &UICornerRadius::fixedRadius(radius.into()),
-                    ),
+                let corners = match wanted.radius {
+                    Some(radius) => {
+                        let radius = UICornerRadius::fixedRadius(radius.into());
+                        UICornerConfiguration::configurationWithRadius(&radius)
+                    }
                     None => UICornerConfiguration::capsuleConfiguration(),
-                });
+                };
+                pane.setCornerConfiguration(&corners);
             }
             Kind::Button { button, .. } => {
                 button.setOverrideUserInterfaceStyle(style);
