@@ -401,7 +401,7 @@ impl Core {
         self.run(async move {
             let ((room_id, root), ticket, previous) = request?;
             drop(previous);
-            let (_, room) = core.timeline_for(&room_id).await?;
+            let (main, room) = core.timeline_for(&room_id).await?;
             let timeline = Arc::new(
                 room.timeline_builder()
                     .with_focus(TimelineFocus::Thread {
@@ -423,6 +423,7 @@ impl Core {
                     room_id,
                     root,
                     timeline.clone(),
+                    NameCache::for_part(room.clone(), &main),
                     room,
                 )),
                 timeline,
@@ -509,11 +510,11 @@ impl Core {
         room_id: OwnedRoomId,
         root: OwnedEventId,
         timeline: Arc<Timeline>,
+        mut names: NameCache,
         room: Room,
     ) {
         let (mut items, stream) = timeline.subscribe().await;
-        let mut retention = self.watch_retention(room.clone()).await;
-        let mut names = NameCache::new(room);
+        let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
         let (room, root) = (room_id.to_string(), root.to_string());

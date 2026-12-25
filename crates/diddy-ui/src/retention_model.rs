@@ -133,6 +133,7 @@ pub(crate) mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
                 relations: MessageRelations::default(),
             }),
         }

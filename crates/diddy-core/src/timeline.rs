@@ -6,12 +6,12 @@
 //! mapping rules can be unit-tested without a homeserver.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
-use crate::trust::{self, TrustWarning};
+use crate::trust::{self, TrustReason, TrustWarning};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::relation::RelationType;
@@ -28,8 +28,8 @@ use matrix_sdk_base::store::QueueWedgeError;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
-    MsgLikeKind, PollState, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
-    VirtualTimelineItem,
+    MsgLikeKind, PollState, Timeline, TimelineDetails, TimelineItem as SdkItem,
+    TimelineItemContent, VirtualTimelineItem,
 };
 
 /// A user as shown next to messages and receipts.
@@ -196,6 +196,8 @@ pub struct EventItem {
     pub trust: Option<TrustWarning>,
     /// The state event that first turned on the room's encryption.
     pub turns_on_encryption: bool,
+    /// The message was sent encrypted, whether it can be read or not.
+    pub encrypted: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
 }
@@ -344,6 +346,12 @@ pub(crate) struct NameCache {
     /// Stable polls whose count changed since the last batch of diffs; their
     /// items are drawn again by [`Self::refresh_stable_polls`].
     changed_polls: Vec<OwnedEventId>,
+    /// The room's main timeline, if this one has only a part of the history,
+    /// and what is known of when its messages without encryption were sent;
+    /// see [`trust`].
+    main: Option<Weak<Timeline>>,
+    encrypted_since: Option<u64>,
+    clear: HashMap<OwnedEventId, trust::Sent>,
 }
 
 /// The users of `wanted` whose name is not cached yet, each once, in order.
@@ -434,6 +442,18 @@ impl NameCache {
             polls: HashMap::new(),
             stable_polls: HashMap::new(),
             changed_polls: Vec::new(),
+            main: None,
+            encrypted_since: None,
+            clear: HashMap::new(),
+        }
+    }
+
+    /// For a timeline that has only a part of the history: a thread, or the
+    /// view around a linked message.
+    pub(crate) fn for_part(room: Room, main: &Arc<Timeline>) -> Self {
+        Self {
+            main: Some(Arc::downgrade(main)),
+            ..Self::new(room)
         }
     }
 
@@ -523,6 +543,7 @@ impl NameCache {
         if !wanted.is_empty() {
             self.prefetch(&wanted).await;
         }
+        self.date_clear_messages(&items).await;
         for item in items {
             if let Some(event) = item.as_event() {
                 if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
@@ -564,6 +585,41 @@ impl NameCache {
                     }
                 }
             }
+        }
+    }
+
+    /// Finds out when the messages without encryption among `items` were sent,
+    /// as far as a part of the history can tell.
+    async fn date_clear_messages(&mut self, items: &[&Arc<SdkItem>]) {
+        let Some(main) = &self.main else {
+            return;
+        };
+        let clear: Vec<_> = items
+            .iter()
+            .filter_map(|item| item.as_event())
+            .filter(|event| !is_state_content(event.content()))
+            .filter(|event| trust::is_clear(event.get_shield(false)))
+            .filter_map(|event| Some((event.event_id()?, u64::from(event.timestamp().0))))
+            .collect();
+        if clear.is_empty() {
+            return;
+        }
+        if self.encrypted_since.is_none() {
+            self.encrypted_since = trust::encrypted_since(&self.room).await;
+        }
+        let places = match main.upgrade() {
+            Some(main) => trust::places(main.items().await.iter().rev().filter_map(|item| {
+                let event = item.as_event()?;
+                Some((event.event_id()?, turns_on_encryption(event.content())))
+            })),
+            None => HashMap::new(),
+        };
+        for (id, sent_ms) in clear {
+            let sent = places
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| trust::sent_by_time(sent_ms, self.encrypted_since));
+            self.clear.insert(id.to_owned(), sent);
         }
     }
 
@@ -852,7 +908,13 @@ impl NameCache {
 
         let is_state = call_membership.is_some() || is_state_content(event.content());
         // Lax mode: no warning for people we never tried to verify.
-        let trust = trust::warning(event.get_shield(false), is_state, &content);
+        let trust = match trust::warning(event.get_shield(false), is_state, &content) {
+            Some(warning) if warning.reason == TrustReason::SentInClear && self.main.is_some() => {
+                let sent = event.event_id().and_then(|id| self.clear.get(id));
+                trust::clear_warning(sent.copied().unwrap_or(trust::Sent::Unknown))
+            }
+            warning => warning,
+        };
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -882,6 +944,7 @@ impl NameCache {
             card_action,
             trust,
             turns_on_encryption: turns_on_encryption(event.content()),
+            encrypted: sent_encrypted(event),
             relations: message_actions::map_relations(
                 event,
                 &self.own_user_id,
@@ -1045,6 +1108,13 @@ fn turns_on_encryption(content: &TimelineItemContent) -> bool {
             })
         )
     )
+}
+
+/// Whether the message itself was sent encrypted. An edited one has the
+/// encryption of its last edit, so that one does not tell.
+fn sent_encrypted(event: &EventTimelineItem) -> bool {
+    event.content().is_unable_to_decrypt()
+        || (event.encryption_info().is_some() && event.latest_edit_json().is_none())
 }
 
 fn category_of(content: &TimelineItemContent) -> EventCategory {
@@ -1453,6 +1523,7 @@ mod tests {
             card_action: false,
             trust: None,
             turns_on_encryption: false,
+            encrypted: false,
             relations: Default::default(),
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
@@ -1518,6 +1589,7 @@ mod tests {
             card_action: false,
             trust: None,
             turns_on_encryption: false,
+            encrypted: false,
             relations: Default::default(),
         };
         let filter = TimelineFilter {

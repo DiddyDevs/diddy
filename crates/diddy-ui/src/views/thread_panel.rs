@@ -1300,7 +1300,11 @@ impl Render for ThreadPanel {
                 available,
                 MenuSubject {
                     has_reactions: !event.relations.reactions.is_empty(),
-                    trust: event.trust,
+                    trust: event
+                        .event_id
+                        .as_deref()
+                        .and_then(|id| self.index.event_at(id))
+                        .and_then(|ix| diddy_core::warning_at(&self.items, ix)),
                 },
                 &self.menu_recents,
                 &handler,

@@ -714,14 +714,20 @@ impl Core {
             debug!(%room_id, "a newer request to show the room came first");
             return Ok(());
         }
+        let names = match &focused {
+            Some(_) => NameCache::for_part(room.clone(), &timeline),
+            None => NameCache::new(room.clone()),
+        };
         let shown = focused.unwrap_or_else(|| timeline.clone());
         self.inner.timelines.start_tasks(&room_id, seq, || {
             vec![
                 self.watch_threads(room.clone(), timeline),
-                self.spawn(
-                    self.clone()
-                        .forward_timeline(room_id.clone(), shown, room.clone()),
-                ),
+                self.spawn(self.clone().forward_timeline(
+                    room_id.clone(),
+                    shown,
+                    names,
+                    room.clone(),
+                )),
                 self.spawn(self.clone().forward_senders(room.clone())),
                 self.spawn(self.clone().forward_typing(room_id.clone(), room)),
             ]
@@ -742,7 +748,13 @@ impl Core {
         Ok(())
     }
 
-    async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
+    async fn forward_timeline(
+        self,
+        room_id: OwnedRoomId,
+        timeline: Arc<Timeline>,
+        mut names: NameCache,
+        room: Room,
+    ) {
         // `None` for a timeline opened at an event: only the live one is restored.
         let counter = self
             .inner
@@ -763,8 +775,7 @@ impl Core {
         };
         let (mut items, stream) = timeline.subscribe().await;
         count(items.len());
-        let mut retention = self.watch_retention(room.clone()).await;
-        let mut names = NameCache::new(room);
+        let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
         let room = room_id.to_string();

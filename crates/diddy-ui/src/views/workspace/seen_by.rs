@@ -340,6 +340,7 @@ mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
                 is_state: false,
                 mentions_me: false,
             }),

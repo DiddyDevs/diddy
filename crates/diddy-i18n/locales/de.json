@@ -2359,6 +2359,7 @@
     "The sender's identity changed after you verified them": "Die Identität dieser Person hat sich geändert, nachdem du sie verifiziert hast",
     "The sender does not match the device that encrypted this message, so it may be forged": "Der Absender passt nicht zu dem Gerät, das die Nachricht verschlüsselt hat. Sie könnte gefälscht sein",
     "Not encrypted, although this room is": "Nicht verschlüsselt, obwohl dieser Raum es ist",
+    "Not encrypted. It may be from before this room was encrypted, which can't be checked here": "Nicht verschlüsselt. Die Nachricht kann aus der Zeit vor der Verschlüsselung dieses Raums stammen, das lässt sich hier nicht prüfen",
     "The shortcode is empty.": "Der Kurzcode ist leer.",
     "A shortcode cannot contain a colon.": "Ein Kurzcode darf keinen Doppelpunkt enthalten.",
     "A shortcode cannot contain spaces.": "Ein Kurzcode darf keine Leerzeichen enthalten.",
