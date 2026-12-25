@@ -90,6 +90,7 @@ mod options_rooms;
 mod room_intro;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
+mod pins;
 mod senders;
 mod sso;
 pub use sso::{SsoAuthorization, SsoLoginRequest};

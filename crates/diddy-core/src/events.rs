@@ -205,6 +205,12 @@ pub enum CoreEvent {
         room_id: String,
         senders: crate::RoomSenders,
     },
+    /// The ids of the pinned messages of an open room, oldest pin first. Sent
+    /// after `Core::open_room` and whenever they change, by whomever.
+    Pins {
+        room_id: String,
+        ids: Vec<String>,
+    },
     /// Display names of the other users currently typing in an open room.
     Typing {
         room_id: String,

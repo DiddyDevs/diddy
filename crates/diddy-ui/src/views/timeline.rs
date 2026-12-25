@@ -422,37 +422,6 @@ impl TimelineView {
         .detach();
     }
 
-    /// Updates the room's pinned event ids from a shared load (such as the
-    /// header's pin button) so the timeline does not query them a second time.
-    pub fn set_pinned_ids(&mut self, room_id: &str, pinned: Vec<String>, cx: &mut Context<Self>) {
-        if self.is_current(room_id) && self.pinned != pinned {
-            self.pinned = pinned;
-            cx.notify();
-        }
-    }
-
-    /// Reads the room's pinned events again before the message menu shows, so
-    /// a pin set by someone else is known.
-    fn load_pinned(&self, cx: &mut Context<Self>) {
-        let Some(room_id) = self.room_id.clone() else {
-            return;
-        };
-        let request = self.state.read(cx).core().pinned_events(room_id.clone());
-        cx.spawn(async move |this, cx| match request.await {
-            Ok(pinned) => {
-                this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) && this.pinned != pinned {
-                        this.pinned = pinned;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }
-            Err(err) => tracing::warn!("loading the pinned messages failed: {err:#}"),
-        })
-        .detach();
-    }
-
     fn set_pinned(&self, event_id: String, pin: bool, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
@@ -461,24 +430,9 @@ impl TimelineView {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id.clone(), event_id, pin);
-        cx.spawn(async move |this, cx| match request.await {
-            // Not read anew: the room's local state only learns of the change
-            // with the next sync.
-            Ok(pinned) => {
-                this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
-                        this.pinned = pinned.clone();
-                        cx.notify();
-                    }
-                    // The header counts the pins.
-                    cx.emit(MessageIntent::PinsChanged { room_id, pinned });
-                })
-                .ok();
-            }
-            Err(err) => tracing::warn!("changing the pinned messages failed: {err:#}"),
-        })
-        .detach();
+            .set_pinned(room_id, event_id, pin);
+        // The pins after that come as `CoreEvent::Pins`.
+        detach_logged(cx, request, "changing the pinned messages");
     }
 
     /// Whether the composer of `room_id` is there to answer in.
@@ -1127,9 +1081,6 @@ impl TimelineView {
         if let Some(room_id) = self.room_id.clone() {
             self.load_permissions(room_id, cx);
         }
-        if self.permissions.can_pin {
-            self.load_pinned(cx);
-        }
         crate::saved_store::prepare(cx);
         cx.notify();
     }
@@ -1316,6 +1267,10 @@ impl TimelineView {
             }
             CoreEvent::RoomSenders { room_id, senders } if self.is_current(room_id) => {
                 self.senders = senders.clone();
+                cx.notify();
+            }
+            CoreEvent::Pins { room_id, ids } if self.is_current(room_id) => {
+                self.pinned = ids.clone();
                 cx.notify();
             }
             CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
@@ -2194,8 +2149,8 @@ pub(super) fn load_failure_notice(
 }
 
 /// Runs a core command to completion and logs a failure.
-fn detach_logged<T: Send + 'static>(
-    cx: &mut Context<TimelineView>,
+pub(super) fn detach_logged<V: 'static, T: Send + 'static>(
+    cx: &mut Context<V>,
     request: impl Future<Output = anyhow::Result<T>> + crate::SendOutsideWasm + 'static,
     what: &'static str,
 ) {

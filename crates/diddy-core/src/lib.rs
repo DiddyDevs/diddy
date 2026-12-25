@@ -69,6 +69,7 @@ pub mod options_rooms;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
+mod pins;
 pub mod planned;
 pub mod plugin_host;
 pub mod polls;
