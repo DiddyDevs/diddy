@@ -550,6 +550,11 @@ impl Core {
         self.inner.show_options_rooms.load(Ordering::Relaxed)
     }
 
+    /// See [`AppPaths::drafts_file`].
+    pub fn drafts_file(&self) -> std::path::PathBuf {
+        self.inner.paths.drafts_file()
+    }
+
     /// Where per-profile files such as emoji recents belong.
     pub fn data_dir(&self) -> std::path::PathBuf {
         self.inner.paths.data_dir().to_path_buf()
@@ -1568,6 +1573,14 @@ impl Core {
             .context("removing the session was interrupted")??;
         if let Err(err) = crate::tasks::fs::remove_dir_all(&active.stored.store_dir).await {
             warn!("failed to delete the store: {err}");
+        }
+        for path in self.inner.paths.personal_files() {
+            match crate::tasks::fs::remove_file(&path).await {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                    warn!("failed to delete {}: {err}", path.display());
+                }
+                _ => {}
+            }
         }
         self.emit_no_rooms();
         self.emit(CoreEvent::Session(SessionState::LoggedOut));

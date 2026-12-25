@@ -451,7 +451,7 @@ impl Workspace {
 
         let data_dir = state.read(cx).core().data_dir();
         emoji::prepare_recents(data_dir.join("emoji-recents.json"), cx);
-        let drafts = Self::load_drafts(&data_dir.join("drafts.json"));
+        let drafts = Self::load_drafts(&state.read(cx).core().drafts_file());
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let send_later = send_later::SendLaterUi::new(state.clone(), cx);
