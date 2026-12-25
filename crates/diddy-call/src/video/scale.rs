@@ -4,6 +4,8 @@
 //! legible at any size and nothing flickers while it moves. Larger (the colours
 //! of a picture shown between half and full size), it is interpolated.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 /// One plane of 8-bit samples.
 #[derive(Clone, Copy)]
 pub struct Plane<'a> {
@@ -13,20 +15,51 @@ pub struct Plane<'a> {
     pub height: usize,
 }
 
-/// Weights are fractions of this.
-const ONE: u32 = 1 << 14;
+/// What the weights of the rows are fractions of: small enough that a whole sum of samples fits
+/// into 16 bits, so that the compiler adds up eight or more of them at once.
+const ROW: u32 = 1 << 8;
+/// The same for the columns, whose sums have 32 bits.
+const COLUMN: u32 = 1 << 14;
 
 /// Which samples of a line make up each sample of the scaled line.
 struct Taps {
     /// How many each one is made of.
     count: usize,
     first: Vec<usize>,
-    /// `count` for each; those of one sample add up to [`ONE`].
-    weights: Vec<u32>,
+    /// `count` for each; those of one sample add up to the `one` it was made with.
+    weights: Vec<u16>,
+}
+
+/// The sizes in use, so that not every frame works them out again: a few videos, each with one
+/// size for the brightness and one for the colours, across and down.
+const KEPT_TAPS: usize = 24;
+
+/// From how many samples to how many, and what their weights are fractions of.
+type Sizes = (usize, usize, u32);
+
+/// Used last at the end.
+static TAPS: Mutex<Vec<(Sizes, Arc<Taps>)>> = Mutex::new(Vec::new());
+
+/// The taps from `from` samples to `to`, made once.
+fn taps(from: usize, to: usize, one: u32) -> Arc<Taps> {
+    let sizes = (from, to, one);
+    let mut kept = TAPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = match kept.iter().position(|(known, _)| *known == sizes) {
+        Some(at) => kept.remove(at),
+        None => {
+            if kept.len() >= KEPT_TAPS {
+                kept.remove(0);
+            }
+            (sizes, Arc::new(Taps::new(from, to, one)))
+        }
+    };
+    let taps = entry.1.clone();
+    kept.push(entry);
+    taps
 }
 
 impl Taps {
-    fn new(from: usize, to: usize) -> Self {
+    fn new(from: usize, to: usize, one: u32) -> Self {
         let ratio = from as f64 / to as f64;
         // An area that starts inside a sample reaches into one more.
         let count = (ratio.max(1.).ceil() as usize + 1).min(from);
@@ -51,15 +84,16 @@ impl Taps {
             let sum: f64 = line.iter().sum();
             let mut rounded: Vec<u32> = line
                 .iter()
-                .map(|weight| (weight / sum * f64::from(ONE)).round() as u32)
+                .map(|weight| (weight / sum * f64::from(one)).round() as u32)
                 .collect();
             // What rounding took or added goes to the largest one.
             let total: u32 = rounded.iter().sum();
             if let Some(largest) = rounded.iter_mut().max() {
-                *largest = *largest + ONE - total;
+                *largest = *largest + one - total;
             }
             first.push(begin);
-            weights.extend(rounded);
+            // At most `one`.
+            weights.extend(rounded.into_iter().map(|weight| weight as u16));
         }
         Self {
             count,
@@ -68,7 +102,7 @@ impl Taps {
         }
     }
 
-    fn of(&self, index: usize) -> (usize, &[u32]) {
+    fn of(&self, index: usize) -> (usize, &[u16]) {
         let at = index * self.count;
         (self.first[index], &self.weights[at..at + self.count])
     }
@@ -86,11 +120,9 @@ pub fn scale(plane: Plane<'_>, width: usize, height: usize) -> Vec<u8> {
         }
         return out;
     }
-    let (columns, rows) = (
-        Taps::new(plane.width, width),
-        Taps::new(plane.height, height),
-    );
-    let mut line = vec![0_u32; plane.width];
+    let columns = taps(plane.width, width, COLUMN);
+    let rows = taps(plane.height, height, ROW);
+    let mut line = vec![0_u16; plane.width];
     for y in 0..height {
         line.fill(0);
         let (first, weights) = rows.of(y);
@@ -100,24 +132,43 @@ pub fn scale(plane: Plane<'_>, width: usize, height: usize) -> Vec<u8> {
             .filter(|(_, weight)| **weight > 0)
         {
             for (sum, &sample) in line.iter_mut().zip(row(first + at)) {
-                *sum += weight * u32::from(sample);
+                // Never more than `ROW` times the largest sample.
+                *sum = sum.wrapping_add(weight.wrapping_mul(u16::from(sample)));
             }
         }
-        // 16 bits are left of the sum, so the second one fits as well.
-        for sum in &mut line {
-            *sum >>= 6;
+        // With the number known the compiler unrolls the sums; up to a quarter of the size.
+        match columns.count {
+            2 => shrink_line::<2>(&line, &columns, &mut out),
+            3 => shrink_line::<3>(&line, &columns, &mut out),
+            4 => shrink_line::<4>(&line, &columns, &mut out),
+            5 => shrink_line::<5>(&line, &columns, &mut out),
+            _ => out.extend((0..width).map(|x| {
+                let (first, weights) = columns.of(x);
+                weighted(weights, &line[first..])
+            })),
         }
-        out.extend((0..width).map(|x| {
-            let (first, weights) = columns.of(x);
-            let sum: u32 = weights
-                .iter()
-                .zip(&line[first..])
-                .map(|(weight, sample)| weight * sample)
-                .sum();
-            ((sum + (1 << 21)) >> 22).min(255) as u8
-        }));
     }
     out
+}
+
+/// One row of the result from `line`, whose samples are [`ROW`] times as large, with `COUNT` taps
+/// for each sample.
+fn shrink_line<const COUNT: usize>(line: &[u16], columns: &Taps, out: &mut Vec<u8>) {
+    let (weights, _) = columns.weights.as_chunks::<COUNT>();
+    out.extend(columns.first.iter().zip(weights).map(|(&first, weights)| {
+        let samples = &line[first..first + COUNT];
+        weighted(weights, samples)
+    }));
+}
+
+#[inline(always)]
+fn weighted(weights: &[u16], samples: &[u16]) -> u8 {
+    let sum: u32 = weights
+        .iter()
+        .zip(samples)
+        .map(|(&weight, &sample)| u32::from(weight) * u32::from(sample))
+        .sum();
+    ((sum + (1 << 21)) >> 22).min(255) as u8
 }
 
 #[cfg(test)]
@@ -172,6 +223,32 @@ mod tests {
                     scaled.iter().all(|v| *v == value),
                     "{value} {width}x{height}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_lookup_of_sizes_stays_small_and_right() {
+        let data: Vec<u8> = (0..=255).collect();
+        let first = scale(plane(&data, 256), 100, 1);
+        for width in 1..100 {
+            scale(plane(&data, 256), width, 1);
+        }
+        let kept = TAPS.lock().unwrap_or_else(PoisonError::into_inner).len();
+        assert!(kept <= KEPT_TAPS);
+        assert_eq!(scale(plane(&data, 256), 100, 1), first);
+    }
+
+    #[test]
+    fn every_number_of_taps_gives_the_average() {
+        // A ramp keeps its middle at every scale, whichever way it is added up.
+        let data: Vec<u8> = (0..240).collect();
+        for width in [200, 120, 80, 60, 48, 30, 8] {
+            let scaled = scale(plane(&data, 240), width, 1);
+            let step = 240. / width as f64;
+            for (x, value) in scaled.iter().enumerate() {
+                let middle = (x as f64 + 0.5) * step - 0.5;
+                assert!((f64::from(*value) - middle).abs() <= 1., "{width}: {x}");
             }
         }
     }
