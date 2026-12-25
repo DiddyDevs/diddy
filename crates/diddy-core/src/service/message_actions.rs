@@ -519,6 +519,7 @@ impl Core {
         // Before the first look at the marks, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(trust::refresh::changes(&room.client()).await);
         let (on_loaded, loaded) = async_channel::unbounded();
+        let mut deleted = names.deleted_originals();
         let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
         self.load_originals(&mut names, &on_loaded);
@@ -549,6 +550,13 @@ impl Core {
                     TimelineUpdate::Diffs(diffs)
                 }
                 Ok(id) = loaded.recv() => {
+                    let diffs = names.show_original(&items, &id).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Ok(id) = deleted.recv() => {
                     let diffs = names.show_original(&items, &id).await;
                     if diffs.is_empty() {
                         continue;
@@ -604,10 +612,7 @@ impl Core {
                             return;
                         };
                         let original = quotes::load(&room, &id).await;
-                        originals
-                            .lock()
-                            .expect("quoted messages")
-                            .insert(id.clone(), original);
+                        originals.add(id.clone(), original);
                         let _ = loaded.try_send(id);
                     }
                 })

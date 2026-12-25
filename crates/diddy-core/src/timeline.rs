@@ -33,6 +33,7 @@ use matrix_sdk_ui::timeline::{
     MsgLikeKind, PollState, Timeline, TimelineDetails, TimelineItem as SdkItem,
     TimelineItemContent, VirtualTimelineItem,
 };
+use tokio::sync::broadcast;
 
 /// A user as shown next to messages and receipts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -472,18 +473,26 @@ impl NameCache {
         Self { originals, ..self }
     }
 
+    /// Quoted messages that get deleted from now on. Tell
+    /// [`Self::show_original`] of each.
+    pub(crate) fn deleted_originals(&self) -> broadcast::Receiver<OwnedEventId> {
+        self.originals.deletions()
+    }
+
     /// The quoted messages to load, and where to put them. Tell
     /// [`Self::show_original`] of each.
     pub(crate) fn take_wanted_originals(&mut self) -> (Vec<OwnedEventId>, Originals) {
         let wanted = std::mem::take(&mut self.wanted_originals);
+        if !wanted.is_empty() {
+            self.originals.watch(&self.room);
+        }
         (wanted, self.originals.clone())
     }
 
     /// What was loaded of the message `event` quotes.
     fn original(&self, event: &EventTimelineItem) -> Option<Option<Original>> {
-        let id = message_actions::missing_original(event)?;
-        let originals = self.originals.lock().expect("quoted messages");
-        originals.get(id).cloned()
+        self.originals
+            .get(message_actions::missing_original(event)?)
     }
 
     /// The keys to ask about the marks of `event` with: its own, and that of

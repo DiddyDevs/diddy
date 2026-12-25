@@ -477,7 +477,7 @@ async fn a_quote_has_the_mark_of_its_original() {
     assert_eq!(wanted.len(), 3);
     for id in wanted {
         let original = quotes::load(&room, &id).await;
-        originals.lock().unwrap().insert(id.clone(), original);
+        originals.add(id.clone(), original);
         replace(&mut shown, names.show_original(&items, &id).await);
     }
     let clear = Some(TrustReason::SentInClear);
@@ -505,6 +505,47 @@ async fn a_quote_has_the_mark_of_its_original() {
     let shown = again.map_items(items.iter()).await;
     assert_eq!(quote_marks(&shown), [Some(None), Some(clear), Some(maybe)]);
     assert!(again.take_wanted_originals().0.is_empty());
+}
+
+/// The SDK empties the quotes of deleted messages only if it has their words.
+#[tokio::test]
+async fn a_quote_is_emptied_when_its_original_is_deleted() {
+    let talk = Talk::new().await;
+    let original = message("$spam:example.org", ENCRYPTED_SINCE + 1);
+    answer(&talk.server, "/rooms/.*/event/.*spam", original).await;
+    let mut reply = message("$reply:example.org", 5_000);
+    let quoted = json!({ "m.in_reply_to": { "event_id": "$spam:example.org" } });
+    reply["content"]["m.relates_to"] = quoted;
+    sync_room(&talk.server, &talk.bob, "1", &[reply]).await;
+    let room = joined_room(&talk.bob);
+    let timeline = room.timeline().await.unwrap();
+    let mut names = NameCache::new(room.clone());
+    let items = timeline.items().await;
+    let mut shown = names.map_items(items.iter()).await;
+    let mut deleted = names.deleted_originals();
+    let (wanted, originals) = names.take_wanted_originals();
+    let id = wanted[0].clone();
+    let original = quotes::load(&room, &id).await;
+    originals.add(id.clone(), original.clone());
+    replace(&mut shown, names.show_original(&items, &id).await);
+    assert!(quote_marks(&shown)[0].is_some());
+
+    let redaction = json!({
+        "type": "m.room.redaction",
+        "event_id": "$redaction:example.org",
+        "sender": "@alice:example.org",
+        "origin_server_ts": 6_000,
+        "redacts": id,
+        "content": { "redacts": id },
+    });
+    sync_room(&talk.server, &talk.bob, "2", &[redaction]).await;
+    let told = tokio::time::timeout(Duration::from_secs(20), deleted.recv()).await;
+    assert_eq!(told.expect("nobody heard of the deletion").unwrap(), id);
+    replace(&mut shown, names.show_original(&items, &id).await);
+    assert_eq!(quote_marks(&shown), [None]);
+    // A load that was under way does not bring the words back.
+    originals.add(id.clone(), original);
+    assert!(originals.get(&id).unwrap().is_none());
 }
 
 #[tokio::test]
