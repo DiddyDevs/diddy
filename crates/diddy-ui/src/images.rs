@@ -16,6 +16,8 @@ use gpui::{App, AppContext as _, EntityId, Global, ImageFormat, RenderImage};
 
 use crate::animations::{self, Moving, Reel};
 use crate::media_budget;
+use crate::picture_retry;
+use crate::picture_retry_model::Outcome;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -25,7 +27,8 @@ pub type Key = (String, Variant);
 enum Entry {
     Loading,
     Ready(Arc<RenderImage>),
-    /// Not retried during this session; the initials stay.
+    /// No picture we can read; the initials stay. One that did not come is
+    /// asked for again ([`picture_retry`]).
     Failed,
 }
 
@@ -117,7 +120,8 @@ fn load(
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     let key = (mxc_uri.to_owned(), variant);
-    media_budget::draw(&media_budget::Key::Thumbnail(key.clone()), view, cx);
+    let picture = media_budget::Key::Thumbnail(key.clone());
+    media_budget::draw(&picture, view, cx);
     let cache = cx.default_global::<ImageCache>();
     match cache.entries.get(&key) {
         Some(Entry::Ready(image)) => return Some(image.clone()),
@@ -128,6 +132,10 @@ fn load(
         }
         None => {}
     }
+    if !picture_retry::may_load(&picture, view, cx) {
+        return None;
+    }
+    let cache = cx.default_global::<ImageCache>();
     cache.entries.insert(key.clone(), Entry::Loading);
     cache.waiting.wait(key.clone(), view);
 
@@ -141,29 +149,32 @@ fn load(
     };
     cx.spawn(async move |cx| {
         // Whatever the server sent: one frame, no bigger than asked for.
-        let frame = match request.await {
-            Ok(bytes) => {
+        let decoded = match request.await {
+            Ok(bytes) => Some(
                 cx.background_spawn(async move { crate::preview_shrink::decode(&bytes, side) })
-                    .await
-            }
+                    .await,
+            ),
             Err(err) => {
                 tracing::debug!("loading {} failed: {err:#}", key.0);
                 None
             }
         };
         cx.update(|cx| {
+            let outcome = Outcome::of(decoded);
+            picture_retry::loaded(&picture, &outcome, cx);
             let cache = cx.default_global::<ImageCache>();
             let redraw = cache.waiting.arrived(&key);
-            match frame {
-                Some(frame) => {
+            match outcome {
+                Outcome::Ready(frame) => {
                     let image = Arc::new(RenderImage::new(vec![frame]));
-                    cache
-                        .entries
-                        .insert(key.clone(), Entry::Ready(image.clone()));
-                    media_budget::ready(media_budget::Key::Thumbnail(key), vec![image], 0, cx);
+                    cache.entries.insert(key, Entry::Ready(image.clone()));
+                    media_budget::ready(picture, vec![image], 0, cx);
                 }
-                None => {
+                Outcome::Broken => {
                     cache.entries.insert(key, Entry::Failed);
+                }
+                Outcome::Missing => {
+                    cache.entries.remove(&key);
                 }
             }
             waiting::redraw(redraw, cx);

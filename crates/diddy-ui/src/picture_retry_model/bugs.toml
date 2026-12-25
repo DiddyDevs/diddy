@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "picture-asked-again-all-at-once"
+file = "picture_retry_model.rs"
+find = "trying.count() < self.at_once"
+plant = "true"
+rule = "only a few are asked for again at the same time"
+
+[[bug]]
+name = "picture-asked-again-right-away"
+file = "picture_retry_model.rs"
+find = "now_ms.saturating_add(wait_ms(missing.failures))"
+plant = "now_ms"
+rule = "a server that is down is left alone for a while"
+
+[[bug]]
+name = "picture-waits-without-being-wanted"
+file = "picture_retry_model.rs"
+find = "missing.wanted = !now"
+plant = "()"
+rule = "what is shown gets there once the server answers"
+
+[[bug]]
+name = "picture-failure-keeps-its-place"
+file = "picture_retry_model.rs"
+find = "missing.trying = false"
+plant = "()"
+rule = "what is shown gets there once the server answers"

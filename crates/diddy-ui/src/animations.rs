@@ -32,6 +32,8 @@ use crate::components::sheet;
 use crate::film_model::{Film, plays};
 use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
+use crate::picture_retry;
+use crate::picture_retry_model::Outcome;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -54,7 +56,8 @@ pub enum Moving {
     Loading,
     /// The frame to show now. A still picture has just the one.
     Ready(Arc<RenderImage>),
-    /// No picture we can read.
+    /// No picture we can read, or it did not come. One that did not is asked
+    /// for again.
     Failed,
 }
 
@@ -65,6 +68,8 @@ enum Entry {
         /// `None` for a still picture.
         rest: Option<Rest>,
     },
+    /// No picture we can read. One that did not come is asked for again
+    /// ([`picture_retry`]).
     Failed,
 }
 
@@ -128,7 +133,8 @@ impl Global for Films {}
 /// `side` pixels long; loads it on first use. `view` is redrawn once it is
 /// there and when the frame is over.
 pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> Moving {
-    media_budget::draw(&Key::Film(reel.clone()), view, cx);
+    let key = Key::Film(reel.clone());
+    media_budget::draw(&key, view, cx);
     let playing = may_play(reel, view, cx);
     let films = cx.default_global::<Films>();
     let now = films.now_ms();
@@ -177,15 +183,28 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
         }
         Some(Entry::Loading) => {
             films.waiting.wait(reel.clone(), view);
-            return Moving::Loading;
+            // What stands in for it stays while it is asked for again.
+            return if picture_retry::is_missing(&key, cx) {
+                Moving::Failed
+            } else {
+                Moving::Loading
+            };
         }
         Some(Entry::Failed) => return Moving::Failed,
         None => {}
     }
+    if !picture_retry::may_load(&key, view, cx) {
+        return Moving::Failed;
+    }
+    let films = cx.default_global::<Films>();
     films.entries.insert(reel.clone(), Entry::Loading);
     films.waiting.wait(reel.clone(), view);
     load(reel.clone(), side, view, cx);
-    Moving::Loading
+    if picture_retry::is_missing(&key, cx) {
+        Moving::Failed
+    } else {
+        Moving::Loading
+    }
 }
 
 /// Whether `reel` moves now where `view` draws it. A view under a sheet is drawn
@@ -245,12 +264,12 @@ pub fn is_film(reel: &Reel, cx: &mut App) -> bool {
     )
 }
 
-/// Whether `reel` cannot be read, without loading it.
+/// Whether `reel` cannot be read or did not come, without loading it.
 pub fn failed(reel: &Reel, cx: &mut App) -> bool {
     matches!(
         cx.default_global::<Films>().entries.get(reel),
         Some(Entry::Failed)
-    )
+    ) || picture_retry::is_missing(&Key::Film(reel.clone()), cx)
 }
 
 /// How the frames of `reel` are kept, if all of them are.
@@ -348,38 +367,57 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
             None => (None, crate::media_decoder::Decoder::acquire().await),
         };
         let key = Key::Film(reel.clone());
-        if cx.update(|cx| {
-            if !media_budget::scrolled_past(&key, view, cx) {
-                return false;
-            }
-            let films = cx.default_global::<Films>();
-            films.entries.remove(&reel);
-            films.waiting.arrived(&reel);
-            true
-        }) {
+        // One that did not come is remembered also off screen, or scrolling
+        // would ask for it each time.
+        if result.is_ok()
+            && cx.update(|cx| {
+                if !media_budget::scrolled_past(&key, view, cx) {
+                    return false;
+                }
+                picture_retry::unloaded(&key, cx);
+                let films = cx.default_global::<Films>();
+                films.entries.remove(&reel);
+                films.waiting.arrived(&reel);
+                true
+            })
+        {
             return;
         }
-        let first = match (result, decoder) {
+        let decoded = match (result, decoder) {
             // The original stands still.
-            (Ok(bytes), _) if bytes.is_empty() => None,
+            (Ok(bytes), _) if bytes.is_empty() => Some(None),
             (Ok(bytes), _) if let (Some(pace), Some(turn)) = (at_once, turn) => {
-                decode_whole(turn, bytes, side, pace, cx).await
+                Some(decode_whole(turn, bytes, side, pace, cx).await)
             }
-            (Ok(bytes), Some(worker)) => worker.run(move || first_frame(bytes, side)).await,
+            (Ok(bytes), Some(worker)) => Some(worker.run(move || first_frame(bytes, side)).await),
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading a moving picture failed: {err:#}");
                 None
             }
         };
-        let whole = later.filter(|_| first.as_ref().is_some_and(|first| first.moves.is_some()));
-        let first = first.map(|mut first| {
-            if whole.is_some() {
-                (first.moves, first.extra) = (Some(Moves::Later), 0);
+        let mut outcome = Outcome::of(decoded);
+        let mut whole = None;
+        if let Outcome::Ready(first) = &mut outcome
+            && first.moves.is_some()
+            && later.is_some()
+        {
+            whole = later;
+            (first.moves, first.extra) = (Some(Moves::Later), 0);
+        }
+        cx.update(|cx| {
+            picture_retry::loaded(&key, &outcome, cx);
+            match outcome {
+                Outcome::Ready(first) => arrived(&reel, Some(first), cx),
+                Outcome::Broken => arrived(&reel, None, cx),
+                Outcome::Missing => {
+                    let films = cx.default_global::<Films>();
+                    films.entries.remove(&reel);
+                    let redraw = films.waiting.arrived(&reel);
+                    waiting::redraw(redraw, cx);
+                }
             }
-            first
         });
-        cx.update(|cx| arrived(&reel, first, cx));
         if let (Some(pace), Some(bytes)) = (whole, file) {
             let turn = Turn::wait().await;
             if cx.update(|cx| is_coming(&reel, cx)) {

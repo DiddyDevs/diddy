@@ -2,7 +2,8 @@
 //!
 //! The core keeps the answers too; this keeps the state per link so a render
 //! pass never asks twice, and redraws the views that wait when something arrives.
-//! A link that gave nothing (or an error) stays empty for the session.
+//! A link that gave nothing (or an error) stays empty for the session; a
+//! picture that did not come is asked for again ([`picture_retry`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -11,6 +12,8 @@ use diddy_core::{LinkCard, PreviewImage};
 use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
 
 use crate::media_budget::{self, Key};
+use crate::picture_retry;
+use crate::picture_retry_model::Outcome;
 use crate::preview_shrink;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
@@ -30,6 +33,7 @@ pub struct Picture {
 enum Slot {
     Loading,
     Ready(Picture),
+    /// No picture we can read.
     Failed,
 }
 
@@ -150,7 +154,8 @@ pub fn card(
 /// `view` registers the picture with [`media_budget`] so visible cards never
 /// evict each other and are trimmed once scrolled out of view.
 pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Option<Picture> {
-    media_budget::draw(&Key::LinkPicture(image.clone()), view, cx);
+    let budget_key = Key::LinkPicture(image.clone());
+    media_budget::draw(&budget_key, view, cx);
     let ui = cx.default_global::<LinkUi>();
     match ui.pictures.get(image) {
         Some(Slot::Ready(picture)) => return Some(picture.clone()),
@@ -161,6 +166,10 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
         }
         None => {}
     }
+    if !picture_retry::may_load(&budget_key, view, cx) {
+        return None;
+    }
+    let ui = cx.default_global::<LinkUi>();
     ui.pictures.insert(image.clone(), Slot::Loading);
     ui.pictures_waiting.wait(image.clone(), view);
     let request = AppState::global(cx)
@@ -170,47 +179,56 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
     let key = image.clone();
     cx.spawn(async move |cx| {
         let result = request.await;
-        if cx.update(|cx| {
-            if !media_budget::scrolled_past(&Key::LinkPicture(key.clone()), view, cx) {
-                return false;
-            }
-            let ui = cx.default_global::<LinkUi>();
-            ui.pictures.remove(&key);
-            ui.pictures_waiting.arrived(&key);
-            true
-        }) {
+        // One that did not come is remembered also off screen, or scrolling
+        // would ask for it each time.
+        if result.is_ok()
+            && cx.update(|cx| {
+                if !media_budget::scrolled_past(&budget_key, view, cx) {
+                    return false;
+                }
+                picture_retry::unloaded(&budget_key, cx);
+                let ui = cx.default_global::<LinkUi>();
+                ui.pictures.remove(&key);
+                ui.pictures_waiting.arrived(&key);
+                true
+            })
+        {
             return;
         }
         let decoded = match result {
-            Ok(bytes) => cx
-                .background_spawn(
-                    async move { preview_shrink::decode(&bytes, preview_shrink::side()) },
-                )
-                .await
-                .map(|frame| {
+            Ok(bytes) => {
+                let frame = cx
+                    .background_spawn(async move {
+                        preview_shrink::decode(&bytes, preview_shrink::side())
+                    })
+                    .await;
+                Some(frame.map(|frame| {
                     let size = frame.buffer().dimensions();
                     Picture {
                         image: Arc::new(RenderImage::new(vec![frame])),
                         size,
                     }
-                }),
+                }))
+            }
             Err(err) => {
                 tracing::debug!("loading a card picture failed: {err:#}");
                 None
             }
         };
         cx.update(|cx| {
-            let redraw = cx.default_global::<LinkUi>().pictures_waiting.arrived(&key);
-            match decoded {
-                Some(picture) => {
+            let outcome = Outcome::of(decoded);
+            picture_retry::loaded(&budget_key, &outcome, cx);
+            let ui = cx.default_global::<LinkUi>();
+            let redraw = ui.pictures_waiting.arrived(&key);
+            match outcome {
+                Outcome::Ready(picture) => {
                     let image = picture.image.clone();
-                    cx.default_global::<LinkUi>()
-                        .pictures
-                        .insert(key.clone(), Slot::Ready(picture));
-                    media_budget::ready(Key::LinkPicture(key), vec![image], 0, cx);
+                    ui.pictures.insert(key, Slot::Ready(picture));
+                    media_budget::ready(budget_key, vec![image], 0, cx);
                 }
-                None => {
-                    cx.default_global::<LinkUi>().record_failed_picture(key);
+                Outcome::Broken => ui.record_failed_picture(key),
+                Outcome::Missing => {
+                    ui.pictures.remove(&key);
                 }
             }
             waiting::redraw(redraw, cx);
