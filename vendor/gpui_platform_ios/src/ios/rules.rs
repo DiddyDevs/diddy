@@ -25,6 +25,11 @@ pub fn covered_by_keyboard(window_height: f32, keyboard_top: f32, keyboard_heigh
     }
 }
 
+/// The window one uses: the one opened last while the user is in the app, none in the background.
+pub fn active_window<W>(app_active: bool, open: impl Iterator<Item = W>) -> Option<W> {
+    open.last().filter(|_| app_active)
+}
+
 /// Whether letting go of a swipe from the edge goes back: thrown that way, or past a third of
 /// the width and not thrown back. In shares of the width and points per second.
 pub fn goes_back(progress: f64, speed: f64) -> bool {
@@ -120,6 +125,16 @@ mod tests {
         }
         assert_eq!(keyboard_progress(-1.), 0.);
         assert_eq!(keyboard_progress(0.5), 1.);
+    }
+
+    #[test]
+    fn there_is_an_active_window_while_the_user_is_in_the_app() {
+        assert_eq!(
+            active_window(true, ["first", "second"].into_iter()),
+            Some("second")
+        );
+        assert_eq!(active_window(false, ["first"].into_iter()), None);
+        assert_eq!(active_window(true, std::iter::empty::<()>()), None);
     }
 
     #[test]

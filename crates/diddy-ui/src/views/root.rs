@@ -23,6 +23,7 @@ use super::settings::{
 use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth};
 use crate::components::press;
+use crate::components::sheet::behind_screen;
 use crate::idle;
 use crate::phone_model::is_phone;
 use crate::phone_model::nav::Nav;
@@ -42,6 +43,8 @@ pub struct DiddyRoot {
     /// Whether the last frame had the workspace, and not the sign-in or the
     /// connection card.
     workspace_shown: bool,
+    /// The settings of a phone hide everything else.
+    hidden: bool,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
     reset_password: Option<Entity<ResetPasswordView>>,
@@ -175,6 +178,7 @@ impl DiddyRoot {
             state,
             focus: cx.focus_handle(),
             workspace_shown: false,
+            hidden: false,
             login,
             register: None,
             reset_password: None,
@@ -564,6 +568,7 @@ impl Render for DiddyRoot {
             Some(settings) => {
                 let open = settings.update(cx, |settings, cx| settings.next_frame(window, cx));
                 let (_, aside) = crate::phone_model::slide(open);
+                let content = behind_screen(content, open >= 1., &mut self.hidden, cx);
                 div()
                     .relative()
                     .left(gpui::relative(aside))
@@ -572,7 +577,7 @@ impl Render for DiddyRoot {
                     .child(content)
                     .into_any_element()
             }
-            None => content,
+            None => behind_screen(content, false, &mut self.hidden, cx),
         };
         let drag_strip = (!workspace_shown)
             .then(|| titlebar::row(None, cx))

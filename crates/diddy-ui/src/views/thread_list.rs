@@ -205,6 +205,7 @@ fn face(user_id: &str, name: &str, size: f32, state: &Entity<AppState>, cx: &mut
     });
     Avatar::new(name.to_owned())
         .seed(user_id.to_owned())
+        .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
         .image(image)
         .size(px(size))
 }

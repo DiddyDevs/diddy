@@ -182,6 +182,7 @@ impl SavedView {
                     .and_then(|profile| profile.avatar_url.clone());
                 Avatar::new(sender_name)
                     .seed(sender_id)
+                    .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
                     .image(url)
                     .size(px(32.))
                     .into_any_element()

@@ -175,6 +175,7 @@ impl QuickSearch {
         }
         let avatar = Avatar::new(item.name.clone())
             .seed(item.avatar_seed.clone())
+            .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
             .image(avatar_url)
             .tinted()
             .size(px(24.));

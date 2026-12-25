@@ -41,9 +41,10 @@ pub struct DecorPrefs {
 
 pub fn decor_prefs(cx: &App) -> DecorPrefs {
     let settings = crate::settings::store(cx).read(cx).settings();
+    let still = crate::settings::saves_power(cx);
     DecorPrefs {
-        animate_nameplates: settings.show_nameplates,
-        effects: settings.show_profile_effects,
+        animate_nameplates: settings.show_nameplates && !still,
+        effects: settings.show_profile_effects && !still,
         frames: settings.show_profile_frames,
     }
 }

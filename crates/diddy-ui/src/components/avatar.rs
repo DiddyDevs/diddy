@@ -7,8 +7,8 @@ use gpui::{
 };
 
 use crate::assets;
-use crate::avatar_motion_model::{AvatarPlace, animates, is_speaking};
-use crate::state::AppState;
+use crate::avatar_motion_model::{AvatarPlace, animates, is_speaking, waits_for_voice};
+use crate::state::{AppState, on_phone};
 use crate::theme::ActiveTheme;
 use crate::views::positioned_image::positioned_image;
 
@@ -66,6 +66,7 @@ pub struct Avatar {
     letters: usize,
     presence_ring: Option<Hsla>,
     place: Option<AvatarPlace>,
+    phone_place: Option<AvatarPlace>,
 }
 
 impl Avatar {
@@ -81,6 +82,7 @@ impl Avatar {
             letters: 0,
             presence_ring: None,
             place: None,
+            phone_place: None,
         }
     }
 
@@ -125,6 +127,13 @@ impl Avatar {
         self
     }
 
+    /// [`Self::place`] on a phone, where every picture of a person moves; on a
+    /// computer this one stands still.
+    pub fn place_on_phone(mut self, place: AvatarPlace) -> Self {
+        self.phone_place = Some(place);
+        self
+    }
+
     pub fn presence(mut self, presence: Presence) -> Self {
         self.presence = Some(presence);
         self
@@ -141,21 +150,18 @@ impl Avatar {
 impl RenderOnce for Avatar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view = Some(window.current_view());
-        let place = self.place;
+        let phone = on_phone(cx);
+        let place = self.place.or(self.phone_place.filter(|_| phone));
         let animate = place.is_some_and(|place| {
             let settings = crate::settings::store(cx).read(cx).settings();
             let user_id = self.seed.as_ref().unwrap_or(&self.name);
-            let speaking = settings.avatars_only_while_speaking
+            let waits = waits_for_voice(place, settings.avatars_only_while_speaking, phone);
+            let speaking = waits
                 && is_speaking(
                     AppState::global(cx).read(cx).calls.session.as_ref(),
                     user_id,
                 );
-            animates(
-                place,
-                &settings.animated_avatars,
-                settings.avatars_only_while_speaking,
-                speaking,
-            )
+            animates(place, &settings.animated_avatars, waits, speaking)
         });
         let image = self.image.as_ref().and_then(|uri| {
             let size = u32::from(self.size);

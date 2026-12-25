@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "avatar-is-asked-for-at-once"
+file = "avatar_film_model.rs"
+find = "(seen.since + DWELL_MS).max(seen.not_before)"
+plant = "seen.since.max(seen.not_before)"
+rule = "a picture that flies past is not downloaded"
+
+[[bug]]
+name = "avatar-forgets-a-failed-download"
+file = "avatar_film_model.rs"
+find = "now + RETRY_MS"
+plant = "now"
+rule = "a failed download is not repeated at once"
+
+[[bug]]
+name = "avatar-under-a-sheet-is-forgotten"
+file = "avatar_film_model.rs"
+find = "self.0.extend([view])"
+plant = "drop(view)"
+rule = "what one sees goes on"
+
+[[bug]]
+name = "films-turn-under-a-sheet"
+file = "film_model.rs"
+find = "!reduce_motion && window_active && !covered"
+plant = "!reduce_motion && window_active"
+rule = "nothing turns under a sheet or in the background"

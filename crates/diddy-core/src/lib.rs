@@ -54,6 +54,7 @@ pub mod membership;
 pub mod message_actions;
 mod message_preview;
 pub mod moderation;
+pub mod moving_picture;
 pub mod music_card;
 pub mod myinstants;
 mod notifications;

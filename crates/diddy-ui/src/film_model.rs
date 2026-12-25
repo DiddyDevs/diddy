@@ -17,10 +17,11 @@ pub fn played_delay(delay_ms: u32) -> u32 {
     }
 }
 
-/// Whether moving pictures play now: they stand still with reduced motion and
-/// while no window is active, so the app in the background does no redraws.
-pub fn plays(reduce_motion: bool, window_active: bool) -> bool {
-    !reduce_motion && window_active
+/// Whether moving pictures play now: they stand still with reduced motion,
+/// while no window is active, so the app in the background does no redraws, and
+/// under a sheet of a phone.
+pub fn plays(reduce_motion: bool, window_active: bool, covered: bool) -> bool {
+    !reduce_motion && window_active && !covered
 }
 
 #[derive(Clone, Debug)]
@@ -124,9 +125,10 @@ mod tests {
 
     #[test]
     fn pictures_stand_still_with_reduced_motion_or_without_an_active_window() {
-        assert!(plays(false, true));
-        assert!(!plays(true, true));
-        assert!(!plays(false, false));
+        assert!(plays(false, true, false));
+        assert!(!plays(true, true, false));
+        assert!(!plays(false, false, false));
+        assert!(!plays(false, true, true));
     }
 
     #[test]

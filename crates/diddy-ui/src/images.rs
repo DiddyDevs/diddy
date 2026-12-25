@@ -77,6 +77,9 @@ pub fn thumbnail(
 /// to show now. Until it loads, reuse a still thumbnail if available. Only
 /// request a new still on failure so startup does not fetch every avatar
 /// twice.
+///
+/// Many servers answer with a still picture whatever the file is. Then that is
+/// shown, and the file itself once it turns out to move.
 pub fn animated_thumbnail(
     mxc_uri: &str,
     size: u32,
@@ -85,12 +88,15 @@ pub fn animated_thumbnail(
 ) -> Option<Arc<RenderImage>> {
     let pixels = fetch_pixels(size);
     let still = Variant::Square(pixels);
-    let failed =
-        match animations::moving(&Reel::Avatar(mxc_uri.to_owned(), pixels), pixels, view, cx) {
-            Moving::Ready(frame) => return Some(frame),
-            Moving::Loading => false,
-            Moving::Failed => true,
-        };
+    let scaled = Reel::Avatar(mxc_uri.to_owned(), pixels);
+    let failed = match animations::moving(&scaled, pixels, view, cx) {
+        Moving::Ready(frame) if animations::is_film(&scaled, cx) => return Some(frame),
+        Moving::Ready(frame) => {
+            return animations::original(mxc_uri, pixels, view, cx).or(Some(frame));
+        }
+        Moving::Loading => false,
+        Moving::Failed => true,
+    };
     let known = cx
         .default_global::<ImageCache>()
         .entries
@@ -165,6 +171,17 @@ fn load(
     })
     .detach();
     None
+}
+
+/// `image` is the first frame of a moving picture. It stays when the others have
+/// made way, so that a list one comes back to has its pictures at once.
+pub(crate) fn keep_still(mxc_uri: &str, pixels: u32, image: Arc<RenderImage>, cx: &mut App) {
+    let key = (mxc_uri.to_owned(), Variant::Square(pixels));
+    let entries = &mut cx.default_global::<ImageCache>().entries;
+    if matches!(entries.get(&key), None | Some(Entry::Failed)) {
+        entries.insert(key.clone(), Entry::Ready(image.clone()));
+        media_budget::ready(media_budget::Key::Thumbnail(key), vec![image], 0, cx);
+    }
 }
 
 pub(crate) fn evict(key: &Key, cx: &mut App) {

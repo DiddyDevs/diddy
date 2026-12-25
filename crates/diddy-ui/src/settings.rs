@@ -157,6 +157,22 @@ pub fn follow_system(cx: &mut App) {
     crate::timeline_model::set_24_hour_clock(hour24(cx));
 }
 
+#[cfg(feature = "test-control")]
+thread_local! {
+    /// Tests pretend that a phone is short of power.
+    pub(crate) static SHORT_OF_POWER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether pictures and decorations of other people stand still to save power: in the power
+/// saving mode of a phone or tablet. A computer has the setting for less motion.
+pub fn saves_power(cx: &App) -> bool {
+    #[cfg(feature = "test-control")]
+    if SHORT_OF_POWER.get() {
+        return true;
+    }
+    cfg!(target_os = "ios") && cx.power_mode() == gpui::PowerMode::LowPower
+}
+
 /// Whether times read 16:00 rather than 4:00 PM. A phone has a setting for all its apps.
 pub fn hour24(cx: &App) -> bool {
     native::native(cx).map_or_else(|| get(cx).hour24_clock, |native| (native.hour24)())

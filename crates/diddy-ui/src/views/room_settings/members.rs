@@ -413,6 +413,7 @@ impl RoomSettingsDialog {
             .child(
                 Avatar::new(name.clone())
                     .seed(member.user_id.clone())
+                    .place_on_phone(crate::avatar_motion_model::AvatarPlace::MemberList)
                     .image(member.avatar_url.clone())
                     .size(px(32.)),
             )

@@ -129,6 +129,10 @@ pub(crate) enum Command {
     Sharing,
     /// The computer wakes up, or a phone app comes back from the background.
     Wake,
+    /// Whether the phone is in its power saving mode.
+    LowPower {
+        on: bool,
+    },
     Quit,
 }
 
@@ -383,6 +387,11 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             cx.update(crate::wake::woke);
             Ok(json!({}))
         }
+        Command::LowPower { on } => cx.update(|cx| {
+            crate::settings::SHORT_OF_POWER.set(on);
+            cx.refresh_windows();
+            Ok(json!({}))
+        }),
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));

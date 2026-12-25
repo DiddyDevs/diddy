@@ -283,6 +283,8 @@ pub fn rounded_thumbnail_size(size: u32) -> u32 {
 /// a file.
 pub(crate) const WEB_PICTURE_SERVER: &str = "web-picture.invalid";
 pub(crate) const ENCRYPTED_MEDIA_SERVER: &str = "encrypted-media.invalid";
+/// Marks, not files: see [`crate::moving_picture`].
+pub(crate) const STILL_PICTURE_SERVER: &str = "still-picture.invalid";
 /// The SDK's server name for attachments that are not uploaded yet.
 const LOCAL_SERVER: &str = "send-queue.localhost";
 
@@ -299,7 +301,7 @@ pub(crate) fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
     }
     if matches!(
         server_of(uri),
-        Some(WEB_PICTURE_SERVER | ENCRYPTED_MEDIA_SERVER)
+        Some(WEB_PICTURE_SERVER | ENCRYPTED_MEDIA_SERVER | STILL_PICTURE_SERVER)
     ) {
         bail!("reserved MXC URI");
     }
@@ -405,7 +407,8 @@ impl Core {
 
     /// [`Core::fetch_thumbnail`], but moving where the picture does: a GIF or
     /// animated WebP comes back animated from servers that support it
-    /// (Matrix 1.11, `animated=true`), a still one from the others.
+    /// (Matrix 1.11, `animated=true`), a still one from the others: then only
+    /// the original moves ([`Core::fetch_moving_original`]).
     pub fn fetch_animated_thumbnail(
         &self,
         mxc_uri: String,

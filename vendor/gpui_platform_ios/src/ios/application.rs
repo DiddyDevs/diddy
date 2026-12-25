@@ -35,6 +35,8 @@ pub(super) struct IosApplicationState {
     // The link retains its delegate target, which only weakly references this state.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
     windows: RefCell<Vec<Weak<IosWindowState>>>,
+    /// Diddy patch: the user is in the app, for [`Self::active_window`].
+    active: Cell<bool>,
 }
 
 thread_local! {
@@ -131,7 +133,17 @@ impl IosApplicationState {
         self.memory_warning.with(|callback| callback());
     }
 
+    /// Diddy patch: upstream knows of no active window, so that whatever rests while the app is
+    /// in the background, such as moving pictures, never woke.
+    pub(super) fn active_window(&self) -> Option<gpui::AnyWindowHandle> {
+        let windows = self.windows.borrow();
+        let open = windows.iter().filter_map(Weak::upgrade);
+        super::rules::active_window(self.active.get(), open.map(|window| window.handle))
+    }
+
     fn notify_app_lifecycle(&self, phase: AppLifecyclePhase) {
+        // Before the windows hear of it: what they draw then asks for it.
+        self.active.set(phase == AppLifecyclePhase::Active);
         match phase {
             AppLifecyclePhase::Foreground => self.with_windows(|window| {
                 window.notify_visibility_change(WindowVisibility::Visible);

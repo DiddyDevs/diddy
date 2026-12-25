@@ -232,6 +232,7 @@ fn own_picture(state: &AppState, selected: bool, theme: &Theme) -> AnyElement {
         .child(
             Avatar::new(own_display_name(state, &user_id))
                 .seed(user_id)
+                .place_on_phone(crate::avatar_motion_model::AvatarPlace::Account)
                 .image(state.own_avatar_url.clone())
                 .size(px(GLYPH)),
         )
