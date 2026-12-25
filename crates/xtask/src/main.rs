@@ -44,6 +44,7 @@ mod plant_bugs;
 mod plugins;
 mod retry;
 mod run_tests;
+mod target_dir;
 mod time;
 mod version;
 

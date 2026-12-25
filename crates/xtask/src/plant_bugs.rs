@@ -15,26 +15,34 @@
 //! All of them go into one copy of the sources (target/planted), each as an `if` that asks an
 //! environment variable whether it is its turn, so one build is enough for all. Then the specs
 //! run once without a bug, which has to pass, and once with each, which has to break `rule`.
+//!
+//! The copy is each checkout's own, in its `target`. It is built where Cargo builds for the
+//! checkout (`CARGO_TARGET_DIR`, or else `target`), next to the workspace's own build. Checkouts
+//! that share that directory take turns, and what they build there takes its space only once.
 
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{BufRead as _, BufReader},
+    io::{BufRead as _, BufReader, Read as _, Seek as _, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::files;
+use crate::{files, target_dir};
 
 const VARIABLE: &str = "DIDDY_PLANTED_BUG";
 const LIST: &str = "bugs.toml";
 /// Of our crates in the copy.
 const VERSION: &str = "0.0.0-planted";
+/// In the target directory: names the checkout that planted there last, and is locked by the one
+/// that does now.
+const TURN: &str = "planted.lock";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -78,10 +86,13 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
         let planted = plant(&source, &bugs).with_context(|| file.display().to_string())?;
         write_if_changed(&copy.join(&file), planted.as_bytes())?;
     }
-    // Both share target/ci, for the dependencies. With the same version Cargo would take our
-    // crates in the copy for the ones in the workspace and mix up what it built of them.
+    // Both build in the same directory, for the dependencies. With the same version Cargo would
+    // take our crates in the copy for the ones in the workspace and mix up what it built of them.
+    let target = target_dir::find(root)?;
     files::set_version(&copy, VERSION, false)?;
-    let binaries = build(&copy, &root.join("target"))?;
+    // Held until the test programs have run: the next checkout overwrites them.
+    let _turn = take_turn(root, &copy, &target)?;
+    let binaries = build(&copy, &target)?;
     let binary = |bed: &Bed| {
         let binary = binaries.get(&bed.package);
         binary.with_context(|| format!("{} has no unit tests", bed.package))
@@ -125,6 +136,50 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
         "{failed} of the runs above did not end as they should."
     );
     println!("All {total} planted bugs were found.");
+    Ok(())
+}
+
+/// Waits until no other checkout plants in `target`. If the last one there was another, Cargo has
+/// to build our crates again: it goes by the time of the files, and those in this `copy` may be
+/// older than what it built from the other.
+fn take_turn(root: &Path, copy: &Path, target: &Path) -> Result<File> {
+    fs::create_dir_all(target)?;
+    let mut turn = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(target.join(TURN))
+        .with_context(|| format!("cannot open {TURN} in {}", target.display()))?;
+    turn.lock().context("cannot lock the planted build")?;
+    let mut last = Vec::new();
+    turn.read_to_end(&mut last)?;
+    let root = root.as_os_str().as_encoded_bytes();
+    if last != root {
+        // Before the name is written: should this be interrupted, the next run does it again.
+        renew(copy, SystemTime::now())?;
+        turn.set_len(0)?;
+        turn.rewind()?;
+        turn.write_all(root)?;
+    }
+    Ok(turn)
+}
+
+/// Gives the files of the copy the time `now`, except for the vendored crates (see [`same_age`]).
+fn renew(copy: &Path, now: SystemTime) -> Result<()> {
+    for entry in fs::read_dir(copy)? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.file_type()?);
+        if kind.is_dir() && entry.file_name() != "vendor" {
+            renew(&path, now)?;
+        } else if kind.is_file() {
+            File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(now))
+                .with_context(|| format!("cannot set the time of {}", path.display()))?;
+        }
+    }
     Ok(())
 }
 
@@ -515,6 +570,34 @@ mod tests {
             ("diddy-ui", "views::call::spec::")
         );
         assert!(super::bed(Path::new("crates/xtask/bugs.toml"), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn our_crates_are_built_again_when_another_checkout_planted_last() {
+        let directory = std::env::temp_dir().join(format!("diddy-turns-{}", std::process::id()));
+        let (copy, target) = (directory.join("copy"), directory.join("target"));
+        let (ours, vendored) = (copy.join("crates/a/lib.rs"), copy.join("vendor/b/lib.rs"));
+        for file in [&ours, &vendored] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        // Whether the turn of `root` makes our crates look new. The vendored ones never do.
+        let renews = |root: &str| {
+            for file in [&ours, &vendored] {
+                let file = File::options().write(true).open(file).unwrap();
+                file.set_modified(old).unwrap();
+            }
+            take_turn(Path::new(root), &copy, &target).unwrap();
+            let modified = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
+            assert_eq!(modified(&vendored), old);
+            modified(&ours) != old
+        };
+        assert!(renews("/first"));
+        assert!(!renews("/first"));
+        assert!(renews("/b"));
+        assert!(renews("/first"));
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
