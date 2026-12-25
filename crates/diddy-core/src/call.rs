@@ -959,7 +959,7 @@ const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.r
 /// MatrixRTC observation (#594). The pre-2026 membership is room state
 /// matrix-sdk reads by itself and does not appear here.
 #[cfg_attr(not(feature = "livekit"), allow(dead_code))]
-fn is_call_membership(event_type: &str) -> bool {
+pub(crate) fn is_call_membership(event_type: &str) -> bool {
     MEMBERSHIP_EVENT_TYPES.contains(&event_type)
 }
 

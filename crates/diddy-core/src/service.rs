@@ -69,6 +69,9 @@ mod failing_sync_tests;
 #[cfg(test)]
 mod held_media_tests;
 #[cfg(test)]
+#[cfg(feature = "livekit")]
+mod running_call_tests;
+#[cfg(test)]
 mod trust_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
@@ -1291,6 +1294,11 @@ impl Core {
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
             self.spawn(crate::send_retry::watch(client.clone())),
+            #[cfg(feature = "livekit")]
+            self.spawn(crate::running_calls::find(
+                client.clone(),
+                self.inner.connected.subscribe(),
+            )),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.

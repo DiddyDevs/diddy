@@ -1,0 +1,204 @@
+//! A call that was already running when Diddy started (#997), on a homeserver
+//! that, like a real one, sends a sticky event once per connection.
+
+use std::sync::{Arc, Mutex as StdMutex};
+
+use matrix_sdk::ruma::RoomId;
+use matrix_sdk::test_utils::wiremock::{
+    Mock, MockServer, Request, Respond, ResponseTemplate, matchers::any,
+};
+use serde_json::{Value, json};
+use web_time::{Duration, Instant};
+
+use super::oauth::tests::{quit, wait};
+use super::*;
+
+const CALL: &str = "!call:x.org";
+const QUIET: &str = "!quiet:x.org";
+const ALICE: &str = "@alice:x.org";
+const BOB: &str = "@bob:x.org";
+
+#[derive(Clone, Default)]
+struct Homeserver {
+    /// Somebody else is in a call in [`CALL`].
+    call: Arc<StdMutex<bool>>,
+    /// The rooms of each request over a connection that is not the SDK's own.
+    asked: Arc<StdMutex<Vec<Vec<String>>>>,
+}
+
+impl Homeserver {
+    fn sync(&self, continued: bool, request: &Value) -> ResponseTemplate {
+        let answer = |rooms: Value, sticky: Value| {
+            let lists = request["lists"].as_object().into_iter().flatten();
+            let lists: serde_json::Map<_, _> = lists
+                .map(|(name, _)| (name.clone(), json!({"count": 2})))
+                .collect();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "pos": "1", "rooms": rooms, "lists": lists,
+                "extensions": {"org.matrix.msc4354.sticky_events": {"rooms": sticky}},
+            }))
+        };
+        let connection = request["conn_id"].as_str().unwrap();
+        if continued || connection == "encryption" {
+            return answer(json!({}), json!({})).set_delay(Duration::from_millis(200));
+        }
+        let sticky = |rooms: &[String]| {
+            if *self.call.lock().unwrap() && rooms.iter().any(|room| room == CALL) {
+                json!({CALL: {"events": [membership()]}})
+            } else {
+                json!({})
+            }
+        };
+        if connection == "room-list" {
+            let rooms = [CALL, QUIET].map(str::to_owned);
+            return answer(json!({CALL: room(), QUIET: room()}), sticky(&rooms));
+        }
+        let subscriptions = request["room_subscriptions"].as_object().unwrap();
+        let mut rooms: Vec<String> = subscriptions.keys().cloned().collect();
+        rooms.sort();
+        let minimal = json!({"initial": true, "joined_count": 2});
+        let answered: serde_json::Map<_, _> = rooms
+            .iter()
+            .map(|room| (room.clone(), minimal.clone()))
+            .collect();
+        let sticky = sticky(&rooms);
+        self.asked.lock().unwrap().push(rooms);
+        answer(answered.into(), sticky)
+    }
+}
+
+fn membership() -> Value {
+    json!({
+        "type": "org.matrix.msc4143.rtc.member", "sender": BOB, "event_id": "$member",
+        "origin_server_ts": 1,
+        "content": {"msc4354_sticky_key": "bob", "slot_id": "m.call#ROOM"},
+        "msc4354_sticky": {"duration_ms": 600_000},
+        "unsigned": {"msc4354_sticky_duration_ttl_ms": 600_000},
+    })
+}
+
+fn room() -> Value {
+    let state = |kind: &str, key: &str, content: Value| {
+        json!({
+            "type": kind, "state_key": key, "sender": ALICE, "content": content,
+            "event_id": format!("${kind}{key}"), "origin_server_ts": 1,
+        })
+    };
+    json!({
+        "initial": true, "joined_count": 2,
+        "required_state": [
+            state("m.room.create", "", json!({"room_version": "11"})),
+            state("m.room.name", "", json!({"name": "Music"})),
+            state("m.room.member", ALICE, json!({"membership": "join"})),
+        ],
+        "timeline": [{
+            "type": "m.room.message", "sender": BOB, "event_id": "$hello",
+            "origin_server_ts": 1, "content": {"msgtype": "m.text", "body": "hello"},
+        }],
+    })
+}
+
+impl Respond for Homeserver {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        match request.url.path().rsplit('/').next().unwrap() {
+            "versions" => ok(json!({
+                "versions": ["v1.12"],
+                "unstable_features": {
+                    "org.matrix.simplified_msc3575": true, "org.matrix.msc4354": true,
+                },
+            })),
+            "login" if request.method.as_str() == "GET" => {
+                ok(json!({"flows": [{"type": "m.login.password"}]}))
+            }
+            "login" => ok(json!({
+                "user_id": ALICE, "device_id": "DEVICE", "access_token": "token",
+            })),
+            "sync" => {
+                let continued = request.url.query_pairs().any(|(name, _)| name == "pos");
+                self.sync(continued, &request.body_json().unwrap())
+            }
+            _ => ResponseTemplate::new(404)
+                .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "no"})),
+        }
+    }
+}
+
+fn until(what: &str, mut reached: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !reached() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn client(core: &Core) -> Client {
+    let handle = core.clone();
+    wait(core.run(async move { handle.client().await })).unwrap()
+}
+
+/// Who is in the room's call, as far as the SDK knows.
+fn in_call(client: &Client) -> Vec<String> {
+    let room = client.get_room(&RoomId::parse(CALL).unwrap()).unwrap();
+    let live = room.sticky_events().live();
+    live.iter()
+        .map(|event| event.key.sender.to_string())
+        .collect()
+}
+
+fn start(runtime: &tokio::runtime::Runtime, homeserver: &Homeserver) -> MockServer {
+    runtime.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(homeserver.clone())
+            .mount(&server)
+            .await;
+        server
+    })
+}
+
+#[test]
+fn a_call_from_before_the_start_is_found_and_other_rooms_are_left_alone() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let homeserver = Homeserver::default();
+    let server = start(&runtime, &homeserver);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+
+    let (core, _events) = Core::new(paths.clone()).unwrap();
+    wait(core.login(LoginRequest {
+        homeserver: server.uri(),
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }))
+    .unwrap();
+    let signed_in = client(&core);
+    until("both rooms", || signed_in.joined_rooms().len() == 2);
+    drop(signed_in);
+    quit(core);
+
+    let restart = || {
+        homeserver.asked.lock().unwrap().clear();
+        let (core, events) = Core::new(paths.clone()).unwrap();
+        assert!(wait(core.restore()).unwrap());
+        (client(&core), core, events)
+    };
+    let asked = || homeserver.asked.lock().unwrap().clone();
+
+    // Nobody is in a call: one question, and nothing for the SDK.
+    let (restarted, core, _events) = restart();
+    until("the question after the start", || !asked().is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(asked(), [[CALL, QUIET]]);
+    assert!(in_call(&restarted).is_empty());
+    drop(restarted);
+    quit(core);
+
+    // The server has sent it over the SDK's connection and will not again.
+    *homeserver.call.lock().unwrap() = true;
+    let (restarted, core, _events) = restart();
+    until("Bob in the call", || in_call(&restarted) == [BOB]);
+    assert_eq!(asked(), [vec![CALL, QUIET], vec![CALL]]);
+    drop(restarted);
+    quit(core);
+}
