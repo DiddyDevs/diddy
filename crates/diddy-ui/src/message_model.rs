@@ -635,6 +635,8 @@ pub(crate) mod tests {
             ]
         );
         assert!(mentions_in_html("<p>no pills</p>").is_empty());
+        // A number is no room: linked, everyone would get a dead link.
+        assert!(mentions_in_html("<strong>see</strong> #123 @ noon, !important").is_empty());
         let outgoing = edit_outgoing("Alice: fixed".into(), mentions.clone(), false);
         assert!(outgoing.plain);
         assert_eq!(outgoing.mentions, mentions);
