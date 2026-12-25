@@ -28,6 +28,7 @@
 //!                                  up to date
 //! cargo xtask plant-bugs [<name>]  put known bugs into a copy of the sources, one at a time,
 //!                                  and check that the specs (crates/diddy-spec) find them
+//! cargo xtask test                 run every test of the workspace, several programs at a time
 //! ```
 
 mod caches;
@@ -42,6 +43,7 @@ mod plan;
 mod plant_bugs;
 mod plugins;
 mod retry;
+mod run_tests;
 mod time;
 mod version;
 
@@ -81,6 +83,9 @@ fn main() -> Result<()> {
         (Some("plant-bugs"), name, None, None) => {
             plant_bugs::run(Path::new(".").canonicalize()?.as_path(), name.as_deref())
         }
+        (Some("test"), None, None, None) => {
+            run_tests::run(Path::new(".").canonicalize()?.as_path())
+        }
         (Some("notices"), output, None, None) => notices::run(
             Path::new("."),
             Path::new(output.as_deref().unwrap_or("THIRD_PARTY_NOTICES.md")),
@@ -90,7 +95,7 @@ fn main() -> Result<()> {
              cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | cargo xtask ci-scope | \
              cargo xtask claim | cargo xtask claim-sweep | \
              cargo xtask plugins [--check] | cargo xtask i18n [--check] | \
-             cargo xtask plant-bugs [<name>]"
+             cargo xtask plant-bugs [<name>] | cargo xtask test"
         ),
     }
 }

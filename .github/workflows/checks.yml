@@ -137,7 +137,16 @@ jobs:
       # `cargo build -p diddy` resolved other features and took 2 to 3 minutes more.
       - run: cargo build --workspace --all-targets --locked --profile ci
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
-      - run: cargo test --workspace --locked --profile ci
+      # What `cargo test --workspace --locked --profile ci` runs, several programs at a time
+      # (crates/xtask/src/run_tests.rs). From a copy: Cargo writes xtask anew for its own tests,
+      # and Windows does not replace a program that runs.
+      - name: Tests
+        shell: bash
+        run: |
+          cp "target/ci/xtask$EXE" "$RUNNER_TEMP/run-tests$EXE"
+          "$RUNNER_TEMP/run-tests$EXE" test
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # The code for iPhone and iPad compiles nowhere else, and one mistake in it would stop every
       # release. In this job, as a second one would need a second macOS runner.
