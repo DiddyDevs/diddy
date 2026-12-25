@@ -355,6 +355,7 @@ mod tests {
                         at_ms,
                         text: diddy_core::PreviewText::Message,
                         failed: false,
+                        trust: None,
                     })
                 }),
                 ..summary(id)

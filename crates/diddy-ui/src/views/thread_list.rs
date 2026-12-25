@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::message_actions::thread_unread_badge;
+use super::trust_mark;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, Spinner, focus, h_flex, skeleton, skeleton_circle,
     v_flex,
@@ -264,9 +265,16 @@ fn render_row(
                         ),
                 )
                 .child(
-                    line(thread.root_snippet.clone())
+                    h_flex()
+                        .gap(px(6.))
                         .text_size(fs(font_size::BODY))
-                        .line_height(fs(18.)),
+                        .line_height(fs(18.))
+                        .children(trust_mark::sign(
+                            "thread-root-trust".into(),
+                            thread.root_trust,
+                            theme,
+                        ))
+                        .child(line(thread.root_snippet.clone()).flex_1()),
                 )
                 .child(
                     h_flex()
@@ -281,6 +289,11 @@ fn render_row(
                                 .when(unread, |el| el.text_color(theme.primary))
                                 .child(thread_reply_count_label(thread.reply_count)),
                         )
+                        .children(trust_mark::sign(
+                            "thread-latest-trust".into(),
+                            thread.latest_trust,
+                            theme,
+                        ))
                         .child(
                             line(latest)
                                 .flex_1()

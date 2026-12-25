@@ -53,6 +53,14 @@ impl Changed {
             Some(Self::Users(users))
         }
     }
+
+    /// Whether the SDK may say something else about `key` now.
+    pub(crate) fn concerns(&self, key: &Key) -> bool {
+        match self {
+            Self::Users(users) => users.contains(&key.sender),
+            Self::Everyone => true,
+        }
+    }
 }
 
 /// The marks of one open timeline: what the SDK said last about each of them.
@@ -69,11 +77,8 @@ impl Marks {
 
     /// Which of the known keys have to be asked about again.
     pub(crate) fn concerned(&self, changed: &Changed) -> BTreeSet<Key> {
-        let concerned = |key: &&Key| match changed {
-            Changed::Users(users) => users.contains(&key.sender),
-            Changed::Everyone => true,
-        };
-        self.0.keys().filter(concerned).cloned().collect()
+        let concerned = self.0.keys().filter(|key| changed.concerns(key));
+        concerned.cloned().collect()
     }
 
     /// Takes down what the SDK says. Returns whether the messages of `key`

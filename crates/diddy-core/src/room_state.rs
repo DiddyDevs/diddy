@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use futures_util::stream::{self, StreamExt as _};
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+use matrix_sdk::latest_events::LatestEventValue;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
 use matrix_sdk::store::StateStoreExt as _;
@@ -20,6 +21,8 @@ use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::profile;
 use crate::retention;
 use crate::spaces::{self, RawChild, RawSpace};
+use crate::trust;
+use crate::trust::refresh::{Changed, Key};
 
 /// Everything the sidebar needs, computed from one pass over the known rooms.
 pub(crate) struct RoomState {
@@ -468,18 +471,28 @@ pub(crate) struct RoomReads {
 #[derive(Clone, Default)]
 struct Latest {
     message: Option<LatestMessage>,
+    /// What to ask the SDK about its mark with, if it came with one.
+    marked: Option<Key>,
     /// The age at which the room's messages are hidden, as far as it is known.
     hide_after: Option<u64>,
 }
 
 /// Reads the last message from what the SDK keeps of the room in memory, and
-/// its sender's name, where a row says it, from the store.
+/// its sender's name, where a row says it, from the store. Only for a message
+/// that is not encrypted, or that came with a mark, more has to be read.
 async fn read_latest(room: &Room) -> Latest {
-    let Some((mut message, sender)) =
-        latest_message::read(&room.latest_event(), room.own_user_id())
-    else {
+    let event = room.latest_event();
+    let Some((mut message, sender)) = latest_message::read(&event, room.own_user_id()) else {
         return Latest::default();
     };
+    let mut marked = None;
+    if let LatestEventValue::Remote(event) = &event {
+        let known = trust::known(room, event).await;
+        message.trust = known.ask(room).await;
+        if let trust::Known::Marked(key) = known {
+            marked = Some(key);
+        }
+    }
     let is_direct = direct::is_direct_chat(dm_target(room).is_some(), room.active_members_count());
     if !message.own && !is_direct {
         let name = member_display_name(room, &sender).await;
@@ -487,6 +500,7 @@ async fn read_latest(room: &Room) -> Latest {
     }
     Latest {
         message: Some(message),
+        marked,
         hide_after: crate::service::known_hide_after(room).await,
     }
 }
@@ -586,6 +600,19 @@ impl RoomReads {
         } else if latest_may_have_changed(reasons) {
             self.latest.remove(room_id);
         }
+    }
+
+    /// Something changed about who sent messages: those with a mark that may
+    /// be another now are read again. Returns whether there are any.
+    pub(crate) fn trust_changed(&mut self, changed: &Changed) -> bool {
+        let before = self.latest.len();
+        self.latest.retain(|_, latest| {
+            !latest
+                .marked
+                .as_ref()
+                .is_some_and(|key| changed.concerns(key))
+        });
+        self.latest.len() < before
     }
 
     /// The last message of a room, unless it is older than the room keeps
@@ -874,9 +901,56 @@ mod tests {
                 at_ms,
                 text: crate::PreviewText::Written(text.into()),
                 failed: false,
+                trust: None,
             }),
+            marked: None,
             hide_after,
         }
+    }
+
+    #[test]
+    fn only_marks_that_can_have_changed_are_read_again() {
+        let user = |id: &str| UserId::parse(id).unwrap();
+        let marked = |id: &str| Latest {
+            marked: Some(Key {
+                sender: user(id),
+                session: "session".into(),
+                came_with: trust::TrustWarning {
+                    severity: trust::TrustSeverity::Red,
+                    reason: trust::TrustReason::UnsignedDevice,
+                },
+            }),
+            ..latest("hi", 0, None)
+        };
+        let read = || {
+            let latest = [
+                ("!a:x.org", marked("@ada:x.org")),
+                ("!b:x.org", marked("@bob:x.org")),
+                ("!c:x.org", latest("hi", 0, None)),
+            ];
+            RoomReads {
+                latest: latest
+                    .map(|(room, latest)| (RoomId::parse(room).unwrap(), latest))
+                    .into(),
+                ..Default::default()
+            }
+        };
+        let left = |reads: &RoomReads| {
+            let mut left: Vec<_> = reads.latest.keys().map(ToString::to_string).collect();
+            left.sort();
+            left
+        };
+
+        let mut reads = read();
+        let changed = |id: &str| Changed::Users([user(id)].into());
+        assert!(!reads.trust_changed(&changed("@mia:x.org")));
+        assert_eq!(left(&reads).len(), 3);
+        assert!(reads.trust_changed(&changed("@ada:x.org")));
+        assert_eq!(left(&reads), ["!b:x.org", "!c:x.org"]);
+        assert!(read().trust_changed(&Changed::Everyone));
+        let mut reads = read();
+        reads.trust_changed(&Changed::Everyone);
+        assert_eq!(left(&reads), ["!c:x.org"]);
     }
 
     #[test]

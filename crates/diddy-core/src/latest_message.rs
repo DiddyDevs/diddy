@@ -11,6 +11,7 @@ use matrix_sdk::ruma::{OwnedUserId, UserId};
 use serde_json::{Value, json};
 
 use crate::inbox::{PreviewText, event_text};
+use crate::trust::TrustWarning;
 use crate::visible_text;
 
 /// What a row says about the last message of its room.
@@ -28,6 +29,8 @@ pub struct LatestMessage {
     pub text: PreviewText,
     /// It could not be sent.
     pub failed: bool,
+    /// Why its encryption does not vouch for it.
+    pub trust: Option<TrustWarning>,
 }
 
 /// How much of a message is kept: more than fits into the widest row.
@@ -95,6 +98,7 @@ fn message_of(event: Value, own_user_id: &str) -> Option<(LatestMessage, OwnedUs
         at_ms: sent - sent % MINUTE_MS,
         text,
         failed: false,
+        trust: None,
     };
     Some((message, sender))
 }
@@ -110,7 +114,8 @@ fn local_event(value: &LocalLatestEventValue, own_user_id: &str) -> Value {
     })
 }
 
-/// What a row says about the SDK's latest event, and who sent it.
+/// What a row says about the SDK's latest event, and who sent it. Whether its
+/// encryption vouches for it is for the caller to add.
 pub(crate) fn read(
     value: &LatestEventValue,
     own_user_id: &UserId,

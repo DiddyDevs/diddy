@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::message_actions::ThreadReply;
+use crate::trust::TrustWarning;
 
 /// The unread replies of one thread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -162,9 +163,13 @@ pub struct ThreadListEntry {
     pub root_sender_id: String,
     /// Short plain text of the first message.
     pub root_snippet: String,
+    /// Why the encryption of the first message does not vouch for it.
+    pub root_trust: Option<TrustWarning>,
     /// Replies in the thread, not counting the root.
     pub reply_count: u32,
     pub latest: Option<ThreadReply>,
+    /// The same as `root_trust`, for the latest reply.
+    pub latest_trust: Option<TrustWarning>,
     /// Who wrote the latest reply.
     pub latest_sender_id: Option<String>,
     /// Time of the latest reply, or of the root if there is none.
@@ -425,8 +430,10 @@ mod tests {
             root_sender_id: String::new(),
             latest_sender_id: None,
             root_snippet: String::new(),
+            root_trust: None,
             reply_count: 1,
             latest: None,
+            latest_trust: None,
             last_activity_ms,
             unread: is_unread.then(ThreadUnread::default),
         }
