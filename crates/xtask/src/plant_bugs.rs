@@ -351,6 +351,8 @@ fn build(copy: &Path, target: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let mut command = Command::new(cargo);
     command
         .args(["test", "--workspace", "--lib", "--no-run", "--locked"])
+        // A program without a library that has specs of its own.
+        .args(["--bin", "diddy-ios"])
         .args(["--profile", "ci", "--message-format", "json"])
         .env("CARGO_TARGET_DIR", target)
         .current_dir(copy)

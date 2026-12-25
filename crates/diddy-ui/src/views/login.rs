@@ -489,6 +489,17 @@ impl LoginView {
             window.focus(&self.username.focus_handle(cx), cx);
             return;
         }
+        // The keyboard of a phone says "Next" there.
+        let in_name = self.username.focus_handle(cx).contains_focused(window, cx);
+        if in_name
+            && crate::native::native(cx).is_some()
+            && !self.username.read(cx).value().trim().is_empty()
+            && self.password.read(cx).value().is_empty()
+            && self.password_login_offered()
+        {
+            window.focus(&self.password.focus_handle(cx), cx);
+            return;
+        }
         self.submit(window, cx);
     }
 

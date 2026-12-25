@@ -79,6 +79,8 @@ mod options_rooms_upkeep;
 mod originals;
 mod pdf_model;
 mod pdf_render;
+pub mod phone_alerts;
+mod phone_alerts_model;
 mod phone_model;
 mod phone_theme;
 mod planned_ui;
@@ -122,6 +124,7 @@ pub mod startup_stats;
 pub mod state;
 pub mod state_rows_model;
 mod system_hotkeys;
+mod tapped_model;
 #[cfg(feature = "test-control")]
 mod test_control;
 pub mod theme;
@@ -228,6 +231,7 @@ pub fn init(
     cx.set_global(state::GlobalAppState(state));
     plugins::init(plugin_dir, cx);
     desktop::init(cx);
+    phone_alerts::init(cx);
     idle::init(cx);
     unwatched::init(cx);
     wake::init(cx);

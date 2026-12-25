@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "tapped-is-forgotten-while-the-session-is-restored"
+file = "tapped_model.rs"
+find = "account(self.0.as_deref()?).next()"
+plant = "match account(self.0.as_deref()?) { Account::Coming => Next::Forget, other => other.next() }"
+rule = "a tap that started the app opens its room later"
+
+[[bug]]
+name = "tapped-outlives-going-elsewhere"
+file = "tapped_model.rs"
+find = "self.0 = None"
+plant = "()"
+rule = "a tap only opens what the user still expects, in its account"
+
+[[bug]]
+name = "tapped-the-first-tap-counts"
+file = "tapped_model.rs"
+find = "self.0 = Some(tag.to_owned())"
+plant = "{ self.0.get_or_insert_with(|| tag.to_owned()); }"
+rule = "a tap only opens what the user still expects, in its account"
+
+[[bug]]
+name = "tapped-opens-in-the-wrong-account"
+file = "tapped_model.rs"
+find = "Some((self.0.take()?, next))"
+plant = "Some((self.0.take()?, if next == Next::Switch { Next::Open } else { next }))"
+rule = "a tap only opens what the user still expects, in its account"

@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "form-typed-text-is-not-remembered"
+file = "form.rs"
+find = "text.clone_into(&mut field.text)"
+plant = "()"
+rule = "in the end both have the same text and focus"
+
+[[bug]]
+name = "form-only-new-lengths-are-news"
+file = "form.rs"
+find = "field.text == text && field.selection == selection"
+plant = "field.text.len() > text.len()"
+rule = "what is typed arrives in the app at once"
+
+[[bug]]
+name = "form-a-field-stays-behind"
+file = "form.rs"
+find = "orders.push(Order::Remove(field.id))"
+plant = "()"
+rule = "no field outlives the sign-in"
+
+[[bug]]
+name = "form-the-app-is-not-told-of-the-next-field"
+file = "form.rs"
+find = "self.field(id).is_none() || self.focused == Some(id)"
+plant = "{ self.focused = Some(id); true }"
+rule = "in the end both have the same text and focus"

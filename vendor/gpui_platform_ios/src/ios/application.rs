@@ -18,6 +18,7 @@ use objc2_ui_kit::{
     UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
     UIWindowSceneDelegate,
 };
+use objc2_user_notifications::UNNotificationResponse;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -68,6 +69,8 @@ pub(super) fn run(platform: &Rc<IosPlatformState>, on_finish_launching: Box<dyn 
         .set(on_finish_launching);
     // UIKit can restore a scene delegate by class name without asking for a new configuration.
     SceneDelegate::class();
+    // Diddy patch.
+    super::notifications::install(platform, main_thread);
     let delegate_class = NSString::from_class(AppDelegate::class());
     UIApplication::main(None, Some(&delegate_class), main_thread);
 }
@@ -210,6 +213,11 @@ impl SceneConnectionOptions {
         #[unsafe(method(userActivities))]
         #[unsafe(method_family = none)]
         fn user_activities(&self) -> Option<Retained<NSSet<NSUserActivity>>>;
+
+        // Diddy patch.
+        #[unsafe(method(notificationResponse))]
+        #[unsafe(method_family = none)]
+        fn notification_response(&self) -> Option<Retained<UNNotificationResponse>>;
     );
 }
 
@@ -338,6 +346,11 @@ define_class!(
                 for activity in activities.iter() {
                     application.continue_user_activity(&activity);
                 }
+            }
+
+            // Diddy patch: the tap on a notification that started the app.
+            if let Some(response) = options.notification_response() {
+                super::notifications::responded(&platform, &response);
             }
 
             application.stop_display_link();

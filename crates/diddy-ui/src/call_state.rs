@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use diddy_core::companion::CompanionView;
 use diddy_core::companion_phone::PhoneRoleView;
+use diddy_core::settings::NotificationContent;
 use diddy_core::{
     CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallParticipant,
     CallSessionView, CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem,
@@ -1344,9 +1345,14 @@ pub const ANSWER_ENDS_CALL: &str = diddy_i18n::t_mark!("Answering ends your curr
 pub const START_ENDS_CALL: &str =
     diddy_i18n::t_mark!("Starting a call here ends your current one.");
 
-/// Title and body of the system notification, worded like message ones.
-pub fn incoming_notification(call: &IncomingCall) -> (String, String) {
+/// Title and body of the system notification, worded like message ones: without a name if the
+/// user wants none there.
+pub fn incoming_notification(
+    call: &IncomingCall,
+    content: NotificationContent,
+) -> (String, String) {
     let title = match &call.room_name {
+        _ if content == NotificationContent::Minimal => "Diddy".to_owned(),
         Some(room) => diddy_i18n::t!(
             "{{caller}} — {{room}}",
             caller = call.caller_name,
@@ -1775,14 +1781,18 @@ pub(crate) mod tests {
     fn incoming_calls_are_worded_by_kind() {
         let ring = incoming("!a:x", IncomingCallKind::Ring);
         assert_eq!(
-            incoming_notification(&ring),
+            incoming_notification(&ring, NotificationContent::Full),
             ("Alice".into(), "Incoming call".into())
         );
         let group = incoming("!b:x", IncomingCallKind::Notify);
         assert_eq!(
-            incoming_notification(&group),
+            incoming_notification(&group, NotificationContent::SenderAndRoom),
             ("Alice — Design".into(), "Started a call".into())
         );
+        for call in [ring, group] {
+            let (title, _) = incoming_notification(&call, NotificationContent::Minimal);
+            assert_eq!(title, "Diddy", "no name on the lock screen");
+        }
     }
 
     #[test]

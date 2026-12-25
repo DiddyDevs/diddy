@@ -5,6 +5,7 @@ mod display;
 mod events;
 mod feedback;
 mod files;
+mod notifications;
 mod platform;
 mod rules;
 mod text_input;
@@ -53,9 +54,16 @@ impl<T> CallbackSlot<T> {
 pub(crate) use display::*;
 pub use feedback::{Haptic, haptic};
 pub use files::pick_photos;
+pub use notifications::{
+    NotificationAccess, NotificationStyle, dismiss_notification, notification_access, open_notification_settings,
+    set_badge, show_notification,
+};
 pub use platform::*;
-pub use text_input::{TextFieldKind, on_autofill, set_text_field, show_edit_menu};
-pub use window::set_status_bar_style;
+pub use text_input::{
+    TextFieldKind, content_type, keyboard_field_began, keyboard_field_ended, set_keyboard_field,
+    keyboard_type, set_text_field, show_edit_menu,
+};
+pub use window::{is_dark, set_status_bar_style};
 pub(crate) use window::*;
 
 /// Returns the native platform implementation for iOS.

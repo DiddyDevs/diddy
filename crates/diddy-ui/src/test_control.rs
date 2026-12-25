@@ -133,6 +133,19 @@ pub(crate) enum Command {
     LowPower {
         on: bool,
     },
+    /// Opens the settings, on `page` (as `notifications`) or on their first one.
+    OpenSettings {
+        page: Option<String>,
+    },
+    /// Changes settings by their names in the settings file.
+    ChangeSettings {
+        values: serde_json::Map<String, Value>,
+    },
+    /// What a press on an icon in Settings → Appearance does. Answers with the marked icon at
+    /// once; `status` has it once the system took it. The settings have to be open.
+    ChooseIcon {
+        id: String,
+    },
     Quit,
 }
 
@@ -392,6 +405,34 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             cx.refresh_windows();
             Ok(json!({}))
         }),
+        Command::OpenSettings { page } => cx.update(|cx| {
+            let window = crate::main_window(cx).ok_or("no window")?;
+            window
+                .update(cx, |root, window, cx| {
+                    root.show_settings_page(page.as_deref(), window, cx)
+                })
+                .map_err(|err| format!("{err:#}"))?
+                .then(|| json!({}))
+                .ok_or_else(|| "no such page".to_owned())
+        }),
+        Command::ChangeSettings { values } => cx.update(|cx| {
+            let mut all = serde_json::to_value(prefs::get(cx)).map_err(|err| err.to_string())?;
+            for (name, value) in values {
+                *all.get_mut(&name).ok_or(format!("no setting {name}"))? = value;
+            }
+            let changed = serde_json::from_value(all).map_err(|err| err.to_string())?;
+            prefs::edit(cx, |settings| *settings = changed);
+            Ok(json!({}))
+        }),
+        Command::ChooseIcon { id } => cx.update(|cx| {
+            let window = crate::main_window(cx).ok_or("no window")?;
+            let icon = crate::app_icon::find(&id);
+            window
+                .update(cx, |root, _, cx| root.choose_icon(icon, cx))
+                .map_err(|err| format!("{err:#}"))?
+                .map(|marked| json!({ "app_icon": marked }))
+                .ok_or_else(|| "the settings are not open".to_owned())
+        }),
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));
@@ -527,6 +568,9 @@ fn status(cx: &App) -> Value {
         "selected_room": state.selected_room,
         "in_call": state.calls.active_room(),
         "rooms": rooms,
+        "app_icon": crate::app_icon::current(cx).id,
+        "in_front": state.window_focused(),
+        "notifications": crate::phone_alerts::access(cx).map(|access| snake(&access)),
     })
 }
 
@@ -903,6 +947,15 @@ mod tests {
                 keyboard: 0
             })
         );
+        assert_eq!(
+            parse(r#"{"cmd":"open_settings"}"#),
+            Ok(Command::OpenSettings { page: None })
+        );
+        assert_eq!(
+            parse(r#"{"cmd":"choose_icon","id":"blue"}"#),
+            Ok(Command::ChooseIcon { id: "blue".into() })
+        );
+        assert!(parse(r#"{"cmd":"change_settings","values":{"stay_connected":false}}"#).is_ok());
         assert_eq!(parse(r#"{"cmd":"quit"}"#), Ok(Command::Quit));
     }
 

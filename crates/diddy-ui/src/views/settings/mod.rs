@@ -150,6 +150,13 @@ const GROUPS: [Group; 4] = [
     },
 ];
 
+/// The page a test calls `name`, as `notifications`.
+#[cfg(feature = "test-control")]
+pub(super) fn page_named(name: &str) -> Option<Page> {
+    let mut pages = GROUPS.iter().flat_map(|group| group.pages.iter().copied());
+    pages.find(|page| format!("{page:?}").eq_ignore_ascii_case(name))
+}
+
 pub struct SettingsView {
     pub(super) state: Entity<AppState>,
     pub(super) security: Entity<SecurityCenter>,

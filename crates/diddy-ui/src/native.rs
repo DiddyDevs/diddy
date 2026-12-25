@@ -1,11 +1,18 @@
 //! What the system of a phone does for Diddy instead of Diddy itself. The app for that system
 //! sets [`Native`]; everywhere else it is absent, and nothing here does anything.
 
+use std::ops::Range;
 use std::path::Path;
+use std::pin::Pin;
 
-use gpui::{AnyWindowHandle, App, Bounds, Global, Pixels, Point, WeakEntity};
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, Focusable as _, Global, IntoElement, Pixels, Point,
+    SharedString, Styled as _, SystemNotification, TextInputAction, WeakEntity, Window, canvas,
+    deferred,
+};
 
 use crate::components::TextInput;
+use crate::phone_alerts::Access;
 
 /// A short tap one feels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +57,14 @@ impl FieldKind {
         self == Self::Prose
     }
 
+    /// Whether it belongs to a form that a password manager fills in.
+    fn in_form(self) -> bool {
+        matches!(
+            self,
+            Self::Username | Self::Password | Self::NewPassword | Self::Email | Self::Code
+        )
+    }
+
     pub fn capitals(self) -> gpui::Autocapitalize {
         match self {
             Self::Prose => gpui::Autocapitalize::Sentences,
@@ -68,23 +83,63 @@ pub struct EditMenu {
     pub field: Bounds<Pixels>,
 }
 
+/// A field of a sign-in as it is drawn now, for the system's own field in its place.
+#[derive(Clone, Debug)]
+pub struct FormField {
+    pub id: u64,
+    pub kind: FieldKind,
+    /// Shows bullets.
+    pub secret: bool,
+    pub label: SharedString,
+    pub text: SharedString,
+    /// In UTF-16 units.
+    pub selection: Range<usize>,
+    pub focused: bool,
+    /// In the window.
+    pub bounds: Bounds<Pixels>,
+    /// What the return key says.
+    pub action: TextInputAction,
+}
+
 pub type IconAnswer = Box<dyn FnOnce(Result<(), String>)>;
+
+/// A notification with what only a phone's system does with it.
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub notification: SystemNotification,
+    /// Those with the same one are stacked.
+    pub thread: SharedString,
+    /// A file in [`crate::phone_alerts::SoundFolder`].
+    pub sound: Option<String>,
+    /// Also shown while the app is on the screen, which does not show it itself.
+    pub in_front: bool,
+}
 
 #[derive(Clone, Copy)]
 pub struct Native {
     pub haptic: fn(Haptic),
     /// The focused field takes `kind` of text, secret if it shows bullets.
     pub field: fn(kind: FieldKind, secret: bool),
+    /// The fields of a sign-in on the screen, each time the window was drawn. The system answers
+    /// with [`type_into_field`], [`focus_field`] and [`enter_field`].
+    pub form: fn(&[FormField]),
     /// Opens the system's menu for the text of the focused field.
     pub edit_menu: fn(EditMenu),
     /// Whether the system shows 16:00 rather than 4:00 PM.
     pub hour24: fn() -> bool,
     /// Whether the user asked the system for less motion.
     pub reduce_motion: fn() -> bool,
-    /// The app icon on the home screen by the ID of [`crate::app_icon`], `None` for the one the
-    /// app came with.
-    pub app_icon: fn() -> Option<String>,
-    /// Changes it, `None` back to that one, and tells what came of it.
+    /// Shows a notification in place of the one with its tag. GPUI's calls take it back and say
+    /// that it was tapped.
+    pub notify: fn(&Notice),
+    /// The number on the app's icon, none for 0.
+    pub badge: fn(u64),
+    /// Whether the user allows notifications, after the system asked them if `ask` is set.
+    pub notification_access: fn(ask: bool) -> Pin<Box<dyn Future<Output = Access>>>,
+    /// Opens the page about this app's notifications in the system's settings.
+    pub open_notification_settings: fn(),
+    /// Changes the app icon on the home screen by the ID of [`crate::app_icon`], `None` back to
+    /// the one the app came with, and tells what came of it.
     pub set_app_icon: fn(Option<&'static str>, IconAnswer),
 }
 
@@ -112,40 +167,88 @@ pub struct Sharing {
 
 impl Global for Sharing {}
 
-/// The fields of a sign-in that were drawn last, for a password manager that fills both.
+/// The fields of a sign-in that were drawn last, and those of the frame that is being drawn.
 #[derive(Default)]
-struct Credentials(Vec<(FieldKind, WeakEntity<TextInput>, AnyWindowHandle)>);
+struct Form {
+    shown: Vec<(u64, WeakEntity<TextInput>, AnyWindowHandle)>,
+    drawing: Vec<(FormField, WeakEntity<TextInput>, AnyWindowHandle)>,
+}
 
-impl Global for Credentials {}
+impl Global for Form {}
 
-/// Remembers a field of a sign-in as the one for its kind.
-pub(crate) fn offer(
-    kind: FieldKind,
-    field: WeakEntity<TextInput>,
+/// Notes that a field is being drawn, if the system has to know it as one of its own.
+pub(crate) fn drawing_field(
+    input: WeakEntity<TextInput>,
     window: AnyWindowHandle,
     cx: &mut App,
+    field: impl FnOnce(&App) -> FormField,
+    kind: FieldKind,
 ) {
-    if matches!(kind, FieldKind::Username | FieldKind::Password) && native(cx).is_some() {
-        let fields = &mut cx.default_global::<Credentials>().0;
-        fields.retain(|(known, ..)| *known != kind);
-        fields.push((kind, field, window));
+    if kind.in_form() && native(cx).is_some() {
+        let field = field(cx);
+        let drawing = &mut cx.default_global::<Form>().drawing;
+        drawing.push((field, input, window));
     }
 }
 
-/// Writes what a password manager chose into the field for it.
-pub fn fill(kind: FieldKind, text: &str, cx: &mut App) {
-    let fields = &cx.default_global::<Credentials>().0;
-    let Some((_, field, window)) = fields.iter().find(|(known, ..)| *known == kind).cloned() else {
+/// Tells the system which fields of a sign-in there are, after everything else was drawn, dialogs
+/// included. For the window's outermost element.
+pub(crate) fn follow_drawing(cx: &App) -> Option<impl IntoElement> {
+    native(cx)?;
+    let last = canvas(|_, _, _| {}, |_, (), _, cx| window_drawn(cx)).absolute();
+    Some(deferred(last).with_priority(usize::MAX))
+}
+
+fn window_drawn(cx: &mut App) {
+    let Some(native) = native(cx) else {
+        return;
+    };
+    let form = cx.default_global::<Form>();
+    if form.drawing.is_empty() && form.shown.is_empty() {
+        return;
+    }
+    let drawn = std::mem::take(&mut form.drawing);
+    form.shown = drawn
+        .iter()
+        .map(|(field, input, window)| (field.id, input.clone(), *window))
+        .collect();
+    let fields: Vec<FormField> = drawn.into_iter().map(|(field, ..)| field).collect();
+    (native.form)(&fields);
+}
+
+fn with_field(
+    id: u64,
+    cx: &mut App,
+    change: impl FnOnce(&mut TextInput, &mut Window, &mut Context<TextInput>),
+) {
+    let shown = &cx.default_global::<Form>().shown;
+    let Some((_, field, window)) = shown.iter().find(|(known, ..)| *known == id).cloned() else {
         return;
     };
     window
         .update(cx, |_, window, cx| {
-            field.update(cx, |field, cx| {
-                let all = 0..field.value().len();
-                field.replace_range(all, text, window, cx);
-            })
+            field.update(cx, |field, cx| change(field, window, cx))
         })
         .ok();
+}
+
+/// The system's field holds `text` now: somebody typed, or a password manager filled it in.
+pub fn type_into_field(id: u64, text: &str, selection: Range<usize>, cx: &mut App) {
+    with_field(id, cx, |field, window, cx| {
+        field.take_typed(text, selection, window, cx)
+    });
+}
+
+/// The system gave the keyboard to this field.
+pub fn focus_field(id: u64, cx: &mut App) {
+    with_field(id, cx, |field, window, cx| {
+        window.focus(&field.focus_handle(cx), cx)
+    });
+}
+
+/// The return key was pressed in this field.
+pub fn enter_field(id: u64, cx: &mut App) {
+    with_field(id, cx, |field, _, cx| field.press_enter(cx));
 }
 
 pub(crate) fn native(cx: &App) -> Option<Native> {
@@ -161,6 +264,17 @@ pub(crate) fn haptic(kind: Haptic, cx: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_form_has_what_password_managers_fill_in() {
+        use FieldKind::*;
+        for kind in [Username, Password, NewPassword, Email, Code] {
+            assert!(kind.in_form(), "{kind:?}");
+        }
+        for kind in [Prose, Name, Search, Address, Exact] {
+            assert!(!kind.in_form(), "{kind:?}");
+        }
+    }
 
     #[test]
     fn only_prose_is_corrected_and_only_words_get_capitals() {

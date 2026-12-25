@@ -205,7 +205,7 @@ priority = -1
 level = "allow"
 priority = 0
 
-# Diddy patch: the dialogs of src/ios/files.rs. Its other patches use more features of
+# Diddy patch: the dialogs of src/ios/files.rs and the notifications. Its other patches use more features of
 # objc2-ui-kit and objc2-quartz-core above.
 [target.'cfg(target_os = "ios")'.dependencies.objc2-photos-ui]
 version = "0.3.2"
@@ -216,3 +216,20 @@ features = ["std", "block2", "PHPicker"]
 version = "0.3.2"
 default-features = false
 features = ["std", "UTType", "UTCoreTypes"]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-user-notifications]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "bitflags",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+]

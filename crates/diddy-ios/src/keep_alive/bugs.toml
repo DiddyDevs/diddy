@@ -1,0 +1,39 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "silence-during-a-call"
+file = "keep_alive.rs"
+find = "self.wanted && self.background && !self.in_use"
+plant = "self.wanted && self.background"
+rule = "nothing plays in front, in a call or against the user's will"
+
+[[bug]]
+name = "silence-takes-the-sound-from-a-call"
+file = "keep_alive.rs"
+find = """
+std::mem::take(&mut self.on).then_some(Order::Stop {
+                release: !self.in_use,
+            })"""
+plant = "std::mem::take(&mut self.on).then_some(Order::Stop { release: true })"
+rule = "a call keeps the sound"
+
+[[bug]]
+name = "silence-a-failed-start-is-the-end"
+file = "keep_alive.rs"
+find = "Some(self.wait(pause))"
+plant = "None"
+rule = "whatever stops the silence, it plays again"
+
+[[bug]]
+name = "silence-an-interruption-has-to-say-when-it-ends"
+file = "keep_alive.rs"
+find = "Some(self.wait(RETRIES[2]))"
+plant = "{ self.timer += 1; None }"
+rule = "whatever stops the silence, it plays again"
+
+[[bug]]
+name = "silence-is-never-looked-at-again"
+file = "keep_alive.rs"
+find = "Some(self.wait(CHECKS[0]))"
+plant = "None"
+rule = "whatever stops the silence, it plays again"

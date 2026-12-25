@@ -222,6 +222,7 @@ pub(crate) fn perform(room_id: &str, actions: Vec<Action>, cx: &mut App) {
                         room_id.to_owned(),
                         title,
                         body,
+                        desktop::Alert::default(),
                         cx,
                     );
                 }

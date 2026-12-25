@@ -37,34 +37,56 @@ pub enum TextFieldKind {
     Exact,
 }
 
-type Autofill = Box<dyn Fn(TextFieldKind, String)>;
-
-thread_local! {
-    static AUTOFILL: RefCell<Option<Autofill>> = const { RefCell::new(None) };
+/// Diddy patch: `field` has the keyboard while the focused field of the app has it, instead of the
+/// view here, or that view again. For fields iOS only knows as its own.
+pub fn set_keyboard_field(field: Option<Retained<UITextField>>) {
+    with_input(|view| {
+        if view.ivars().stand_in.borrow().as_deref().map(std::ptr::from_ref)
+            != field.as_deref().map(std::ptr::from_ref)
+        {
+            let left = view.ivars().stand_in.replace(field.clone());
+            view.ivars().stood_in.replace(left);
+            view.refresh_keyboard();
+        }
+    });
 }
 
-/// Diddy patch: hears what a password manager fills into the field that is not focused.
-pub fn on_autofill(filled: impl Fn(TextFieldKind, String) + 'static) {
-    AUTOFILL.set(Some(Box::new(filled)));
+/// Diddy patch: iOS gave the keyboard to `field` by itself, as a password manager does that fills
+/// one after the other.
+pub fn keyboard_field_began(field: &Retained<UITextField>) {
+    with_input(|view| {
+        view.ivars().stand_in.replace(Some(field.clone()));
+        view.ivars().keyboard_desired.set(true);
+    });
+}
+
+/// Diddy patch: `field` lost the keyboard. Unless the app wanted that, it stays away.
+pub fn keyboard_field_ended(field: &UITextField) {
+    with_input(|view| {
+        let current = view.ivars().stand_in.borrow().as_deref().map(std::ptr::from_ref);
+        if current == Some(std::ptr::from_ref(field)) && !view.ivars().reconciling_responder.get() {
+            view.ivars().keyboard_desired.set(false);
+        }
+    });
+}
+
+fn with_input(call: impl Fn(&TextInputView)) {
+    if let Some(platform) = super::application::current_platform() {
+        platform
+            .application
+            .with_windows(|window| call(window.text_input_view()));
+    }
 }
 
 /// Diddy patch: the focused field takes `kind`, and shows bullets if it is `secret`.
 pub fn set_text_field(kind: TextFieldKind, secret: bool) {
-    if let Some(platform) = super::application::current_platform() {
-        platform
-            .application
-            .with_windows(|window| window.text_input_view().set_field(kind, secret));
-    }
+    with_input(|view| view.set_field(kind, secret));
 }
 
 /// Diddy patch: opens the system's menu for the text of the focused field, `field` in the
 /// window, over the place `at`.
 pub fn show_edit_menu(at: gpui::Point<gpui::Pixels>, field: gpui::Bounds<gpui::Pixels>) {
-    if let Some(platform) = super::application::current_platform() {
-        platform
-            .application
-            .with_windows(|window| window.text_input_view().show_edit_menu(at, field));
-    }
+    with_input(|view| view.show_edit_menu(at, field));
 }
 
 struct TextPositionIvars {
@@ -183,8 +205,10 @@ pub(super) struct TextInputIvars {
     menu_target: Cell<CGRect>,
     /// Where the cursor and the finger were when the space bar became a trackpad.
     floating: Cell<Option<(CGPoint, CGPoint)>>,
-    /// The other field of a sign-in, for password managers that fill both.
-    partner: OnceCell<Retained<UITextField>>,
+    /// The field of UIKit that has the keyboard instead of this view.
+    stand_in: RefCell<Option<Retained<UITextField>>>,
+    /// The one before, which may still have it.
+    stood_in: RefCell<Option<Retained<UITextField>>>,
 }
 
 define_class!(
@@ -260,20 +284,6 @@ define_class!(
 
         #[unsafe(method(presentEditMenu))]
         fn present_edit_menu_later(&self) { self.present_edit_menu(); }
-
-        #[unsafe(method(partnerChanged:))]
-        fn partner_changed(&self, field: &UITextField) {
-            let text = field.text().map(|text| text.to_string()).unwrap_or_default();
-            if text.is_empty() { return; }
-            field.setText(None);
-            let kind = match self.ivars().kind.get() {
-                TextFieldKind::Password => TextFieldKind::Username,
-                _ => TextFieldKind::Password,
-            };
-            AUTOFILL.with_borrow(|filled| {
-                if let Some(filled) = filled { filled(kind, text); }
-            });
-        }
     }
 
     unsafe impl UIEditMenuInteractionDelegate for TextInputView {
@@ -292,6 +302,7 @@ define_class!(
         fn can_become_first_responder(&self) -> bool {
             self.ivars().keyboard_desired.get()
                 && self.ivars().keyboard_eligible.get()
+                && self.ivars().stand_in.borrow().is_none()
         }
 
         #[unsafe(method(resignFirstResponder))]
@@ -318,13 +329,30 @@ define_class!(
                         .is_some_and(|selection| contains_range(&document, &selection.range))
                 }).unwrap_or(false);
             self.ivars().keyboard_eligible.set(eligible);
+            // Diddy patch: or the field that stands in for this view.
+            let stand_in = self.ivars().stand_in.borrow().clone();
+            let previous = self.ivars().reconciling_responder.replace(true);
             if self.canBecomeFirstResponder() {
                 if !self.isFirstResponder() { self.becomeFirstResponder(); }
-            } else if self.isFirstResponder() {
-                let previous = self.ivars().reconciling_responder.replace(true);
+            } else if self.isFirstResponder() && stand_in.is_none() {
                 self.resignFirstResponder();
-                self.ivars().reconciling_responder.set(previous);
             }
+            if let Some(field) = stand_in {
+                if eligible {
+                    // The keyboard goes from one to the other without closing.
+                    if !field.isFirstResponder() { field.becomeFirstResponder(); }
+                } else {
+                    if field.isFirstResponder() { field.resignFirstResponder(); }
+                    if self.isFirstResponder() { self.resignFirstResponder(); }
+                }
+            }
+            if let Some(left) = self.ivars().stood_in.take()
+                && left.isFirstResponder()
+                && !self.ivars().stand_in.borrow().as_ref().is_some_and(|now| now.isEqual(Some(&left)))
+            {
+                left.resignFirstResponder();
+            }
+            self.ivars().reconciling_responder.set(previous);
             if self.ivars().configuration_changed.replace(false) && self.isFirstResponder() {
                 self.reloadInputViews();
             }
@@ -388,12 +416,7 @@ define_class!(
     unsafe impl UITextInputTraits for TextInputView {
         #[unsafe(method(keyboardType))]
         fn keyboard_type(&self) -> UIKeyboardType {
-            match self.ivars().kind.get() {
-                TextFieldKind::Email => UIKeyboardType::EmailAddress,
-                TextFieldKind::Url => UIKeyboardType::URL,
-                TextFieldKind::OneTimeCode => UIKeyboardType::ASCIICapable,
-                _ => UIKeyboardType::Default,
-            }
+            keyboard_type(self.ivars().kind.get())
         }
         // Diddy patch: with the light or dark look of the app, which can differ from the system's.
         #[unsafe(method(keyboardAppearance))]
@@ -732,7 +755,8 @@ impl TextInputView {
             edit_menu: OnceCell::new(),
             menu_target: Cell::new(CGRect::ZERO),
             floating: Cell::new(None),
-            partner: OnceCell::new(),
+            stand_in: RefCell::new(None),
+            stood_in: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -797,41 +821,6 @@ impl TextInputView {
         if self.ivars().secret.replace(secret) != secret || changed {
             self.ivars().configuration_changed.set(true);
             self.refresh_keyboard();
-            self.offer_partner(kind);
-        }
-    }
-
-    /// While a user name or password is typed, the other of the two is a field of UIKit out of
-    /// sight. Password managers look for one beside the focused field and fill both.
-    fn offer_partner(&self, kind: TextFieldKind) {
-        let signs_in = matches!(kind, TextFieldKind::Username | TextFieldKind::Password);
-        if !signs_in {
-            if let Some(partner) = self.ivars().partner.get() {
-                partner.removeFromSuperview();
-            }
-            return;
-        }
-        let partner = self.ivars().partner.get_or_init(|| {
-            let frame = CGRect::new(CGPoint::new(0., 2.), CGSize::new(1., 1.));
-            let field = UITextField::initWithFrame(UITextField::alloc(self.mtm()), frame);
-            field.setAlpha(0.01);
-            unsafe {
-                field.addTarget_action_forControlEvents(
-                    Some(self),
-                    sel!(partnerChanged:),
-                    UIControlEvents::EditingChanged,
-                );
-            }
-            field
-        });
-        let other = match kind {
-            TextFieldKind::Password => TextFieldKind::Username,
-            _ => TextFieldKind::Password,
-        };
-        partner.setSecureTextEntry(other == TextFieldKind::Password);
-        partner.setTextContentType(content_type(other));
-        if let Some(parent) = self.superview() {
-            parent.addSubview(partner);
         }
     }
 
@@ -1026,7 +1015,17 @@ impl TextInputView {
 }
 
 /// Diddy patch.
-fn content_type(kind: TextFieldKind) -> Option<&'static UITextContentType> {
+pub fn keyboard_type(kind: TextFieldKind) -> UIKeyboardType {
+    match kind {
+        TextFieldKind::Email => UIKeyboardType::EmailAddress,
+        TextFieldKind::Url => UIKeyboardType::URL,
+        TextFieldKind::OneTimeCode => UIKeyboardType::ASCIICapable,
+        _ => UIKeyboardType::Default,
+    }
+}
+
+/// Diddy patch.
+pub fn content_type(kind: TextFieldKind) -> Option<&'static UITextContentType> {
     // SAFETY: constants of UIKit.
     unsafe {
         Some(match kind {

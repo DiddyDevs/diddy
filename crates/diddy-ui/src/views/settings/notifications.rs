@@ -18,6 +18,8 @@ use super::{Page, SettingsView};
 use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_flex};
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
+use crate::phone_alerts::Access;
+use crate::phone_alerts_model;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
@@ -397,9 +399,44 @@ impl SettingsView {
         })
     }
 
-    /// What decides whether anything arrives at all, at the top of the page.
-    pub(super) fn notifications_top(&mut self, _cx: &mut Context<Self>) -> Vec<AnyElement> {
-        Vec::new()
+    /// What decides whether anything arrives at all, at the top of the page: whether the system of
+    /// a phone lets notifications through, and whether Diddy goes on in the background.
+    pub(super) fn notifications_top(&self, cx: &App) -> Vec<Cells> {
+        let (Some(native), Some(access)) =
+            (crate::native::native(cx), crate::phone_alerts::access(cx))
+        else {
+            return Vec::new();
+        };
+        let settings = prefs::get(cx);
+        let mut groups = Vec::new();
+        if access == Access::Denied {
+            groups.push(
+                Cells::new()
+                    .cell(
+                        Cell::new(
+                            "notifications-open-system",
+                            diddy_i18n::t!("Allow in the Settings"),
+                        )
+                        .color(cx.theme().primary)
+                        .on_press(move |_, _, _| (native.open_notification_settings)()),
+                    )
+                    .note(diddy_i18n::t!(
+                        "Your phone does not let Diddy show notifications."
+                    )),
+            );
+        }
+        let mut stay = Cells::new();
+        if settings.show_notifications {
+            stay = stay.cell(switch_cell(
+                "stay-connected",
+                diddy_i18n::t!("Stay Connected in the Background"),
+                settings.stay_connected,
+                false,
+                |on, _, cx| prefs::edit(cx, |s| s.stay_connected = on),
+            ));
+        }
+        groups.push(stay.note(phone_alerts_model::footer(settings, access)));
+        groups
     }
 
     pub(super) fn notifications_page(
@@ -423,7 +460,8 @@ impl SettingsView {
         rows.push(self.email_row(cx));
         let mut system = vec![card(cx, rows)];
         system.extend(self.area_error(Area::System, cx));
-        let mut sections = self.notifications_top(cx);
+        let top = self.notifications_top(cx).into_iter();
+        let mut sections: Vec<_> = top.filter_map(|cells| cells.draw(window, cx)).collect();
         sections.push(kit::section(diddy_i18n::t!("System"), system));
 
         let Some(defaults) = defaults else {

@@ -619,7 +619,7 @@ impl SettingsView {
             (Own::Blocked, _) => self.blocked_cells(cx),
             (Own::Overview, _) => self.overview_cells(cx),
             (Own::Fact, Screen::Fact(id)) => self.fact_cells(id, cx),
-            (Own::NotificationsTop, _) => return self.notifications_top(cx),
+            (Own::NotificationsTop, _) => self.notifications_top(cx),
             (Own::Email, _) => vec![self.email_cells(cx)],
             (Own::RoomOverrides, _) => vec![self.override_cells(cx)],
             (Own::NotifyError, _) => vec![self.notify_error_cells()],

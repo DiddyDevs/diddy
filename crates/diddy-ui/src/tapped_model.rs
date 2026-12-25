@@ -1,0 +1,109 @@
+//! A notification of the phone that was tapped before the app can open what it is about: the tap
+//! may have started the app, and its accounts are still being restored. The tap waits for its
+//! account. Once that is there, a room that is not listed yet is waited for by
+//! [`crate::waiting_room_model`].
+
+/// How the account of a tapped notification is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    /// On screen and signed in.
+    OnScreen,
+    /// Running behind the one on screen.
+    Behind,
+    /// Being restored, or not started yet.
+    Coming,
+    /// Signed out, or its session is over.
+    Gone,
+}
+
+/// What becomes of a tap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Open it in the account on screen.
+    Open,
+    /// Open it in its account, which comes to the front for it.
+    Switch,
+    Wait,
+    Forget,
+}
+
+impl Account {
+    fn next(self) -> Next {
+        match self {
+            Self::OnScreen => Next::Open,
+            Self::Behind => Next::Switch,
+            Self::Coming => Next::Wait,
+            Self::Gone => Next::Forget,
+        }
+    }
+}
+
+/// The tap that waits, if any: the newest one, as nobody wants to be taken to two places.
+#[derive(Clone, Debug, Default)]
+pub struct Tapped(Option<String>);
+
+impl Tapped {
+    /// A notification was tapped.
+    pub fn tap(&mut self, tag: &str) {
+        self.0 = Some(tag.to_owned());
+    }
+
+    /// The user went somewhere else in the meantime.
+    pub fn left(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn waits(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// What to do now that something changed, with the tag of the notification. Each tap is
+    /// handed out once.
+    pub fn take(&mut self, account: impl Fn(&str) -> Account) -> Option<(String, Next)> {
+        let next = account(self.0.as_deref()?).next();
+        if next == Next::Wait {
+            return None;
+        }
+        Some((self.0.take()?, next))
+    }
+}
+
+#[cfg(test)]
+mod spec;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tap_that_starts_the_app_waits_for_the_session() {
+        let mut tapped = Tapped::default();
+        tapped.tap("main/!room");
+        assert_eq!(tapped.take(|_| Account::Coming), None);
+        assert!(tapped.waits());
+        let opened = tapped.take(|_| Account::OnScreen);
+        assert_eq!(opened, Some(("main/!room".into(), Next::Open)));
+        assert_eq!(tapped.take(|_| Account::OnScreen), None);
+    }
+
+    #[test]
+    fn a_tap_for_an_account_that_is_gone_is_forgotten() {
+        let mut tapped = Tapped::default();
+        tapped.tap("other/!room");
+        let (_, next) = tapped.take(|_| Account::Gone).unwrap();
+        assert_eq!(next, Next::Forget);
+        assert!(!tapped.waits());
+    }
+
+    #[test]
+    fn the_last_tap_counts() {
+        let mut tapped = Tapped::default();
+        tapped.tap("main/!a");
+        tapped.tap("other/!b");
+        let opened = tapped.take(|tag| {
+            assert_eq!(tag, "other/!b");
+            Account::Behind
+        });
+        assert_eq!(opened, Some(("other/!b".into(), Next::Switch)));
+    }
+}

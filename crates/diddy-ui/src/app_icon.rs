@@ -79,13 +79,11 @@ pub fn footer(linux: bool, phone: bool) -> &'static str {
     }
 }
 
-/// The chosen icon. A phone's home screen has the last word: it can refuse one, and keeps it when
-/// the settings are gone.
+/// The chosen icon. The settings have what the home screen of a phone shows, and are gone with the
+/// app like that. Asking iOS instead would stop the whole app while it changes the icon, which
+/// takes until the user has closed its message.
 pub fn current(cx: &App) -> &'static AppIcon {
-    match native::native(cx) {
-        Some(native) => find(&(native.app_icon)().unwrap_or_default()),
-        None => find(&prefs::get(cx).app_icon),
-    }
+    find(&prefs::get(cx).app_icon)
 }
 
 /// Chooses an icon. `done` hears why the system did not take it.
@@ -104,9 +102,9 @@ pub fn choose(
         name,
         Box::new(move |result| {
             app.update(|cx| {
-                // What the system shows now, whether it took the choice or not.
-                let shown = current(cx).id;
-                prefs::edit(cx, |s| s.app_icon = shown.to_owned());
+                if result.is_ok() {
+                    prefs::edit(cx, |s| s.app_icon = icon.id.to_owned());
+                }
                 done(result, cx);
             });
         }),

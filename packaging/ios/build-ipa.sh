@@ -5,6 +5,10 @@
 #
 #   DIDDY_DIST_DIR          output directory, default <repo>/dist
 #   DIDDY_VERSION           version for the bundle and the file name, see packaging/version.sh
+#   DIDDY_IOS_FEATURES      Cargo features of diddy-ios, such as test-control
+#
+# With --simulator it builds dist/Diddy-simulator.app for the simulator of an Apple silicon Mac
+# instead (`xcrun simctl install booted dist/Diddy-simulator.app`).
 #
 # Requires macOS with Xcode and rustup. The third-party
 # notices go into the app when `cargo xtask notices` has written them.
@@ -18,6 +22,19 @@ dist=${DIDDY_DIST_DIR:-$root/dist}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
+target=aarch64-apple-ios
+swift_target="arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET"
+sdk_name=iphoneos
+platform=iPhoneOS
+link=()
+if [[ "${1:-}" == --simulator ]]; then
+	target=aarch64-apple-ios-sim
+	swift_target="$swift_target-simulator"
+	sdk_name=iphonesimulator
+	platform=iPhoneSimulator
+	# The simulator reads what an app may do, here use the keychain, from the program itself.
+	link=(-C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$packaging/ios/simulator/entitlements.plist")
+fi
 
 for tool in cargo xcrun sips zip; do
 	if ! command -v "$tool" >/dev/null 2>&1; then
@@ -25,15 +42,19 @@ for tool in cargo xcrun sips zip; do
 		exit 1
 	fi
 done
-sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
 
 # 1. The app. Debug builds are no use on a phone: their stack is too small for the grammars of the
 #    syntax highlighting.
-(cd "$root" && cargo build --locked --release -p diddy-ios --target aarch64-apple-ios)
+(cd "$root" && cargo rustc --locked --release -p diddy-ios --bin diddy-ios --target "$target" \
+	--features "${DIDDY_IOS_FEATURES:-}" -- ${link[@]+"${link[@]}"})
 app="$work/Payload/Diddy.app"
 mkdir -p "$app"
-cp "${CARGO_TARGET_DIR:-$root/target}/aarch64-apple-ios/release/diddy-ios" "$app/diddy-ios"
-sed "s/__VERSION__/$bundle_version/g" "$packaging/ios/Info.plist" > "$app/Info.plist"
+cp "${CARGO_TARGET_DIR:-$root/target}/$target/release/diddy-ios" "$app/diddy-ios"
+fill_in() {
+	sed -e "s/__VERSION__/$bundle_version/g" -e "s/<string>iPhoneOS</<string>$platform</" "$1"
+}
+fill_in "$packaging/ios/Info.plist" > "$app/Info.plist"
 printf 'APPL????' > "$app/PkgInfo"
 cp "$root/LICENSE" "$app/LICENSE.txt"
 if [[ -f "$root/THIRD_PARTY_NOTICES.md" ]]; then
@@ -57,11 +78,11 @@ done
 # 3. The extension that records the whole screen.
 extension="$app/PlugIns/DiddyBroadcast.appex"
 mkdir -p "$extension"
-xcrun --sdk iphoneos swiftc -O -whole-module-optimization -parse-as-library -application-extension \
-	-module-name DiddyBroadcast -target "arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET" -sdk "$sdk" \
+xcrun --sdk "$sdk_name" swiftc -O -whole-module-optimization -parse-as-library -application-extension \
+	-module-name DiddyBroadcast -target "$swift_target" -sdk "$sdk" \
 	-Xlinker -e -Xlinker _NSExtensionMain -framework ReplayKit \
 	-o "$extension/DiddyBroadcast" "$root"/ios/DiddyBroadcast/*.swift
-sed "s/__VERSION__/$bundle_version/g" "$root/ios/DiddyBroadcast/Info.plist" > "$extension/Info.plist"
+fill_in "$root/ios/DiddyBroadcast/Info.plist" > "$extension/Info.plist"
 cp -R "$root"/ios/DiddyBroadcast/*.lproj "$extension/"
 
 for list in "$app/Info.plist" "$extension/Info.plist"; do
@@ -70,6 +91,14 @@ done
 
 # 4. Pack.
 mkdir -p "$dist"
+if [[ "$platform" == iPhoneSimulator ]]; then
+	codesign --force --sign - "$extension"
+	codesign --force --sign - "$app"
+	rm -rf "$dist/Diddy-simulator.app"
+	mv "$app" "$dist/Diddy-simulator.app"
+	echo "built $dist/Diddy-simulator.app"
+	exit
+fi
 ipa="$dist/Diddy-$version-ios.ipa"
 rm -f "$ipa"
 (cd "$work" && zip -qry "$ipa" Payload)

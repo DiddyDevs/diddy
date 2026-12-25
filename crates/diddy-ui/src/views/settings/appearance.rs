@@ -446,11 +446,15 @@ impl SettingsView {
     }
 
     /// The icon that has the mark: the one just chosen, or what the system shows.
-    pub(super) fn shown_icon(&self, cx: &gpui::App) -> &'static str {
+    pub(in crate::views) fn shown_icon(&self, cx: &gpui::App) -> &'static str {
         self.appearance.icon.shown(app_icon::current(cx).id)
     }
 
-    pub(super) fn choose_icon(&mut self, icon: &'static app_icon::AppIcon, cx: &mut Context<Self>) {
+    pub(in crate::views) fn choose_icon(
+        &mut self,
+        icon: &'static app_icon::AppIcon,
+        cx: &mut Context<Self>,
+    ) {
         self.appearance.icon_error = None;
         // Only the system of a phone takes its time and may refuse.
         let turn = native::native(cx)

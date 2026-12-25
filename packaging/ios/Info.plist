@@ -259,10 +259,16 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
-	<!-- A call goes on with the screen locked or another app in front. -->
+	<!-- A call goes on with the screen locked or another app in front, and so does Diddy itself if
+	     the user wants to stay connected. Now and then iOS lets it look for new messages. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>app.diddy.ios.refresh</string>
 	</array>
 	<!-- For a homeserver in the own network without HTTPS. -->
 	<key>NSAppTransportSecurity</key>

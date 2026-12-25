@@ -126,7 +126,7 @@ impl ViewController {
 }
 
 /// Diddy patch: whether the text of the status bar is light, and so whether the app is dark.
-pub(super) fn is_dark() -> bool {
+pub fn is_dark() -> bool {
     STATUS_BAR_STYLE.load(std::sync::atomic::Ordering::Relaxed) == 1
 }
 
@@ -1039,7 +1039,12 @@ impl PlatformWindow for IosWindow {
     }
 
     fn is_active(&self) -> bool {
-        self.window.isKeyWindow()
+        // Diddy patch: the key window of a scene that is not in front, as one that iOS is still
+        // starting, is not active. The scene tells when it is.
+        let in_front = self.window.windowScene().is_none_or(|scene| {
+            scene.activationState() == objc2_ui_kit::UISceneActivationState::ForegroundActive
+        });
+        in_front && self.window.isKeyWindow()
     }
 
     fn is_hovered(&self) -> bool {
