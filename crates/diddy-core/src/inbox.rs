@@ -8,7 +8,7 @@ use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, push::Action, s
 use matrix_sdk::{Room, RoomState};
 use serde_json::Value;
 
-use crate::message_actions::strip_reply_fallback;
+use crate::message_actions::raw_quote_text;
 use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
 use crate::state_text::RoomChange;
@@ -453,7 +453,9 @@ pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> PreviewTex
         "m.file" => P::File(name),
         "m.location" => P::Location,
         _ => {
-            let text = unwrap_matrix_to_links(strip_reply_fallback(body));
+            let field = |key: &str| content.get(key).and_then(Value::as_str);
+            let text = raw_quote_text(body, field("format"), field("formatted_body"));
+            let text = unwrap_matrix_to_links(&text);
             let text = text.trim();
             if text.is_empty() {
                 P::Message

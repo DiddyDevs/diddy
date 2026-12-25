@@ -184,6 +184,28 @@ mod tests {
     }
 
     #[test]
+    fn a_line_shows_what_the_message_shows() {
+        let formatted = |body: &str, html: &str| {
+            let content = json!({
+                "msgtype": "m.text", "body": body,
+                "format": "org.matrix.custom.html", "formatted_body": html,
+            });
+            text_of("m.room.message", content)
+        };
+        assert_eq!(
+            formatted("it is ||Dave||", "it is <span data-mx-spoiler>Dave</span>"),
+            PreviewText::Written("it is [Spoiler]".into())
+        );
+        assert_eq!(
+            formatted(
+                "**Now** [Ava](https://matrix.to/#/@ava:x.org)",
+                "<strong>Now</strong> <a href=\"https://matrix.to/#/@ava:x.org\">Ava</a>"
+            ),
+            PreviewText::Written("Now Ava".into())
+        );
+    }
+
+    #[test]
     fn media_and_polls_are_named() {
         let media = |kind: &str| {
             text_of(

@@ -10,7 +10,7 @@ use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt, UserId};
 use serde::Deserialize;
 
-use crate::message_actions::strip_reply_fallback;
+use crate::message_actions::raw_quote_text;
 use crate::retention::is_expired;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{distinct_users, member_profiles};
@@ -297,8 +297,8 @@ pub(crate) struct HitEvent {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct HitContent {
-    #[serde(default)]
-    body: Option<String>,
+    #[serde(flatten)]
+    text: HitText,
     #[serde(default, rename = "m.new_content")]
     new_content: Option<NewContent>,
     #[serde(default, rename = "m.relates_to")]
@@ -307,8 +307,26 @@ struct HitContent {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct NewContent {
+    #[serde(flatten)]
+    text: HitText,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct HitText {
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    formatted_body: Option<String>,
+}
+
+impl HitText {
+    /// As one line would quote it. `None` for what is not a message.
+    fn plain(&self) -> Option<String> {
+        let (format, html) = (self.format.as_deref(), self.formatted_body.as_deref());
+        Some(raw_quote_text(self.body.as_deref()?, format, html))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -344,9 +362,9 @@ impl HitEvent {
     }
 
     /// The text the timeline shows for this message now.
-    fn current_text(&self) -> Option<&str> {
+    fn current_text(&self) -> Option<String> {
         if self.replaces().is_some() {
-            return self.content.new_content.as_ref()?.body.as_deref();
+            return self.content.new_content.as_ref()?.text.plain();
         }
         // An edit the server bundled is only trusted from the same sender
         // (Matrix spec, "Validity of replacement events").
@@ -356,8 +374,8 @@ impl HitEvent {
             .as_ref()
             .and_then(|relations| relations.replace.as_deref())
             .filter(|edit| edit.sender == self.sender && edit.replaces() == Some(&self.event_id))
-            .and_then(|edit| edit.content.new_content.as_ref()?.body.as_deref());
-        bundled.or(self.content.body.as_deref())
+            .and_then(|edit| edit.content.new_content.as_ref()?.text.plain());
+        bundled.or_else(|| self.content.text.plain())
     }
 }
 
@@ -425,8 +443,8 @@ pub(crate) fn resolve_hits(
             continue;
         };
         // A file's hit is its name: nothing invisible may disguise it.
-        let text = visible_text::clean(text);
-        let snippet = snippet(strip_reply_fallback(&text), highlights, term);
+        let text = visible_text::clean(&text);
+        let snippet = snippet(&text, highlights, term);
         if snippet.is_empty() {
             continue;
         }
@@ -781,6 +799,16 @@ mod tests {
         reply["content"]["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": "$q" } });
         let hits = resolve_hits(vec![raw(reply, None)], None, &[], "mat");
         assert_eq!(hits[0].snippet, "under the mat");
+    }
+
+    #[test]
+    fn a_hit_does_not_give_a_spoiler_away() {
+        let mut spoiler = message("$s", "@bob:example.org", 1, "the winner is ||Dave||");
+        spoiler["content"]["format"] = json!("org.matrix.custom.html");
+        spoiler["content"]["formatted_body"] =
+            json!("the winner is <span data-mx-spoiler>Dave</span>");
+        let hits = resolve_hits(vec![raw(spoiler, None)], None, &[], "winner");
+        assert_eq!(hits[0].snippet, "the winner is [Spoiler]");
     }
 
     #[test]
