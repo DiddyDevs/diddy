@@ -7,6 +7,7 @@ mod button;
 mod context_menu;
 mod empty_state;
 mod field_frame;
+pub mod finger;
 pub mod focus;
 mod icon;
 mod icon_button;

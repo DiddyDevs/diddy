@@ -24,15 +24,26 @@ const PHONE_MARGIN: f32 = 10.;
 
 /// The longest name the placeholder spells out, so that it stays one line.
 const PLACEHOLDER_NAME: usize = 32;
+/// The same on a phone, between the buttons of the field.
+const PLACEHOLDER_NAME_ON_PHONE: usize = 17;
+
+/// How much of a name the placeholder has room for at a text size of `scale` percent.
+fn placeholder_room(phone: bool, scale: u16) -> usize {
+    if phone {
+        (PLACEHOLDER_NAME_ON_PHONE * 100 / usize::from(scale.max(100))).max(8)
+    } else {
+        PLACEHOLDER_NAME
+    }
+}
 
 /// What the empty message field says in the room called `name`.
-pub(super) fn placeholder(name: &str) -> String {
+pub(super) fn placeholder(name: &str, most: usize) -> String {
     let name = name.trim();
     if name.is_empty() {
         return diddy_i18n::t!("Send a message...").to_owned();
     }
-    let name = if name.chars().count() > PLACEHOLDER_NAME {
-        let start: String = name.chars().take(PLACEHOLDER_NAME - 1).collect();
+    let name = if name.chars().count() > most {
+        let start: String = name.chars().take(most - 1).collect();
         format!("{}…", start.trim_end())
     } else {
         name.to_owned()
@@ -43,12 +54,9 @@ pub(super) fn placeholder(name: &str) -> String {
 impl Workspace {
     /// Names the selected room in the message field.
     pub(super) fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
-        let text = placeholder(
-            self.state
-                .read(cx)
-                .selected_room()
-                .map_or("", |room| room.title()),
-        );
+        let state = self.state.read(cx);
+        let most = placeholder_room(state.phone, crate::settings::get(cx).font_scale);
+        let text = placeholder(state.selected_room().map_or("", |room| room.title()), most);
         self.composer
             .update(cx, |input, cx| input.set_placeholder(text, cx));
     }
@@ -395,12 +403,24 @@ mod tests {
 
     #[test]
     fn the_placeholder_names_the_room() {
+        let placeholder = |name| placeholder(name, PLACEHOLDER_NAME);
         assert_eq!(placeholder("studio-chat"), "Message studio-chat");
         assert_eq!(placeholder(" Mia Chen "), "Message Mia Chen");
         assert_eq!(placeholder("  "), "Send a message...");
         assert_eq!(
             placeholder("very-long-room-name-for-quarterly-planning-and-budget"),
             "Message very-long-room-name-for-quarter…"
+        );
+    }
+
+    #[test]
+    fn the_placeholder_stays_one_line_on_a_phone() {
+        assert_eq!(placeholder_room(false, 150), PLACEHOLDER_NAME);
+        assert_eq!(placeholder_room(true, 100), 17);
+        assert_eq!(placeholder_room(true, 140), 12);
+        assert_eq!(
+            placeholder("Ruth Abernathy-Goldsworthy", placeholder_room(true, 100)),
+            "Message Ruth Abernathy-G…"
         );
     }
 }

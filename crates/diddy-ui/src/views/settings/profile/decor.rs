@@ -11,12 +11,14 @@ use diddy_core::profile_decor::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, CursorStyle, ElementId, Entity, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathPromptOptions, SharedString, Window, div, px,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, SharedString, TouchPhase,
+    Window, canvas, div, px,
 };
 use serde_json::json;
 
 use super::super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SettingsView, colour_input, field_row, heading, input, panel};
+use crate::components::finger::follow_finger;
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::decor_picker_model::{
     PLATE_COLOR_FALLBACK, can_clear, choice_line, import_failure, import_notice, picker_copy,
@@ -259,6 +261,23 @@ impl SettingsView {
         )
     }
 
+    /// Moves the picture along with what drags it, if anything does.
+    fn drag_plate(
+        &mut self,
+        at: Point<Pixels>,
+        size: (f32, f32),
+        natural: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start, from)) = self.profile.plate_drag else {
+            return;
+        };
+        let delta = at - start;
+        let moved = (f32::from(delta.x), f32::from(delta.y));
+        let pos = dragged(from, moved, size, natural);
+        self.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+    }
+
     fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plate = self.profile.decor.nameplate()?;
         let mxc = plate.image_mxc.clone()?;
@@ -272,6 +291,24 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let pos = plate.image_pos;
         let current = pos.unwrap_or(DEFAULT_POS);
+        let this = cx.weak_entity();
+        let fingers = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                follow_finger("nameplate", bounds, window, move |phase, at, _, cx| {
+                    this.update(cx, |this, cx| {
+                        if phase == TouchPhase::Started {
+                            this.profile.plate_drag = Some((at, current));
+                        }
+                        this.drag_plate(at, size, natural, cx);
+                        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                            this.profile.plate_drag = None;
+                        }
+                    })
+                    .ok();
+                });
+            },
+        );
         let frame = div()
             .id("nameplate-position")
             .relative()
@@ -284,6 +321,7 @@ impl SettingsView {
             .border_color(theme.border)
             .cursor(CursorStyle::OpenHand)
             .child(positioned_image(picture, Some(current), px(0.)))
+            .child(fingers.absolute().size_full())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -292,21 +330,10 @@ impl SettingsView {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                let Some((start, from)) = this.profile.plate_drag else {
-                    return;
-                };
                 if event.pressed_button != Some(MouseButton::Left) {
                     this.profile.plate_drag = None;
-                    return;
                 }
-                let delta = event.position - start;
-                let pos = dragged(
-                    from,
-                    (f32::from(delta.x), f32::from(delta.y)),
-                    size,
-                    natural,
-                );
-                this.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+                this.drag_plate(event.position, size, natural, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
