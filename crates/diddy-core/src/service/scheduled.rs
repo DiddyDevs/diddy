@@ -12,8 +12,8 @@ use matrix_sdk::ruma::api::client::delayed_events::{
 };
 use matrix_sdk::ruma::api::client::discovery::get_capabilities;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, RoomId};
-use matrix_sdk::{Client, RoomState};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, RoomId, TransactionId};
+use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tracing::{debug, warn};
@@ -463,15 +463,11 @@ impl Core {
             let mut delay_id = None;
             if route == Route::Server {
                 // The SDK encrypts the event now if the room is encrypted.
-                let scheduled = crate::tasks::time::timeout(
-                    SCHEDULE_TIMEOUT,
-                    room.send_raw("m.room.message", content.clone())
-                        .into_delayed(Duration::from_millis(delay_ms)),
-                )
-                .await;
-                match scheduled {
-                    Ok(Ok(response)) => delay_id = Some(response.delay_id),
-                    Ok(Err(err)) => {
+                match schedule_on_server(&room, &content, request.send_at_ms, SCHEDULE_TIMEOUT)
+                    .await
+                {
+                    Ok(id) => delay_id = Some(id),
+                    Err(Some(err)) => {
                         route = Route::Local;
                         reason = RouteReason::ServerFailed;
                         let body = error_body(&err);
@@ -483,7 +479,7 @@ impl Core {
                         }
                         warn!("scheduling on the server failed: {err:#}");
                     }
-                    Err(_) => {
+                    Err(None) => {
                         route = Route::Local;
                         reason = RouteReason::ServerFailed;
                         warn!("scheduling on the server timed out");
@@ -872,6 +868,38 @@ fn room_label(client: &Client, room_id: &str) -> String {
         )
 }
 
+/// Leaves a message on the server until `send_at_ms` and returns its delay ID;
+/// the error is `None` when the server did not answer in time.
+///
+/// Without an answer the server may have the message all the same, and then
+/// both it and this device would send it. So the request is made once more with
+/// the same transaction ID: a server that has the message only repeats its
+/// answer.
+async fn schedule_on_server(
+    room: &Room,
+    content: &Value,
+    send_at_ms: u64,
+    timeout: Duration,
+) -> std::result::Result<String, Option<matrix_sdk::Error>> {
+    let transaction = TransactionId::new();
+    let mut failure = None;
+    for _ in 0..2 {
+        let delay = Duration::from_millis(send_at_ms.saturating_sub(now_ms()));
+        let request = room
+            .send_raw("m.room.message", content.clone())
+            .into_delayed(delay)
+            .with_transaction_id(&transaction);
+        failure = match crate::tasks::time::timeout(timeout, request).await {
+            Ok(Ok(response)) => return Ok(response.delay_id),
+            // A refusal: the server does not have it.
+            Ok(Err(err)) if error_body(&err).is_some() => return Err(Some(err)),
+            Ok(Err(err)) => Some(err),
+            Err(_) => None,
+        };
+    }
+    Err(failure)
+}
+
 /// The body of the homeserver's refusal as JSON, if there was one.
 fn error_body(err: &matrix_sdk::Error) -> Option<Value> {
     use matrix_sdk::ruma::api::error::ErrorBody;
@@ -884,7 +912,37 @@ fn error_body(err: &matrix_sdk::Error) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
     use super::*;
+
+    /// The server may have the message although its answer got lost. Diddy
+    /// kept the message to send it from this device, so it was sent twice.
+    #[tokio::test]
+    async fn a_lost_answer_is_asked_for_again_under_the_same_id() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        server.mock_room_state_encryption().plain().mount().await;
+        // The mock server does not know the endpoint and answers with an empty
+        // error, like a proxy in front of a homeserver that took too long.
+        let content = json!({ "msgtype": "m.text", "body": "hi" });
+        let send_at = now_ms() + 3_600_000;
+        let limit = Duration::from_secs(10);
+        let failed = schedule_on_server(&room, &content, send_at, limit).await;
+        assert!(failed.is_err_and(|err| err.is_some()));
+        let requests = server.server().received_requests().await.unwrap();
+        let sends: Vec<&str> = requests
+            .iter()
+            .map(|request| request.url.path())
+            .filter(|path| path.contains("/delayed_event/"))
+            .collect();
+        assert_eq!(sends.len(), 2);
+        assert_eq!(sends[0], sends[1], "the transaction ID stays the same");
+    }
 
     /// Asked a second time, this used to lock the mutex twice and hang every
     /// worker of the runtime that came to the scheduled messages.
