@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
-use crate::components::{Alert, Button, InputEvent, TextInput, focus, v_flex};
+use crate::components::{Alert, Button, InputEvent, TextInput, any_menu_open, focus, v_flex};
 use crate::emoji;
 use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoing_text};
 use crate::native::FieldKind;
@@ -58,15 +58,18 @@ impl Workspace {
         self.message_ui.mode = mode;
     }
 
-    /// A dialog or picture covers the room, so keys are not for the composer.
-    pub(super) fn overlay_open(&self, cx: &Context<Self>) -> bool {
-        self.settings_open
-            || self.viewer.is_some()
+    /// Something lies over the room, so keys are not for the composer.
+    /// Dialogs, viewers and menus tell this themselves, so only what is none
+    /// of them has to be named here.
+    pub(super) fn covered(&self, window: &Window, cx: &Context<Self>) -> bool {
+        focus::in_dialog(window)
+            || any_menu_open()
+            || self.settings_open
             || self.profile_card.is_some()
-            || self.message_ui.delete.is_some()
             || self.board.is_some()
             || self.autocomplete.is_some()
-            || self.membership.dialogs.read(cx).is_open()
+            || self.quick_search.is_some()
+            || self.pins.is_open()
             || self.state.read(cx).page.is_some()
     }
 
@@ -117,7 +120,7 @@ impl Workspace {
             }
             // With nothing to cancel, Escape marks the room read.
             InputEvent::PressEscape if self.message_ui.mode.is_send() => {
-                self.mark_open_room_read(cx)
+                self.mark_open_room_read(window, cx)
             }
             InputEvent::PressEscape => self.cancel_mode(window, cx),
             _ => {}

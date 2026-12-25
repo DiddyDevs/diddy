@@ -29,6 +29,7 @@ mod unread_badge;
 pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;
+pub(crate) use context_menu::any_open as any_menu_open;
 pub use empty_state::{EmptyState, kbd, skeleton, skeleton_circle};
 pub use field_frame::FieldFrame;
 pub use icon::{Glyph, icon, icon_20};

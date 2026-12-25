@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use diddy_core::private_file::{self, Stored};
 use gpui::prelude::*;
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
 
 use super::Workspace;
@@ -264,44 +264,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let in_field = window
-            .context_stack()
-            .iter()
-            .any(|context| context.contains("TextInput"));
-        if in_field || self.overlay_open(cx) || self.state.read(cx).selected_room.is_none() {
-            return;
-        }
-        let keystroke = &event.keystroke;
-        let modifiers = keystroke.modifiers;
-        if keystroke.key == "escape" {
-            self.mark_open_room_read(cx);
-            return;
-        }
-        let paste = keystroke.key == "v" && (modifiers.control || modifiers.platform);
-        let text = typed_text(
-            keystroke.key_char.as_deref(),
-            modifiers.control,
-            modifiers.alt,
-            modifiers.platform,
-        );
-        if !paste && text.is_none() {
-            return;
-        }
         use gpui::Focusable as _;
-        self.composer.focus_handle(cx).focus(window, cx);
-        self.composer.update(cx, |input, cx| {
-            if paste {
-                input.paste_clipboard(window, cx);
-            } else if let Some(text) = &text {
-                input.insert(text, window, cx);
-            }
+        if self.state.read(cx).selected_room.is_none() {
+            return;
+        }
+        let composer = self.composer.focus_handle(cx);
+        let within = |name: &str| {
+            let contexts = window.context_stack();
+            contexts.iter().any(|context| context.contains(name))
+        };
+        let keyboard = Keyboard {
+            in_field: within("TextInput") || within("EmojiPicker"),
+            covered: self.covered(window, cx),
+            on_control: window.focused(cx).is_some_and(|focus| focus.tab_stop),
+            composer_shown: composer.is_rendered(window),
+        };
+        let Some(key) = room_key(&event.keystroke, keyboard) else {
+            return;
+        };
+        if key == RoomKey::MarkRead {
+            self.mark_open_room_read(window, cx);
+            return;
+        }
+        composer.focus(window, cx);
+        self.composer.update(cx, |input, cx| match &key {
+            RoomKey::Paste => input.paste_clipboard(window, cx),
+            RoomKey::Type(text) => input.insert(text, window, cx),
+            RoomKey::MarkRead => {}
         });
         cx.stop_propagation();
     }
 
     /// Escape in a room marks it read, unless something else was closed by it.
-    pub(super) fn mark_open_room_read(&mut self, cx: &mut Context<Self>) {
-        if self.overlay_open(cx) {
+    pub(super) fn mark_open_room_read(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.covered(window, cx) {
             return;
         }
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
@@ -317,15 +313,58 @@ impl Workspace {
     }
 }
 
+/// Where the keyboard is when a key reaches the workspace.
+#[derive(Clone, Copy, Debug, Default)]
+struct Keyboard {
+    /// In a text field or an emoji picker, which have taken what they want
+    /// already.
+    in_field: bool,
+    /// Something lies over the room ([`Workspace::covered`]).
+    covered: bool,
+    /// On a button or another control that Tab stops at.
+    on_control: bool,
+    /// The message field is on the screen: a room one may not write in has
+    /// none, and neither has a call without its chat.
+    composer_shown: bool,
+}
+
+/// What a key does that nothing in the room wanted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RoomKey {
+    MarkRead,
+    /// Goes into the message field, like [`Type`](Self::Type).
+    Paste,
+    Type(String),
+}
+
+fn room_key(keystroke: &Keystroke, keyboard: Keyboard) -> Option<RoomKey> {
+    if keyboard.in_field || keyboard.covered {
+        return None;
+    }
+    if keystroke.key == "escape" {
+        return Some(RoomKey::MarkRead);
+    }
+    // Space presses the control once it is let go, if the focus has not moved.
+    if !keyboard.composer_shown || (keyboard.on_control && keystroke.key == "space") {
+        return None;
+    }
+    let modifiers = keystroke.modifiers;
+    if keystroke.key == "v" && (modifiers.control || modifiers.platform) {
+        return Some(RoomKey::Paste);
+    }
+    typed_text(
+        keystroke.key_char.as_deref(),
+        modifiers.control,
+        modifiers.alt,
+        modifiers.platform,
+    )
+    .map(RoomKey::Type)
+}
+
 /// Whether a key press that reached the workspace without a focused field is
 /// text to hand to the composer: a printable character without Ctrl, Alt or
 /// the platform key (Shift is fine). Returns the text.
-pub(super) fn typed_text(
-    key_char: Option<&str>,
-    control: bool,
-    alt: bool,
-    platform: bool,
-) -> Option<String> {
+fn typed_text(key_char: Option<&str>, control: bool, alt: bool, platform: bool) -> Option<String> {
     if control || alt || platform {
         return None;
     }
@@ -458,5 +497,88 @@ mod tests {
         assert_eq!(typed_text(Some("\n"), false, false, false), None);
         assert_eq!(typed_text(Some("\u{1b}"), false, false, false), None);
         assert_eq!(typed_text(Some(""), false, false, false), None);
+    }
+
+    /// The keyboard in a room with a message field, on nothing in particular.
+    const IN_ROOM: Keyboard = Keyboard {
+        in_field: false,
+        covered: false,
+        on_control: false,
+        composer_shown: true,
+    };
+
+    fn typed(key: &str, text: &str) -> Keystroke {
+        Keystroke {
+            key: key.into(),
+            key_char: Some(text.into()),
+            ..Keystroke::default()
+        }
+    }
+
+    fn pressed(key: &'static str) -> Keystroke {
+        Keystroke::parse(key).unwrap()
+    }
+
+    #[test]
+    fn typing_in_a_room_goes_to_the_message_field() {
+        let write = |text: &str| Some(RoomKey::Type(text.into()));
+        assert_eq!(room_key(&typed("a", "a"), IN_ROOM), write("a"));
+        assert_eq!(room_key(&typed("space", " "), IN_ROOM), write(" "));
+        assert_eq!(room_key(&pressed("ctrl-v"), IN_ROOM), Some(RoomKey::Paste));
+        assert_eq!(room_key(&pressed("cmd-v"), IN_ROOM), Some(RoomKey::Paste));
+        assert_eq!(
+            room_key(&pressed("escape"), IN_ROOM),
+            Some(RoomKey::MarkRead)
+        );
+        assert_eq!(room_key(&pressed("ctrl-k"), IN_ROOM), None);
+        assert_eq!(room_key(&pressed("enter"), IN_ROOM), None);
+    }
+
+    #[test]
+    fn space_presses_the_control_it_is_on() {
+        let on_control = Keyboard {
+            on_control: true,
+            ..IN_ROOM
+        };
+        assert_eq!(room_key(&typed("space", " "), on_control), None);
+        // Letters press nothing: after a click on a button one goes on writing.
+        assert_eq!(
+            room_key(&typed("a", "a"), on_control),
+            Some(RoomKey::Type("a".into()))
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_behind_what_lies_over_the_room() {
+        let elsewhere = [
+            Keyboard {
+                covered: true,
+                ..IN_ROOM
+            },
+            Keyboard {
+                in_field: true,
+                ..IN_ROOM
+            },
+        ];
+        for keyboard in elsewhere {
+            for key in [typed("a", "a"), pressed("ctrl-v"), pressed("escape")] {
+                assert_eq!(room_key(&key, keyboard), None, "{key:?} {keyboard:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_into_a_message_field_that_is_not_shown() {
+        let hidden = Keyboard {
+            composer_shown: false,
+            ..IN_ROOM
+        };
+        assert_eq!(room_key(&typed("a", "a"), hidden), None);
+        assert_eq!(room_key(&pressed("ctrl-v"), hidden), None);
+        // A room one may not write in can still be marked read.
+        assert_eq!(
+            room_key(&pressed("escape"), hidden),
+            Some(RoomKey::MarkRead)
+        );
     }
 }

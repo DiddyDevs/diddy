@@ -39,6 +39,12 @@ pub(super) struct Pins {
     was_open: bool,
 }
 
+impl Pins {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
 /// The pins in the order the pop-out lists them: the newest pin first.
 pub fn pins_newest_first(ids: &[String]) -> Vec<&str> {
     ids.iter().rev().map(String::as_str).collect()
