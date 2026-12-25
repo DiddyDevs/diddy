@@ -1,10 +1,14 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
-use rodio::{OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::mixer::{Mixer, MixerSource, mixer};
+use rodio::{ChannelCount, OutputStream, OutputStreamBuilder, Sample, SampleRate, Sink, Source};
+use web_time::Instant;
 
 use crate::synthesis;
 use crate::track::{TrackSource, WeakTrack};
@@ -118,28 +122,186 @@ enum Command {
 }
 
 struct Output {
-    stream: OutputStream,
+    /// Dropping it closes the device. `None` only while it is replaced.
+    stream: Option<OutputStream>,
+    sounds: Mixer,
+    playing: Arc<Playing>,
+    watch: Watch,
 }
 
 impl Output {
     fn open() -> Option<Self> {
-        let mut stream = match OutputStreamBuilder::from_default_device()
-            .and_then(|builder| builder.open_stream_or_fallback())
-        {
-            Ok(stream) => stream,
-            Err(error) => {
-                tracing::warn!(%error, "audio output unavailable");
-                return None;
-            }
-        };
-        stream.log_on_drop(false);
-        Some(Self { stream })
+        let stream = open_stream()?;
+        let config = stream.config();
+        let (sounds, playing) = Playing::new(config.channel_count(), config.sample_rate());
+        stream.mixer().add(PlayingSource::new(playing.clone()));
+        Some(Self {
+            stream: Some(stream),
+            sounds,
+            playing,
+            watch: Watch::new(Instant::now()),
+        })
     }
 
     fn sink(&self, volume: f32) -> Sink {
-        let sink = Sink::connect_new(self.stream.mixer());
+        let sink = Sink::connect_new(&self.sounds);
         sink.set_volume(volume);
         sink
+    }
+
+    /// Goes on with everything that plays on the device that is the default
+    /// now. Returns whether there is one.
+    fn reopen(&mut self) -> bool {
+        tracing::info!("the audio output is gone, opening it again");
+        // Release the old one first: some systems allow only one.
+        self.stream = None;
+        self.stream = open_stream();
+        let Some(stream) = &self.stream else {
+            return false;
+        };
+        stream.mixer().add(PlayingSource::new(self.playing.clone()));
+        self.watch = Watch::new(Instant::now());
+        true
+    }
+}
+
+fn open_stream() -> Option<OutputStream> {
+    let mut stream = match OutputStreamBuilder::from_default_device()
+        .and_then(|builder| builder.open_stream_or_fallback())
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::warn!(%error, "audio output unavailable");
+            return None;
+        }
+    };
+    stream.log_on_drop(false);
+    Some(stream)
+}
+
+/// Everything that plays. It is not part of the device's stream, so when the
+/// device is unplugged the sound goes on where it was on the next one.
+struct Playing {
+    source: Mutex<MixerSource>,
+    /// Set whenever the device asks for sound.
+    asked: AtomicBool,
+}
+
+impl Playing {
+    fn new(channels: ChannelCount, sample_rate: SampleRate) -> (Mixer, Arc<Self>) {
+        let (sounds, source) = mixer(channels, sample_rate);
+        let playing = Self {
+            source: Mutex::new(source),
+            asked: AtomicBool::new(false),
+        };
+        (sounds, Arc::new(playing))
+    }
+}
+
+/// How much [`PlayingSource`] takes at a time, per channel.
+const PIECE: usize = 64;
+
+/// Endless source for one device: what plays, or silence.
+struct PlayingSource {
+    playing: Arc<Playing>,
+    channels: ChannelCount,
+    sample_rate: SampleRate,
+    piece: Vec<Sample>,
+    position: usize,
+}
+
+impl PlayingSource {
+    fn new(playing: Arc<Playing>) -> Self {
+        let (channels, sample_rate) = {
+            let source = playing
+                .source
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (source.channels(), source.sample_rate())
+        };
+        Self {
+            playing,
+            channels,
+            sample_rate,
+            piece: Vec::new(),
+            position: 0,
+        }
+    }
+
+    fn refill(&mut self) {
+        self.playing.asked.store(true, Ordering::Relaxed);
+        let mut source = self
+            .playing
+            .source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let samples = PIECE * usize::from(self.channels);
+        self.piece.clear();
+        self.piece
+            .extend((0..samples).map(|_| source.next().unwrap_or(0.0)));
+        self.position = 0;
+    }
+}
+
+impl Iterator for PlayingSource {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        if self.position >= self.piece.len() {
+            self.refill();
+        }
+        let sample = self.piece[self.position];
+        self.position += 1;
+        Some(sample)
+    }
+}
+
+impl Source for PlayingSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// How often an open output is checked on.
+const CHECK_EVERY: Duration = Duration::from_secs(2);
+
+/// Notices a device that is gone. It then asks for no more sound, so nothing
+/// that plays would ever end, and the output stayed open and silent for good.
+struct Watch {
+    due: Instant,
+    /// Checks in a row that found nothing asked for. One is not enough: the
+    /// computer may have slept since the last check.
+    missed: u32,
+}
+
+impl Watch {
+    fn new(now: Instant) -> Self {
+        Self {
+            due: now + CHECK_EVERY,
+            missed: 0,
+        }
+    }
+
+    /// Whether the device is gone. `asked` tells whether it asked for sound
+    /// since the last check.
+    fn is_gone(&mut self, now: Instant, asked: impl FnOnce() -> bool) -> bool {
+        if now >= self.due {
+            self.due = now + CHECK_EVERY;
+            self.missed = if asked() { 0 } else { self.missed + 1 };
+        }
+        self.missed > 1
     }
 }
 
@@ -153,7 +315,7 @@ const RETRY_OPEN_COOLDOWN: Duration = Duration::from_secs(5);
 
 struct OutputSlot {
     output: Option<Output>,
-    last_failure: Option<web_time::Instant>,
+    last_failure: Option<Instant>,
 }
 
 impl OutputSlot {
@@ -175,7 +337,7 @@ impl OutputSlot {
                         self.output = Some(output);
                         self.last_failure = None;
                     }
-                    None => self.last_failure = Some(web_time::Instant::now()),
+                    None => self.last_failure = Some(Instant::now()),
                 }
             }
         }
@@ -184,6 +346,28 @@ impl OutputSlot {
 
     fn close_if_open(&mut self) {
         self.output = None;
+    }
+
+    /// How long until an open output is checked on again.
+    fn next_check(&self) -> Option<Duration> {
+        let watch = &self.output.as_ref()?.watch;
+        Some(watch.due.saturating_duration_since(Instant::now()))
+    }
+
+    /// Replaces an output whose device is gone. Returns false if there is no
+    /// other one: what plays then has to be given up.
+    fn keep_playing(&mut self) -> bool {
+        let now = Instant::now();
+        let gone = self.output.as_mut().is_some_and(|output| {
+            let asked = || output.playing.asked.swap(false, Ordering::Relaxed);
+            output.watch.is_gone(now, asked)
+        });
+        if !gone || self.output.as_mut().is_some_and(Output::reopen) {
+            return true;
+        }
+        self.output = None;
+        self.last_failure = Some(now);
+        false
     }
 }
 
@@ -205,12 +389,27 @@ fn run(commands: Receiver<Command>) {
     let mut listening: Option<TrackHandle> = None;
     // Weak watches on externally owned background video audio handles.
     let mut backgrounds = Vec::<WeakTrack>::new();
+    let mut last_command = Instant::now();
 
     loop {
-        let command = if output.output.is_some() {
-            match commands.recv_timeout(IDLE_OUTPUT_TIMEOUT) {
+        if !output.keep_playing() {
+            app_sounds.clear();
+            preview = None;
+            audition = None;
+            for handle in track.take().into_iter().chain(listening.take()) {
+                handle.fail();
+            }
+            for background in backgrounds.drain(..) {
+                background.fail();
+            }
+        }
+        let command = if let Some(wait) = output.next_check() {
+            match commands.recv_timeout(wait) {
                 Ok(command) => command,
                 Err(RecvTimeoutError::Timeout) => {
+                    if last_command.elapsed() < IDLE_OUTPUT_TIMEOUT {
+                        continue;
+                    }
                     app_sounds.retain(|_, sink| !sink.empty());
                     if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
                         preview = None;
@@ -244,6 +443,7 @@ fn run(commands: Receiver<Command>) {
                 Err(_) => break,
             }
         };
+        last_command = Instant::now();
 
         // Reap finished players on every command as well, not only after 10 s
         // of total silence, so active chat notifications cannot pin finished
@@ -393,4 +593,53 @@ fn sound_buffer(custom: Option<&CustomSounds>, sound: AppSound) -> SamplesBuffer
 
 fn gain(volume: u8) -> f32 {
     f32::from(volume.min(100)) / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One device after the other, as far as the sound is concerned.
+    fn take(device: &mut PlayingSource, samples: usize) -> Vec<Sample> {
+        device.take(samples).collect()
+    }
+
+    /// The headset is unplugged during a voice message.
+    #[test]
+    fn sound_goes_on_where_it_was_on_the_next_device() {
+        let (sounds, playing) = Playing::new(1, 48_000);
+        let mut headset = PlayingSource::new(playing.clone());
+        assert_eq!(take(&mut headset, PIECE), [0.0; PIECE], "nothing plays yet");
+
+        let rising: Vec<Sample> = (0..PIECE * 4).map(|i| i as Sample / 1000.0).collect();
+        let sink = Sink::connect_new(&sounds);
+        sink.append(SamplesBuffer::new(1, 48_000, rising.clone()));
+        let mut heard = take(&mut headset, PIECE * 2);
+        drop(headset);
+        assert!(!sink.empty());
+        let mut speakers = PlayingSource::new(playing);
+        heard.extend(take(&mut speakers, PIECE * 2));
+        assert_eq!(heard, rising);
+        // The end is noticed too, so the output can be closed again.
+        take(&mut speakers, PIECE * 2);
+        assert!(sink.empty());
+    }
+
+    #[test]
+    fn a_device_that_asks_for_nothing_twice_is_gone() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = Watch::new(start);
+        assert!(!watch.is_gone(at(2), || true));
+        assert!(!watch.is_gone(at(4), || false));
+        // A command in between is not a check.
+        assert!(!watch.is_gone(at(5), || unreachable!()));
+        assert!(watch.is_gone(at(6), || false));
+
+        // The computer slept: the device goes on right after.
+        let mut watch = Watch::new(start);
+        assert!(!watch.is_gone(at(3600), || false));
+        assert!(!watch.is_gone(at(3602), || true));
+        assert!(!watch.is_gone(at(3604), || false));
+    }
 }

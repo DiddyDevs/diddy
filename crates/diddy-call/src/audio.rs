@@ -530,6 +530,8 @@ impl PlaybackMix {
 /// The speakers. Dropping it closes the device.
 pub struct Playback {
     mix: PlaybackMix,
+    /// Set whenever the device asks for sound.
+    asked: Arc<AtomicBool>,
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -544,11 +546,12 @@ impl Playback {
         let wanted = device.map(str::to_owned);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-        let source_mix = mix.clone();
+        let asked = Arc::new(AtomicBool::new(false));
+        let source = MixSource::new(mix.clone(), processing, asked.clone());
         let thread = std::thread::Builder::new()
             .name("diddy-speakers".into())
             .spawn(move || {
-                let stream = open_output(wanted.as_deref(), source_mix, processing, allow_fallback);
+                let stream = open_output(wanted.as_deref(), source, allow_fallback);
                 match stream {
                     Ok(stream) => {
                         let _ = ready_tx.send(Ok(()));
@@ -566,6 +569,7 @@ impl Playback {
             .map_err(|_| anyhow!("the playback thread stopped unexpectedly"))??;
         Ok(Self {
             mix,
+            asked,
             stop: Some(stop_tx),
             thread: Some(thread),
         })
@@ -573,6 +577,12 @@ impl Playback {
 
     pub fn mix(&self) -> PlaybackMix {
         self.mix.clone()
+    }
+
+    /// Whether the device has asked for sound since this was last asked. It
+    /// does so all the time, also while nobody speaks.
+    pub fn take_asked(&self) -> bool {
+        self.asked.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_deafened(&self, deafened: bool) {
@@ -596,8 +606,7 @@ impl Drop for Playback {
 
 fn open_output(
     wanted: Option<&str>,
-    mix: PlaybackMix,
-    processing: Processing,
+    source: MixSource,
     allow_fallback: bool,
 ) -> Result<rodio::OutputStream> {
     let host = cpal::default_host();
@@ -612,12 +621,7 @@ fn open_output(
         .and_then(|builder| builder.open_stream_or_fallback())
         .context("could not open the speakers")?;
     stream.log_on_drop(false);
-    stream.mixer().add(MixSource {
-        mix,
-        processing,
-        buffer: Vec::new(),
-        position: 0,
-    });
+    stream.mixer().add(source);
     Ok(stream)
 }
 
@@ -625,13 +629,26 @@ fn open_output(
 struct MixSource {
     mix: PlaybackMix,
     processing: Processing,
+    /// See [`Playback::take_asked`].
+    asked: Arc<AtomicBool>,
     /// Interleaved stereo.
     buffer: Vec<f32>,
     position: usize,
 }
 
 impl MixSource {
+    fn new(mix: PlaybackMix, processing: Processing, asked: Arc<AtomicBool>) -> Self {
+        Self {
+            mix,
+            processing,
+            asked,
+            buffer: Vec::new(),
+            position: 0,
+        }
+    }
+
     fn refill(&mut self) {
+        self.asked.store(true, Ordering::Relaxed);
         let mut mono = [0.0_f32; FRAME_SAMPLES];
         self.mix.lock().mix(&mut mono);
         // Meter point (c): the mix the speakers get.
@@ -773,6 +790,42 @@ mod tests {
         assert!(capture.take_delivered());
         drop(capture);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Unplugged speakers ask for nothing any more. The call kept them open and
+    /// stayed silent, although others were there.
+    #[test]
+    fn speakers_that_ask_for_nothing_are_noticed() {
+        use crate::microphone::diagnosis::Watchdog;
+        use std::time::{Duration, Instant};
+
+        let mix = PlaybackMix(Arc::default());
+        let asked = Arc::<AtomicBool>::default();
+        let mut device = MixSource::new(mix.clone(), Processing::default(), asked.clone());
+        let playback = Playback {
+            mix,
+            asked,
+            stop: None,
+            thread: None,
+        };
+        let start = Instant::now();
+        let mut watchdog = Watchdog::new(start);
+        let mut reopened = Vec::new();
+        for second in 1..=15 {
+            let now = start + Duration::from_secs(second);
+            if second <= 10 {
+                // Nobody speaks, and it still plays.
+                assert_eq!(device.next(), Some(0.0));
+                device.position = device.buffer.len();
+            }
+            if playback.take_asked() {
+                watchdog.heard(now);
+            }
+            if watchdog.reopen_due(now) {
+                reopened.push(second);
+            }
+        }
+        assert_eq!(reopened, [13]);
     }
 
     #[test]
