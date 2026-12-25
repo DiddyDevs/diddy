@@ -1,12 +1,15 @@
 # Diddy
 
-Matrix client in Rust with a GPUI front end, for Linux, macOS and Windows.
+Matrix client in Rust with a GPUI front end, for Linux, macOS, Windows, iPhone and iPad, and the browser.
+All of them run the same `diddy-ui` and `diddy-core`. The entry points only start it: `crates/diddy` (desktop), `crates/diddy-ios` (packaged by packaging/ios) and `crates/diddy-browser` (WebAssembly, served by `crates/diddy-browser-server`). `crates/diddy-web` is not the browser client but the website, https://diddy.zip.
 The previous client, https://github.com/Lndr2501/diddy (Tauri/Electron + Cinny), is the reference for features and behaviour, not for code.
 
-No code signing or notarisation for macOS and Windows for the foreseeable future; do not add it back.
+No code signing or notarisation for macOS and Windows for the foreseeable future; do not add it back. The `.ipa` is unsigned as well: whoever installs it signs it with their own Apple ID.
 
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.
-Every feature ships on Linux, macOS and Windows. If one platform is missing, say which and why in the commit.
+The workspace commands compile neither the iOS nor the browser code. After a change to what they share, also run the clippy command of .github/workflows/browser.yml; the one for iOS in checks.yml needs a Mac, so leave it to CI if you have none.
+Every feature ships on Linux, macOS, Windows, and iPhone and iPad. If one platform is missing, say which and why in the commit.
+The browser client is a prototype without calls, sound and plugins (crates/diddy-browser/README.md lists its limits). A feature may be missing there, but it must keep compiling; say in the commit what does not work.
 Put rules (wording, ordering, filtering, clamping) in pure functions with unit tests next to them and keep the GPUI and SDK glue thin: there is no test homeserver.
 State that messages, timers, other devices or clicks can change in any order gets a spec as well (`spec.rs` next to it): its rules as formulas, checked in every order (crates/diddy-spec says how), and planted bugs in `bugs.toml` that `cargo xtask plant-bugs` must find. A rule the code breaks today is marked `known_gap` with its issue; the fix deletes the mark.
 English for code, comments, commit messages and UI strings.

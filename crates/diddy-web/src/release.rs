@@ -16,22 +16,32 @@ const TIMEOUT: Duration = Duration::from_millis(4500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Windows,
+    WindowsArm,
     Mac,
     AppImage,
+    AppImageArm,
     Deb,
+    DebArm,
     Rpm,
+    RpmArm,
     Flatpak,
+    FlatpakArm,
     Checksums,
 }
 
 impl Format {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Windows,
+        Self::WindowsArm,
         Self::Mac,
         Self::AppImage,
+        Self::AppImageArm,
         Self::Deb,
+        Self::DebArm,
         Self::Rpm,
+        Self::RpmArm,
         Self::Flatpak,
+        Self::FlatpakArm,
         Self::Checksums,
     ];
 
@@ -39,11 +49,16 @@ impl Format {
     pub fn key(self) -> &'static str {
         match self {
             Self::Windows => "windows",
+            Self::WindowsArm => "windowsArm64",
             Self::Mac => "mac",
             Self::AppImage => "appImage",
+            Self::AppImageArm => "appImageArm64",
             Self::Deb => "deb",
+            Self::DebArm => "debArm64",
             Self::Rpm => "rpm",
+            Self::RpmArm => "rpmArm64",
             Self::Flatpak => "flatpak",
+            Self::FlatpakArm => "flatpakArm64",
             Self::Checksums => "checksums",
         }
     }
@@ -51,11 +66,16 @@ impl Format {
     fn matches(self, name: &str) -> bool {
         match self {
             Self::Windows => name.ends_with("-windows-x64-setup.exe"),
+            Self::WindowsArm => name.ends_with("-windows-arm64-setup.exe"),
             Self::Mac => name.ends_with("-macos-arm64.dmg"),
             Self::AppImage => name.ends_with("-x86_64.AppImage"),
+            Self::AppImageArm => name.ends_with("-aarch64.AppImage"),
             Self::Deb => name.ends_with("_amd64.deb"),
+            Self::DebArm => name.ends_with("_arm64.deb"),
             Self::Rpm => name.ends_with(".x86_64.rpm"),
+            Self::RpmArm => name.ends_with(".aarch64.rpm"),
             Self::Flatpak => name.ends_with("-x86_64.flatpak"),
+            Self::FlatpakArm => name.ends_with("-aarch64.flatpak"),
             Self::Checksums => name == "SHA256SUMS",
         }
     }
@@ -67,12 +87,33 @@ pub struct Package {
     pub bytes: u64,
 }
 
+/// The iPhone and iPad app. It is not a [`Format`]: a nightly has it only when the app changed,
+/// and a release without it is still complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IosApp {
+    /// The release it is from: the page's, or an older one.
+    pub tag: String,
+    pub package: Package,
+}
+
+impl IosApp {
+    pub fn page_url(&self) -> String {
+        page_url(&self.tag)
+    }
+}
+
+fn page_url(tag: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/tag/{tag}")
+}
+
 /// A complete build: every package of [`Format::ALL`] plus the checksums.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
     pub nightly: bool,
     packages: [Package; Format::ALL.len()],
+    /// The newest `.ipa` that is not newer than this build.
+    pub ios: Option<IosApp>,
 }
 
 impl Release {
@@ -81,10 +122,10 @@ impl Release {
     }
 
     pub fn page_url(&self) -> String {
-        format!("https://github.com/{REPOSITORY}/releases/tag/{}", self.tag)
+        page_url(&self.tag)
     }
 
-    /// The `/api/release` JSON, unchanged from the Bun server's.
+    /// The `/api/release` JSON: the Bun server's, plus `ios`.
     pub fn to_json(&self) -> Value {
         let packages: serde_json::Map<String, Value> = Format::ALL
             .iter()
@@ -96,7 +137,10 @@ impl Release {
                 )
             })
             .collect();
-        json!({ "tag": self.tag, "nightly": self.nightly, "packages": packages })
+        let ios = self.ios.as_ref().map(
+            |ios| json!({ "tag": ios.tag, "url": ios.package.url, "bytes": ios.package.bytes }),
+        );
+        json!({ "tag": self.tag, "nightly": self.nightly, "packages": packages, "ios": ios })
     }
 }
 
@@ -128,10 +172,16 @@ fn is_safe_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// The first complete build in GitHub's release list (newest first), so every OS gets the same
-/// version, with checksums. Skips drafts, unknown channels and builds that are still uploading.
-pub fn select_release(data: &Value) -> Option<Release> {
-    data.as_array()?.iter().find_map(|entry| {
+/// A release list entry the page may offer files of.
+struct Entry<'a> {
+    tag: &'a str,
+    nightly: bool,
+    assets: &'a [Value],
+}
+
+impl<'a> Entry<'a> {
+    /// `None` for drafts, unknown channels and a prerelease flag that does not fit the tag.
+    fn read(entry: &'a Value) -> Option<Self> {
         let tag = entry["tag_name"].as_str()?;
         if entry["draft"] != Value::Bool(false) || !is_release_tag(tag) {
             return None;
@@ -141,28 +191,55 @@ pub fn select_release(data: &Value) -> Option<Release> {
             return None;
         }
         let assets = entry["assets"].as_array()?;
-        let package = |format: Format| {
-            assets.iter().find_map(|asset| {
-                let name = asset["name"].as_str()?;
-                let bytes = asset["size"].as_u64().filter(|size| *size > 0)?;
-                (asset["state"] == "uploaded" && is_safe_name(name) && format.matches(name)).then(
-                    || Package {
-                        url: format!(
-                            "https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
-                        ),
-                        bytes,
-                    },
-                )
+        Some(Self {
+            tag,
+            nightly,
+            assets,
+        })
+    }
+
+    /// The first finished asset with a safe name that `matches`.
+    fn package(&self, matches: impl Fn(&str) -> bool) -> Option<Package> {
+        self.assets.iter().find_map(|asset| {
+            let name = asset["name"].as_str()?;
+            let bytes = asset["size"].as_u64().filter(|size| *size > 0)?;
+            (asset["state"] == "uploaded" && is_safe_name(name) && matches(name)).then(|| Package {
+                url: format!(
+                    "https://github.com/{REPOSITORY}/releases/download/{}/{name}",
+                    self.tag
+                ),
+                bytes,
             })
-        };
+        })
+    }
+
+    fn ios(&self) -> Option<IosApp> {
+        Some(IosApp {
+            tag: self.tag.to_owned(),
+            package: self.package(|name| name.ends_with("-ios.ipa"))?,
+        })
+    }
+}
+
+/// The first complete build in GitHub's release list (newest first), so every OS gets the same
+/// version, with checksums. Skips drafts, unknown channels and builds that are still uploading.
+/// The `.ipa` is that build's or an older one's, so the phone is never ahead of the page.
+pub fn select_release(data: &Value) -> Option<Release> {
+    let entries = data.as_array()?;
+    entries.iter().enumerate().find_map(|(index, value)| {
+        let entry = Entry::read(value)?;
         let packages: Vec<Package> = Format::ALL
             .into_iter()
-            .map(package)
+            .map(|format| entry.package(|name| format.matches(name)))
             .collect::<Option<_>>()?;
         Some(Release {
-            tag: tag.to_owned(),
-            nightly,
+            tag: entry.tag.to_owned(),
+            nightly: entry.nightly,
             packages: packages.try_into().ok()?,
+            ios: entries[index..]
+                .iter()
+                .filter_map(Entry::read)
+                .find_map(|older| older.ios()),
         })
     })
 }
@@ -248,10 +325,11 @@ impl Releases {
     }
 
     async fn fetch(&self) -> anyhow::Result<Option<Release>> {
+        // Thirty, as the last `.ipa` can be more than ten nightlies back.
         let data: Value = self
             .client
             .get(format!(
-                "https://api.github.com/repos/{REPOSITORY}/releases?per_page=10"
+                "https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
             ))
             .header("accept", "application/vnd.github+json")
             .send()
@@ -276,6 +354,12 @@ pub(crate) mod tests {
             format!("{prefix}.x86_64.rpm"),
             format!("{prefix}-x86_64.flatpak"),
             "SHA256SUMS".to_owned(),
+            // After the others, so their places and sizes stay what the tests expect.
+            format!("{prefix}-windows-arm64-setup.exe"),
+            format!("{prefix}-aarch64.AppImage"),
+            format!("{prefix}_arm64.deb"),
+            format!("{prefix}.aarch64.rpm"),
+            format!("{prefix}-aarch64.flatpak"),
         ]
         .into_iter()
         .enumerate()
@@ -287,10 +371,100 @@ pub(crate) mod tests {
         json!({ "tag_name": tag, "draft": false, "prerelease": prerelease, "assets": assets("diddy-0.1.0") })
     }
 
+    fn ipa() -> Value {
+        json!({ "name": "diddy-0.1.0-ios.ipa", "state": "uploaded", "size": 8_000_000 })
+    }
+
+    pub(crate) fn release_with_ipa(tag: &str, prerelease: bool) -> Value {
+        let mut entry = release(tag, prerelease);
+        entry["assets"].as_array_mut().expect("assets").push(ipa());
+        entry
+    }
+
+    fn ios_tag(data: Value) -> Option<String> {
+        let picked = select_release(&data).expect("a complete build");
+        picked.ios.map(|ios| ios.tag)
+    }
+
+    #[test]
+    fn takes_the_ipa_of_the_picked_release() {
+        let data = json!([
+            release_with_ipa("v0.1.0-nightly2", true),
+            release_with_ipa("v0.1.0-nightly1", true),
+        ]);
+        let picked = select_release(&data).expect("complete");
+        let ios = picked.ios.expect("an ipa");
+        assert_eq!(ios.tag, "v0.1.0-nightly2");
+        assert_eq!(
+            ios.package.url,
+            "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0-nightly2/diddy-0.1.0-ios.ipa"
+        );
+        assert_eq!(ios.package.bytes, 8_000_000);
+    }
+
+    #[test]
+    fn takes_the_ipa_of_an_older_release() {
+        // The older one only has to have the app, not every package.
+        let mut older = release_with_ipa("v0.1.0-nightly1", true);
+        older["assets"].as_array_mut().expect("assets").remove(0);
+        let data = json!([release("v0.1.0-nightly2", true), older]);
+        assert_eq!(ios_tag(data).as_deref(), Some("v0.1.0-nightly1"));
+    }
+
+    #[test]
+    fn ignores_an_ipa_newer_than_the_picked_release() {
+        let newer = json!({ "tag_name": "v0.1.0-nightly2", "draft": false, "prerelease": true, "assets": [ipa()] });
+        assert_eq!(
+            ios_tag(json!([newer, release("v0.1.0-nightly1", true)])),
+            None
+        );
+    }
+
+    #[test]
+    fn skips_an_unusable_ipa() {
+        for (field, value) in [
+            ("state", json!("starter")),
+            ("size", json!(0)),
+            ("name", json!("<b>-ios.ipa")),
+        ] {
+            let mut middle = release_with_ipa("v0.1.0-nightly2", true);
+            let assets = middle["assets"].as_array_mut().expect("assets");
+            assets.last_mut().expect("the ipa")[field] = value;
+            let mut draft = release_with_ipa("v0.1.0-nightly3", true);
+            draft["draft"] = json!(true);
+            let data = json!([
+                release("v0.1.0-nightly4", true),
+                draft,
+                middle,
+                release_with_ipa("v0.1.0-nightly1", true),
+            ]);
+            assert_eq!(ios_tag(data).as_deref(), Some("v0.1.0-nightly1"), "{field}");
+        }
+    }
+
+    #[test]
+    fn json_has_the_ipa() {
+        let picked = select_release(&json!([release_with_ipa("v0.1.0", false)])).expect("stable");
+        assert_eq!(
+            picked.to_json()["ios"],
+            json!({
+                "tag": "v0.1.0",
+                "url": "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0/diddy-0.1.0-ios.ipa",
+                "bytes": 8_000_000,
+            })
+        );
+        let picked = select_release(&json!([release("v0.1.0", false)])).expect("stable");
+        assert_eq!(picked.ios, None);
+        assert_eq!(picked.to_json().get("ios"), Some(&Value::Null));
+    }
+
     #[test]
     fn picks_the_first_complete_build() {
         let mut incomplete = release("v0.1.0-nightly4", true);
-        incomplete["assets"].as_array_mut().map(Vec::pop);
+        incomplete["assets"]
+            .as_array_mut()
+            .expect("assets")
+            .remove(6);
         let data = json!([
             incomplete,
             { "tag_name": "v0.1.0-nightly3", "draft": true, "prerelease": true, "assets": assets("d") },
@@ -306,6 +480,66 @@ pub(crate) mod tests {
             "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0-nightly2/diddy-0.1.0-macos-arm64.dmg"
         );
         assert_eq!(picked.package(Format::Checksums).bytes, 7_000_000);
+    }
+
+    #[test]
+    fn a_build_without_one_arm64_installer_is_not_complete() {
+        for end in [
+            "-windows-arm64-setup.exe",
+            "-aarch64.AppImage",
+            "_arm64.deb",
+            ".aarch64.rpm",
+            "-aarch64.flatpak",
+        ] {
+            let mut entry = release("v0.1.0", false);
+            let assets = entry["assets"].as_array_mut().expect("assets");
+            assets.retain(|asset| !asset["name"].as_str().expect("name").ends_with(end));
+            assert_eq!(assets.len(), Format::ALL.len() - 1, "{end}");
+            assert_eq!(select_release(&json!([entry])), None, "{end}");
+        }
+    }
+
+    #[test]
+    fn every_format_picks_its_own_file() {
+        let names = [
+            (
+                Format::Windows,
+                "Diddy-0.1.0-nightly29-windows-x64-setup.exe",
+            ),
+            (
+                Format::WindowsArm,
+                "Diddy-0.1.0-nightly29-windows-arm64-setup.exe",
+            ),
+            (Format::Mac, "Diddy-0.1.0-nightly29-macos-arm64.dmg"),
+            (Format::AppImage, "Diddy-0.1.0-nightly29-x86_64.AppImage"),
+            (
+                Format::AppImageArm,
+                "Diddy-0.1.0-nightly29-aarch64.AppImage",
+            ),
+            (Format::Deb, "diddy_0.1.0.nightly29-1_amd64.deb"),
+            (Format::DebArm, "diddy_0.1.0.nightly29-1_arm64.deb"),
+            (Format::Rpm, "diddy-0.1.0.nightly29-1.x86_64.rpm"),
+            (Format::RpmArm, "diddy-0.1.0.nightly29-1.aarch64.rpm"),
+            (Format::Flatpak, "Diddy-0.1.0-nightly29-x86_64.flatpak"),
+            (Format::FlatpakArm, "Diddy-0.1.0-nightly29-aarch64.flatpak"),
+            (Format::Checksums, "SHA256SUMS"),
+        ];
+        // Both ways round, so the order of the assets cannot hide a mix-up.
+        for reversed in [false, true] {
+            let mut assets: Vec<Value> = names
+                .iter()
+                .map(|(_, name)| json!({ "name": name, "state": "uploaded", "size": 1 }))
+                .collect();
+            if reversed {
+                assets.reverse();
+            }
+            let data = json!([{ "tag_name": "v0.1.0-nightly29", "draft": false, "prerelease": true, "assets": assets }]);
+            let picked = select_release(&data).expect("complete");
+            for (format, name) in names {
+                let url = &picked.package(format).url;
+                assert!(url.ends_with(&format!("/{name}")), "{format:?}: {url}");
+            }
+        }
     }
 
     #[test]
@@ -373,6 +607,9 @@ pub(crate) mod tests {
         assert_eq!(value["tag"], "v0.1.0");
         assert_eq!(value["nightly"], false);
         assert_eq!(value["packages"]["appImage"]["bytes"], 3_000_000);
-        assert_eq!(value["packages"].as_object().map(|o| o.len()), Some(7));
+        assert_eq!(
+            value["packages"].as_object().map(|o| o.len()),
+            Some(Format::ALL.len())
+        );
     }
 }

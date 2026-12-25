@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use maud::{DOCTYPE, Markup, html};
 
 use crate::icons::{self, icon};
-use crate::release::{Format, REPOSITORY, Release};
+use crate::release::{Format, Package, REPOSITORY, Release};
 use crate::rules::{Language, megabytes};
 use crate::texts::Texts;
 
@@ -223,7 +223,7 @@ const CALL_ICONS: [icons::Icon; 5] = [
     icons::SMARTPHONE,
 ];
 const FEATURE_FACES: [&str; 3] = ["mochi", "kiki", "ferris"];
-const QUESTION_FACES: [&str; 4] = ["otis", "luna", "pixel", "wren"];
+const QUESTION_FACES: [&str; 5] = ["otis", "luna", "pixel", "kiki", "wren"];
 
 /// The landing page; also the body of the 404 response.
 pub fn home(assets: &Assets, view: View) -> String {
@@ -290,6 +290,7 @@ pub fn home(assets: &Assets, view: View) -> String {
                         @for system in &systems(texts) {
                             a.button href=(download) { ((system.logo)()) (system.name) }
                         }
+                        a.button href=(download) { (icons::phone()) (texts.ios_name) }
                     }
                 }
                 img.crew src=(assets.url("crew.webp")) width="2400" height="520" loading="lazy" alt=(texts.crew_alt);
@@ -331,8 +332,38 @@ struct System {
     format: Format,
     label: &'static str,
     logo: fn() -> Markup,
+    /// The files the button does not offer, listed under it.
+    rows: Vec<Row>,
     /// How to start an installer that is not code-signed.
     warning: Option<&'static str>,
+}
+
+/// A line of further downloads under a card's button.
+struct Row {
+    label: &'static str,
+    title: Option<&'static str>,
+    links: Vec<Link>,
+}
+
+struct Link {
+    format: Format,
+    text: &'static str,
+    /// Format and architecture: the text alone repeats from row to row.
+    name: String,
+}
+
+/// A Linux format in both architectures.
+fn linux_row(label: &'static str, title: &'static str, x64: Format, arm: Format) -> Row {
+    let link = |format, arch: &'static str| Link {
+        format,
+        text: arch,
+        name: format!("{label} {arch}"),
+    };
+    Row {
+        label,
+        title: Some(title),
+        links: vec![link(x64, "x86_64"), link(arm, "ARM64")],
+    }
 }
 
 fn systems(texts: &Texts) -> [System; 3] {
@@ -343,6 +374,15 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::Windows,
             label: ".exe",
             logo: icons::windows,
+            rows: vec![Row {
+                label: "ARM64",
+                title: None,
+                links: vec![Link {
+                    format: Format::WindowsArm,
+                    text: ".exe",
+                    name: ".exe ARM64".to_owned(),
+                }],
+            }],
             warning: Some(texts.windows_warning),
         },
         System {
@@ -351,6 +391,7 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::Mac,
             label: ".dmg",
             logo: icons::apple,
+            rows: Vec::new(),
             warning: Some(texts.mac_warning),
         },
         System {
@@ -359,19 +400,57 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::AppImage,
             label: "AppImage",
             logo: icons::linux,
+            rows: vec![
+                linux_row(
+                    "AppImage",
+                    texts.appimage,
+                    Format::AppImage,
+                    Format::AppImageArm,
+                ),
+                linux_row(".deb", texts.deb, Format::Deb, Format::DebArm),
+                linux_row(".rpm", texts.rpm, Format::Rpm, Format::RpmArm),
+                linux_row(
+                    "Flatpak",
+                    texts.flatpak,
+                    Format::Flatpak,
+                    Format::FlatpakArm,
+                ),
+            ],
             warning: None,
         },
     ]
 }
 
+/// One download on the download page.
+struct Card<'a> {
+    logo: Markup,
+    name: &'a str,
+    /// What it runs on; the size follows it.
+    detail: &'a str,
+    file: &'a Package,
+    /// The kind of file, on the button.
+    label: &'a str,
+    below: Markup,
+}
+
+fn card(language: Language, card: Card) -> Markup {
+    let download = language.texts().download;
+    html! {
+        li {
+            (card.logo)
+            h2 { (card.name) }
+            p { (card.detail) ", " (megabytes(card.file.bytes, language)) }
+            a.button href=(card.file.url) aria-label={ (download) ": " (card.name) " " (card.label) } {
+                (icon(icons::DOWNLOAD, 20)) (card.label)
+            }
+            (card.below)
+        }
+    }
+}
+
 /// The download page with the installers of `release`, or a link to GitHub when there is none.
 pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> String {
     let texts = view.language.texts();
-    let alternatives = [
-        (Format::Deb, ".deb", texts.deb),
-        (Format::Rpm, ".rpm", texts.rpm),
-        (Format::Flatpak, "Flatpak", texts.flatpak),
-    ];
     let body = html! {
         main.download {
             div.wrap.stage {
@@ -391,33 +470,68 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                 @if let Some(release) = release {
                     ul {
                         @for system in &systems(texts) {
-                            @let file = release.package(system.format);
-                            li {
-                                ((system.logo)())
-                                h2 { (system.name) }
-                                p { (system.arch) ", " (megabytes(file.bytes, view.language)) }
-                                a.button href=(file.url) aria-label={ (texts.download) ": " (system.name) " " (system.label) } {
-                                    (icon(icons::DOWNLOAD, 20)) (system.label)
-                                }
-                                @if let Some(warning) = system.warning {
-                                    p.warning { (warning) }
-                                } @else {
+                            @let below = html! {
+                                @if !system.rows.is_empty() {
                                     div.formats {
-                                        @for (format, label, title) in alternatives {
-                                            a href=(release.package(format).url) { strong { (label) } " " (title) }
+                                        @for row in &system.rows {
+                                            div {
+                                                strong { (row.label) }
+                                                @if let Some(title) = row.title {
+                                                    span { (title) }
+                                                }
+                                                @for link in &row.links {
+                                                    a href=(release.package(link.format).url)
+                                                        aria-label={ (texts.download) ": " (link.name) } {
+                                                        (link.text)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
+                                @if let Some(warning) = system.warning {
+                                    p.warning { (warning) }
+                                }
+                            };
+                            (card(view.language, Card {
+                                logo: (system.logo)(),
+                                name: system.name,
+                                detail: system.arch,
+                                file: release.package(system.format),
+                                label: system.label,
+                                below,
+                            }))
+                        }
+                        @if let Some(ios) = &release.ios {
+                            @let below = html! {
+                                // Another release has its own checksums: say which one this is.
+                                @if ios.tag != release.tag {
+                                    p { a href=(ios.page_url()) { (ios.tag) } }
+                                }
+                                p.warning { (texts.ios_warning) }
+                            };
+                            (card(view.language, Card {
+                                logo: icons::phone(),
+                                name: texts.ios_name,
+                                detail: texts.ios_version,
+                                file: &ios.package,
+                                label: ".ipa",
+                                below,
+                            }))
                         }
                     }
                 } @else {
                     p.missing role="status" { (texts.no_release) }
                 }
-                div.nix {
+                div.panel {
                     h2 { (texts.nix_title) }
                     pre tabindex="0" { code { (NIX) } }
                     a href={ (GITHUB) "#nix-and-nixos" } { (texts.nix_link) }
+                }
+                div.panel {
+                    h2 { (texts.browser_title) }
+                    p { (texts.browser_text) }
+                    a href={ (GITHUB) "/tree/main/crates/diddy-browser-server#readme" } { (texts.browser_link) }
                 }
                 div.links {
                     @if let Some(release) = release {
@@ -434,7 +548,10 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release::{select_release, tests::release};
+    use crate::release::{
+        select_release,
+        tests::{release, release_with_ipa},
+    };
 
     const ENGLISH: View = View::ALL[0];
     const GERMAN: View = View::ALL[3];
@@ -508,6 +625,78 @@ mod tests {
         let page = download(&Assets::default(), GERMAN, Some(&picked));
         assert!(page.contains("Nightly-Versionen können Fehler haben."));
         assert!(page.contains("3,0 MB"));
+    }
+
+    #[test]
+    fn download_links_have_distinct_names() {
+        let data = serde_json::json!([release_with_ipa("v0.1.0", false)]);
+        let picked = select_release(&data).expect("complete");
+        for view in View::ALL {
+            let page = download(&Assets::default(), view, Some(&picked));
+            let names: Vec<&str> = page
+                .split(r#"aria-label=""#)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .filter(|name| name.starts_with(view.language.texts().download))
+                .collect();
+            // Every installer, the AppImage a second time in its row, and the iPhone app: the
+            // checksums are not a download button.
+            assert_eq!(names.len(), Format::ALL.len() + 1, "{names:?}");
+            let distinct: std::collections::HashSet<_> = names.iter().collect();
+            assert_eq!(distinct.len(), names.len(), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn download_offers_the_iphone_app() {
+        let data = serde_json::json!([release_with_ipa("v0.1.0-nightly3", true)]);
+        let picked = select_release(&data).expect("complete");
+        let ios = picked.ios.as_ref().expect("an ipa");
+        let page = download(&Assets::default(), ENGLISH, Some(&picked));
+        assert!(page.contains(&ios.package.url));
+        assert!(page.contains(r#"aria-label="Download: iPhone and iPad .ipa""#));
+        assert!(page.contains("iOS 16 or newer, 8.0 MB"));
+        // Only the line under the headline names the release.
+        assert_eq!(page.matches(&picked.page_url()).count(), 1);
+    }
+
+    #[test]
+    fn download_names_the_older_release_of_the_iphone_app() {
+        let data = serde_json::json!([
+            release("v0.1.0-nightly3", true),
+            release_with_ipa("v0.1.0-nightly2", true),
+        ]);
+        let picked = select_release(&data).expect("complete");
+        let ios = picked.ios.as_ref().expect("an ipa");
+        let page = download(&Assets::default(), GERMAN, Some(&picked));
+        assert!(page.contains(&format!(
+            r#"<a href="{}">v0.1.0-nightly2</a>"#,
+            ios.page_url()
+        )));
+    }
+
+    #[test]
+    fn download_without_an_ipa_has_no_iphone_card() {
+        let data = serde_json::json!([release("v0.1.0", false)]);
+        let picked = select_release(&data).expect("complete");
+        let page = download(&Assets::default(), ENGLISH, Some(&picked));
+        assert!(!page.contains(".ipa"));
+        assert!(!page.contains("iOS 16"));
+    }
+
+    #[test]
+    fn download_always_shows_the_browser_client() {
+        let data = serde_json::json!([release_with_ipa("v0.1.0", false)]);
+        let picked = select_release(&data).expect("complete");
+        for view in View::ALL {
+            for release in [Some(&picked), None] {
+                let page = download(&Assets::default(), view, release);
+                assert!(page.contains(view.language.texts().browser_text));
+                assert!(page.contains(
+                    r#"href="https://github.com/DiddyDevs/diddy/tree/main/crates/diddy-browser-server#readme""#
+                ));
+            }
+        }
     }
 
     #[test]

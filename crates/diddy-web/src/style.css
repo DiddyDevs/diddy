@@ -573,6 +573,16 @@ a {
   grid-template-columns: repeat(3, 1fr);
   gap: 40px clamp(24px, 4vw, 56px);
 }
+/* Two by two with the iPhone app. `:where` adds no weight, so narrow screens still get one column. */
+.sheet ul:where(:has(> :nth-child(4))) {
+  grid-template-columns: repeat(2, 1fr);
+}
+.sheet li {
+  /* The download rows fit themselves to the card, which is narrow on phones and three in a row. */
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
 .sheet h2 {
   margin-top: 16px;
   font-size: 2rem;
@@ -589,32 +599,73 @@ a {
 .formats {
   font-size: 0.97rem;
 }
+/* Label, title and the links, in the same columns in every row. */
 .formats {
   display: grid;
+  grid-template-columns: max-content 1fr max-content max-content;
+  column-gap: 14px;
 }
-.formats a {
-  padding-block: 6px;
-  text-decoration: none;
-}
-.formats a:hover {
-  text-decoration: underline;
+.formats div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
 }
 .formats strong {
-  display: inline-block;
   min-width: 4.6em;
 }
-.nix {
+.formats a {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-width: 44px;
+  min-height: 44px;
+}
+.formats a:hover {
+  text-decoration-thickness: 2px;
+}
+.formats + .warning {
+  margin-top: 10px;
+}
+/* No room for all of them on one line: the two architectures go under the title. */
+@container (max-width: 420px) {
+  .formats {
+    grid-template-columns: max-content max-content 1fr;
+  }
+  .formats div {
+    padding-top: 8px;
+  }
+  .formats span {
+    grid-column: 2 / -1;
+  }
+  .formats span ~ a {
+    grid-row: 2;
+  }
+  .formats span + a {
+    grid-column: 2;
+  }
+  .formats span + a + a {
+    grid-column: 3;
+  }
+}
+.panel {
   margin-top: clamp(32px, 4vw, 52px);
   padding: clamp(20px, 2.6vw, 32px);
   border-radius: 20px;
   background: var(--tint);
 }
-.nix h2 {
+.panel h2 {
   margin: 0 0 14px;
   font: 750 1.25rem/1.25 "Figtree", system-ui, sans-serif;
   letter-spacing: 0;
 }
-.nix pre {
+.panel p {
+  margin-bottom: 12px;
+}
+.panel + .panel {
+  margin-top: 16px;
+}
+.panel pre {
   margin-bottom: 12px;
   overflow-x: auto;
   font: 500 0.97rem/1.6 ui-monospace, "Cascadia Mono", Menlo, monospace;
