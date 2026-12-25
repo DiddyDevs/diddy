@@ -11,7 +11,7 @@ use crate::components::focus;
 use crate::profile_card_model::kept_span;
 use crate::views::OpenProfileSettings;
 use crate::views::profile_card::{ProfileCard, ProfileCardEvent};
-use crate::views::{member_panel, sidebar, thread_list};
+use crate::views::{member_panel, phone, sidebar, thread_list};
 
 impl Workspace {
     /// Opens the card of `user` next to the mouse, which just clicked their
@@ -56,6 +56,12 @@ impl Workspace {
                 this.close_profile_card(window, cx);
                 match event {
                     ProfileCardEvent::Close => {}
+                    // An action starts at the focus, which may be gone with the sheet of a phone.
+                    ProfileCardEvent::Edit if this.state.read(cx).phone => {
+                        phone::on_root(window, cx, |root, window, cx| {
+                            root.open_profile_settings(window, cx)
+                        })
+                    }
                     ProfileCardEvent::Edit => {
                         window.dispatch_action(OpenProfileSettings.boxed_clone(), cx)
                     }

@@ -746,6 +746,7 @@ impl ContextMenu {
                 above: self.over_sheet,
                 background: theme.surface_variant,
                 grabber_on_top: false,
+                floating: false,
                 children: vec![list.into_any_element()],
             },
             window,

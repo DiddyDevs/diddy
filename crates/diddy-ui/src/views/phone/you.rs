@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, Focusable as _, FontWeight, ScrollHandle, Window, div, px};
 
 use super::tabs::link_row;
-use super::{insets, on_root};
+use super::{insets, on_root, tab_bar_room};
 use crate::avatar_motion_model::AvatarPlace;
 use crate::components::bounce::bounce;
 use crate::components::press::rounded_press_mark;
@@ -243,7 +243,7 @@ impl Render for YouView {
                     .child(
                         v_flex()
                             .px(px(16.))
-                            .pb(px(24.))
+                            .pb(tab_bar_room(cx))
                             .gap(px(18.))
                             .child(me)
                             .child(links),

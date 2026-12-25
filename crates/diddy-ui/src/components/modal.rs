@@ -632,6 +632,7 @@ impl Modal {
                 above: None,
                 background: theme.surface_variant,
                 grabber_on_top: false,
+                floating: false,
                 children,
             },
             window,

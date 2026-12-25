@@ -59,7 +59,7 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
 }
 
 /// The small round dot in a power tag's colour.
-fn color_dot(color: Option<&str>, theme: &Theme) -> Div {
+pub(super) fn color_dot(color: Option<&str>, theme: &Theme) -> Div {
     let color = color
         .and_then(parse_color)
         .unwrap_or(theme.muted_foreground);
@@ -136,9 +136,11 @@ fn menu_row(
     } else {
         theme.foreground
     };
+    let phone = theme.cell.is_some();
     h_flex()
         .id(id)
-        .min_h(fs(32.))
+        .min_h(if phone { fs(48.) } else { fs(32.) })
+        .when(phone, |el| el.text_size(fs(17.)))
         .px_2()
         .gap_2()
         .rounded(radius::SMALL)

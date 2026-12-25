@@ -1,14 +1,16 @@
 //! The bar at the bottom of a phone, and the row of spaces over the channels of one.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, FontWeight, Pixels, Window, div, px};
+use gpui::{
+    AnyElement, App, BoxShadow, Context, Entity, FontWeight, Hsla, Pixels, Window, div, point, px,
+};
 
 use super::{insets, on_root};
 use crate::components::press::{press_mark, rounded_press_mark};
 use crate::components::{Avatar, Button, EmptyState, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
-use crate::phone_theme::{faint, rail as bar_color};
+use crate::phone_theme::faint;
 use crate::rail::{self, RailSelection};
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme};
@@ -84,35 +86,69 @@ impl Tab {
     }
 }
 
-const TAB_BAR: f32 = 53.;
+/// The bar floats: a capsule clear of the edges, over the end of the lists.
+const TAB_BAR: f32 = 60.;
+const SIDE: f32 = 20.;
+const GLYPH: f32 = 26.;
+/// About as high as the bar of a call is with its margin.
+const CALL_BAR: f32 = 68.;
 
-/// How high the bar is with what the home indicator covers.
-fn bar_height() -> Pixels {
-    px(TAB_BAR) + insets().bottom
+/// How far the bar is from the edge of the screen: close over the home indicator, or a margin
+/// where there is none.
+fn under_bar(home_indicator: f32) -> f32 {
+    (home_indicator - 10.).max(12.)
 }
 
-/// What a screen under the bar leaves free at its end.
-pub fn tab_bar_room() -> Pixels {
-    px(12.)
+/// What a list leaves free at its end, so that its last row scrolls out from under the bar and
+/// the call over it.
+pub fn tab_bar_room(cx: &App) -> Pixels {
+    let calls = &AppState::global(cx).read(cx).calls;
+    let call = if calls.active_room().is_some() {
+        CALL_BAR
+    } else {
+        0.
+    };
+    px(TAB_BAR + under_bar(insets().bottom.into()) + 12. + call)
 }
 
-/// The bar under the lists, from edge to edge. A room or page covers it.
-pub fn tab_bar(cx: &App) -> impl IntoElement + use<> {
+/// Lays what floats over the lists at the bottom of the screen, on a veil that lets the rows
+/// fade out under it.
+pub fn floating(above: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let veil = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .h(tab_bar_room(cx))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(theme.window.opacity(0.), 0.),
+            gpui::linear_color_stop(theme.window.opacity(0.92), 1.),
+        ));
+    v_flex()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .w_full()
+        .child(veil)
+        .children(above)
+        .child(tab_bar(cx))
+}
+
+/// The tabs in a capsule of dark glass. A room or page covers it.
+fn tab_bar(cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let state = AppState::global(cx);
     let state = state.read(cx);
     let shown = Tab::shown(state);
+    let glass = glass(&theme);
     let tabs = Tab::ALL.map(|tab| {
         let selected = tab == shown;
-        let color = if selected {
-            theme.foreground
-        } else {
-            faint(&theme)
-        };
         let glyph = |glyph: Icon| {
-            icon(glyph, px(23.))
+            icon(glyph, px(GLYPH))
                 .filled(selected)
-                .color(color)
+                .color(theme.foreground)
                 .into_any_element()
         };
         let picture = match tab {
@@ -122,60 +158,72 @@ pub fn tab_bar(cx: &App) -> impl IntoElement + use<> {
             Tab::You => own_picture(state, selected, &theme),
         };
         let count = tab.badge(state);
-        v_flex()
+        div()
             .id(("tab", tab as usize))
             .relative()
             .flex_1()
             .min_w_0()
-            .h(px(48.))
+            .h_full()
+            .flex()
             .items_center()
             .justify_center()
-            .gap(px(3.))
-            .text_color(color)
+            .aria_label(tab.label())
             .child(
-                h_flex()
+                div()
                     .relative()
-                    .h(px(26.))
                     .child(picture)
                     .children((count > 0).then(|| {
                         div()
                             .absolute()
-                            .top(px(-4.))
+                            .top(px(-7.))
                             .left(px(14.))
-                            .child(count_badge(count, bar_color(&theme), &theme))
+                            .child(count_badge(count, glass, &theme))
                     })),
-            )
-            .child(
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_size(px(10.))
-                    .line_height(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tab.label()),
             )
             .on_click(move |_, window, cx| tab.open(window, cx))
     });
     h_flex()
+        .relative()
+        .occlude()
         .flex_none()
-        .items_start()
-        .w_full()
-        .h(bar_height())
-        .pt(px(4.))
-        .px(px(8.))
-        .bg(bar_color(&theme))
-        .border_t_1()
-        .border_color(theme.border)
+        .h(px(TAB_BAR))
+        .mx(px(SIDE))
+        .mb(px(under_bar(insets().bottom.into())))
+        .px(px(10.))
+        .rounded_full()
+        .bg(glass.opacity(0.9))
+        .border_1()
+        .border_color(
+            theme
+                .foreground
+                .opacity(if theme.dark { 0.14 } else { 0.08 }),
+        )
+        .shadow(vec![BoxShadow {
+            color: gpui::black().opacity(if theme.dark { 0.45 } else { 0.14 }),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
         .children(tabs)
+}
+
+/// What the bar is made of: a little lighter than the lists under it.
+fn glass(theme: &Theme) -> Hsla {
+    if theme.dark {
+        theme.window.blend(theme.foreground.opacity(0.09))
+    } else {
+        theme.background
+    }
 }
 
 /// The own picture, in a ring while its tab is on screen.
 fn own_picture(state: &AppState, selected: bool, theme: &Theme) -> AnyElement {
     let user_id = state.own_user_id().unwrap_or_default().to_owned();
     div()
-        .p(px(1.))
+        .p(px(1.5))
         .rounded_full()
-        .border(px(1.5))
+        .border(px(2.))
         .border_color(if selected {
             theme.foreground
         } else {
@@ -185,13 +233,13 @@ fn own_picture(state: &AppState, selected: bool, theme: &Theme) -> AnyElement {
             Avatar::new(own_display_name(state, &user_id))
                 .seed(user_id)
                 .image(state.own_avatar_url.clone())
-                .size(px(22.)),
+                .size(px(GLYPH)),
         )
         .into_any_element()
 }
 
 /// A small count in the accent colour: something is for the user. `around` is what it lies on.
-pub fn count_badge(count: usize, around: gpui::Hsla, theme: &Theme) -> impl IntoElement + use<> {
+pub fn count_badge(count: usize, around: Hsla, theme: &Theme) -> impl IntoElement + use<> {
     h_flex()
         .h(px(20.))
         .min_w(px(20.))
@@ -375,4 +423,16 @@ pub fn link_row(
         )
         .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
         .child(icon(Icon::ChevronRight, px(16.)).color(faint(theme)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_keeps_clear_of_the_edge_with_and_without_a_home_indicator() {
+        assert_eq!(under_bar(34.), 24.);
+        assert_eq!(under_bar(0.), 12.);
+        assert_eq!(under_bar(20.), 12.);
+    }
 }

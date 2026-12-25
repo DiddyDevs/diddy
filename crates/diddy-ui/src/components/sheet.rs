@@ -113,7 +113,21 @@ pub(crate) struct SheetParts {
     pub background: gpui::Hsla,
     /// The grabber lies on the content, such as a picture up to the sheet's edge.
     pub grabber_on_top: bool,
+    /// A card of its own clear of the edges, which draws its surface and grabber itself.
+    pub floating: bool,
     pub children: Vec<AnyElement>,
+}
+
+/// What a finger pulls a sheet by.
+pub(crate) fn grabber(theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .self_center()
+        .my(px(8.))
+        .w(px(38.))
+        .h(px(5.))
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.2))
 }
 
 /// The dimmed window with the sheet at its bottom edge, to fill the window with.
@@ -135,6 +149,7 @@ pub(crate) fn sheet(
         above,
         background,
         grabber_on_top,
+        floating,
         children,
     } = parts;
     let state = handle.0.clone();
@@ -154,28 +169,24 @@ pub(crate) fn sheet(
         window.defer(cx, move |window, cx| closed(window, cx));
     }
 
-    let grabber = div()
-        .flex_none()
-        .self_center()
-        .my(px(8.))
-        .w(px(38.))
-        .h(px(5.))
-        .rounded_full()
-        .bg(theme.foreground.opacity(0.2));
+    let grabber = grabber(&theme);
     let card = v_flex()
         .relative()
         .w_full()
         .max_h_full()
         .when(full, |el| el.h_full())
-        .rounded_t(px(CORNER))
-        .bg(background)
+        .when(!floating, |el| el.rounded_t(px(CORNER)).bg(background))
         .text_color(theme.foreground)
         .occlude()
         // Its colour goes on behind the round corners of the keyboard. What fills the screen
         // scrolls on to its edge instead.
-        .when(!full || insets.keyboard, |el| el.pb(insets.bottom))
+        .when(!floating && (!full || insets.keyboard), |el| {
+            el.pb(insets.bottom)
+        })
         .map(|el| {
-            if grabber_on_top {
+            if floating {
+                el.children(children)
+            } else if grabber_on_top {
                 let above = div().absolute().top_0().left_0().w_full();
                 el.children(children)
                     .child(above.flex().flex_col().child(grabber))
@@ -339,6 +350,7 @@ impl RenderOnce for PopoverSheet {
                 above: None,
                 background,
                 grabber_on_top: false,
+                floating: false,
                 children: vec![self.content],
             },
             window,

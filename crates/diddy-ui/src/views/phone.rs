@@ -5,7 +5,7 @@
 mod tabs;
 mod you;
 
-pub use tabs::{count_badge, no_spaces, server_rail, tab_bar, tab_bar_room};
+pub use tabs::{count_badge, floating, no_spaces, server_rail, tab_bar_room};
 pub use you::YouView;
 
 use std::cell::Cell;

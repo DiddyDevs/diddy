@@ -941,6 +941,7 @@ impl SettingsView {
                 above: None,
                 background: theme.window,
                 grabber_on_top: false,
+                floating: false,
                 children: vec![stack.into_any_element()],
             },
             window,

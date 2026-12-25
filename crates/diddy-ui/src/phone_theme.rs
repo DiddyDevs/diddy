@@ -109,12 +109,6 @@ fn in_roles(theme: Theme) -> Theme {
     }
 }
 
-/// The bar of the tabs: one step further from the messages than the lists.
-pub fn rail(theme: &Theme) -> Hsla {
-    let depth = if theme.dark { 0.4 } else { 0.05 };
-    theme.window.blend(gpui::black().opacity(depth))
-}
-
 /// Times, hints and whatever else is only read when looked for.
 pub fn faint(theme: &Theme) -> Hsla {
     theme.foreground.opacity(0.45)
@@ -151,13 +145,5 @@ mod tests {
         assert_eq!(shown.background, picked.background);
         assert_eq!(shown.window, picked.window);
         assert_ne!(shown.cell, Some(picked.window));
-    }
-
-    #[test]
-    fn the_tab_bar_is_no_lighter_than_the_lists() {
-        for theme in [Theme::dark(None), Theme::light(None)] {
-            let theme = on_phone(theme);
-            assert!(rail(&theme).l <= theme.window.l);
-        }
     }
 }
