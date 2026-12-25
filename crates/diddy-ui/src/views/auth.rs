@@ -460,14 +460,6 @@ pub fn request_problem(error: &str, server: &str) -> Problem {
             diddy_i18n::t!("Too many attempts. Wait a moment, then try again."),
         );
     }
-    if error.contains("error sending request") {
-        return Problem::new(
-            Field::Form,
-            diddy_i18n::t!(
-                "Diddy can’t reach the server. Check your internet connection and try again."
-            ),
-        );
-    }
     Problem::new(Field::Form, error.to_owned())
 }
 
@@ -554,9 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn being_offline_and_too_many_tries_are_plain_words() {
-        let offline = request_problem("error sending request for url (x)", "a");
-        assert!(offline.message.starts_with("Diddy can’t reach the server."));
+    fn too_many_tries_are_plain_words() {
         let limited = request_problem("[429 / M_LIMIT_EXCEEDED] slow down", "a");
         assert!(limited.message.starts_with("Too many attempts."));
         assert_eq!(request_problem("boom", "a").message.as_ref(), "boom");
