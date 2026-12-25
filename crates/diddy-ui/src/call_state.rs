@@ -9,8 +9,8 @@ use diddy_core::companion::CompanionView;
 use diddy_core::companion_phone::PhoneRoleView;
 use diddy_core::{
     CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallParticipant,
-    CallSessionView,
-    CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
+    CallSessionView, CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem,
+    SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -1350,10 +1350,7 @@ pub(crate) mod tests {
         assert_eq!(state.change(&event), SessionChange::More, "a new call");
         state.apply(event.clone());
         assert_eq!(state.change(&event), SessionChange::Nothing);
-        assert_eq!(
-            state.change(&CallEvent::Session(None)),
-            SessionChange::More
-        );
+        assert_eq!(state.change(&CallEvent::Session(None)), SessionChange::More);
     }
 
     #[test]

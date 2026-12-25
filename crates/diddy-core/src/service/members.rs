@@ -24,8 +24,8 @@ use crate::membership::{MemberSummary, Membership, RoomMembers};
 use crate::room_settings::{
     RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
 };
-use crate::timeline::{MemberProfile, member_profiles};
 use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
+use crate::timeline::{MemberProfile, member_profiles};
 
 /// A busy room changes many members at once; they are reported together.
 const SETTLE: Duration = Duration::from_millis(500);
