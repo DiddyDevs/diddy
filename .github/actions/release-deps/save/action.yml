@@ -1,0 +1,27 @@
+name: Keep the dependencies of a release
+description: >-
+  Keeps the build of the dependencies for the next release (.github/scripts/release_deps.py), as
+  an artifact. Only for main: a release takes none from elsewhere.
+
+inputs:
+  name:
+    description: The platform, the same as for `restore`
+    required: true
+  key:
+    description: The `key` of `restore`
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 .github/scripts/release_deps.py save "$RUNNER_TEMP/release-deps.tar.zst"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-deps-${{ inputs.name }}-${{ inputs.key }}
+        path: ${{ runner.temp }}/release-deps.tar.zst
+        if-no-files-found: ignore # too large to keep
+        # A nightly is at least 6 hours after the last one, and often a day.
+        retention-days: 5
+        compression-level: 0
+        overwrite: true

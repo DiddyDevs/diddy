@@ -1,0 +1,39 @@
+name: Reuse the dependencies of an earlier release
+description: >-
+  Unpacks what an earlier release on main built of the dependencies into the target directory
+  (.github/scripts/release_deps.py). Run it after the versioned Cargo files are in place and the
+  target directory is set. Without an earlier build, or when this fails, everything is compiled:
+  it never stops a release. Needs `actions: read`.
+
+inputs:
+  name:
+    description: The platform, the same as for `save`
+    required: true
+
+outputs:
+  key:
+    description: What the dependencies are built from
+    value: ${{ steps.key.outputs.value }}
+  exact:
+    description: Whether there was a build of exactly these dependencies
+    value: ${{ steps.restore.outputs.exact }}
+
+runs:
+  using: composite
+  steps:
+    - id: key
+      continue-on-error: true
+      shell: bash
+      run: |
+        key="$(python3 .github/scripts/release_deps.py key)"
+        echo "value=$key" >> "$GITHUB_OUTPUT"
+    - id: restore
+      if: steps.key.outputs.value != ''
+      continue-on-error: true
+      shell: bash
+      run: python3 .github/scripts/release_deps.py restore "$NAME" "$KEY"
+      env:
+        NAME: ${{ inputs.name }}
+        KEY: ${{ steps.key.outputs.value }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}

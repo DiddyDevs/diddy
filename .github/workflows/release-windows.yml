@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the dependencies an earlier release built
 
 env:
   CARGO_TERM_COLOR: always
@@ -59,6 +60,11 @@ jobs:
       # No Rust cache here, see release-linux.yml.
       - uses: ./.github/actions/rust-toolchain
 
+      - id: deps
+        uses: ./.github/actions/release-deps/restore
+        with:
+          name: windows-${{ matrix.arch }}
+
       - name: Read the version
         id: version
         shell: bash
@@ -97,3 +103,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # For the next release; this one does not need it.
+      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact == 'false'
+        continue-on-error: true
+        uses: ./.github/actions/release-deps/save
+        with:
+          name: windows-${{ matrix.arch }}
+          key: ${{ steps.deps.outputs.key }}
