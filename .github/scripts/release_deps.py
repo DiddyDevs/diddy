@@ -27,11 +27,11 @@ vendored crates.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
-import tomllib
 import zipfile
 from pathlib import Path
 
@@ -46,12 +46,13 @@ LIMIT = 9_000_000_000
 
 
 def key(workspace):
-    lock = tomllib.loads((workspace / "Cargo.lock").read_text("utf-8"))
-    manifest = tomllib.loads((workspace / "Cargo.toml").read_text("utf-8"))
-    manifest["workspace"]["package"].pop("version")
+    # Without tomllib, which the Python of ubuntu-22.04 does not have.
+    lock = (workspace / "Cargo.lock").read_text("utf-8").split("[[package]]")
+    manifest = (workspace / "Cargo.toml").read_text("utf-8")
     parts = [
-        [package for package in lock["package"] if "source" in package],
-        manifest,
+        # Only packages from elsewhere have a source.
+        [package.strip() for package in lock if "\nsource = " in package],
+        re.sub(r'(\[workspace\.package\]\nversion = )".*"', r"\1", manifest),
         (workspace / "rust-toolchain.toml").read_text("utf-8"),
         (workspace / ".cargo/config.toml").read_text("utf-8"),
         vendored(workspace),

@@ -71,7 +71,7 @@ jobs:
           retention-days: 7
           compression-level: 0
       # For the next release; this one does not need it.
-      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact == 'false'
         continue-on-error: true
         uses: ./.github/actions/release-deps/save
         with:
