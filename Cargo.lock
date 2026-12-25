@@ -6059,7 +6059,6 @@ dependencies = [
 [[package]]
 name = "matrix-sdk"
 version = "0.20.0"
-source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
  "anymap3",
  "as_variant",

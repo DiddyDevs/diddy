@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "vendor/*"]
 # Upstream code with its own lints and test fonts; see its README.
-exclude = ["vendor/gpui_platform_ios", "vendor/gpui_renderer_wgpu"]
+exclude = ["vendor/gpui_platform_ios", "vendor/gpui_renderer_wgpu", "vendor/matrix-sdk-patched"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -165,6 +165,10 @@ ruma-html = { path = "vendor/ruma-html" }
 # source with another revision of itself, so forward its two SDK imports.
 [patch."https://github.com/matrix-org/matrix-rust-sdk"]
 matrix-sdk = { path = "vendor/matrix-sdk" }
+# The pinned revision itself, with one fix: after a key backup download it looks
+# up the received room keys room by room instead of key by key, which took 30 s
+# in a browser for 4017 keys. Drop once upstream does; see its README.
+matrix-sdk-patched = { package = "matrix-sdk", path = "vendor/matrix-sdk-patched" }
 matrix-sdk-ui = { path = "vendor/matrix-sdk-ui" }
 
 # Keep code generation parallel for the full UI and Matrix SDK on wasm.
