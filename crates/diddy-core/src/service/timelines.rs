@@ -27,12 +27,19 @@ use crate::timeline::{
     NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
 };
 
-/// Built timelines kept alive: the open room and those left or prepared last.
-/// Others are dropped. A live timeline holds every message that was loaded,
-/// parsed and as the server sent it, and keeps the SDK from forgetting its
-/// copies. The UI shows the rooms that were left last as they were while one is
-/// built again, see [`Timelines::take_left`].
-const MAX_CACHED_TIMELINES: usize = 3;
+/// Built timelines kept alive: the open room and those left or prepared last,
+/// so that going back to them needs no build. Others are dropped. A live
+/// timeline holds every message that was loaded, parsed and as the server sent
+/// it, and keeps the SDK from forgetting its copies. The UI shows the rooms that
+/// were left last as they were while one is built again, see
+/// [`Timelines::take_left`].
+const MAX_CACHED_TIMELINES: usize = 8;
+/// The most items the timelines that are not open may hold together, which is
+/// what their memory goes by: as many as eight rooms nobody scrolled back in.
+const MAX_IDLE_ITEMS: usize = 600;
+/// Timelines kept however many items they hold, the open room among them:
+/// scrolling far back in a room must not make every switch slow.
+const MIN_CACHED_TIMELINES: usize = 3;
 
 /// The most items of a dropped timeline that are loaded again from the store
 /// when its room is opened: as many as the UI keeps of a room it left.
@@ -42,7 +49,7 @@ const MAX_RESTORED_ITEMS: usize = 600;
 const RESTORE_WAIT: Duration = Duration::from_millis(300);
 
 /// How long after the session started the first rooms are prepared, and how
-/// many: together with what is open they fit [`MAX_CACHED_TIMELINES`].
+/// many: together with what is open they fit [`MIN_CACHED_TIMELINES`].
 const PREPARE_AFTER: Duration = Duration::from_secs(2);
 const PREPARED_ROOMS: usize = 2;
 
@@ -84,6 +91,28 @@ impl TimelineCache {
             let items = entry.items.load(Ordering::Relaxed);
             if items > 0 {
                 self.left.insert(room_id.to_owned(), items);
+            }
+        }
+    }
+
+    /// Marks the room as the one used last.
+    fn touch(&mut self, room_id: &RoomId) -> Option<&mut Entry> {
+        self.clock += 1;
+        let entry = self.entries.get_mut(room_id)?;
+        entry.last_used = self.clock;
+        Some(entry)
+    }
+
+    /// Drops the timelines there is no room for, but never the one of `spared`.
+    fn evict(&mut self, spared: &RoomId) {
+        let usage: Vec<_> = self
+            .entries
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.usage()))
+            .collect();
+        for id in to_evict(&usage) {
+            if id != spared {
+                self.drop_timeline(&id);
             }
         }
     }
@@ -132,6 +161,14 @@ impl ReadQueue {
 }
 
 impl Entry {
+    fn usage(&self) -> Usage {
+        Usage {
+            last_used: self.last_used,
+            open: !self.tasks.is_empty(),
+            items: self.items.load(Ordering::Relaxed),
+        }
+    }
+
     fn close(&mut self) {
         for task in self.tasks.drain(..) {
             task.abort();
@@ -139,16 +176,31 @@ impl Entry {
     }
 }
 
-/// Which cached rooms to drop so that at most `max` remain. Open rooms are
-/// never dropped; among the rest the least recently used go first.
-fn eviction_order<K: Clone>(entries: &[(K, u64, bool)], max: usize) -> Vec<K> {
-    let excess = entries.len().saturating_sub(max);
-    let mut idle: Vec<_> = entries.iter().filter(|(_, _, open)| !open).collect();
-    idle.sort_by_key(|(_, last_used, _)| *last_used);
-    idle.into_iter()
-        .take(excess)
-        .map(|(key, _, _)| key.clone())
-        .collect()
+/// What decides whether a cached timeline is kept.
+#[derive(Clone, Copy, Debug)]
+struct Usage {
+    last_used: u64,
+    open: bool,
+    items: usize,
+}
+
+/// Which cached rooms to drop, see [`MAX_CACHED_TIMELINES`]. Open rooms are
+/// never dropped; of the others those used last stay.
+fn to_evict<K: Clone>(entries: &[(K, Usage)]) -> Vec<K> {
+    let mut kept = entries.iter().filter(|(_, usage)| usage.open).count();
+    let mut items = 0;
+    let mut idle: Vec<_> = entries.iter().filter(|(_, usage)| !usage.open).collect();
+    idle.sort_by_key(|(_, usage)| std::cmp::Reverse(usage.last_used));
+    idle.retain(|(_, usage)| {
+        let keep = kept < MIN_CACHED_TIMELINES
+            || kept < MAX_CACHED_TIMELINES && items + usage.items <= MAX_IDLE_ITEMS;
+        if keep {
+            kept += 1;
+            items += usage.items;
+        }
+        !keep
+    });
+    idle.into_iter().map(|(key, _)| key.clone()).collect()
 }
 
 /// The rooms that are most likely opened next: those with unread messages,
@@ -171,12 +223,7 @@ impl Timelines {
     }
 
     fn get(&self, room_id: &RoomId) -> Option<Arc<Timeline>> {
-        let mut cache = self.lock();
-        cache.clock += 1;
-        let clock = cache.clock;
-        let entry = cache.entries.get_mut(room_id)?;
-        entry.last_used = clock;
-        Some(entry.timeline.clone())
+        Some(self.lock().touch(room_id)?.timeline.clone())
     }
 
     /// The lock to hold while building the timeline of `room_id`.
@@ -195,7 +242,7 @@ impl Timelines {
         let clock = cache.clock;
         let stored = cache
             .entries
-            .entry(room_id)
+            .entry(room_id.clone())
             .or_insert_with(|| Entry {
                 timeline,
                 focused: None,
@@ -206,22 +253,8 @@ impl Timelines {
             })
             .timeline
             .clone();
-        let overview: Vec<_> = cache
-            .entries
-            .iter()
-            .map(|(id, e)| (id.clone(), e.last_used, !e.tasks.is_empty()))
-            .collect();
-        for id in eviction_order(&overview, MAX_CACHED_TIMELINES) {
-            // Never evict the one just built, even if the UI has not opened it yet.
-            if cache
-                .entries
-                .get(&id)
-                .is_some_and(|e| Arc::ptr_eq(&e.timeline, &stored))
-            {
-                continue;
-            }
-            cache.drop_timeline(&id);
-        }
+        // The UI has not opened it yet.
+        cache.evict(&room_id);
         stored
     }
 
@@ -238,13 +271,15 @@ impl Timelines {
     }
 
     /// Stops forwarding the room and drops a timeline opened at an event; the
-    /// live timeline stays cached.
+    /// live timeline stays cached. What was loaded while it was open now counts
+    /// against [`MAX_IDLE_ITEMS`].
     fn close_view(&self, room_id: &RoomId) {
         let mut cache = self.lock();
         cache.latest_view.remove(room_id);
-        if let Some(entry) = cache.entries.get_mut(room_id) {
+        if let Some(entry) = cache.touch(room_id) {
             entry.close();
             entry.focused = None;
+            cache.evict(room_id);
         }
     }
 
@@ -1074,7 +1109,7 @@ mod tests {
 
     #[test]
     fn prepared_rooms_fit_next_to_the_open_one() {
-        const { assert!(PREPARED_ROOMS < MAX_CACHED_TIMELINES) };
+        const { assert!(PREPARED_ROOMS < MIN_CACHED_TIMELINES) };
     }
 
     #[test]
@@ -1092,23 +1127,49 @@ mod tests {
         assert_eq!(timelines.take_left(&room), 0);
     }
 
-    #[test]
-    fn eviction_drops_least_recently_used_idle_rooms() {
-        let entries = [
-            ("a", 1, false),
-            ("b", 5, false),
-            ("c", 3, false),
-            ("d", 4, false),
-        ];
-        assert_eq!(eviction_order(&entries, 3), ["a"]);
-        assert_eq!(eviction_order(&entries, 2), ["a", "c"]);
-        assert!(eviction_order(&entries, 4).is_empty());
+    /// Rooms `0..`, the first one used last, with these items and none open.
+    fn idle_rooms(items: &[usize]) -> Vec<(usize, Usage)> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(room, &items)| {
+                let usage = Usage {
+                    last_used: 100 - room as u64,
+                    open: false,
+                    items,
+                };
+                (room, usage)
+            })
+            .collect()
     }
 
     #[test]
-    fn eviction_never_drops_open_rooms() {
-        let entries = [("a", 1, true), ("b", 2, true), ("c", 3, false)];
-        assert_eq!(eviction_order(&entries, 1), ["c"]);
-        assert_eq!(eviction_order(&entries, 0), ["c"]);
+    fn rooms_nobody_scrolled_back_in_are_kept_up_to_the_limit() {
+        assert!(to_evict(&idle_rooms(&[60; MAX_CACHED_TIMELINES])).is_empty());
+        // The ones used least recently go first.
+        assert_eq!(to_evict(&idle_rooms(&[60; 10])), [8, 9]);
+    }
+
+    #[test]
+    fn long_timelines_leave_room_for_fewer_others() {
+        // One long timeline costs the older ones, but not the three used last.
+        assert_eq!(to_evict(&idle_rooms(&[5000, 60, 60, 60, 60])), [3, 4]);
+        assert!(to_evict(&idle_rooms(&[5000, 5000, 5000])).is_empty());
+        // One that does not fit is dropped alone.
+        assert_eq!(to_evict(&idle_rooms(&[60, 60, 60, 5000, 60])), [3]);
+    }
+
+    #[test]
+    fn open_rooms_are_never_dropped_and_their_items_do_not_count() {
+        let mut rooms = idle_rooms(&[60, 60, 60, 60, 5000]);
+        rooms[4].1.open = true;
+        assert!(to_evict(&rooms).is_empty());
+
+        let mut rooms = idle_rooms(&[60; 10]);
+        for (_, usage) in &mut rooms {
+            usage.open = true;
+        }
+        rooms[0].1.open = false;
+        assert_eq!(to_evict(&rooms), [0]);
     }
 }
