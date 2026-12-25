@@ -70,6 +70,8 @@ struct CosmicTextSystemState {
     /// for every font face in a family.
     font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
     system_font_fallback: String,
+    /// Diddy patch: there are no fonts but the ones added, as in the browser.
+    bundled_only: bool,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
 }
 
@@ -152,6 +154,7 @@ impl CosmicTextSystem {
             loaded_font_ids_by_key: FxHashMap::default(),
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
+            bundled_only: false,
             missing_glyph_sink: None,
         }))
     }
@@ -171,6 +174,7 @@ impl CosmicTextSystem {
             loaded_font_ids_by_key: FxHashMap::default(),
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
+            bundled_only: true,
             missing_glyph_sink: None,
         }))
     }
@@ -400,7 +404,19 @@ impl CosmicTextSystemState {
             _ => Arc::from(Vec::new()),
         };
 
-        let name = gpui::font_name_with_fallbacks(name, &self.system_font_fallback);
+        let mut name = gpui::font_name_with_fallbacks(name, &self.system_font_fallback);
+        // Diddy patch: GPUI's web platform names a system font that Diddy does not bundle, so
+        // neither `.SystemUIFont` nor GPUI's fallback list found a face, and it panicked.
+        if self.bundled_only
+            && name == self.system_font_fallback
+            && !self
+                .font_system
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|family| *name == family.0))
+        {
+            name = "Inter";
+        }
 
         let families = self
             .font_system

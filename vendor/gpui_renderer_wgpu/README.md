@@ -10,6 +10,11 @@ The changes, each marked "Diddy patch":
   faces, so Noto Color Emoji never joined Diddy's emoji fallback list and
   cosmic-text drew emoji with DejaVu Sans' monochrome glyphs instead (#644).
   Primary fonts keep the check.
+- `src/cosmic_text_system.rs`: without system fonts (the browser), the system
+  font that was asked for falls back to the bundled Inter when it was not added.
+  GPUI's web platform asks for IBM Plex Sans, so text outside the window's root
+  style (tooltips, drag previews) and unknown families panicked. The test is in
+  `crates/diddy/tests/browser_fonts.rs`.
 - `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
   loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
   OpenGL context that is never used costs about 30 MB of Mesa's heap and its
