@@ -1,13 +1,16 @@
 //! Rules for link cards under messages: which links get one, how big the
-//! picture is, how the accent colour is read.
+//! picture is, how the accent colour is read, and how the list that several
+//! links make is folded.
+
+use std::collections::HashSet;
 
 use crate::membership_model::compact_count;
 use crate::timeline_model::time_in;
 use chrono::Datelike;
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
-    EventContent, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent, XPostMedia,
-    strip_reply_fallback,
+    EventContent, LinkCard, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent,
+    XPostMedia, link_preview, strip_reply_fallback,
 };
 
 pub const CARD_WIDTH: f32 = 400.;
@@ -18,6 +21,136 @@ pub const POST_PICTURE_MAX_HEIGHT: f32 = 300.;
 /// Width taken by the accent stripe, border and padding around the picture:
 /// 4 + 1 px of border and 12 px of margin on both sides.
 pub const PICTURE_INSET: f32 = 4. + 1. + 24.;
+
+/// The rows a folded list of links shows.
+pub const FOLDED_ROWS: usize = 3;
+
+/// What the user opened in the lists of links: rows that show their whole
+/// preview, and lists that show every row. Links are told apart by their URL,
+/// so rows that arrive, leave or move keep what was done to the others.
+#[derive(Default, Clone, Debug)]
+pub struct LinkFolds {
+    open: HashSet<(String, String)>,
+    unfolded: HashSet<String>,
+}
+
+impl LinkFolds {
+    /// Whether a list of `count` links has rows to fold away: not for a single
+    /// one, which would take as much room as the button that hides it.
+    pub fn folds(count: usize) -> bool {
+        count > FOLDED_ROWS + 1
+    }
+
+    pub fn is_open(&self, message: &str, url: &str) -> bool {
+        self.open.contains(&(message.to_owned(), url.to_owned()))
+    }
+
+    pub fn is_unfolded(&self, message: &str) -> bool {
+        self.unfolded.contains(message)
+    }
+
+    /// Whether row `ix` of the `count` links of `message` is shown. An open
+    /// row always is: an edit that adds links above it must not hide it.
+    pub fn shows(&self, message: &str, url: &str, ix: usize, count: usize) -> bool {
+        ix < FOLDED_ROWS
+            || !Self::folds(count)
+            || self.is_unfolded(message)
+            || self.is_open(message, url)
+    }
+
+    /// Opens or closes a row. Returns whether it closed.
+    pub fn toggle_row(&mut self, message: &str, url: &str) -> bool {
+        let key = (message.to_owned(), url.to_owned());
+        let closed = self.open.remove(&key);
+        if !closed {
+            self.open.insert(key);
+        }
+        closed
+    }
+
+    /// Unfolds the list of `message`, or folds it, which also closes the rows
+    /// it hides. `urls` are its links, in order. Returns the closed ones.
+    pub fn toggle_list(&mut self, message: &str, urls: &[&str]) -> Vec<String> {
+        if !self.unfolded.remove(message) {
+            self.unfolded.insert(message.to_owned());
+            return Vec::new();
+        }
+        urls.iter()
+            .skip(FOLDED_ROWS)
+            .filter(|url| self.open.remove(&(message.to_owned(), (**url).to_owned())))
+            .map(|url| (*url).to_owned())
+            .collect()
+    }
+}
+
+/// The two lines of a link in a list: where it leads and what is there. Until
+/// its card has arrived, the link itself says both.
+pub fn row_texts(card: Option<&LinkCard>, url: &str) -> (String, String) {
+    match card {
+        None => (link_preview::display_host(url), url.to_owned()),
+        Some(LinkCard::Page(page)) => (
+            page.site_name
+                .clone()
+                .unwrap_or_else(|| link_preview::display_host(url)),
+            one_line(page.title.as_deref().unwrap_or(url)),
+        ),
+        Some(LinkCard::XPost(x)) => {
+            let text = one_line(&x.post.text);
+            (
+                format!("X · @{}", x.post.handle),
+                if text.is_empty() {
+                    x.post.author.clone()
+                } else {
+                    text
+                },
+            )
+        }
+    }
+}
+
+/// Line breaks and runs of spaces become one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The small picture of a link in a list, and whether it stands for a video.
+pub fn row_picture(card: &LinkCard) -> (Option<PreviewImage>, bool) {
+    match card {
+        LinkCard::Page(page) => (page.image.clone(), page.video),
+        LinkCard::XPost(x) => {
+            let first = x.post.media.first().map(post_media_sources);
+            let video = first.as_ref().is_some_and(|(_, _, video)| video.is_some());
+            let picture = first.and_then(|(shown, ..)| shown).or_else(|| {
+                x.post
+                    .avatar
+                    .as_ref()
+                    .map(|url| PreviewImage::Http(url.clone()))
+            });
+            (picture, video)
+        }
+    }
+}
+
+/// Whether opening a row shows more than the row already does.
+pub fn row_opens(card: &LinkCard) -> bool {
+    match card {
+        LinkCard::Page(page) => page.description.is_some() || page.image.is_some(),
+        LinkCard::XPost(_) => true,
+    }
+}
+
+/// The videos a card can play, which have to stop when it is closed.
+pub fn card_videos(card: &LinkCard) -> Vec<MediaSourceRef> {
+    let LinkCard::XPost(x) = card else {
+        return Vec::new();
+    };
+    std::iter::once(&x.post)
+        .chain(x.quote.as_ref())
+        .flat_map(|post| &post.media)
+        .filter_map(|media| post_media_sources(media).2)
+        .map(|video| video.source)
+        .collect()
+}
 
 /// The links of a message that get a card. Only text, notices and emotes
 /// have them; a reply's quoted text does not count.
@@ -143,8 +276,12 @@ pub fn parse_hex_color(text: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::{LinkPreview, XPost};
 
     fn post_with(
         replies: Option<u64>,
@@ -257,5 +394,72 @@ mod tests {
         assert_eq!(parse_hex_color("#12345"), None);
         assert_eq!(parse_hex_color("red"), None);
         assert_eq!(parse_hex_color("#gggggg"), None);
+    }
+
+    fn page(title: Option<&str>, description: Option<&str>) -> LinkCard {
+        LinkCard::Page(LinkPreview {
+            title: title.map(str::to_owned),
+            description: description.map(str::to_owned),
+            site_name: None,
+            image: None,
+            color: None,
+            video: false,
+        })
+    }
+
+    #[test]
+    fn a_row_says_where_it_leads_and_what_is_there() {
+        let url = "https://www.example.org/a";
+        assert_eq!(
+            row_texts(None, url),
+            ("example.org".to_owned(), url.to_owned())
+        );
+        assert_eq!(
+            row_texts(Some(&page(Some("Two\n  lines"), None)), url),
+            ("example.org".to_owned(), "Two lines".to_owned())
+        );
+        let mut post = post_with(None, None, None, None);
+        post.text = "first\n\nsecond".into();
+        let card = |post| LinkCard::XPost(Box::new(XPost { post, quote: None }));
+        assert_eq!(
+            row_texts(Some(&card(post.clone())), url),
+            ("X · @a".to_owned(), "first second".to_owned())
+        );
+        post.text.clear();
+        assert_eq!(row_texts(Some(&card(post)), url).1, "A");
+    }
+
+    #[test]
+    fn a_row_opens_only_if_there_is_more_to_see() {
+        assert!(!row_opens(&page(Some("t"), None)));
+        assert!(row_opens(&page(Some("t"), Some("d"))));
+    }
+
+    #[test]
+    fn the_videos_of_a_post_and_its_quote_stop_with_the_row() {
+        let video = |url: &str| XPostMedia::Video {
+            url: url.into(),
+            poster: None,
+        };
+        let mut post = post_with(None, None, None, None);
+        post.avatar = Some("https://pbs.twimg.com/avatar.jpg".into());
+        post.media = vec![video("https://video.twimg.com/a.mp4")];
+        let mut quote = post_with(None, None, None, None);
+        quote.media = vec![video("https://video.twimg.com/b.mp4")];
+        let card = LinkCard::XPost(Box::new(XPost {
+            post,
+            quote: Some(quote),
+        }));
+        assert_eq!(card_videos(&card).len(), 2);
+        // No poster: the author stands in, marked as a video.
+        let (picture, is_video) = row_picture(&card);
+        assert!(picture.is_some() && is_video);
+        assert!(card_videos(&page(None, None)).is_empty());
+    }
+
+    #[test]
+    fn only_long_lists_fold() {
+        assert!(!LinkFolds::folds(4));
+        assert!(LinkFolds::folds(5));
     }
 }
