@@ -440,7 +440,11 @@ async fn state_content(room: &Room, event_type: &str) -> Value {
 
 /// The same, asked from the server, so a change that has not synced yet is
 /// not overwritten.
-async fn server_content(client: &Client, room: &Room, event_type: &str) -> Result<Value> {
+pub(crate) async fn server_content(
+    client: &Client,
+    room: &Room,
+    event_type: &str,
+) -> Result<Value> {
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
         StateEventType::from(event_type),

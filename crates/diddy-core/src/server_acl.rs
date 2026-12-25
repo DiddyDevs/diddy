@@ -1,8 +1,14 @@
 //! `m.room.server_acl`: which servers may take part in a room. The rules for
 //! `/acl`; reading and writing the event is in `service/slash.rs`.
 
+use anyhow::{Context as _, Result};
+use matrix_sdk::ruma::events::room::server_acl::RoomServerAclEventContent;
+use serde_json::Value;
+
 use crate::slash_commands::AclChange;
 use diddy_i18n::t;
+
+pub(crate) const SERVER_ACL_EVENT: &str = "m.room.server_acl";
 
 /// The content of the event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +54,22 @@ impl ServerAcl {
                 .iter()
                 .any(|pattern| glob_matches(pattern, server))
     }
+}
+
+/// The list in the content of the event; `None` without the event or after a
+/// redaction, which leaves the content empty. One that cannot be read is an
+/// error: a change made without it would replace it.
+pub(crate) fn from_content(content: &Value) -> Result<Option<ServerAcl>> {
+    if content.is_null() || content.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok(None);
+    }
+    let content: RoomServerAclEventContent = serde_json::from_value(content.clone())
+        .context(t!("The server list of this room cannot be read."))?;
+    Ok(Some(ServerAcl {
+        allow: content.allow,
+        deny: content.deny,
+        allow_ip_literals: content.allow_ip_literals,
+    }))
 }
 
 /// `*` matches any run of characters and `?` one character, as the spec has it.
@@ -163,6 +185,16 @@ mod tests {
         assert_eq!(acl.allow, ["a.org", "c.org"]);
         assert_eq!(acl.deny, ["w.org"]);
         assert!(!acl.allow_ip_literals);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_a_missing_one() {
+        use serde_json::json;
+        assert_eq!(from_content(&Value::Null).unwrap(), None);
+        assert_eq!(from_content(&json!({})).unwrap(), None);
+        let acl = from_content(&json!({ "deny": ["evil.example"] })).unwrap();
+        assert_eq!(acl.unwrap().deny, ["evil.example"]);
+        assert!(from_content(&json!({ "deny": "evil.example" })).is_err());
     }
 
     #[test]

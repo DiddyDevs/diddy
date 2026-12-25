@@ -4,11 +4,23 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::Result;
 use matrix_sdk::ruma::api::error::ErrorKind;
+use serde_json::Value;
+
+pub(crate) const DIRECT_EVENT: &str = "m.direct";
 
 /// The content of `m.direct`: a person and the rooms that are direct chats
 /// with them.
 pub type DirectMap = BTreeMap<String, Vec<String>>;
+
+/// The list in the account data, empty if there is none yet.
+pub(crate) fn from_content(content: &Value) -> Result<DirectMap> {
+    if content.is_null() {
+        return Ok(DirectMap::new());
+    }
+    Ok(serde::Deserialize::deserialize(content)?)
+}
 
 /// The map with `room_id` as the direct chat with `user_id`, and with nobody
 /// else: a room is a direct chat with one person only.
