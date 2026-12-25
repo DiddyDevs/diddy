@@ -38,11 +38,17 @@ fn covering(natural: (u32, u32), screen: (u32, u32)) -> Option<(u32, u32)> {
 }
 
 fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
-    let size = std::fs::metadata(path)?.len();
-    anyhow::ensure!(size <= MAX_BYTES, "the file is too big ({size} bytes)");
+    let size = super::file_metadata(path)?.len();
+    anyhow::ensure!(
+        size <= MAX_BYTES,
+        diddy_i18n::t!("The picture exceeds 64 MiB.")
+    );
     let bytes = std::fs::read(path)?;
-    let (_, mut picture) =
-        diddy_core::image_limits::decode(&bytes).ok_or_else(|| anyhow::anyhow!("not a picture"))?;
+    let (_, mut picture) = diddy_core::image_limits::decode(&bytes).ok_or_else(|| {
+        anyhow::anyhow!(diddy_i18n::t!(
+            "The file is damaged, too big or not a picture."
+        ))
+    })?;
     if let Some((width, height)) = covering((picture.width(), picture.height()), screen) {
         picture = picture.resize_exact(width, height, FilterType::CatmullRom);
     }
@@ -76,6 +82,7 @@ impl BackdropView {
         let screen = screen_of(window, cx);
         let shown = self.wallpaper.as_ref();
         if shown.is_none_or(|shown| shown.path != *path || shown.screen != screen) {
+            super::clear_file_error(cx);
             // The same picture stays until it is there for the new screen.
             let before = self.wallpaper.take();
             let image = before.and_then(|before| {
@@ -103,7 +110,14 @@ impl BackdropView {
                             }
                             cx.notify();
                         }
-                        Err(err) => tracing::warn!("could not show the background: {err:#}"),
+                        Err(err) => {
+                            tracing::warn!("could not show the background: {err:#}");
+                            let message = diddy_i18n::t!(
+                                "Could not show this picture. {{error}}",
+                                error = format!("{:#}", err)
+                            );
+                            super::set_file_error(&wallpaper.path, message, cx);
+                        }
                     }
                 })
                 .ok();
@@ -151,6 +165,24 @@ mod tests {
         assert_eq!((size.width.0, size.height.0), (100, 75));
         // BGRA.
         assert_eq!(&image.as_bytes(0).unwrap()[..4], [20, 10, 200, 255]);
-        assert!(decode("/nowhere", (100, 60)).is_err());
+    }
+
+    #[test]
+    fn a_picture_that_does_not_show_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let why = |name: &str| {
+            let path = dir.path().join(name);
+            let error = decode(path.to_str().unwrap(), (100, 60)).unwrap_err();
+            format!("{error:#}")
+        };
+        assert_eq!(why("moved.png"), "The file is not there any more.");
+        std::fs::write(dir.path().join("notes.png"), "no picture").unwrap();
+        assert_eq!(
+            why("notes.png"),
+            "The file is damaged, too big or not a picture."
+        );
+        let big = std::fs::File::create(dir.path().join("big.png")).unwrap();
+        big.set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(why("big.png"), "The picture exceeds 64 MiB.");
     }
 }

@@ -22,18 +22,6 @@ const INTERVAL: Duration = Duration::from_millis(80);
 /// Keep the same size limit for local backgrounds.
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 
-struct VideoError {
-    path: String,
-    message: String,
-}
-
-impl gpui::Global for VideoError {}
-
-pub(crate) fn video_error<'a>(path: Option<&str>, cx: &'a App) -> Option<&'a str> {
-    let error = cx.try_global::<VideoError>()?;
-    (path == Some(error.path.as_str())).then_some(&error.message)
-}
-
 pub(super) struct Video {
     path: String,
     frame: Option<Arc<RenderImage>>,
@@ -59,7 +47,7 @@ struct Player {
 }
 
 fn open_background(path: &str) -> Result<std::fs::File> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = super::file_metadata(path)?;
     ensure!(metadata.is_file(), diddy_i18n::t!("Choose a regular file."));
     ensure!(
         metadata.len() <= MAX_BYTES,
@@ -151,9 +139,7 @@ impl BackdropView {
             if let Some(frame) = self.video.take().and_then(|video| video.frame) {
                 let _ = window.drop_image(frame);
             }
-            if cx.has_global::<VideoError>() {
-                cx.remove_global::<VideoError>();
-            }
+            super::clear_file_error(cx);
             let path = chosen.video.clone()?;
             let source = path.clone();
             let load = cx.spawn(async move |this, cx| {
@@ -166,14 +152,11 @@ impl BackdropView {
                         Ok(player) => video.player = Some(player),
                         Err(err) => {
                             tracing::warn!("Could not play the background video: {err:#}");
-                            cx.set_global(VideoError {
-                                path: video.path.clone(),
-                                message: diddy_i18n::t!(
-                                    "Could not play this video. {{error}}",
-                                    error = format!("{:#}", err)
-                                ),
-                            });
-                            cx.refresh_windows();
+                            let message = diddy_i18n::t!(
+                                "Could not play this video. {{error}}",
+                                error = format!("{:#}", err)
+                            );
+                            super::set_file_error(&video.path, message, cx);
                         }
                     }
                     cx.notify();

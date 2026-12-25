@@ -1,6 +1,5 @@
 mod video;
 mod wallpaper;
-pub(crate) use video::video_error;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -200,6 +199,43 @@ impl Pictures {
             shapes.release_asset(cx);
         }
     }
+}
+
+/// Why the background file at `path` does not show, for the settings page.
+struct FileError {
+    path: String,
+    message: String,
+}
+
+impl gpui::Global for FileError {}
+
+pub(crate) fn file_error<'a>(path: Option<&str>, cx: &'a App) -> Option<&'a str> {
+    let error = cx.try_global::<FileError>()?;
+    (path == Some(error.path.as_str())).then_some(&error.message)
+}
+
+fn set_file_error(path: &str, message: String, cx: &mut App) {
+    cx.set_global(FileError {
+        path: path.to_owned(),
+        message,
+    });
+    cx.refresh_windows();
+}
+
+fn clear_file_error(cx: &mut App) {
+    if cx.has_global::<FileError>() {
+        cx.remove_global::<FileError>();
+    }
+}
+
+/// The background is used where the user has it, so it may be gone.
+fn file_metadata(path: &str) -> anyhow::Result<std::fs::Metadata> {
+    std::fs::metadata(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => {
+            anyhow::anyhow!(diddy_i18n::t!("The file is not there any more."))
+        }
+        _ => err.into(),
+    })
 }
 
 /// Paints the backdrop of the current theme over the window colour; nothing
