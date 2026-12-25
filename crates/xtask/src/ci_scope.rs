@@ -1,13 +1,15 @@
-//! `cargo xtask ci-scope`: which checks a pull request needs (`ci.yml`'s `changes` job).
+//! `cargo xtask ci-scope`: which checks a run of `ci.yml` needs (its `changes` job).
 //!
-//! Each changed file asks for a [`Scope`], and the pull request runs the widest one. Pushes to
-//! main and dispatched runs always check everything, so the nightlies stay fully checked.
+//! Each changed file asks for a [`Scope`], and the pull request runs the widest one. A push to
+//! main checks everything, unless its pull request's run already did so for the same tree
+//! ([`crate::ci_reuse`]). Dispatched runs always check everything.
 
 use std::env;
 
 use anyhow::{Context, Result};
 
 use crate::{
+    ci_reuse,
     gate::is_documentation,
     ios,
     plan::{gh, output},
@@ -143,41 +145,77 @@ pub fn checks_dependencies(files: &[String]) -> bool {
         || files.iter().any(|file| is_dependency_input(file))
 }
 
-/// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches, which check everything)
-/// and writes `scope`, `rust` (format, plugins, the OS checks), `dependencies` (release inputs,
-/// cargo-deny), `runners` (the matrix of the OS checks), `ios` (the lints of the iOS code) and
-/// `workflows` (actionlint) to `$GITHUB_OUTPUT`.
+/// The files of a pull request.
+pub fn pull_request_files(repo: &str, number: &str) -> Result<Vec<String>> {
+    let listing = gh(&[
+        "api",
+        "--paginate",
+        &format!("repos/{repo}/pulls/{number}/files"),
+        "--jq",
+        // A rename counts for where the file came from as well.
+        ".[] | .filename, (.previous_filename // empty)",
+    ])?;
+    Ok(listing
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether the pull request of a push already checked its tree. Says which run, or why not; an
+/// error answers no as well, so that it never fails the job.
+fn checked_by_pull_request() -> bool {
+    let event = env::var("GITHUB_EVENT_NAME").unwrap_or_default();
+    let answer = match ci_reuse::push_facts(event) {
+        Ok(facts) => ci_reuse::reusable_run(&facts),
+        // On one line, as `gh` writes several.
+        Err(error) => Err(format!("{error:#}")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")),
+    };
+    match &answer {
+        Ok((number, run)) => {
+            println!("Reusing the checks of #{number}: its run {run} passed with this very tree.")
+        }
+        Err(reason) => println!("Checking everything: {reason}."),
+    }
+    answer.is_ok()
+}
+
+/// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches; for those also
+/// `GITHUB_EVENT_NAME` and `GITHUB_SHA`) and writes `scope`, `rust` (format, plugins, the OS
+/// checks), `dependencies` (release inputs, cargo-deny), `runners` (the matrix of the OS
+/// checks), `ios` (the lints of the iOS code) and `workflows` (actionlint) to `$GITHUB_OUTPUT`.
 pub fn run() -> Result<()> {
     let number = env::var("PR_NUMBER").unwrap_or_default();
+    let mut reused = false;
     let (scope, ios, dependencies) = if number.trim().is_empty() {
-        (Scope::All, true, true)
+        reused = checked_by_pull_request();
+        // The release inputs and cargo-deny still run on main: they are quick, and advisories
+        // change without the tree.
+        if reused {
+            (Scope::Workflows, false, true)
+        } else {
+            (Scope::All, true, true)
+        }
     } else {
         let repo = env::var("GH_REPO").context("Missing environment variable GH_REPO")?;
-        let listing = gh(&[
-            "api",
-            "--paginate",
-            &format!("repos/{repo}/pulls/{}/files", number.trim()),
-            "--jq",
-            // A rename counts for where the file came from as well.
-            ".[] | .filename, (.previous_filename // empty)",
-        ])?;
-        let files: Vec<String> = listing
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let files = pull_request_files(&repo, number.trim())?;
         (
             pull_request_scope(&files),
             checks_ios(&files),
             checks_dependencies(&files),
         )
     };
+    // `rust=false` skips the matrix of the OS checks; it still gets a list that is one.
+    let runners = if reused { Scope::All } else { scope }.runners();
     println!("Checks needed: {}.", scope.name());
     output(&[
         ("scope", scope.name().to_owned()),
         ("rust", (scope >= Scope::Linux).to_string()),
-        ("runners", scope.runners().to_owned()),
+        ("runners", runners.to_owned()),
         ("ios", ios.to_string()),
         ("dependencies", dependencies.to_string()),
         ("workflows", (scope >= Scope::Workflows).to_string()),

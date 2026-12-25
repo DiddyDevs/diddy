@@ -8,9 +8,11 @@ name: CI
 #
 # Pull requests always start it, but run only the checks their files need (`changes`, the rule
 # is crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
-# everything but macOS and Windows. Pushes to main check everything. The "Protect main" ruleset
-# requires one check, `CI passed`, which passes only when every job the change needs succeeded
-# (.github/scripts/ci_passed.py): keep its name.
+# everything but macOS and Windows. A push to main checks everything, unless the pull request's
+# run already passed with all of it for the very same tree (crates/xtask/src/ci_reuse.rs): then
+# the Rust checks are skipped. A dispatched run always checks everything. The "Protect main"
+# ruleset requires one check, `CI passed`, which passes only when every job the change needs
+# succeeded (.github/scripts/ci_passed.py): keep its name.
 
 on:
   push:
@@ -38,7 +40,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read # the files of the pull request
+      pull-requests: read # the files and events of the pull request
+      actions: read # the pull request's run, on a push to main
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       runners: ${{ steps.scope.outputs.runners }}

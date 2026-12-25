@@ -123,8 +123,9 @@ pub struct CiRun {
 }
 
 impl CiRun {
-    /// Whether the run checked exactly its head commit. Pull request runs check the merge of
+    /// Whether the run vouches for exactly its head commit. Pull request runs check the merge of
     /// the head into the base branch instead, so they verify nothing about the commit itself.
+    /// A push run may rest on such a run where that merge was this very tree (`ci_reuse`).
     fn checks_its_commit(&self) -> bool {
         matches!(
             self.event.as_str(),
