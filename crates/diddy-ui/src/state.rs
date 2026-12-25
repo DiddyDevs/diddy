@@ -1376,6 +1376,11 @@ impl AppState {
             || self.spaces.iter().any(|space| space.id == room_id)
     }
 
+    /// The room a mention names by `id_or_alias`, if the user is in it.
+    pub fn mentioned_room(&self, id_or_alias: &str) -> Option<&RoomSummary> {
+        self.rooms.iter().find(|room| room.goes_by(id_or_alias))
+    }
+
     /// The room list categories the signed-in user folded (or, for those
     /// that start folded, opened), kept in the settings across restarts.
     /// See [`rail::is_folded`].

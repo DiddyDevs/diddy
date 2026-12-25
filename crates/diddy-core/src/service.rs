@@ -115,6 +115,7 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 mod profiles;
 mod retention;
 pub(crate) use retention::{known_cutoff, known_hide_after, may_change_retention};
+pub(crate) use space_edit::via_for;
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -1867,6 +1868,7 @@ mod tests {
         RoomSummary {
             id: format!("!{name}:example.org"),
             name: name.into(),
+            alias: None,
             is_direct: false,
             unread_notifications: 0,
             unread_highlights: 0,
