@@ -1,9 +1,9 @@
 import XCTest
 
-/// The bar with the tabs is of the system's glass, between the list and Diddy's own icons: pictures
-/// of what lies under it, on it and over it.
+/// The bar with the tabs is the system's own, between the lists and what Diddy draws over them:
+/// pictures of it over a list, under a menu and a room, and with a finger on it.
 final class TabBarTests: DiddyTest {
-    func testGlass() throws {
+    func testBar() throws {
         let ava = try Person("ava")
         for name in ["Garden", "Climbing", "Reading group", "Kitchen", "Photography", "Travel plans",
                      "Weekend", "Board games", "Music", "Neighbours", "Cycling", "Film club"] {
@@ -27,6 +27,7 @@ final class TabBarTests: DiddyTest {
             .press(forDuration: 1.2)
         pause(2)
         shot("4-under-a-menu")
+        // Over the bar, but the menu is on top of it: the tab must not change.
         tap(width / 2, 70)
         pause(2)
         // A room half over it.
@@ -40,10 +41,22 @@ final class TabBarTests: DiddyTest {
         try waitFor("back at the chats") { try self.status()["selected_room"] is NSNull }
         pause(2)
         shot("6-back")
-        // The glass does not keep the taps.
         tap(width * 7 / 8 - 10, height - 50)
         pause(3)
         shot("7-you")
+        // The drop of glass follows a finger, and opens the tab it is let go over.
+        let taken = DispatchSemaphore(value: 0)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2.5) {
+            self.shot("8-finger")
+            taken.signal()
+        }
+        let from = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: width * 7 / 8 - 10, dy: height - 50))
+        from.press(forDuration: 0.4, thenDragTo: from.withOffset(CGVector(dx: -width / 2 + 40, dy: 0)),
+                   withVelocity: .slow, thenHoldForDuration: 6)
+        taken.wait()
+        pause(3)
+        shot("9-let-go")
     }
 
     private func drag(from: CGFloat, to: CGFloat) {
