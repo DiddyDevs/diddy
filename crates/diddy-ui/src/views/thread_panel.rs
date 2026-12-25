@@ -34,6 +34,7 @@ use crate::components::focus;
 use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
 use crate::icons::Icon;
+use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
@@ -98,6 +99,8 @@ pub struct ThreadPanel {
     menu_selection: Option<String>,
     /// The most used emojis, read when the menu opened.
     menu_recents: Vec<String>,
+    /// The message under the pointer, which shows its action bar.
+    hover: MessageHover,
     /// The reaction viewer, while open.
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
@@ -246,6 +249,7 @@ impl ThreadPanel {
             menu: None,
             menu_selection: None,
             menu_recents: Vec::new(),
+            hover: MessageHover::default(),
             viewer: None,
             picker: None,
             rich: Bodies::default(),
@@ -298,6 +302,34 @@ impl ThreadPanel {
             self.paginate(cx);
         }
         cx.notify();
+    }
+
+    /// Whether row `ix` shows its action bar: the pointer is on it, or its
+    /// menu is open.
+    fn shows_bar(&self, ix: usize, event: &EventItem) -> bool {
+        match &self.menu {
+            Some((_, of)) => of.event_id.is_some() && of.event_id == event.event_id,
+            None => self.hover.row() == Some(ix),
+        }
+    }
+
+    fn hover_listener(
+        &self,
+        ix: usize,
+        part: Part,
+        cx: &Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + use<> {
+        let view = cx.weak_entity();
+        move |over, window, cx| {
+            // A finger points at nothing once it is lifted; a long press opens the menu.
+            let over = *over && !window.last_input_was_touch();
+            view.update(cx, |this, cx| {
+                if this.hover.on(ix, part, over) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        }
     }
 
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
@@ -375,6 +407,7 @@ impl ThreadPanel {
                 self.index.rebuild(&self.items);
                 self.list.reset(self.items.len());
                 self.list.set_follow_mode(FollowMode::Tail);
+                self.hover.clear();
                 self.loaded = true;
             }
             TimelineUpdate::Diffs(diffs) => {
@@ -382,6 +415,7 @@ impl ThreadPanel {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         timeline::sync_event_rcs(&mut self.event_rcs, &change);
                         self.index.on_change(&self.items, &change);
+                        self.hover.rows_changed(&change);
                         match &change {
                             RowChange::Splice { range, count } => {
                                 self.list.splice(range.clone(), *count)
@@ -1001,7 +1035,8 @@ impl ThreadPanel {
 
         let available = Available::for_event(&event, self.permissions, true);
         let handler = self.action_handler(event.clone(), cx);
-        let group = SharedString::from(format!("thread-message-{ix}"));
+        // A phone has the menu of a long press for it.
+        let shows_bar = available.any() && theme.cell.is_none() && self.shows_bar(ix, &event);
         let time = self.time_labels.header_label(event.timestamp_ms);
 
         let content: AnyElement = if let Some(card) = &event.card {
@@ -1181,11 +1216,11 @@ impl ThreadPanel {
 
         v_flex()
             .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
-            .group(group.clone())
             .relative()
             .w_full()
             .when(!phone, |row| row.px_3())
             .when(phone, |row| row.px(px(crate::timeline_model::PHONE_EDGE)))
+            .on_hover(self.hover_listener(ix, Part::Row, cx))
             // As large as the messages of the room.
             .text_size(fs(15.))
             .line_height(fs(crate::timeline_model::line_height(phone)))
@@ -1226,15 +1261,16 @@ impl ThreadPanel {
                         .children(failed),
                 ),
             )
-            // A phone has the menu of a long press for it.
-            .when(available.any() && theme.cell.is_none(), |row| {
+            .when(shows_bar, |row| {
                 row.child(
                     div()
+                        .id(ElementId::named_usize("thread-action-bar", ix))
                         .absolute()
                         .top(px(-22.))
                         .right(px(16.))
-                        .invisible()
-                        .group_hover(group, |style| style.visible())
+                        // The row under it is not the one under the pointer.
+                        .block_mouse_except_scroll()
+                        .on_hover(self.hover_listener(ix, Part::Bar, cx))
                         .child(actions::hover_bar_with_more(
                             ix,
                             available,
