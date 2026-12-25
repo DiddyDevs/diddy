@@ -18,13 +18,11 @@ use tokio::sync::{
 use tracing::warn;
 
 use super::membership::power_level;
-use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
+use crate::bot_announcements::{Record, RoomBots};
 use crate::membership::{MemberSummary, Membership, RoomMembers, shown_name};
-use crate::room_settings::{
-    RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
-};
-use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
+use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
+use crate::senders::parse_tags;
 use crate::timeline::{MemberProfile, member_profiles};
 
 /// A busy room changes many members at once; they are reported together.
@@ -146,7 +144,8 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
             let tags = local_role_tags(&room).await;
-            load_members(&room, false, &tags).await
+            let bots = core.inner.bots.known(room.room_id());
+            load_members(&room, false, &tags, &bots).await
         })
     }
 
@@ -160,8 +159,9 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let tags = role_tags(&core.inner.role_tags, &room).await;
-            load_members(&room, true, &tags).await
+            let tags = role_tags(&core.inner.role_tags, &room);
+            let (tags, bots) = tokio::join!(tags, core.bots_once(&room));
+            load_members(&room, true, &tags, &bots).await
         })
     }
 
@@ -196,10 +196,10 @@ impl Core {
                 return;
             }
         };
-        let mut updates = MemberUpdates::new(&room, &self.inner.role_tags).await;
+        let mut updates = MemberUpdates::new(&self, &room).await;
         loop {
-            let tags = updates.tags();
-            let result = load_members(&room, include_historic, &tags)
+            let (tags, bots) = (updates.tags(), updates.bots());
+            let result = load_members(&room, include_historic, &tags, &bots)
                 .await
                 .map_err(|err| {
                     warn!("loading the members failed: {err:#}");
@@ -216,18 +216,23 @@ impl Core {
     }
 }
 
-/// Member and sender lists use the same local state and server role names.
-/// Subscribe before the first read so a change cannot fall between them.
+/// Member and sender lists use the same local state, server role names and
+/// bots. Subscribe before the first read so a change cannot fall between them.
 pub(super) struct MemberUpdates {
     room: Receiver<RoomUpdate>,
     roles: watch::Receiver<Value>,
+    bots: watch::Receiver<Record>,
+    /// The bots last read.
+    known_bots: RoomBots,
 }
 
 impl MemberUpdates {
-    pub(super) async fn new(room: &Room, role_tags: &RoleTagCache) -> Self {
+    pub(super) async fn new(core: &Core, room: &Room) -> Self {
         Self {
             room: room.client().subscribe_to_room_updates(room.room_id()),
-            roles: watch_role_tags(role_tags, room).await,
+            bots: core.follow_bots(room),
+            known_bots: RoomBots::default(),
+            roles: watch_role_tags(&core.inner.role_tags, room).await,
         }
     }
 
@@ -235,10 +240,20 @@ impl MemberUpdates {
         self.roles.borrow_and_update().clone()
     }
 
+    pub(super) fn bots(&mut self) -> RoomBots {
+        self.known_bots = self.bots.borrow_and_update().bots().clone();
+        self.known_bots.clone()
+    }
+
     pub(super) async fn changed(&mut self) -> bool {
         loop {
             tokio::select! {
                 result = self.roles.changed() => return result.is_ok(),
+                result = self.bots.changed() => match result {
+                    // Only a request that went out or came back.
+                    Ok(()) if *self.bots.borrow_and_update().bots() == self.known_bots => continue,
+                    result => return result.is_ok(),
+                },
                 result = self.room.recv() => match result {
                     Ok(update) if !changes_members(&update) => continue,
                     Ok(_) | Err(RecvError::Lagged(_)) => break,
@@ -254,7 +269,12 @@ impl MemberUpdates {
 
 /// The joined and invited members, and with `all` also those who left, were
 /// kicked or were banned; with the room's power tags and bots.
-async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMembers> {
+async fn load_members(
+    room: &Room,
+    all: bool,
+    tags: &Value,
+    bots: &RoomBots,
+) -> Result<RoomMembers> {
     let memberships = if all {
         RoomMemberships::JOIN
             | RoomMemberships::INVITE
@@ -264,8 +284,8 @@ async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMember
         RoomMemberships::ACTIVE
     };
     // The first form asks the server, because sync only sends the members
-    // needed to show recent messages. Read power levels and bot announcements
-    // alongside the member query instead of serially.
+    // needed to show recent messages. Read power levels alongside the member
+    // query instead of serially.
     let members_fut = async {
         match room.members(memberships).await {
             Ok(members) => Ok((members, false)),
@@ -280,18 +300,10 @@ async fn load_members(room: &Room, all: bool, tags: &Value) -> Result<RoomMember
             }
         }
     };
-    let (members_result, levels, bot_events, bot_command_events) = tokio::join!(
-        members_fut,
-        room.power_levels_or_default(),
-        state_values(room, BOT_EVENT),
-        state_values(room, BOT_COMMANDS_EVENT),
-    );
+    let (members_result, levels) = tokio::join!(members_fut, room.power_levels_or_default());
     let (members, incomplete) = members_result?;
     let can_invite = levels.user_can_invite(room.own_user_id());
-    let bots = bots(
-        &announcements(&bot_events),
-        &announcements(&bot_command_events),
-    );
+    let bots = bots.users();
     let power_tags = parse_tags(tags);
     let members = members
         .iter()
@@ -332,7 +344,6 @@ fn changes_members(update: &RoomUpdate) -> bool {
 
 fn is_member_type(event_type: &str) -> bool {
     matches!(event_type, "m.room.member" | "m.room.power_levels")
-        || [BOT_EVENT, BOT_COMMANDS_EVENT].contains(&event_type)
 }
 
 #[cfg(test)]
@@ -345,8 +356,9 @@ mod tests {
         assert!(is_member_type("m.room.power_levels"));
         // Only the server response to a role change should reload the list.
         assert!(!is_member_type("in.cinny.room.power_level_tags"));
-        assert!(is_member_type("dev.diddy.bot"));
-        assert!(is_member_type("dev.diddy.commands"));
+        // These reload it through the room's record of bots.
+        assert!(!is_member_type("dev.diddy.bot"));
+        assert!(!is_member_type("dev.diddy.commands"));
         assert!(!is_member_type("m.room.message"));
         assert!(!is_member_type("m.reaction"));
     }

@@ -5,10 +5,6 @@ use serde_json::Value;
 
 /// The room state event that names power levels (`in.cinny.room.power_level_tags`).
 pub const POWER_LEVEL_TAGS_EVENT: &str = "in.cinny.room.power_level_tags";
-/// A bot announces itself with this state event (state key: its Matrix ID).
-pub const BOT_EVENT: &str = "dev.diddy.bot";
-/// A bot that registered commands counts as a bot too.
-pub const BOT_COMMANDS_EVENT: &str = "dev.diddy.commands";
 
 /// The tag a member gets from their power level, and room creators get
 /// [`creator_tag`].
@@ -197,23 +193,6 @@ pub fn creators(create: &Value) -> HashSet<String> {
         out.extend(more.iter().filter_map(Value::as_str).map(str::to_owned));
     }
     out
-}
-
-/// The bots of a room from their state events, given as `(state key, sender,
-/// content)`. Only a user can announce themselves (state keys starting with
-/// `@` are theirs alone), and a removed announcement (`{}`) is no bot.
-pub fn bots(
-    bot_events: &[(String, String, Value)],
-    command_events: &[(String, String, Value)],
-) -> HashSet<String> {
-    let own = |(key, sender, content): &(String, String, Value)| {
-        (key.starts_with('@') && key == sender && content["v"] == 1).then(|| key.clone())
-    };
-    bot_events
-        .iter()
-        .filter_map(own)
-        .chain(command_events.iter().filter_map(own))
-        .collect()
 }
 
 /// What the timeline needs to know about the people in one room.
@@ -449,31 +428,6 @@ mod tests {
         // Older rooms have no creators with special power.
         let old = json!({"sender": "@c:x.org", "content": {"room_version": "10"}});
         assert!(creators(&old).is_empty());
-    }
-
-    #[test]
-    fn only_a_user_can_announce_themselves_as_a_bot() {
-        let own = (
-            "@bot:x.org".to_owned(),
-            "@bot:x.org".to_owned(),
-            json!({"v": 1}),
-        );
-        let forged = (
-            "@victim:x.org".to_owned(),
-            "@bot:x.org".to_owned(),
-            json!({"v": 1}),
-        );
-        let removed = ("@old:x.org".to_owned(), "@old:x.org".to_owned(), json!({}));
-        let found = bots(&[own.clone(), forged, removed.clone()], &[]);
-        assert_eq!(found, HashSet::from(["@bot:x.org".to_owned()]));
-        // Commands alone make a bot too, a removed list does not.
-        let commands = (
-            "@cmd:x.org".to_owned(),
-            "@cmd:x.org".to_owned(),
-            json!({"v": 1}),
-        );
-        let found = bots(&[], &[commands, removed]);
-        assert_eq!(found, HashSet::from(["@cmd:x.org".to_owned()]));
     }
 
     #[test]

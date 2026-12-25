@@ -1,0 +1,85 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "bots-answer-wins-over-sync"
+file = "bot_announcements.rs"
+find = "!self.from_sync.contains(&key)"
+plant = "true"
+rule = "a late answer takes nothing back that sync brought"
+
+[[bug]]
+name = "bots-any-answer-will-do"
+file = "bot_announcements.rs"
+find = "asked.ticket == ticket"
+plant = "true"
+rule = "an answer from before a gap, a departure or another account is dropped"
+
+[[bug]]
+name = "bots-gap-keeps-the-request"
+file = "bot_announcements.rs"
+find = "self.asked = None"
+plant = "()"
+rule = "an answer from before a gap, a departure or another account is dropped"
+
+[[bug]]
+name = "bots-gap-is-not-noticed"
+file = "bot_announcements.rs"
+find = "self.complete = false"
+plant = "()"
+rule = "whoever looks at a room sees its bots"
+
+[[bug]]
+name = "bots-old-news-outlives-a-gap"
+file = "bot_announcements.rs"
+find = "self.from_sync.clear()"
+plant = "()"
+rule = "whoever looks at a room sees its bots"
+
+[[bug]]
+name = "bots-gone-from-the-answer-stays"
+file = "bot_announcements.rs"
+find = "self.from_sync.contains(key)"
+plant = "true"
+rule = "whoever looks at a room sees its bots"
+
+[[bug]]
+name = "bots-answer-brings-back-a-redacted-one"
+file = "bot_announcements.rs"
+find = "asked.redacted.contains(id)"
+plant = "false"
+rule = "whoever looks at a room sees its bots"
+
+[[bug]]
+name = "bots-never-asked-again-after-a-failure"
+file = "bot_announcements.rs"
+find = "until <= now"
+plant = "false"
+rule = "whoever looks at a room sees its bots"
+
+[[bug]]
+name = "bots-failure-asks-at-every-key"
+file = "bot_announcements.rs"
+find = "self.paused_until = Some(now + RETRY_AFTER)"
+plant = "()"
+rule = "the server is asked once, and not at every key after it failed"
+
+[[bug]]
+name = "bots-failure-hides-what-is-known"
+file = "bot_announcements.rs"
+find = "self.paused_until = Some(now + RETRY_AFTER)"
+plant = "{ self.bots = RoomBots::default(); self.paused_until = Some(now + RETRY_AFTER) }"
+rule = "no answer hides nothing"
+
+[[bug]]
+name = "bots-answer-does-not-count"
+file = "bot_announcements.rs"
+find = "self.complete = true"
+plant = "()"
+rule = "the server is asked once, and not at every key after it failed"
+
+[[bug]]
+name = "bots-asks-while-asking"
+file = "bot_announcements.rs"
+find = "!self.is_asking()"
+plant = "true"
+rule = "one request at a time"

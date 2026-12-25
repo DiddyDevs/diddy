@@ -55,6 +55,9 @@ pub use register::{
 };
 
 mod accounts;
+#[cfg(test)]
+mod bot_sync_tests;
+mod bots;
 mod cache;
 mod closed_dms;
 mod create_space;
@@ -246,6 +249,8 @@ struct Inner {
     thread_watch: thread_unread::ThreadWatch,
     /// Cached `in.cinny.room.power_level_tags` per room across room switches.
     role_tags: crate::room_settings::RoleTagCache,
+    /// What bots announced, which sync does not bring as state either.
+    bots: bots::BotCache,
     /// `m.room.retention` per room, which sync does not bring.
     retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
@@ -459,6 +464,7 @@ impl Core {
                 threads: Default::default(),
                 thread_watch: Default::default(),
                 role_tags: Default::default(),
+                bots: Default::default(),
                 retention: Default::default(),
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 stale_counts: Default::default(),
@@ -756,6 +762,7 @@ impl Core {
         self.inner.timelines.drop_idle();
         self.inner.retention.clear();
         self.inner.role_tags.clear();
+        self.inner.bots.drop_unwatched();
         self.inner.profiles.clear_cache();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
@@ -1304,6 +1311,7 @@ impl Core {
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(update) => {
+                        self.inner.bots.synced(&update);
                         let mut reads = self.inner.room_reads.lock().await;
                         forget_rooms(
                             &mut reads,
@@ -1315,6 +1323,7 @@ impl Core {
                     Err(RecvError::Lagged(_)) => {
                         self.inner.room_reads.lock().await.clear();
                         self.inner.role_tags.clear();
+                        self.inner.bots.missed_updates();
                         self.inner.thread_watch.invalidate_lists();
                     }
                     Err(RecvError::Closed) => break,
@@ -1342,15 +1351,19 @@ impl Core {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
-                        Ok(update) => forget_rooms(
-                            &mut reads,
-                            &self.inner.role_tags,
-                            &self.inner.thread_watch,
-                            &update,
-                        ),
+                        Ok(update) => {
+                            self.inner.bots.synced(&update);
+                            forget_rooms(
+                                &mut reads,
+                                &self.inner.role_tags,
+                                &self.inner.thread_watch,
+                                &update,
+                            );
+                        }
                         Err(TryRecvError::Lagged(_)) => {
                             reads.clear();
                             self.inner.role_tags.clear();
+                            self.inner.bots.missed_updates();
                             self.inner.thread_watch.invalidate_lists();
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -1364,6 +1377,7 @@ impl Core {
                     }
                 }
             }
+            self.ask_for_missed_bots(&client);
             self.emit_room_state(&client).await;
         }
     }
@@ -1475,6 +1489,7 @@ impl Core {
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.role_tags.clear();
+        self.inner.bots.clear();
         self.inner.retention.clear();
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();

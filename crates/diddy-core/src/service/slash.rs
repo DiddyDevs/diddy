@@ -1,7 +1,7 @@
 //! What the composer's slash commands do in a room: moderation, the
-//! per-room profile, direct chats, bulk delete, server ACLs and the commands
-//! bots announce. The rules are in `moderation`, `server_acl`, `direct`,
-//! `slash_commands` and `bot_commands`; this is the Matrix glue.
+//! per-room profile, direct chats, bulk delete and server ACLs. The rules are
+//! in `moderation`, `server_acl`, `direct` and `slash_commands`; this is the
+//! Matrix glue.
 //!
 //! A child module of `service` like `membership`, to reach `Core`'s internals.
 
@@ -23,7 +23,6 @@ use tracing::warn;
 
 use super::{Core, CoreFuture};
 use crate::account_lists;
-use crate::bot_commands::{BotCommandList, COMMANDS_EVENT, parse_bot_commands};
 use crate::direct::{self, DIRECT_EVENT, DirectMap, MemberFacts};
 use crate::moderation::{
     MAX_REDACT_PAGES, ModerationAction, ModerationReport, PastEvent, REDACT_PAGE_SIZE,
@@ -358,37 +357,6 @@ impl Core {
                 .map_err(|err| anyhow!(failure_text(&err)))
                 .context(diddy_i18n::t!("Could not change the server list"))?;
             Ok(acl)
-        })
-    }
-
-    /// The commands the bots of the room announced (`dev.diddy.commands`).
-    pub fn bot_commands(&self, room_id: String) -> CoreFuture<Vec<BotCommandList>> {
-        let core = self.clone();
-        self.run(async move {
-            let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
-            let events = room
-                .get_state_events(StateEventType::from(COMMANDS_EVENT))
-                .await
-                .map_err(crate::tasks::error)?;
-            let mut lists = Vec::new();
-            for event in events {
-                let raw = match &event {
-                    matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) => {
-                        raw.json()
-                    }
-                    matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Stripped(
-                        raw,
-                    ) => raw.json(),
-                };
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-                    continue;
-                };
-                if let Some(list) = value.get("content").and_then(parse_bot_commands) {
-                    lists.push(list);
-                }
-            }
-            Ok(lists)
         })
     }
 }

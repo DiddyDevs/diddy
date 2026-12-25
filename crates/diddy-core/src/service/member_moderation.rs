@@ -54,7 +54,8 @@ impl Core {
                 }
                 None => (MemberStanding::Unknown, None),
             };
-            let senders = load_senders(&room).await;
+            let bots = core.inner.bots.known(room.room_id());
+            let senders = load_senders(&room, &bots).await;
             Ok(MemberModeration {
                 room_id,
                 user_id: user_id.to_string(),
