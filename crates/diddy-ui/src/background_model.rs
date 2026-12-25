@@ -7,7 +7,7 @@ use diddy_core::settings::{GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, Settings,
 pub enum MediaKind {
     /// A still picture or a GIF: drawn.
     Image,
-    /// An H.264 video in an MP4 or QuickTime container.
+    /// An H.264 or H.265 video in an MP4 or QuickTime container.
     Video,
 }
 
@@ -91,10 +91,10 @@ pub fn file_hint(file: Option<&str>) -> Option<&'static str> {
     match media_kind(file?) {
         Some(MediaKind::Image) => None,
         Some(MediaKind::Video) => Some(diddy_i18n::t!(
-            "Use H.264 video in MP4 or MOV format up to 128 MiB. Playback pauses when the window is inactive."
+            "Use H.264 or H.265 video in MP4 or MOV format up to 128 MiB. Playback pauses when the window is inactive."
         )),
         None => Some(diddy_i18n::t!(
-            "Choose a picture, GIF or H.264 video in an MP4 or MOV file."
+            "Choose a picture, GIF, or an H.264 or H.265 video in an MP4 or MOV file."
         )),
     }
 }

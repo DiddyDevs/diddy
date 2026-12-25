@@ -53,7 +53,7 @@ impl VideoStream {
         min_interval: Duration,
     ) -> Result<Self> {
         let mut decoder = VideoDecoder::new(file, start, max_size)?;
-        decoder.min_interval = min_interval;
+        decoder.set_min_interval(min_interval);
         let info = decoder.info();
         let (commands, command_rx) = mpsc::channel();
         let (frame_tx, frames) = mpsc::sync_channel(AHEAD);

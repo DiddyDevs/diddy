@@ -16,12 +16,12 @@ use gpui::{
 };
 
 use super::media_message::play_failure;
-use super::video_message::{self, Shown, big_play_button, paint_hook, position_bar};
+use super::video_message::{self, Shown, big_play_button, failure_cover, paint_hook, position_bar};
 use crate::animations::{self, Moving, Reel};
 use crate::audio_model::audio_time;
-use crate::components::{Button, Spinner, Tooltip, focus, h_flex, icon, v_flex};
+use crate::components::{Spinner, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::media_cache::{self, PlayState, SaveState};
+use crate::media_cache::{self, SaveState};
 use crate::media_model::{
     fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
 };
@@ -426,6 +426,11 @@ impl ImageViewer {
         self.media.kind == MediaKind::Video
     }
 
+    fn press_video(&self, cx: &mut Context<Self>) {
+        let state = video_message::shown(&self.media, Some(cx.entity_id()), cx);
+        video_message::press(&self.media, state.error.as_ref(), cx);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Space on a button reached with Tab presses that button.
         if event.keystroke.key == "space" && !self.focus.is_focused(window) {
@@ -434,7 +439,7 @@ impl ImageViewer {
         if self.is_video() {
             match event.keystroke.key.as_str() {
                 "escape" => self.close(cx),
-                "space" | "k" => video_player::toggle(&self.media, cx),
+                "space" | "k" => self.press_video(cx),
                 "m" => video_player::toggle_mute(cx),
                 key @ ("left" | "right") => {
                     let state = video_message::shown(&self.media, Some(cx.entity_id()), cx);
@@ -540,6 +545,7 @@ impl Render for ImageViewer {
         let video = self
             .is_video()
             .then(|| video_message::shown(&self.media, Some(cx.entity_id()), cx));
+        let external = media_cache::play_state(&self.media.source, cx).filter(|_| self.is_video());
         // A video's file is not a picture: its poster stands in until it plays.
         let original = self
             .original
@@ -670,7 +676,7 @@ impl Render for ImageViewer {
                                 // Clicking the picture itself must not close the viewer.
                                 cx.stop_propagation();
                                 if this.is_video() {
-                                    video_player::toggle(&this.media, cx);
+                                    this.press_video(cx);
                                 } else if !is_fitted(this.zoom) {
                                     this.drag = Some(event.position);
                                     cx.notify();
@@ -682,8 +688,18 @@ impl Render for ImageViewer {
                             el.cursor_pointer()
                                 .rounded(px(6.))
                                 .bg(hsla(0., 0., 0., 1.))
-                                .when(!state.active || state.paused || state.loading, |el| {
-                                    el.child(big_play_button(state.loading))
+                                .map(|el| match &state.error {
+                                    Some(failure) => el.child(failure_cover(
+                                        "viewer",
+                                        &self.media,
+                                        failure,
+                                        size,
+                                        cx,
+                                    )),
+                                    None if !state.active || state.paused || state.loading => {
+                                        el.child(big_play_button(state.loading))
+                                    }
+                                    None => el,
                                 })
                                 .when(state.active, |el| el.child(paint_hook(&self.media)))
                         }),
@@ -700,9 +716,15 @@ impl Render for ImageViewer {
                         .child(Spinner::new()),
                 )
             })
-            .when_some(video.as_ref().and_then(|v| v.error.clone()), |el, error| {
-                el.child(self.play_error(error, cx))
-            })
+            .children(play_failure(external.as_ref(), &theme).map(|line| {
+                div()
+                    .absolute()
+                    .bottom(px(BOTTOM + 8.))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(line)
+            }))
             .when(failed, |el| {
                 el.child(
                     div()
@@ -858,7 +880,6 @@ impl ImageViewer {
     /// Play/pause, the time, the position bar and mute.
     fn video_controls(&self, state: &Shown, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = video_player::muted(cx);
-        let toggle = self.media.clone();
         let label = play_label(state.active, state.paused);
         vec![
             control(
@@ -871,7 +892,7 @@ impl ImageViewer {
                 false,
             )
             .tooltip(move |_, cx| Tooltip::text(label, cx))
-            .on_click(move |_, _, cx| video_player::toggle(&toggle, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.press_video(cx)))
             .into_any_element(),
             div()
                 .flex_none()
@@ -901,43 +922,6 @@ impl ImageViewer {
             .on_click(|_, _, cx| video_player::toggle_mute(cx))
             .into_any_element(),
         ]
-    }
-
-    /// Says why the video could not play and offers the system's player.
-    fn play_error(&self, error: String, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let external = media_cache::play_state(&self.media.source, cx);
-        let opening = matches!(external, Some(PlayState::Opening));
-        let media = self.media.clone();
-        v_flex()
-            .absolute()
-            .bottom(px(BOTTOM + 8.))
-            .w_full()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(SharedString::from(diddy_i18n::t!(
-                        "Could not play: {{error}}",
-                        error = error
-                    ))),
-            )
-            .child(
-                Button::new(
-                    "viewer-play-outside",
-                    if opening {
-                        diddy_i18n::t!("Opening…")
-                    } else {
-                        diddy_i18n::t!("Play in your video player")
-                    },
-                )
-                .disabled(opening)
-                .on_click(move |_, _, cx| media_cache::play_externally(&media, cx)),
-            )
-            .children(play_failure(external.as_ref(), &theme))
-            .into_any_element()
     }
 }
 
