@@ -1,12 +1,13 @@
 //! The member list of the room whose member panel is open, kept up to date,
 //! with the room's power tags and bots.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result};
-use matrix_sdk::ruma::RoomId;
+use matrix_sdk::ruma::{RoomId, UserId};
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Room, RoomMemberships};
 use serde_json::Value;
@@ -19,14 +20,22 @@ use tracing::warn;
 use super::membership::power_level;
 use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
-use crate::membership::{MemberSummary, Membership, RoomMembers};
+use crate::membership::{MemberSummary, Membership, RoomMembers, shown_name};
 use crate::room_settings::{
     RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
 };
 use crate::senders::{BOT_COMMANDS_EVENT, BOT_EVENT, bots, parse_tags};
+use crate::timeline::{MemberProfile, member_profiles};
 
 /// A busy room changes many members at once; they are reported together.
 const SETTLE: Duration = Duration::from_millis(500);
+
+/// Somebody as the room knows them, see [`Core::room_people`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomPerson {
+    pub name: String,
+    pub avatar_url: Option<String>,
+}
 
 /// There is one member panel, so one watcher.
 #[derive(Default)]
@@ -87,8 +96,46 @@ impl Core {
         *current = Some((room_id, include_historic, task));
     }
 
-    /// The joined and invited members once, for autocomplete and for labelling
-    /// people in the call view. Unlike
+    /// The names and pictures of `users` in the room. Those this device does not
+    /// know yet are left out if the homeserver does not answer.
+    pub fn room_people(
+        &self,
+        room_id: String,
+        users: Vec<String>,
+    ) -> super::CoreFuture<HashMap<String, RoomPerson>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = client
+                .get_room(&RoomId::parse(&room_id)?)
+                .context("unknown room")?;
+            let users: Vec<_> = users
+                .iter()
+                .filter_map(|user| UserId::parse(user).ok())
+                .collect();
+            let known = |profiles: Option<HashMap<_, MemberProfile>>| profiles.unwrap_or_default();
+            let mut profiles = known(member_profiles(&room, &users).await);
+            if profiles.len() < users.len() {
+                // The room's members were never loaded whole.
+                if let Err(err) = room.members(RoomMemberships::JOIN).await {
+                    warn!("loading the members of a call failed: {err}");
+                }
+                profiles = known(member_profiles(&room, &users).await);
+            }
+            Ok(profiles
+                .into_iter()
+                .map(|(user_id, profile)| {
+                    let person = RoomPerson {
+                        name: shown_name(profile.name.as_deref(), user_id.as_str()).to_owned(),
+                        avatar_url: profile.avatar_url,
+                    };
+                    (user_id.to_string(), person)
+                })
+                .collect())
+        })
+    }
+
+    /// The joined and invited members once, for autocomplete. Unlike
     /// [`Core::open_members`] it does not watch and does not disturb the
     /// member panel.
     pub fn room_members(&self, room_id: String) -> super::CoreFuture<RoomMembers> {

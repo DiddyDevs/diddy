@@ -21,7 +21,7 @@ use crate::call_state::{self, CallPrefs, CallUiState};
 use crate::call_volume_model::{MemberVolume, Sound};
 use crate::companion_model::press_phone_microphone;
 use crate::components::v_flex;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::ActiveTheme as _;
 
 mod clock;
@@ -279,7 +279,7 @@ pub(super) struct Person {
 struct People {
     room_id: Option<String>,
     by_id: HashMap<String, Person>,
-    /// The users the last lookup was started for.
+    /// The users a lookup was started for.
     asked: HashSet<String>,
 }
 
@@ -399,6 +399,10 @@ impl CallView {
             cx.notify();
         })
         .detach();
+        redraw_on(&state, cx, |this: &Self, change, cx| {
+            let calls = &this.state.read(cx).calls;
+            *change == StateChange::CallActivity && calls.shows_call_view(&this.room)
+        });
         cx.on_release(|this, cx| {
             for (_, painted) in this.images.drain() {
                 if let Some(image) = painted.image {
@@ -546,7 +550,7 @@ impl CallView {
         });
     }
 
-    /// Looks up names and avatars of `users` in `room_id`, once per set of people.
+    /// Looks up names and avatars of `users` in `room_id`, once for each of them.
     pub(super) fn ensure_people(
         &mut self,
         room_id: &str,
@@ -559,26 +563,29 @@ impl CallView {
                 ..People::default()
             };
         }
-        if users.iter().all(|user| self.people.asked.contains(user)) {
+        if users.is_subset(&self.people.asked) {
             return;
         }
-        self.people.asked.extend(users.iter().cloned());
-        let members = self.state.read(cx).core().room_members(room_id.to_owned());
+        let new: Vec<_> = users.difference(&self.people.asked).cloned().collect();
+        self.people.asked.extend(new.iter().cloned());
+        let people = self
+            .state
+            .read(cx)
+            .core()
+            .room_people(room_id.to_owned(), new);
         let room_id = room_id.to_owned();
         cx.spawn(async move |this, cx| {
-            let Ok(members) = members.await else { return };
+            let Ok(people) = people.await else { return };
             let _ = this.update(cx, |this, cx| {
                 if this.people.room_id.as_deref() != Some(room_id.as_str()) {
                     return;
                 }
-                for member in &members.members {
-                    this.people.by_id.insert(
-                        member.user_id.clone(),
-                        Person {
-                            name: member.name().to_owned(),
-                            avatar_url: member.avatar_url.clone(),
-                        },
-                    );
+                for (user_id, person) in people {
+                    let person = Person {
+                        name: person.name,
+                        avatar_url: person.avatar_url,
+                    };
+                    this.people.by_id.insert(user_id, person);
                 }
                 cx.notify();
             });

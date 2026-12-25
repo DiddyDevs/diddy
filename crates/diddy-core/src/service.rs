@@ -72,6 +72,7 @@ mod homeserver;
 mod ignored_users;
 mod member_moderation;
 mod members;
+pub use members::RoomPerson;
 mod membership;
 mod message_actions;
 mod message_trust;
