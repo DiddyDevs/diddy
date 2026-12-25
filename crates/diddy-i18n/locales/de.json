@@ -1378,6 +1378,8 @@
     "Language of the Diddy interface. Messages and names stay as they are.": "Sprache der Diddy-Oberfläche. Nachrichten und Namen bleiben, wie sie sind.",
     "Translate Diddy": "Diddy übersetzen",
     "Export a file with every text, translate it and load it here. How it works: docs/translating.md.": "Exportiere eine Datei mit allen Texten, übersetze sie und lade sie hier. So funktioniert es: docs/translating.md.",
+    "Remove Diddy's copy of this file?": "Diddys Kopie dieser Datei entfernen?",
+    "This language file cannot be used. Load a corrected one, or remove it.": "Diese Sprachdatei kann nicht verwendet werden. Lade eine korrigierte oder entferne sie.",
     "Saved the template as {{path}}.": "Die Vorlage wurde als {{path}} gespeichert.",
     "Could not open the file dialog": "Der Dateidialog konnte nicht geöffnet werden",
     "Load language file": "Sprachdatei laden",

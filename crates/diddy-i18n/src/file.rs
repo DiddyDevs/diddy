@@ -28,6 +28,9 @@ use crate::plural::{self, Category};
 /// The biggest language file that may be loaded.
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// The longest name [`name_in`] takes from a file nobody checked.
+const MAX_NAME_CHARS: usize = 60;
+
 const META: &str = "_meta";
 const TEXTS: &str = "texts";
 const CONTEXTS: &str = "contexts";
@@ -474,6 +477,17 @@ pub fn load(text: &str, source: &LocaleFile) -> Result<LocaleFile, Vec<Problem>>
     Ok(file)
 }
 
+/// The language's own name in a file that [`load`] refused, if it still says
+/// one that fits a line.
+pub fn name_in(text: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let name = json.get(META)?.get("name")?.as_str()?.trim();
+    let fits = !name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control);
+    fits.then(|| name.to_owned())
+}
+
 /// The share of English texts `file` translates, 0 to 100, rounded down.
 pub fn completion(file: &LocaleFile, source: &LocaleFile) -> u8 {
     if source.entries.is_empty() {
@@ -729,6 +743,25 @@ mod tests {
             "\"Hello {{name}}\": The placeholder {{name}} is missing.\n\
              \"Hello {{name}}\": The placeholder {{name}} is missing.\n… and 1 more"
         );
+    }
+
+    #[test]
+    fn a_refused_file_still_says_its_language() {
+        let refused = german(r#""Hello {{name}}": "Hallo""#);
+        assert!(load(&refused, &source()).is_err());
+        assert_eq!(name_in(&refused).as_deref(), Some("Deutsch"));
+        for name in [
+            "1",
+            "\" \"",
+            "\"a\\nb\"",
+            &format!("\"{}\"", "x".repeat(61)),
+        ] {
+            let text = format!("{{\"_meta\": {{\"name\": {name}}}}}");
+            assert_eq!(name_in(&text), None, "{text}");
+        }
+        for text in ["", "[]", "{", r#"{"_meta": "Deutsch"}"#] {
+            assert_eq!(name_in(text), None, "{text}");
+        }
     }
 
     #[test]

@@ -2319,6 +2319,8 @@
     "Language of the Diddy interface. Messages and names stay as they are.": "Language of the Diddy interface. Messages and names stay as they are.",
     "Translate Diddy": "Translate Diddy",
     "Export a file with every text, translate it and load it here. How it works: docs/translating.md.": "Export a file with every text, translate it and load it here. How it works: docs/translating.md.",
+    "Remove Diddy's copy of this file?": "Remove Diddy's copy of this file?",
+    "This language file cannot be used. Load a corrected one, or remove it.": "This language file cannot be used. Load a corrected one, or remove it.",
     "Saved the template as {{path}}.": "Saved the template as {{path}}.",
     "Could not open the file dialog": "Could not open the file dialog",
     "Load language file": "Load language file",
