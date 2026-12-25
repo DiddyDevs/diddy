@@ -610,13 +610,16 @@ impl LinkPreview {
 pub fn preview_from_server(json: &str, page_url: &str) -> Option<LinkPreview> {
     let value: Value = serde_json::from_str(json).ok()?;
     let text = |key: &str, limit| value.get(key)?.as_str().and_then(|v| clean(v, limit));
-    let image = value.get("og:image")?.as_str().and_then(|image| {
-        if image.starts_with("mxc://") {
-            Some(PreviewImage::Mxc(image.to_owned()))
-        } else {
-            absolute_http(image, page_url).map(PreviewImage::Http)
-        }
-    });
+    let image = value
+        .get("og:image")
+        .and_then(Value::as_str)
+        .and_then(|image| {
+            if image.starts_with("mxc://") {
+                Some(PreviewImage::Mxc(image.to_owned()))
+            } else {
+                absolute_http(image, page_url).map(PreviewImage::Http)
+            }
+        });
     let preview = LinkPreview {
         title: text("og:title", 300),
         description: text("og:description", 600),
@@ -1547,6 +1550,11 @@ mod tests {
         let preview = preview_from_server(json, "https://e.com").expect("a card");
         assert_eq!(preview.title.as_deref(), Some("T"));
         assert_eq!(preview.image, Some(PreviewImage::Mxc("mxc://s/abc".into())));
+        // Many pages have no picture; their text is a card too.
+        let text = r#"{"og:title":"T","og:description":"D"}"#;
+        let preview = preview_from_server(text, "https://e.com").expect("a card");
+        assert_eq!(preview.title.as_deref(), Some("T"));
+        assert_eq!(preview.image, None);
         assert_eq!(preview_from_server("{}", "https://e.com"), None);
         assert_eq!(preview_from_server("not json", "https://e.com"), None);
         // A picture on a local address is not loaded.
