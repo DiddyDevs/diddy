@@ -20,7 +20,13 @@ const RED: u32 = 0xc92a2a;
 
 /// All cards, stacked below the top edge of the window; empty when nobody calls.
 pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
-    let calls = state.read(cx).calls.incoming();
+    let ui = &state.read(cx).calls;
+    // The call screen of a phone asks the same and lies under the cards.
+    let open = ui.screen();
+    let calls = ui.incoming().iter();
+    let calls: Vec<_> = calls
+        .filter(|call| Some(call.room_id.as_str()) != open)
+        .collect();
     if calls.is_empty() {
         return None;
     }
@@ -33,7 +39,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
             .right_0()
             .items_center()
             .gap(px(8.))
-            .children(calls.iter().map(|call| {
+            .children(calls.into_iter().map(|call| {
                 motion::appear(
                     card(state, call, cx),
                     SharedString::from(format!("incoming-{}", call.room_id)),
@@ -98,7 +104,14 @@ fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
             let state = state.clone();
             let room_id = call.room_id.clone();
             move |_, _, cx| {
-                state.update(cx, |state, cx| state.reveal_room(room_id.clone(), cx));
+                state.update(cx, |state, cx| {
+                    // On a phone the call lies over whatever the user was doing.
+                    if state.phone {
+                        state.show_call(room_id.clone(), cx);
+                    } else {
+                        state.reveal_room(room_id.clone(), cx);
+                    }
+                });
                 if joins {
                     join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
                 }

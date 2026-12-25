@@ -10,6 +10,7 @@ pub mod glide;
 pub mod nav;
 pub mod pan;
 pub mod pull;
+pub mod tap;
 
 /// The narrowest window with the columns side by side.
 const COLUMNS_FROM: f32 = 700.;
@@ -30,10 +31,13 @@ pub fn drawer_width(window: f32, beside_room: Pixels) -> Pixels {
 /// The smallest thing a finger hits reliably, by Apple's Human Interface Guidelines.
 pub const TOUCH_TARGET: f32 = 44.;
 
-/// The text size in percent. A message is 15 px at 100 %, and on a phone 16, a "callout".
+/// How much larger text is on a phone: a message is 15 px at 100 %, and there 16, a "callout".
+pub const PHONE_TEXT: f32 = 16. / 15.;
+
+/// The text size in percent.
 pub fn text_scale(setting: u16, phone: bool) -> u16 {
     if phone {
-        (f32::from(setting) * 16. / 15.).round() as u16
+        (f32::from(setting) * PHONE_TEXT).round() as u16
     } else {
         setting
     }
@@ -58,7 +62,8 @@ pub struct Open {
     pub threads: bool,
     pub thread: bool,
     pub members: bool,
-    pub call_chat: bool,
+    /// The call screen. It lies over whatever it was opened from.
+    pub call: bool,
     pub page: bool,
     pub room: bool,
 }
@@ -69,11 +74,11 @@ pub enum Screen {
     Room,
     /// A page such as a search or the notifications. It can also lie over a room.
     Page,
-    CallChat,
     /// The list of a room's threads.
     Threads,
     Thread,
     Members,
+    Call,
 }
 
 /// The screens over the lists, the topmost last.
@@ -82,10 +87,10 @@ pub fn screens(open: Open) -> Vec<Screen> {
         (open.room, Screen::Room),
         (open.page, Screen::Page),
         // The parts of a room are under the page, so they do not show.
-        (open.call_chat && !open.page, Screen::CallChat),
         (open.threads && !open.page, Screen::Threads),
         (open.thread && !open.page, Screen::Thread),
         (open.members, Screen::Members),
+        (open.call, Screen::Call),
     ]
     .into_iter()
     .filter_map(|(open, screen)| open.then_some(screen))
@@ -161,7 +166,7 @@ mod tests {
             threads: true,
             thread: true,
             members: true,
-            call_chat: true,
+            call: true,
             page: false,
             room: true,
         };
@@ -175,7 +180,7 @@ mod tests {
                 Back::Screen(Screen::Threads) => open.threads = false,
                 Back::Screen(Screen::Thread) => open.thread = false,
                 Back::Screen(Screen::Members) => open.members = false,
-                Back::Screen(Screen::CallChat) => open.call_chat = false,
+                Back::Screen(Screen::Call) => open.call = false,
                 Back::Screen(Screen::Page) => open.page = false,
                 Back::Screen(Screen::Room) => open.room = false,
             }
@@ -187,10 +192,10 @@ mod tests {
                 Back::Search,
                 Back::Viewer,
                 Back::Profile,
+                Back::Screen(Call),
                 Back::Screen(Members),
                 Back::Screen(Thread),
                 Back::Screen(Threads),
-                Back::Screen(CallChat),
                 Back::Screen(Room)
             ]
         );
@@ -202,11 +207,28 @@ mod tests {
             room: true,
             page: true,
             thread: true,
-            call_chat: true,
             members: true,
             ..Open::default()
         };
         assert_eq!(screens(open), [Screen::Room, Screen::Page, Screen::Members]);
         assert!(screens(Open::default()).is_empty());
+    }
+
+    #[test]
+    fn a_call_lies_over_what_it_was_opened_from_and_leaves_it_as_it_was() {
+        let chat = Open {
+            room: true,
+            ..Open::default()
+        };
+        let call = Open { call: true, ..chat };
+        assert_eq!(screens(call), [Screen::Room, Screen::Call]);
+        assert_eq!(back(call), Some(Back::Screen(Screen::Call)));
+        assert_eq!(screens(chat), [Screen::Room]);
+        // From the bar over the lists.
+        let lists = Open {
+            call: true,
+            ..Open::default()
+        };
+        assert_eq!(screens(lists), [Screen::Call]);
     }
 }

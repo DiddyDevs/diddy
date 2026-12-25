@@ -184,6 +184,7 @@ fn tab_bar(cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .relative()
         .occlude()
+        .child(super::patient())
         .flex_none()
         .h(px(TAB_BAR))
         .mx(px(SIDE))

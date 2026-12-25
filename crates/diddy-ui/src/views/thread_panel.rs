@@ -1056,6 +1056,15 @@ impl ThreadPanel {
             }
         };
 
+        // On a phone it has the grid of the room.
+        let phone = theme.cell.is_some();
+        let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
+        let columns = crate::timeline_model::columns(scale, true);
+        let (width, avatar_size) = if phone {
+            (px(columns.gutter), px(columns.avatar))
+        } else {
+            (px(36.), AVATAR_SIZE)
+        };
         let quote = event
             .relations
             .in_reply_to
@@ -1070,8 +1079,8 @@ impl ThreadPanel {
                     &reply,
                     trust,
                     actions::QuoteKind::Reply,
-                    px(36.),
-                    AVATAR_SIZE,
+                    width,
+                    avatar_size,
                     &self.senders,
                     &handler,
                     cx,
@@ -1140,23 +1149,23 @@ impl ThreadPanel {
         };
 
         let gutter = if group_start {
-            div().w(px(36.)).flex_none().child(
+            div().w(width).flex_none().child(
                 actions::sender_link(
                     ElementId::NamedInteger("thread-sender-avatar".into(), ix as u64),
                     &event.sender,
                     cx,
                 )
-                .size(AVATAR_SIZE)
+                .size(avatar_size)
                 .child(
                     Avatar::new(event.sender.name.clone())
                         .seed(event.sender.id.clone())
                         .place(crate::avatar_motion_model::AvatarPlace::Chat)
                         .image(event.sender.avatar_url.clone())
-                        .size(AVATAR_SIZE),
+                        .size(avatar_size),
                 ),
             )
         } else {
-            div().w(px(36.)).flex_none()
+            div().w(width).flex_none()
         };
         let header = group_start.then(|| {
             h_flex()
@@ -1175,14 +1184,18 @@ impl ThreadPanel {
             .group(group.clone())
             .relative()
             .w_full()
-            .px_3()
+            .when(!phone, |row| row.px_3())
+            .when(phone, |row| row.px(px(crate::timeline_model::PHONE_EDGE)))
             // As large as the messages of the room.
             .text_size(fs(15.))
-            .line_height(fs(22.))
-            .pt(if group_start {
-                px(crate::timeline_model::group_gap(8., self.spacing))
-            } else {
-                px(0.)
+            .line_height(fs(crate::timeline_model::line_height(phone)))
+            .pt(match (group_start, phone) {
+                (true, _) => {
+                    let gap = if phone { 14. } else { 8. };
+                    px(crate::timeline_model::group_gap(gap, self.spacing))
+                }
+                (false, true) => px(2.),
+                (false, false) => px(0.),
             })
             // Mentions of us and replies to us, tinted like in the timeline.
             .when(for_me, |row| {

@@ -180,11 +180,18 @@ impl Sidebar {
             room_id: room.id.clone(),
             name: room.title().to_owned(),
         };
+        let voice = room.is_call_room;
         row.child(press_mark(cx.theme()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let room_id = room_id.clone();
-                this.state
-                    .update(cx, |state, cx| state.select_room(room_id, cx));
+                this.state.update(cx, |state, cx| {
+                    // Such a room is there for its call; the chat is one tap further.
+                    if voice {
+                        state.show_call(room_id, cx);
+                    } else {
+                        state.select_room(room_id, cx);
+                    }
+                });
             }))
             .on_mouse_down(
                 MouseButton::Right,

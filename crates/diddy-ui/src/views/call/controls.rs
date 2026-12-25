@@ -26,6 +26,7 @@ use crate::plugin_page;
 use crate::plugin_page_model::plugin_icon;
 use crate::state::on_phone;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::views::phone;
 
 /// Between a button and the menu it opens.
 const MENU_GAP: Pixels = px(8.);
@@ -137,6 +138,10 @@ impl CallView {
 
     fn toggle_chat(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
+            if state.phone {
+                state.show_chat_of_call(cx);
+                return;
+            }
             state.calls.chat_open = !state.calls.chat_open;
             cx.notify();
         });
@@ -389,8 +394,8 @@ impl CallView {
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let label = call_state::leave_label(&session.status);
-        let phone = on_phone(cx);
-        let side = if phone {
+        let on_a_phone = on_phone(cx);
+        let side = if on_a_phone {
             layout::PHONE_BUTTON
         } else {
             layout::BUTTON
@@ -403,7 +408,7 @@ impl CallView {
             .flex_none()
             .justify_center()
             .map(|el| {
-                if phone {
+                if on_a_phone {
                     el.rounded_full()
                 } else {
                     el.rounded(radius::ROW)
@@ -417,7 +422,7 @@ impl CallView {
             .cursor_pointer()
             .hover(|el| el.opacity(0.9))
             .active(|el| el.opacity(0.8))
-            .child(icon(Icon::PhoneDown, px(if phone { 28. } else { 20. })).filled(true))
+            .child(icon(Icon::PhoneDown, px(if on_a_phone { 28. } else { 20. })).filled(true))
             .map(|el| {
                 if label_width.is_some() {
                     el.child(label)
@@ -425,11 +430,13 @@ impl CallView {
                     el.tooltip(move |_, cx| Tooltip::text(label, cx))
                 }
             })
-            .on_click(
-                cx.listener(|this, _, _, cx| {
-                    run_command(&this.state, cx, |core| core.leave_call())
-                }),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if on_a_phone {
+                    // The screen goes while the call ends.
+                    phone::go_back(window, cx);
+                }
+                run_command(&this.state, cx, |core| core.leave_call())
+            }))
     }
 
     /// The bar for `width` pixels, with what there is to tell above it.
@@ -473,12 +480,12 @@ impl CallView {
         let toasts = self.toasts(session, companion.as_ref(), width, cx);
 
         let card = if phone {
+            // Loose buttons over the width of the screen, as in the calls of the system.
             h_flex()
-                .bg(theme.menu)
                 .flex_none()
-                .gap(px(layout::BAR_GAP))
-                .p(px(layout::BAR_PADDING))
-                .rounded_full()
+                .w_full()
+                .max_w(px(layout::PHONE_BAR_MOST))
+                .justify_between()
         } else {
             control_card(&theme)
         };
@@ -532,8 +539,8 @@ impl CallView {
             .flex_none()
             .items_center()
             .gap(px(8.))
-            .pt(px(4.))
-            .px(px(16.))
+            .pt(px(if phone { 12. } else { 4. }))
+            .px(px(if phone { layout::PHONE_BAR_MARGIN } else { 16. }))
             // The home indicator brings enough space of its own.
             .pb(crate::views::phone::home_indicator().max(px(16.)))
             .children(toasts)
@@ -560,12 +567,24 @@ impl CallView {
                 .py(px(4.))
                 .pl(px(12.))
                 .pr(px(8.))
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(theme.rim)
-                .bg(theme.menu)
-                .shadow(theme.shadow_1())
-                .text_size(fs(font_size::CAPTION))
+                .map(|el| {
+                    if phone {
+                        // Calm: no frame, no shadow, and lines as tight as a footnote's.
+                        return el
+                            .w_full()
+                            .rounded(px(16.))
+                            .bg(theme.secondary)
+                            .py(px(8.))
+                            .text_size(px(13.))
+                            .line_height(px(18.));
+                    }
+                    el.rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(theme.rim)
+                        .bg(theme.menu)
+                        .shadow(theme.shadow_1())
+                        .text_size(fs(font_size::CAPTION))
+                })
                 .child(
                     icon(if warning { Icon::Warning } else { Icon::Info }, px(16.)).color(
                         if warning {

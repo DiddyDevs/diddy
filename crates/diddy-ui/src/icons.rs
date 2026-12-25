@@ -10,6 +10,8 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     ArrowTop,
+    /// The way back in the bars of a phone, as bold as the system's.
+    Back,
     Ball,
     Bell,
     BellMute,
@@ -138,6 +140,7 @@ impl Icon {
             Icon::ArrowLeft => "icons/diddy/arrow-left.svg",
             Icon::ArrowRight => "icons/diddy/arrow-right.svg",
             Icon::ArrowTop => "icons/diddy/arrow-top.svg",
+            Icon::Back => "icons/diddy/back.svg",
             Icon::Ball => "icons/diddy/ball.svg",
             Icon::Bell => "icons/diddy/bell.svg",
             Icon::BellMute => "icons/diddy/bell-mute.svg",
@@ -266,6 +269,7 @@ impl Icon {
             Icon::ArrowLeft => "icons/diddy/arrow-left-filled.svg",
             Icon::ArrowRight => "icons/diddy/arrow-right-filled.svg",
             Icon::ArrowTop => "icons/diddy/arrow-top-filled.svg",
+            Icon::Back => "icons/diddy/back.svg",
             Icon::Ball => "icons/diddy/ball-filled.svg",
             Icon::Bell => "icons/diddy/bell-filled.svg",
             Icon::BellMute => "icons/diddy/bell-mute-filled.svg",
@@ -503,6 +507,10 @@ pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
     (
         "icons/diddy/arrow-top-filled.svg",
         include_bytes!("../../../assets/icons/diddy/arrow-top-filled.svg"),
+    ),
+    (
+        "icons/diddy/back.svg",
+        include_bytes!("../../../assets/icons/diddy/back.svg"),
     ),
     (
         "icons/diddy/ball.svg",

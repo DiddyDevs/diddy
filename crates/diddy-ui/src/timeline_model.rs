@@ -340,13 +340,22 @@ pub struct Columns {
     pub compact: f32,
 }
 
+/// Left and right of the messages of a phone, which go from edge to edge.
+pub const PHONE_EDGE: f32 = 16.;
+
 /// The columns for text at `scale` (1 is 100 %).
-pub fn columns(scale: f32) -> Columns {
+pub fn columns(scale: f32, phone: bool) -> Columns {
+    // The text of a phone is larger to begin with, and a follow-up shows no time there.
+    let (scale, gutter) = if phone {
+        (scale / crate::phone_model::PHONE_TEXT, 46.)
+    } else {
+        (scale, 54.)
+    };
     // Smaller text does not make people harder to recognise.
     let scale = scale.max(1.);
     Columns {
         avatar: (36. * scale).round(),
-        gutter: (54. * scale).round(),
+        gutter: (gutter * scale).round(),
         compact: (COMPACT_COLUMN * scale).round(),
     }
 }
@@ -374,10 +383,22 @@ pub fn group_gap(default_gap: f32, spacing: MessageSpacing) -> f32 {
     (default_gap + spacing.pixels() - MessageSpacing::default().pixels()).max(0.)
 }
 
+/// How high a line of a message of 15 px is, all at 100 %.
+pub const fn line_height(phone: bool) -> f32 {
+    if phone { 20. } else { 22. }
+}
+
+/// How wide a message of a phone is.
+pub fn phone_message_width(window: f32, scale: f32) -> f32 {
+    window - 2. * PHONE_EDGE - columns(scale, true).gutter
+}
+
 /// The space above and below the content of a message row. A `tinted` row (a
 /// mention of me) needs some on both sides.
-pub fn row_padding(group_start: bool, tinted: bool) -> (f32, f32) {
+pub fn row_padding(group_start: bool, tinted: bool, phone: bool) -> (f32, f32) {
     match (group_start, tinted) {
+        (true, false) if phone => (4., 1.),
+        (false, false) if phone => (1., 1.),
         (_, true) => (4., 4.),
         (true, false) => (4., 2.),
         (false, false) => (2., 2.),
@@ -1251,8 +1272,8 @@ mod tests {
 
     #[test]
     fn follow_ups_sit_closer_than_groups() {
-        let (group, _) = row_padding(true, false);
-        let (follow_up, below) = row_padding(false, false);
+        let (group, _) = row_padding(true, false, false);
+        let (follow_up, below) = row_padding(false, false, false);
         assert!(follow_up + below < group + below + group_gap(12., MessageSpacing::default()));
         // The action bar reaches into the gap above a group, not over its text.
         let gap = group_gap(12., MessageSpacing::default());
@@ -1267,13 +1288,28 @@ mod tests {
 
     #[test]
     fn compact_text_starts_after_its_column() {
-        let columns = columns(1.);
+        let columns = columns(1., false);
         assert_eq!(body_indent(MessageLayout::Modern, columns), 54.);
         assert_eq!(body_indent(MessageLayout::Bubble, columns), 54.);
         assert_eq!(
             body_indent(MessageLayout::Compact, columns),
             COMPACT_COLUMN + 8.
         );
+    }
+
+    #[test]
+    fn the_text_of_a_phone_starts_on_its_grid() {
+        let at_100 = f32::from(crate::phone_model::text_scale(100, true)) / 100.;
+        let columns_100 = columns(at_100, true);
+        assert_eq!(columns_100.avatar, 36.);
+        assert_eq!(PHONE_EDGE + columns_100.gutter, 62.);
+        assert_eq!(phone_message_width(393., at_100), 393. - 62. - 16.);
+        // Large text takes the avatar along, small text does not make it smaller.
+        let large = columns(at_100 * 1.4, true);
+        assert!(large.gutter > columns_100.gutter && large.avatar > 36.);
+        let small = columns(at_100 * 0.8, true);
+        assert_eq!(small.avatar, columns_100.avatar);
+        assert_eq!(small.gutter, columns_100.gutter);
     }
 
     #[test]
@@ -1297,7 +1333,10 @@ mod tests {
         // "12:08 AM" at 11 px: 8 letters of at most 6.2 px on average.
         for percent in [75, 100, 120, 140, 150] {
             let scale = percent as f32 / 100.;
-            assert!(8. * 6.2 * scale < columns(scale).gutter, "{percent} %");
+            assert!(
+                8. * 6.2 * scale < columns(scale, false).gutter,
+                "{percent} %"
+            );
         }
     }
 

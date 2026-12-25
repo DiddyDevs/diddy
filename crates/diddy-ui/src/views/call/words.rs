@@ -26,6 +26,25 @@ pub fn people_line(names: &[String], total: usize) -> Option<String> {
     })
 }
 
+/// The same for a strip, which has room for one name.
+pub fn in_call_line(name: &str, total: usize) -> String {
+    if total == 1 {
+        diddy_i18n::t!("{{name}} is in a call", name = name)
+    } else {
+        diddy_i18n::tn!(
+            "{{count}} person is in a call",
+            "{{count}} people are in a call",
+            total
+        )
+    }
+}
+
+/// How many people `users` are: somebody with two devices counts once.
+pub fn people_count<'a>(users: impl Iterator<Item = &'a str>) -> String {
+    let people = users.collect::<std::collections::HashSet<_>>().len();
+    diddy_i18n::tn!("{{count}} person", "{{count}} people", people)
+}
+
 /// A call that cannot be joined or broke: what happened, what to do, and what
 /// the server said, for whoever looks into it.
 #[derive(Clone, Debug, PartialEq, Eq)]

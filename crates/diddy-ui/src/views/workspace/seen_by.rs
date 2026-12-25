@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use diddy_core::{EventCategory, ItemKind, TimelineItem, UserRef};
 use gpui::prelude::*;
@@ -6,8 +7,9 @@ use gpui::{AnyElement, Context, Window, div, px};
 
 use super::Workspace;
 use crate::components::{Avatar, Button, Modal, focus, h_flex, v_flex};
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
-use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
+use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, PHONE_EDGE};
 
 /// Most faces in the row.
 const MAX_FACES: usize = 4;
@@ -103,6 +105,10 @@ impl Workspace {
             .read(cx)
             .readers(own.as_deref())
             .filter(|readers| !readers.users.is_empty());
+        let phone = self.state.read(cx).phone;
+        if phone {
+            return self.phone_seen_by(readers, cx);
+        }
         // Room is kept for it, so that nothing moves when it appears.
         let line = |row: AnyElement| {
             h_flex()
@@ -175,6 +181,60 @@ impl Workspace {
                 }))
                 .into_any_element(),
         )
+    }
+
+    /// On a phone only their pictures, small and at the end of the messages. A tap says who.
+    fn phone_seen_by(&self, readers: Option<Rc<Readers>>, cx: &mut Context<Self>) -> AnyElement {
+        const PICTURE: f32 = 16.;
+        let ring = cx.theme().background;
+        // Room is kept for them, so that nothing moves when they come.
+        let line = h_flex()
+            .flex_none()
+            .w_full()
+            .h(px(PICTURE + 4.))
+            .justify_end()
+            .px(px(PHONE_EDGE - 2.));
+        let Some(readers) = readers else {
+            return line.into_any_element();
+        };
+        let label = seen_by_text(&readers.users).unwrap_or_default();
+        let faces = faces(&readers.users).iter().enumerate().map(|(at, user)| {
+            div()
+                .when(at > 0, |el| el.ml(px(-6.)))
+                .rounded_full()
+                .border_2()
+                .border_color(ring)
+                .child(
+                    Avatar::new(user.name.clone())
+                        .seed(user.id.clone())
+                        .image(user.avatar_url.clone())
+                        .size(px(PICTURE)),
+                )
+        });
+        line.child(
+            h_flex()
+                .id("seen-by")
+                .relative()
+                .flex_none()
+                .aria_label(label)
+                .children(faces)
+                // Larger than what one sees, for a finger.
+                .child(
+                    div()
+                        .id("seen-by-target")
+                        .absolute()
+                        .top(px(-10.))
+                        .right(px(-10.))
+                        .bottom(px(-8.))
+                        .min_w(px(TOUCH_TARGET))
+                        .left(px(-10.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.readers = Some(ReadersDialog::Latest);
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
     }
 
     /// The dialog listing everyone who read up to our last message, or up to

@@ -3,9 +3,11 @@
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
 mod tabs;
+mod taps;
 mod you;
 
 pub use tabs::{count_badge, floating, no_spaces, server_rail, tab_bar_room};
+pub use taps::{back_button_area, moves, patient};
 pub use you::YouView;
 
 use std::cell::Cell;
@@ -89,11 +91,13 @@ pub(crate) fn layers_changed() {
 }
 
 /// Keeps what is left of a pan from what shows up under it. Has to be drawn before everything
-/// that listens to scrolling: capture listeners run in the order they were painted.
+/// that listens to scrolling: capture listeners run in the order they were painted. Also hears of
+/// taps while something glides.
 pub fn follow_pans() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, _, window, _| {
+            taps::follow(window);
             window.on_mouse_event(|event: &ScrollEvent, phase, _, cx| {
                 if phase != DispatchPhase::Capture || event.source != ScrollSource::Touch {
                     return;
@@ -123,8 +127,9 @@ pub fn in_message(width: f32) -> f32 {
 
 /// What the screens keep clear of from this frame on, and what the window does so for all of them.
 pub(super) fn set_insets(insets: Insets, outside: Edges<Pixels>, phone: bool, window: &mut Window) {
-    // The avatar with the space around it, and the margin at the other edge.
-    let most = phone.then(|| f32::from(window.viewport_size().width) - 76. - 16.);
+    let width = window.viewport_size().width.into();
+    let scale = f32::from(window.rem_size()) / 16.;
+    let most = phone.then(|| crate::timeline_model::phone_message_width(width, scale));
     let moved = MESSAGE_WIDTH.replace(most) != most;
     let grown = OUTSIDE.replace(outside) != outside;
     if INSETS.replace(insets) != insets || moved || grown {
@@ -207,7 +212,15 @@ pub fn hear_back_gesture(
         move |_, _, window, _| {
             window.on_mouse_event(move |event: &BackGestureEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
-                    listener(event, window, cx);
+                    let phase = taps::slipped(event, window);
+                    listener(
+                        &BackGestureEvent {
+                            phase,
+                            ..event.clone()
+                        },
+                        window,
+                        cx,
+                    );
                 }
             });
         },
@@ -218,6 +231,8 @@ pub fn hear_back_gesture(
 
 /// How high the bars over a room and over the other screens are.
 pub const BAR: f32 = 54.;
+/// Before the first button of a bar and after the last.
+pub const BAR_MARGIN: f32 = 6.;
 
 /// The bar over a screen that goes back: its title beside the arrow, and what one does there at
 /// the end.
@@ -258,20 +273,24 @@ pub fn nav_bar_back_to(
 pub fn bar(background: Hsla, theme: &Theme) -> Div {
     let top = insets().top;
     h_flex()
+        .relative()
+        .child(patient())
         .flex_none()
         .w_full()
         .pt(top)
         .h(top + px(BAR))
-        .px(px(6.))
+        .px(px(BAR_MARGIN))
         .gap(px(2.))
         .bg(background)
         .border_b_1()
         .border_color(theme.border)
 }
 
+/// The way back at the start of a bar. It is as high as the bar and reaches to the edge of the
+/// screen, where thumbs come from.
 pub fn back_chevron(back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> IconButton {
-    IconButton::new("phone-back", Icon::ChevronLeft, diddy_i18n::t!("Back"))
-        .size(IconButtonSize::Large)
+    IconButton::new("phone-back", Icon::Back, diddy_i18n::t!("Back"))
+        .size(IconButtonSize::Back)
         .on_click(back)
 }
 
@@ -315,6 +334,19 @@ pub fn go_back(window: &mut Window, cx: &mut App) {
 /// the lists are on screen anyway.
 pub fn back_button(cx: &App) -> Option<IconButton> {
     crate::state::on_phone(cx).then(|| back_chevron(|_, window, cx| go_back(window, cx)))
+}
+
+/// The back button of a screen that is still sliding in.
+pub fn early_back() -> impl IntoElement {
+    div()
+        .id("phone-back-early")
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(BAR))
+        .h(insets().top + px(BAR))
+        .child(patient())
+        .on_click(|_, window, cx| go_back(window, cx))
 }
 
 /// Turns a long press that nothing under the finger wants for itself into a click with the right

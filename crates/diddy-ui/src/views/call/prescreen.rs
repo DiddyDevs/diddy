@@ -1,7 +1,7 @@
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{CallSessionView, CallStatus};
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, div, px};
+use gpui::{AnyElement, FontWeight, Stateful, div, px};
 
 use super::controls::sound_label;
 use super::mic_check::MicCheck;
@@ -19,7 +19,7 @@ const FACES: usize = 4;
 const WIDTH: f32 = 460.;
 
 /// A failed join or a call that broke, as a card with what to do.
-fn problem_card(problem: &Problem, theme: &Theme) -> gpui::Div {
+pub(super) fn problem_card(problem: &Problem, theme: &Theme) -> gpui::Div {
     v_flex()
         .w_full()
         .items_center()
@@ -230,8 +230,6 @@ impl CallView {
             .map_or_else(|| self.person(&own_id).name, |p| p.name().to_owned());
         let prefs = state.calls.prefs;
         let check = self.mic_check.as_ref().map(|(_, check)| check.clone());
-        let checking = check.is_some();
-        let room_id = room_id.to_owned();
         let below = if !prefs.microphone {
             h_flex()
                 .gap(px(6.))
@@ -245,25 +243,7 @@ impl CallView {
                 .items_center()
                 .gap(px(8.))
                 .children(check)
-                .child(
-                    Button::new(
-                        "call-check-mic",
-                        if checking {
-                            diddy_i18n::t!("Stop the check")
-                        } else {
-                            diddy_i18n::t!("Check microphone")
-                        },
-                    )
-                    .when(!checking, |button| button.before(icon(Icon::Mic, px(16.))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.mic_check = if this.mic_check.is_some() {
-                            None
-                        } else {
-                            Some((room_id.clone(), cx.new(MicCheck::new)))
-                        };
-                        cx.notify();
-                    })),
-                )
+                .child(self.mic_check_button(room_id, cx))
                 .into_any_element()
         };
         v_flex()
@@ -294,106 +274,140 @@ impl CallView {
             .child(below)
     }
 
+    pub(super) fn mic_check_button(&self, room_id: &str, cx: &mut Context<Self>) -> Button {
+        let checking = self.mic_check.is_some();
+        let room_id = room_id.to_owned();
+        Button::new(
+            "call-check-mic",
+            if checking {
+                diddy_i18n::t!("Stop the check")
+            } else {
+                diddy_i18n::t!("Check microphone")
+            },
+        )
+        .when(!checking, |button| button.before(icon(Icon::Mic, px(16.))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.mic_check = if this.mic_check.is_some() {
+                None
+            } else {
+                Some((room_id.clone(), cx.new(MicCheck::new)))
+            };
+            cx.notify();
+        }))
+    }
+
     /// The switches the call starts with, and their devices.
     fn join_switches(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let calls = &self.state.read(cx).calls;
-        let (prefs, chat_open) = (calls.prefs, calls.chat_open);
-        let tone = |off: bool| {
-            if off { Tone::Critical } else { Tone::Neutral }
-        };
-        let mic = split(
-            "pre-mic-split",
-            control_button(
-                "pre-mic",
-                if prefs.microphone {
-                    Icon::Mic
-                } else {
-                    Icon::MicMute
-                },
-                !prefs.microphone,
-                tone(!prefs.microphone),
-                if prefs.microphone {
-                    diddy_i18n::t!("Turn off microphone")
-                } else {
-                    diddy_i18n::t!("Turn on microphone")
-                },
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.mic_check = None;
-                this.state.update(cx, |state, cx| {
-                    state.calls.prefs.toggle_microphone();
-                    cx.notify();
-                });
-            })),
-            self.device_chevron(CallDeviceKind::Microphone, tone(!prefs.microphone), cx),
-            cx,
-        );
-        let sound = split(
-            "pre-sound-split",
-            control_button(
-                "pre-sound",
-                if prefs.sound {
-                    Icon::Headphone
-                } else {
-                    Icon::HeadphoneMute
-                },
-                !prefs.sound,
-                tone(!prefs.sound),
-                sound_label(!prefs.sound),
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |state, cx| {
-                    state.calls.prefs.toggle_sound();
-                    if !state.calls.prefs.microphone {
-                        this.mic_check = None;
-                    }
-                    cx.notify();
-                });
-            })),
-            self.device_chevron(CallDeviceKind::Speakers, tone(!prefs.sound), cx),
-            cx,
-        );
-        let camera_tone = if prefs.video {
-            Tone::Primary
-        } else {
-            Tone::Neutral
-        };
-        let camera = split(
-            "pre-camera-split",
-            control_button(
-                "pre-camera",
-                if prefs.video {
-                    Icon::VideoCamera
-                } else {
-                    Icon::VideoCameraMute
-                },
-                prefs.video,
-                camera_tone,
-                if prefs.video {
-                    diddy_i18n::t!("Turn off camera")
-                } else {
-                    diddy_i18n::t!("Turn on camera")
-                },
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.state.update(cx, |state, cx| {
-                    state.calls.prefs.video = !state.calls.prefs.video;
-                    cx.notify();
-                });
-            })),
-            self.device_chevron(CallDeviceKind::Camera, camera_tone, cx),
-            cx,
-        );
+        let chat_open = self.state.read(cx).calls.chat_open;
         h_flex()
             .justify_center()
             .gap(px(8.))
-            .child(mic)
-            .child(sound)
-            .child(camera)
+            .child(self.join_switch(CallDeviceKind::Microphone, cx))
+            .child(self.join_switch(CallDeviceKind::Speakers, cx))
+            .child(self.join_switch(CallDeviceKind::Camera, cx))
             .child(self.chat_button(chat_open, cx))
+    }
+
+    /// Whether the call starts with the microphone, the sound or the camera.
+    pub(super) fn join_switch(
+        &self,
+        kind: CallDeviceKind,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let prefs = self.state.read(cx).calls.prefs;
+        let tone = |off: bool| {
+            if off { Tone::Critical } else { Tone::Neutral }
+        };
+        match kind {
+            CallDeviceKind::Microphone => split(
+                "pre-mic-split",
+                control_button(
+                    "pre-mic",
+                    if prefs.microphone {
+                        Icon::Mic
+                    } else {
+                        Icon::MicMute
+                    },
+                    !prefs.microphone,
+                    tone(!prefs.microphone),
+                    if prefs.microphone {
+                        diddy_i18n::t!("Turn off microphone")
+                    } else {
+                        diddy_i18n::t!("Turn on microphone")
+                    },
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.mic_check = None;
+                    this.state.update(cx, |state, cx| {
+                        state.calls.prefs.toggle_microphone();
+                        cx.notify();
+                    });
+                })),
+                self.device_chevron(CallDeviceKind::Microphone, tone(!prefs.microphone), cx),
+                cx,
+            ),
+            CallDeviceKind::Speakers => split(
+                "pre-sound-split",
+                control_button(
+                    "pre-sound",
+                    if prefs.sound {
+                        Icon::Headphone
+                    } else {
+                        Icon::HeadphoneMute
+                    },
+                    !prefs.sound,
+                    tone(!prefs.sound),
+                    sound_label(!prefs.sound),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.update(cx, |state, cx| {
+                        state.calls.prefs.toggle_sound();
+                        if !state.calls.prefs.microphone {
+                            this.mic_check = None;
+                        }
+                        cx.notify();
+                    });
+                })),
+                self.device_chevron(CallDeviceKind::Speakers, tone(!prefs.sound), cx),
+                cx,
+            ),
+            CallDeviceKind::Camera => {
+                let camera_tone = if prefs.video {
+                    Tone::Primary
+                } else {
+                    Tone::Neutral
+                };
+                split(
+                    "pre-camera-split",
+                    control_button(
+                        "pre-camera",
+                        if prefs.video {
+                            Icon::VideoCamera
+                        } else {
+                            Icon::VideoCameraMute
+                        },
+                        prefs.video,
+                        camera_tone,
+                        if prefs.video {
+                            diddy_i18n::t!("Turn off camera")
+                        } else {
+                            diddy_i18n::t!("Turn on camera")
+                        },
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| {
+                            state.calls.prefs.video = !state.calls.prefs.video;
+                            cx.notify();
+                        });
+                    })),
+                    self.device_chevron(CallDeviceKind::Camera, camera_tone, cx),
+                    cx,
+                )
+            }
+        }
     }
 
     /// The room's call before we are in it, while we get in, and after it
@@ -474,6 +488,10 @@ impl CallView {
             )),
             _ => None,
         };
+        if on_phone(cx) {
+            let join = (!connecting).then_some(join);
+            return self.phone_prescreen(room_id, &users, problem, hint, dismiss, join, cx);
+        }
         let title = self.call_title(room_id, &users, problem.is_some(), cx);
         let body = match &problem {
             Some(problem) => problem_card(problem, &theme).into_any_element(),
@@ -505,15 +523,11 @@ impl CallView {
                             .child(body)
                             .children(hint)
                             .child(
-                                // One below the other on a phone, as wide as the screen.
-                                if on_phone(cx) {
-                                    v_flex().w_full().items_stretch()
-                                } else {
-                                    h_flex().justify_center()
-                                }
-                                .gap(px(12.))
-                                .children(dismiss)
-                                .child(join),
+                                h_flex()
+                                    .justify_center()
+                                    .gap(px(12.))
+                                    .children(dismiss)
+                                    .child(join),
                             ),
                     ),
             )

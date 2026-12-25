@@ -91,6 +91,15 @@ impl Tile {
     }
 }
 
+/// The only other person in a call nobody shows a picture in.
+pub(super) fn lone_voice(tiles: &[Tile]) -> Option<usize> {
+    let quiet = |tile: &Tile| !tile.share && !tile.waiting && tile.image.is_none();
+    match tiles {
+        [a, b] if quiet(a) && quiet(b) && a.own != b.own => Some(usize::from(a.own)),
+        _ => None,
+    }
+}
+
 /// What the name plate says.
 pub(super) fn plate_text(tile: &Tile) -> String {
     let name = &tile.name;
@@ -326,7 +335,7 @@ fn drawn(size: Size<Pixels>, shown: Size<Pixels>, scale: f32, fills: bool) -> Op
 impl CallView {
     /// Who a tile's menu is about; the person still being called and our own
     /// screen have none.
-    fn tile_user(&self, tile: &Tile) -> Option<(UserRef, String, Sound)> {
+    pub(super) fn tile_user(&self, tile: &Tile) -> Option<(UserRef, String, Sound)> {
         let (member_id, sound) = match (tile.key.strip_prefix("p:"), tile.key.strip_prefix("s:")) {
             (Some(member_id), _) => (member_id, Sound::Voice),
             (_, Some(member_id)) => (member_id, Sound::Stream),
@@ -748,6 +757,25 @@ mod tests {
         for gone in [size(0., 0.), size(400., 0.), size(400., -20.)] {
             assert_eq!(drawn(tile, gone, 1., true), None, "scrolled away");
         }
+    }
+
+    #[test]
+    fn a_call_for_two_without_pictures_shows_the_other_one() {
+        let own = || Tile {
+            own: true,
+            ..tile("p:1")
+        };
+        assert_eq!(lone_voice(&[own(), tile("p:2")]), Some(1));
+        assert_eq!(lone_voice(&[tile("p:2"), own()]), Some(0));
+        let share = Tile {
+            share: true,
+            ..tile("s:2")
+        };
+        assert_eq!(lone_voice(&[own(), share]), None);
+        assert_eq!(lone_voice(&[own()]), None, "nobody is there yet");
+        assert_eq!(lone_voice(&[own(), tile("p:2"), tile("p:3")]), None);
+        // The same person with another device is nobody else to look at.
+        assert_eq!(lone_voice(&[own(), own()]), None);
     }
 
     #[test]

@@ -14,9 +14,13 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{IconButton, Tooltip, focus, h_flex, icon, v_flex};
 use crate::emoji::BoardTab;
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
-use crate::timeline_model::COMPOSER_COLUMN_WIDTH;
+use crate::timeline_model::{COMPOSER_COLUMN_WIDTH, PHONE_EDGE, columns};
 use crate::views::phone;
+
+/// Beside the field of a phone.
+const PHONE_MARGIN: f32 = 10.;
 
 /// The longest name the placeholder spells out, so that it stays one line.
 const PLACEHOLDER_NAME: usize = 32;
@@ -217,7 +221,7 @@ impl Workspace {
                     .w_full()
                     .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
-                    .px(px(if phone { 10. } else { 16. }))
+                    .px(px(if phone { PHONE_MARGIN } else { 16. }))
                     .children(self.render_autocomplete(cx))
                     .child(self.send_later.bar.clone())
                     .child(card)
@@ -244,7 +248,7 @@ impl Workspace {
             .when(!phone, |el| el.child(self.render_seen_by(cx)))
             // Clear of the home indicator, or right on the keyboard.
             .when(phone, |el| {
-                el.pt(px(6.)).pb(px(8.) + phone::insets().bottom)
+                el.pt(px(4.)).pb(px(8.) + phone::insets().bottom)
             })
     }
 
@@ -252,8 +256,11 @@ impl Workspace {
     /// text, the emoji, and at its end the microphone or, once there is something to send, the
     /// arrow.
     fn phone_composer_row(&self, has_text: bool, recording: bool, cx: &mut Context<Self>) -> Div {
-        const HEIGHT: f32 = 42.;
+        const HEIGHT: f32 = TOUCH_TARGET;
         let theme = cx.theme().clone();
+        let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
+        let text_starts =
+            px(PHONE_EDGE + columns(scale, true).gutter - PHONE_MARGIN - TOUCH_TARGET);
         let end = if has_text && !recording {
             self.send_button(true, cx).into_any_element()
         } else {
@@ -262,7 +269,7 @@ impl Workspace {
         let add = h_flex()
             .id("attach")
             .flex_none()
-            .w(px(40.))
+            .w(px(TOUCH_TARGET))
             .h(px(HEIGHT))
             .justify_center()
             .child(
@@ -272,7 +279,7 @@ impl Workspace {
                     .justify_center()
                     .rounded_full()
                     .bg(theme.foreground.opacity(0.1))
-                    .child(icon(Icon::Plus, px(18.)))
+                    .child(icon(Icon::Plus, px(20.)))
                     .child(rounded_press_mark(px(15.), theme.ghost_active)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -283,11 +290,11 @@ impl Workspace {
             .id("emoji")
             .relative()
             .flex_none()
-            .w(px(36.))
+            .w(px(TOUCH_TARGET))
             .h(px(HEIGHT))
             .justify_center()
-            .child(icon(Icon::Smile, px(22.)).color(theme.muted_foreground))
-            .child(rounded_press_mark(px(18.), theme.ghost_active))
+            .child(icon(Icon::Smile, px(23.)).color(theme.muted_foreground))
+            .child(rounded_press_mark(px(HEIGHT / 2.), theme.ghost_active))
             .on_click(
                 cx.listener(|this, _, window, cx| this.toggle_board(BoardTab::Emoji, window, cx)),
             );
@@ -295,7 +302,6 @@ impl Workspace {
             .w_full()
             .items_end()
             .min_h(px(HEIGHT))
-            .px(px(2.))
             .rounded(px(HEIGHT / 2.))
             .bg(theme.input_background)
             .when(!recording, |row| {
@@ -304,7 +310,8 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .pl(px(4.))
+                            // Under the text of the messages.
+                            .pl(text_starts)
                             .child(self.composer.clone()),
                     )
                     .child(emoji)
@@ -345,7 +352,7 @@ impl Workspace {
             .justify_center()
             .map(|el| {
                 if phone {
-                    el.m(px(6.)).rounded_full()
+                    el.m(px(7.)).rounded_full()
                 } else {
                     el.rounded(radius::SMALL)
                 }

@@ -489,7 +489,12 @@ fn state_row_shell(
         .id(id)
         .w_full()
         .flex_none()
-        .pl(px(12.))
+        // The rows around it have 8 px more, and a phone's messages start at its own edge.
+        .pl(px(if theme.cell.is_some() {
+            model::PHONE_EDGE - 8.
+        } else {
+            12.
+        }))
         .pr(px(8.))
         .py(px(3.))
         .rounded(radius::ROW)

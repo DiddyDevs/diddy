@@ -141,7 +141,10 @@ const FIRST_TO_GO: [BarItem; 5] = [
 pub const BUTTON: f32 = 44.;
 pub const CHEVRON: f32 = 24.;
 /// The round buttons of a phone.
-pub const PHONE_BUTTON: f32 = 58.;
+pub const PHONE_BUTTON: f32 = 60.;
+/// Beside them, and the most they spread over.
+pub const PHONE_BAR_MARGIN: f32 = 20.;
+pub const PHONE_BAR_MOST: f32 = 420.;
 /// Between two buttons.
 pub const BAR_GAP: f32 = 8.;
 /// Around the bar's buttons, its border included.
@@ -214,12 +217,12 @@ pub fn phone_bar_layout() -> BarLayout {
     }
 }
 
-/// How wide the bar of a phone is.
+/// The least the buttons of a phone need, with a gap between them.
 #[cfg(test)]
 fn phone_bar_width(bar: &BarLayout) -> f32 {
     // Microphone, camera, "More" and the red button.
     let shown = FIRST_TO_GO.iter().filter(|item| bar.shows(**item)).count() + 4;
-    shown as f32 * (PHONE_BUTTON + BAR_GAP) - BAR_GAP + 2. * BAR_PADDING
+    shown as f32 * (PHONE_BUTTON + BAR_GAP) - BAR_GAP + 2. * PHONE_BAR_MARGIN
 }
 
 #[cfg(test)]
@@ -322,8 +325,7 @@ mod tests {
 
     #[test]
     fn the_bar_fits_the_narrowest_phone() {
-        // The bar has 12 px on either side.
-        assert!(phone_bar_width(&phone_bar_layout()) <= 375. - 24.);
+        assert!(phone_bar_width(&phone_bar_layout()) <= 375.);
     }
 
     #[test]

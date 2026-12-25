@@ -75,6 +75,12 @@ pub fn follow_touches() -> impl IntoElement {
                     later(turn, true, HOLD_BACK, window, cx);
                     later(turn, false, FORGOTTEN, window, cx);
                 }
+                // Somebody held on to the touch. If it was a tap, that follows.
+                if phase == DispatchPhase::Capture
+                    && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                {
+                    light(PRESS.get().turn, false, window);
+                }
             });
             window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && window.last_input_was_touch() {
