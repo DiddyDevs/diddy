@@ -22,9 +22,9 @@ use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 
 use crate::encoder_demand::{self, Watchers};
+use crate::share_quality::share_frame_size;
 #[cfg(any(target_os = "ios", feature = "test-control"))]
 use crate::share_quality::share_interval;
-use crate::share_quality::share_frame_size;
 use crate::view::{FrameSlot, ShareSource};
 
 /// Memory measurement against a real server (Linux only: reads `/proc`).
