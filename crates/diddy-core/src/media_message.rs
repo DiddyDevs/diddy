@@ -651,13 +651,29 @@ fn number_after(text: &str, prefix: &str) -> Option<u64> {
 /// The MIME type of a file: the content for pictures (the extension of a
 /// pasted or renamed file is unreliable), the extension for everything else.
 pub fn guess_mime(filename: &str, bytes: &[u8]) -> String {
-    if let Ok(format) = image::guess_format(bytes) {
+    if let Some(format) = picture_format(bytes) {
         return format.to_mime_type().to_owned();
     }
     mime_guess::from_path(filename)
         .first()
         .map(|m| m.to_string())
         .unwrap_or_else(|| "application/octet-stream".to_owned())
+}
+
+/// The format of a picture. BMP ("BM") and PNM ("P1" to "P7") begin with two
+/// letters that any text may begin with, so those need more than that.
+fn picture_format(bytes: &[u8]) -> Option<image::ImageFormat> {
+    let format = image::guess_format(bytes).ok()?;
+    let sure = match format {
+        // The size of the second header, at a fixed place; there are only these.
+        image::ImageFormat::Bmp => bytes
+            .get(14..18)
+            .is_some_and(|size| matches!(size, [12 | 16 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0])),
+        // Text itself: only the extension can tell.
+        image::ImageFormat::Pnm => false,
+        _ => true,
+    };
+    sure.then_some(format)
 }
 
 /// What we learn about a picture before uploading it.
@@ -1694,6 +1710,26 @@ mod tests {
         assert_eq!(guess_mime("whatever.bin", &png(2, 2)), "image/png");
         assert_eq!(guess_mime("notes.pdf", b"%PDF-1.7"), "application/pdf");
         assert_eq!(guess_mime("blob", b"zzz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_text_that_begins_like_a_picture_is_a_text() {
+        assert_eq!(
+            guess_mime("cars.txt", b"BMW, Audi, Fiat, Opel"),
+            "text/plain"
+        );
+        assert_eq!(
+            guess_mime("todo.txt", b"P1 fix the login\nP2"),
+            "text/plain"
+        );
+        assert_eq!(guess_mime("BMW.txt", b"BM"), "text/plain");
+        let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+        bmp.resize(70, 0);
+        assert_eq!(guess_mime("pasted", &bmp), "image/bmp");
+        assert_eq!(
+            guess_mime("scan.pbm", b"P1 1 1 0"),
+            "image/x-portable-bitmap"
+        );
     }
 
     #[test]
