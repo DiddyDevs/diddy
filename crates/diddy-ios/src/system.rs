@@ -48,7 +48,7 @@ pub fn native() -> Native {
         notification_access: |ask| Box::pin(notification_access(ask)),
         open_notification_settings: ios::open_notification_settings,
         set_app_icon,
-        glass: crate::glass::capsule,
+        tab_bar: crate::tab_bar::show,
     }
 }
 

@@ -26,14 +26,24 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Chats, Self::Spaces, Self::Activity, Self::You];
+    pub(super) const ALL: [Self; 4] = [Self::Chats, Self::Spaces, Self::Activity, Self::You];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Chats => diddy_i18n::t!("Chats"),
             Self::Spaces => diddy_i18n::t!("Spaces"),
             Self::Activity => diddy_i18n::t!("Activity"),
             Self::You => diddy_i18n::t!("You"),
+        }
+    }
+
+    /// The last one shows the own picture instead.
+    pub(super) fn icon(self) -> Option<Icon> {
+        match self {
+            Self::Chats => Some(Icon::Message),
+            Self::Spaces => Some(Icon::Category),
+            Self::Activity => Some(Icon::Bell),
+            Self::You => None,
         }
     }
 
@@ -64,7 +74,7 @@ impl Tab {
     }
 
     /// How much of it waits for the user.
-    fn badge(self, state: &AppState) -> usize {
+    pub(super) fn badge(self, state: &AppState) -> usize {
         match self {
             Self::Chats => {
                 let home = rail::unread_rooms(&RailSelection::Home, &state.rooms, &state.spaces);
@@ -86,16 +96,24 @@ impl Tab {
     }
 }
 
+/// A finger chose a tab in the system's own bar.
+pub fn choose_tab(index: usize, cx: &mut App) {
+    let (Some(&tab), Some(window)) = (Tab::ALL.get(index), crate::main_window(cx)) else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| tab.open(window, cx));
+}
+
 /// The bar floats: a capsule clear of the edges, over the end of the lists.
 const TAB_BAR: f32 = 60.;
-const SIDE: f32 = 20.;
-const GLYPH: f32 = 26.;
+pub(super) const SIDE: f32 = 20.;
+pub(super) const GLYPH: f32 = 26.;
 /// About as high as the bar of a call is with its margin.
 const CALL_BAR: f32 = 68.;
 
 /// How far the bar is from the edge of the screen: close over the home indicator, or a margin
 /// where there is none.
-fn under_bar(home_indicator: f32) -> f32 {
+pub(super) fn under_bar(home_indicator: f32) -> f32 {
     (home_indicator - 10.).max(12.)
 }
 
@@ -111,16 +129,15 @@ pub fn tab_bar_room(cx: &App) -> Pixels {
     px(TAB_BAR + under_bar(insets().bottom.into()) + 12. + call)
 }
 
-/// Lays what floats over the lists at the bottom of the screen. The bar is made of `glass` where
-/// the system has some, which shows the rows under it bent and blurred. Elsewhere they fade out
-/// under it, on a veil.
+/// Lays what floats over the lists at the bottom of the screen. The `system`'s own bar shows the
+/// rows under it bent and blurred. Under Diddy's they fade out, on a veil.
 pub fn floating(
     above: Vec<AnyElement>,
-    glass: Option<NativeView>,
+    system: Option<NativeView>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let veil = glass.is_none().then(|| {
+    let veil = system.is_none().then(|| {
         div()
             .absolute()
             .bottom_0()
@@ -133,6 +150,10 @@ pub fn floating(
                 gpui::linear_color_stop(theme.window.opacity(0.92), 1.),
             ))
     });
+    let bar = match system {
+        Some(system) => place_of_bar().child(system).into_any_element(),
+        None => tab_bar(cx).into_any_element(),
+    };
     v_flex()
         .absolute()
         .bottom_0()
@@ -140,35 +161,34 @@ pub fn floating(
         .w_full()
         .children(veil)
         .children(above)
-        .child(tab_bar(glass, cx))
+        .child(bar)
 }
 
-/// The tabs in a capsule. A room or page covers it.
-fn tab_bar(glass: Option<NativeView>, cx: &App) -> impl IntoElement + use<> {
+fn place_of_bar() -> gpui::Div {
+    div()
+        .relative()
+        .occlude()
+        .flex_none()
+        .h(px(TAB_BAR))
+        .mx(px(SIDE))
+        .mb(px(under_bar(insets().bottom.into())))
+}
+
+/// The tabs in a capsule of dark glass. A room or page covers it.
+fn tab_bar(cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let state = AppState::global(cx);
     let state = state.read(cx);
     let shown = Tab::shown(state);
-    let plain = plain_glass(&theme);
-    // Around a count: a gap in the colour of the bar, which glass does not have.
-    let around = if glass.is_some() {
-        theme.primary
-    } else {
-        plain
-    };
+    let glass = glass(&theme);
     let tabs = Tab::ALL.map(|tab| {
         let selected = tab == shown;
-        let glyph = |glyph: Icon| {
-            icon(glyph, px(GLYPH))
+        let picture = match tab.icon() {
+            Some(glyph) => icon(glyph, px(GLYPH))
                 .filled(selected)
                 .color(theme.foreground)
-                .into_any_element()
-        };
-        let picture = match tab {
-            Tab::Chats => glyph(Icon::Message),
-            Tab::Spaces => glyph(Icon::Category),
-            Tab::Activity => glyph(Icon::Bell),
-            Tab::You => own_picture(state, selected, &theme),
+                .into_any_element(),
+            None => own_picture(state, selected, &theme),
         };
         let count = tab.badge(state);
         div()
@@ -190,52 +210,36 @@ fn tab_bar(glass: Option<NativeView>, cx: &App) -> impl IntoElement + use<> {
                             .absolute()
                             .top(px(-7.))
                             .left(px(14.))
-                            .child(count_badge(count, around, &theme))
+                            .child(count_badge(count, glass, &theme))
                     })),
             )
             .on_click(move |_, window, cx| tab.open(window, cx))
     });
-    let bar = div()
-        .relative()
-        .occlude()
+    place_of_bar()
+        .flex()
+        .items_center()
         .child(super::patient())
-        .flex_none()
-        .h(px(TAB_BAR))
-        .mx(px(SIDE))
-        .mb(px(under_bar(insets().bottom.into())))
-        .rounded_full();
-    let bar = match glass {
-        // It has its own shape, edge and shadow.
-        Some(glass) => bar.child(div().absolute().inset_0().child(glass)),
-        None => bar
-            .bg(plain.opacity(0.9))
-            .border_1()
-            .border_color(
-                theme
-                    .foreground
-                    .opacity(if theme.dark { 0.14 } else { 0.08 }),
-            )
-            .shadow(vec![BoxShadow {
-                color: gpui::black().opacity(if theme.dark { 0.45 } else { 0.14 }),
-                offset: point(px(0.), px(6.)),
-                blur_radius: px(24.),
-                spread_radius: px(0.),
-                inset: false,
-            }]),
-    };
-    bar.child(
-        h_flex()
-            .relative()
-            .size_full()
-            .px(px(10.))
-            // Or a tap would also give the glass under it the keyboard.
-            .occlude()
-            .children(tabs),
-    )
+        .px(px(10.))
+        .rounded_full()
+        .bg(glass.opacity(0.9))
+        .border_1()
+        .border_color(
+            theme
+                .foreground
+                .opacity(if theme.dark { 0.14 } else { 0.08 }),
+        )
+        .shadow(vec![BoxShadow {
+            color: gpui::black().opacity(if theme.dark { 0.45 } else { 0.14 }),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .children(tabs)
 }
 
-/// What the bar is made of where the system has no glass: a little lighter than the lists under it.
-fn plain_glass(theme: &Theme) -> Hsla {
+/// What the bar is made of: a little lighter than the lists under it.
+fn glass(theme: &Theme) -> Hsla {
     if theme.dark {
         theme.window.blend(theme.foreground.opacity(0.09))
     } else {
@@ -280,11 +284,15 @@ pub fn count_badge(count: usize, around: Hsla, theme: &Theme) -> impl IntoElemen
         .text_size(px(11.))
         .line_height(px(14.))
         .font_weight(FontWeight::BOLD)
-        .child(if count > 99 {
-            "99+".to_owned()
-        } else {
-            count.to_string()
-        })
+        .child(count_text(count))
+}
+
+pub(super) fn count_text(count: usize) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    }
 }
 
 const TILE: f32 = 48.;

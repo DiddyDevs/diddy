@@ -5,7 +5,7 @@
 //! drawn before it goes to the window's layer, what is drawn after it to a second, transparent
 //! one, and the views lie between the two. The second one only exists while a view is shown.
 //!
-//! The views are shown, not used: fingers reach GPUI's elements over them.
+//! A finger reaches a view where GPUI says that nothing it drew covers the view there.
 
 use super::split::split;
 use gpui::{DevicePixels, NativeViewId, PlatformAtlas, ScaledPixels, Scene, Size};
@@ -154,9 +154,15 @@ impl WindowRenderer {
         }
     }
 
+    /// The native view that `part` belongs to.
+    pub(super) fn owner_of(&self, part: &UIView) -> Option<NativeViewId> {
+        let views = self.views.borrow();
+        let owner = views.iter().find(|(_, view)| part.isDescendantOfView(view));
+        owner.map(|(id, _)| *id)
+    }
+
     /// Puts `view` into the window, hidden until a scene has it.
     pub(super) fn attach(&self, id: NativeViewId, view: Retained<UIView>) -> Box<dyn Any> {
-        view.setUserInteractionEnabled(false);
         view.setHidden(true);
         // Beneath the overlay and what else is in the window, such as the fields of a sign-in.
         self.window_view.insertSubview_atIndex(&view, 0);

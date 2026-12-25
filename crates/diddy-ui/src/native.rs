@@ -4,11 +4,12 @@
 use std::ops::Range;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Focusable as _, Global, IntoElement, NativeView, Pixels,
-    Point, SharedString, Styled as _, SystemNotification, TextInputAction, WeakEntity, Window,
-    canvas, deferred,
+    AnyWindowHandle, App, Bounds, Context, Focusable as _, Global, Hsla, IntoElement, NativeView,
+    Pixels, Point, SharedString, Styled as _, SystemNotification, TextInputAction, WeakEntity,
+    Window, canvas, deferred,
 };
 
 use crate::components::TextInput;
@@ -141,26 +142,60 @@ pub struct Native {
     /// Changes the app icon on the home screen by the ID of [`crate::app_icon`], `None` back to
     /// the one the app came with, and tells what came of it.
     pub set_app_icon: fn(Option<&'static str>, IconAnswer),
-    /// A capsule of the system's own glass, in the look of the theme, to lay under something in
-    /// this window. `None` where the system has no such glass.
-    pub glass: fn(&mut Window, &mut App) -> Option<NativeView>,
+    /// The system's own bar with these tabs, for this window. It is asked for whenever it is
+    /// drawn, and answers a finger with [`choose_tab`]. `None` where the system has no bar of
+    /// glass.
+    pub tab_bar: fn(&TabBar, &mut Window, &mut App) -> Option<NativeView>,
 }
 
 impl Global for Native {}
 
-/// The glass of the tab bar, made once.
-struct Glass(Option<NativeView>);
+/// A picture in the system's tab bar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabPicture {
+    /// A PNG in the colour of the bar.
+    Glyph(Arc<Vec<u8>>),
+    /// A PNG in its own colours.
+    Photo(Arc<Vec<u8>>),
+    /// Letters on a disc, for someone without a picture.
+    Letters {
+        text: SharedString,
+        disc: Hsla,
+        color: Hsla,
+    },
+}
 
-impl Global for Glass {}
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemTab {
+    /// Only read out.
+    pub label: SharedString,
+    pub picture: TabPicture,
+    /// While it is the one on screen.
+    pub selected: TabPicture,
+    pub badge: Option<SharedString>,
+}
 
-pub(crate) fn glass(window: &mut Window, cx: &mut App) -> Option<NativeView> {
-    let make = native(cx)?.glass;
-    if let Some(Glass(made)) = cx.try_global() {
-        return made.clone();
-    }
-    let made = make(window, cx);
-    cx.set_global(Glass(made.clone()));
-    made
+/// The tab bar as the system is to show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabBar {
+    pub tabs: Vec<SystemTab>,
+    pub selected: usize,
+    pub dark: bool,
+    pub tint: Hsla,
+    pub badge: Hsla,
+    /// Pixels of the pictures to a point.
+    pub scale: f32,
+    /// How wide a picture is, in points.
+    pub picture: f32,
+    /// The space beside and under the place the bar is given, up to the edges of the screen: the
+    /// system's bar expects to have all of it and places itself in there.
+    pub side: f32,
+    pub under: f32,
+}
+
+/// A finger chose the tab at `index` in the system's bar.
+pub fn choose_tab(index: usize, cx: &mut App) {
+    crate::views::phone::choose_tab(index, cx);
 }
 
 /// What came of handing a file to the system.

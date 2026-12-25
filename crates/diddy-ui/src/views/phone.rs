@@ -3,12 +3,14 @@
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
 mod swipe;
+mod system_bar;
 mod tabs;
 mod taps;
 mod you;
 
 pub use swipe::{Swipes, hear_swipes, scrolls_sideways, swipeable};
-pub use tabs::{count_badge, floating, no_spaces, server_rail, tab_bar_room};
+pub use system_bar::system_bar;
+pub use tabs::{choose_tab, count_badge, floating, no_spaces, server_rail, tab_bar_room};
 pub use taps::{back_button_area, moves, patient};
 pub use you::YouView;
 

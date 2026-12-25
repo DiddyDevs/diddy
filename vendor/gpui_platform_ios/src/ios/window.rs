@@ -26,7 +26,8 @@ use gpui_platform_apple::main_thread_marker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message as _, define_class, msg_send,
+    sel,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -180,6 +181,19 @@ define_class!(
             }
         }
 
+        /// Diddy patch: a native view only gets the fingers that nothing over it takes.
+        #[unsafe(method_id(hitTest:withEvent:))]
+        fn hit_test(&self, point: CGPoint, event: Option<&UIEvent>) -> Option<Retained<UIView>> {
+            let hit: Option<Retained<UIView>> =
+                unsafe { msg_send![super(self), hitTest: point, withEvent: event] };
+            let hit = hit?;
+            let free = self
+                .ivars()
+                .with_window(|window| window.may_touch(&hit, point))
+                .unwrap_or(true);
+            Some(if free { hit } else { self.retain().into_super() })
+        }
+
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             self.handle_touches(touches, event, TouchPhase::Started);
@@ -303,6 +317,8 @@ pub(crate) struct IosWindowState {
     should_close_callback: CallbackSlot<Box<dyn FnMut() -> bool>>,
     /// Callback for hit test
     hit_test_callback: CallbackSlot<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    /// Diddy patch: which native view a finger reaches at a point.
+    native_view_callback: CallbackSlot<Box<dyn FnMut(Point<Pixels>) -> Option<gpui::NativeViewId>>>,
     /// Callback for close
     close_callback: CallbackSlot<Box<dyn FnOnce()>>,
     /// Callback for appearance changes
@@ -485,6 +501,7 @@ impl IosWindow {
             moved_callback: CallbackSlot::default(),
             should_close_callback: CallbackSlot::default(),
             hit_test_callback: CallbackSlot::default(),
+            native_view_callback: CallbackSlot::default(),
             close_callback: CallbackSlot::default(),
             appearance_changed_callback: CallbackSlot::default(),
             insets_changed_callback: CallbackSlot::default(),
@@ -569,6 +586,15 @@ impl IosWindowState {
                 .borrow_mut()
                 .extend([frame_observer, hide_observer]);
         }
+    }
+
+    /// Diddy patch: whether a finger at `point` may touch `hit`, a part of a native view or not.
+    fn may_touch(&self, hit: &UIView, point: CGPoint) -> bool {
+        let Some(owner) = self.renderer.lock().owner_of(hit) else {
+            return true;
+        };
+        let at = Point::new(px(point.x as f32), px(point.y as f32));
+        self.native_view_callback.with(|callback| callback(at)).flatten() == Some(owner)
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
@@ -1135,6 +1161,13 @@ impl PlatformWindow for IosWindow {
         // SAFETY: The caller passes a live `UIView`, and windows are only used on the main thread.
         let view = unsafe { Retained::retain(view.cast::<UIView>().as_ptr()) }?;
         Some(self.renderer.lock().attach(id, view))
+    }
+
+    fn on_hit_test_native_view(
+        &self,
+        callback: Box<dyn FnMut(Point<Pixels>) -> Option<gpui::NativeViewId>>,
+    ) {
+        self.native_view_callback.set(callback);
     }
 
     fn draw(&self, scene: &Scene) {

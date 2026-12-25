@@ -8,14 +8,14 @@ mod background;
 mod form;
 #[cfg(target_os = "ios")]
 mod form_fields;
-#[cfg(target_os = "ios")]
-mod glass;
 #[cfg(any(target_os = "ios", test))]
 mod keep_alive;
 #[cfg(target_os = "ios")]
 mod share;
 #[cfg(target_os = "ios")]
 mod system;
+#[cfg(target_os = "ios")]
+mod tab_bar;
 
 fn main() {
     #[cfg(target_os = "ios")]
