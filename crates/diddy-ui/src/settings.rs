@@ -1,7 +1,7 @@
 //! Persisted user preferences as a GPUI global. Every change is saved at once
 //! and redraws all windows, so the theme updates without a restart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use diddy_core::settings::Settings;
 use diddy_core::settings_file::{SettingsFile, SettingsProblem};
@@ -138,9 +138,22 @@ fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
     }
 }
 
+/// The folder with the settings and what belongs to them.
+struct DataFolder(PathBuf);
+
+impl Global for DataFolder {}
+
+pub fn data_folder(cx: &App) -> PathBuf {
+    cx.try_global::<DataFolder>()
+        .map(|folder| folder.0.clone())
+        .unwrap_or_default()
+}
+
 /// Loads the settings from `path` and makes them the global store.
 /// Call before the theme is initialised.
 pub fn init(path: PathBuf, cx: &mut App) {
+    let folder = path.parent().map(Path::to_path_buf);
+    cx.set_global(DataFolder(folder.unwrap_or_default()));
     let store = cx.new(|_| SettingsStore::new(path));
     cx.set_global(GlobalSettings(store));
     follow_system(cx);

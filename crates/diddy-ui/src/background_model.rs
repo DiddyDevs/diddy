@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use diddy_core::settings::{GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, Settings, stored_color};
 
@@ -65,10 +66,53 @@ impl AppBackground {
         }
     }
 
+    /// With the files where they are now, see [`locate`].
+    pub fn located(mut self, data: &Path) -> Self {
+        for file in [&mut self.image, &mut self.video].into_iter().flatten() {
+            *file = locate(file, data);
+        }
+        self
+    }
+
     /// Something is drawn, so the panels are translucent.
     pub fn is_shown(&self) -> bool {
         self.gradient.is_some() || self.image.is_some() || self.video.is_some()
     }
+}
+
+/// The folder of a background that Diddy keeps itself, beside the settings.
+const KEPT: &str = "background";
+
+/// Where the background file of the settings is. One that Diddy keeps itself is noted from the
+/// folder `data` on, as a phone gives that folder another name at every update.
+pub fn locate(file: &str, data: &Path) -> String {
+    if Path::new(file).starts_with(KEPT) {
+        data.join(file).to_string_lossy().into_owned()
+    } else {
+        file.to_owned()
+    }
+}
+
+/// Copies `chosen` into the folder `data` in place of the background kept there, and returns what
+/// the settings note of it. `stamp` tells it from the one before, which may have the same name.
+pub fn keep(chosen: &Path, data: &Path, stamp: u128) -> io::Result<String> {
+    let name = chosen.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let folder = PathBuf::from(KEPT).join(stamp.to_string());
+    fs::create_dir_all(data.join(&folder))?;
+    fs::copy(chosen, data.join(&folder).join(name))?;
+    for other in fs::read_dir(data.join(KEPT))? {
+        let other = other?.path();
+        if other != data.join(&folder) {
+            // Only takes up room.
+            let _ = fs::remove_dir_all(other);
+        }
+    }
+    Ok(folder.join(name).to_string_lossy().into_owned())
+}
+
+/// Deletes the background kept in the folder `data`, if there is one.
+pub fn forget(data: &Path) {
+    let _ = fs::remove_dir_all(data.join(KEPT));
 }
 
 fn video_gain(sound: bool, volume: u8) -> f32 {
@@ -118,6 +162,47 @@ mod tests {
             gradient_background: gradient,
             background_file: file.map(str::to_owned),
             ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_kept_background_is_found_after_the_data_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, after) = (dir.path().join("before"), dir.path().join("after"));
+        let chosen = dir.path().join("wall.png");
+        fs::write(&chosen, "first").unwrap();
+        let first = keep(&chosen, &before, 1).unwrap();
+        assert_eq!(fs::read(locate(&first, &before)).unwrap(), b"first");
+
+        // Another picture of the same name is another background, and the first one is gone.
+        fs::write(&chosen, "second").unwrap();
+        let second = keep(&chosen, &before, 2).unwrap();
+        assert_ne!(first, second);
+        assert!(!Path::new(&locate(&first, &before)).exists());
+
+        fs::remove_file(&chosen).unwrap();
+        fs::rename(&before, &after).unwrap();
+        assert_eq!(fs::read(locate(&second, &after)).unwrap(), b"second");
+
+        forget(&after);
+        assert!(!Path::new(&locate(&second, &after)).exists());
+        forget(&after);
+    }
+
+    #[test]
+    fn a_background_that_cannot_be_copied_leaves_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("wall.png");
+        fs::write(&chosen, "first").unwrap();
+        let first = keep(&chosen, dir.path(), 1).unwrap();
+        assert!(keep(&dir.path().join("gone.png"), dir.path(), 2).is_err());
+        assert_eq!(fs::read(locate(&first, dir.path())).unwrap(), b"first");
+    }
+
+    #[test]
+    fn a_background_on_a_computer_stays_where_it_is() {
+        for file in ["/home/a/background/wall.png", "C:\\Users\\a\\wall.png"] {
+            assert_eq!(locate(file, Path::new("/data")), file);
         }
     }
 
