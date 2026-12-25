@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -314,22 +315,6 @@ impl PluginStore {
             return Err(err);
         }
 
-        let target = self.root.join(&manifest.id);
-        let previous_data = target.join(DATA_DIR);
-        if previous_data.is_dir()
-            && let Err(err) = fs::rename(&previous_data, staging.join(DATA_DIR))
-        {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(err).context("could not keep the plugin's data");
-        }
-        if target.exists() {
-            fs::remove_dir_all(&target).context("could not remove the old version")?;
-        }
-        if let Err(err) = fs::rename(&staging, &target) {
-            let _ = fs::remove_dir_all(&staging);
-            return Err(err).context("could not move the plugin into place");
-        }
-
         let previous = state.plugins.get(&manifest.id);
         // An update keeps what the user set.
         let plugin_state = PluginState {
@@ -340,7 +325,10 @@ impl PluginStore {
         state
             .plugins
             .insert(manifest.id.clone(), plugin_state.clone());
-        self.save_state(&state)?;
+        let target = self.root.join(&manifest.id);
+        let placed = put_in_place(&self.root, &staging, &target, || self.save_state(&state));
+        let _ = fs::remove_dir_all(&staging);
+        placed?;
         Ok(InstalledPlugin {
             manifest: manifest.clone(),
             state: plugin_state,
@@ -407,10 +395,61 @@ impl PluginStore {
     }
 }
 
+/// Moves the new version from `staging` to `target` and gives it the data of
+/// the one that is there. `finish` is the last step. If any step fails, the
+/// installed version is back with its data: the user keeps what worked.
+fn put_in_place(
+    root: &Path,
+    staging: &Path,
+    target: &Path,
+    finish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let aside = tempdir_in(root)?;
+    let old = aside.join("old");
+    let updating = target.exists();
+    if updating && let Err(err) = fs::rename(target, &old) {
+        let _ = fs::remove_dir(&aside);
+        return Err(err).context("could not move the old version out of the way");
+    }
+    let (old_data, new_data) = (old.join(DATA_DIR), staging.join(DATA_DIR));
+    // The new version may bring a `data` folder of its own: only what was moved goes back.
+    let mut moved = false;
+    let placed = (|| {
+        if old_data.is_dir() {
+            fs::rename(&old_data, &new_data).context("could not keep the plugin's data")?;
+            moved = true;
+        }
+        fs::rename(staging, target).context("could not move the plugin into place")?;
+        finish()
+    })();
+    if placed.is_err() {
+        if moved {
+            let data = if new_data.is_dir() {
+                new_data
+            } else {
+                target.join(DATA_DIR)
+            };
+            fs::rename(data, &old_data).context("could not give back the plugin's data")?;
+        }
+        if target.exists() {
+            fs::remove_dir_all(target).context("could not remove the new version")?;
+        }
+        if updating {
+            fs::rename(&old, target).context("could not put the old version back")?;
+        }
+    }
+    // Only after an update there is something in it: the old version.
+    let _ = fs::remove_dir_all(&aside);
+    placed
+}
+
 fn tempdir_in(root: &Path) -> Result<PathBuf> {
+    /// Another install of this process may still use the folder before.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
     // A leading dot keeps staging folders out of `list` (not valid plugin ids).
-    for attempt in 0..100u32 {
-        let path = root.join(format!(".staging-{}-{attempt}", std::process::id()));
+    for _ in 0..100 {
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = root.join(format!(".staging-{}-{number}", std::process::id()));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -908,6 +947,59 @@ mod tests {
     /// Replaces the installed manifest of `id`, as a newer Diddy would see it.
     fn spoil(root: &Path, id: &str, manifest: &str) {
         fs::write(root.join(id).join(MANIFEST_FILE), manifest).expect("write");
+    }
+
+    /// Windows does not delete or move files that are open. The update deleted
+    /// the old version and its data first and then found out.
+    #[test]
+    fn a_failed_update_leaves_the_old_version_and_its_data() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let root = root.path();
+        let target = root.join("poll");
+        fs::create_dir_all(target.join(DATA_DIR)).expect("mkdir");
+        fs::write(target.join("version"), "old").expect("version");
+        fs::write(target.join(DATA_DIR).join("votes"), "12").expect("data");
+        let new_version = || {
+            let staging = tempdir_in(root).expect("staging");
+            fs::write(staging.join("version"), "new").expect("version");
+            staging
+        };
+        let read = |file: &str| fs::read_to_string(target.join(file)).expect(file);
+        let votes = format!("{DATA_DIR}/votes");
+        let left_behind = || fs::read_dir(root).expect("root").count() - 1;
+
+        // The last step fails.
+        let staging = new_version();
+        put_in_place(root, &staging, &target, || bail!("disk full")).expect_err("the save failed");
+        assert_eq!((read("version"), read(&votes)), ("old".into(), "12".into()));
+        assert_eq!(left_behind(), 0);
+
+        // The new version cannot be moved.
+        let missing = root.join("missing");
+        put_in_place(root, &missing, &target, || Ok(())).expect_err("nothing to move");
+        assert_eq!((read("version"), read(&votes)), ("old".into(), "12".into()));
+        assert_eq!(left_behind(), 0);
+
+        // The new version brings a folder where the data belongs.
+        let staging = new_version();
+        fs::create_dir(staging.join(DATA_DIR)).expect("mkdir");
+        fs::write(staging.join(DATA_DIR).join("plugin.wasm"), "").expect("entry");
+        put_in_place(root, &staging, &target, || Ok(())).expect_err("two data folders");
+        assert_eq!((read("version"), read(&votes)), ("old".into(), "12".into()));
+        fs::remove_dir_all(&staging).expect("as install does");
+        assert_eq!(left_behind(), 0);
+
+        let staging = new_version();
+        put_in_place(root, &staging, &target, || Ok(())).expect("update");
+        assert_eq!((read("version"), read(&votes)), ("new".into(), "12".into()));
+        assert_eq!(left_behind(), 0);
+
+        // A first install that fails leaves nothing.
+        let first = root.join("dice");
+        let staging = new_version();
+        put_in_place(root, &staging, &first, || bail!("disk full")).expect_err("the save failed");
+        assert!(!first.exists());
+        assert_eq!(left_behind(), 0);
     }
 
     #[test]
