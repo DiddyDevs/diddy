@@ -548,7 +548,7 @@ impl Core {
 
     /// Not the lock around it: whoever holds that while waiting for the sync or
     /// the store keeps every other command from its client.
-    async fn sync_service(&self) -> Option<Arc<SyncService>> {
+    pub(crate) async fn sync_service(&self) -> Option<Arc<SyncService>> {
         let active = self.inner.active.lock().await;
         active.as_ref().map(|active| active.sync.clone())
     }

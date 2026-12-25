@@ -43,6 +43,8 @@ use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
+#[cfg(feature = "livekit")]
+use matrix_sdk_ui::room_list_service::State as RoomList;
 use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::RecvError};
 #[cfg(not(feature = "livekit"))]
@@ -913,6 +915,21 @@ pub(crate) struct JoinPlan {
     pub announce: bool,
 }
 
+/// Whether a join has to find out who is in a call of the current format, which takes a look
+/// through the MatrixRTC SDK: several requests, the whole room state among them. Not when the
+/// format is settled already, nor when the synced sticky events, which is where that look would
+/// find a membership, have none (`has_membership`). They are not stored, so right after a start
+/// their absence says nothing until the room list has synced (`synced`).
+#[cfg(any(test, feature = "livekit"))]
+fn asks_for_current_call(
+    answering: bool,
+    in_legacy_call: bool,
+    has_membership: bool,
+    synced: bool,
+) -> bool {
+    !answering && !in_legacy_call && (has_membership || !synced)
+}
+
 /// Picks the format and the announcement for a join.
 ///
 /// * Answering an invitation, and joining a call that is running, use the
@@ -1060,7 +1077,16 @@ impl Core {
         // matrix-sdk only lists calls in the pre-2026 format; the current one
         // takes a look through the MatrixRTC SDK, and only when it matters.
         let in_legacy_call = !starts_call(&room_call_participants(&room), &own_user);
-        let in_current_call = if answering.is_none() && !in_legacy_call {
+        let synced = self
+            .sync_service()
+            .await
+            .is_some_and(|sync| sync.room_list_service().state().get() == RoomList::Running);
+        let in_current_call = if asks_for_current_call(
+            answering.is_some(),
+            in_legacy_call,
+            has_call_membership(&room),
+            synced,
+        ) {
             let members = diddy_call::observe::current_call_members(room.clone())
                 .await
                 .unwrap_or_default();
@@ -1318,6 +1344,17 @@ mod tests {
             assert_eq!(peak.get(), count.min(CALL_ACCESS_CONCURRENCY));
             assert_eq!(finished.get(), count);
         }
+    }
+
+    #[test]
+    fn starting_a_call_does_not_look_for_one_nobody_announced() {
+        assert!(!asks_for_current_call(false, false, false, true));
+        assert!(asks_for_current_call(false, false, true, true));
+        // Nothing synced yet: a call may be running all the same.
+        assert!(asks_for_current_call(false, false, false, false));
+        // The format is settled.
+        assert!(!asks_for_current_call(true, false, true, false));
+        assert!(!asks_for_current_call(false, true, true, false));
     }
 
     #[test]
