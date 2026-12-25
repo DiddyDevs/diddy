@@ -14,8 +14,9 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/diddy-xtask
-        # diddy-i18n is compiled in, language files included.
-        key: xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/xtask/Cargo.toml', 'crates/xtask/src/**', 'crates/diddy-i18n/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
+        # diddy-i18n is compiled in. Its language files are too, but only `xtask i18n` and tests
+        # read them and no job runs those from here, while every fourth pull request changes them.
+        key: xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/xtask/Cargo.toml', 'crates/xtask/src/**', 'crates/diddy-i18n/**', '!crates/diddy-i18n/locales/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}
     - if: steps.binary.outputs.cache-hit != 'true'
       uses: ./.github/actions/rust-toolchain
     - name: Build it
