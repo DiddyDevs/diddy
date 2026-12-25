@@ -186,12 +186,13 @@ define_class!(
         fn hit_test(&self, point: CGPoint, event: Option<&UIEvent>) -> Option<Retained<UIView>> {
             let hit: Option<Retained<UIView>> =
                 unsafe { msg_send![super(self), hitTest: point, withEvent: event] };
-            let hit = hit?;
-            let free = self
-                .ivars()
-                .with_window(|window| window.may_touch(&hit, point))
-                .unwrap_or(true);
-            Some(if free { hit } else { self.retain().into_super() })
+            hit.map(|hit| {
+                let free = self
+                    .ivars()
+                    .with_window(|window| window.may_touch(&hit, point))
+                    .unwrap_or(true);
+                if free { hit } else { self.retain().into_super() }
+            })
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]

@@ -13,7 +13,6 @@ use image::{ImageFormat, RgbaImage, imageops};
 
 use super::tabs::{GLYPH, SIDE, Tab, count_text, under_bar};
 use crate::components::initials;
-use crate::icons::Icon;
 use crate::native::{SystemTab, TabBar, TabPicture, native};
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
