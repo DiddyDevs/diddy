@@ -29,6 +29,11 @@ impl ThreadComposer {
         &self.edit_mentions
     }
 
+    /// For the custom emoji picked during an edit.
+    pub fn edit_mentions_mut(&mut self) -> &mut Vec<Mention> {
+        &mut self.edit_mentions
+    }
+
     /// An edit takes the composer, which holds `typed`.
     pub fn begin_edit(&mut self, mode: ComposerMode, mentions: Vec<Mention>, typed: &str) {
         if !self.is_editing() {

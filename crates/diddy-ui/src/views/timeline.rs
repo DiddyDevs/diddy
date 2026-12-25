@@ -507,13 +507,18 @@ impl TimelineView {
         available
     }
 
-    fn toggle_reaction(&self, event_id: String, key: String, cx: &mut Context<Self>) {
+    fn toggle_reaction(
+        &self,
+        event_id: String,
+        (key, shortcode): (String, Option<String>),
+        cx: &mut Context<Self>,
+    ) {
         if let Some(room_id) = self.room_id.clone() {
             let request = self
                 .state
                 .read(cx)
                 .core()
-                .toggle_reaction(room_id, None, event_id, key);
+                .toggle_reaction(room_id, None, event_id, key, shortcode);
             detach_logged(cx, request, "toggling the reaction");
         }
     }
@@ -711,23 +716,21 @@ impl TimelineView {
             return;
         };
         match action {
-            MessageAction::React(key) => self.toggle_reaction(event_id, key, cx),
+            MessageAction::React(key) => self.toggle_reaction(event_id, (key, None), cx),
             MessageAction::OpenPicker => {
-                let recents = self
-                    .state
-                    .read(cx)
-                    .core()
-                    .data_dir()
-                    .join("emoji-recents.json");
+                let Some(room_id) = self.room_id.clone() else {
+                    return;
+                };
+                let core = self.state.read(cx).core().clone();
                 self.picker = Some(ReactionPicker::open(
                     event_id,
-                    recents,
-                    window.mouse_position(),
+                    &core,
+                    room_id,
                     window,
                     cx,
                     |this: &mut Self, event_id, picked, _, cx| {
-                        if let crate::emoji::EmojiPickerEvent::Picked(emoji) = picked {
-                            this.toggle_reaction(event_id.to_owned(), emoji.clone(), cx);
+                        if let Some(emoji) = picked {
+                            this.toggle_reaction(event_id.to_owned(), emoji.reaction(), cx);
                         }
                         this.picker = None;
                         cx.notify();
@@ -960,30 +963,29 @@ impl TimelineView {
     }
 
     fn open_edit_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(event_id) = self.editing.as_ref().map(|edit| edit.event_id.clone()) else {
+        let (Some(event_id), Some(room_id)) = (
+            self.editing.as_ref().map(|edit| edit.event_id.clone()),
+            self.room_id.clone(),
+        ) else {
             return;
         };
-        let recents = self
-            .state
-            .read(cx)
-            .core()
-            .data_dir()
-            .join("emoji-recents.json");
+        let core = self.state.read(cx).core().clone();
         self.picker = Some(ReactionPicker::open(
             event_id,
-            recents,
-            window.mouse_position(),
+            &core,
+            room_id,
             window,
             cx,
             |this: &mut Self, event_id, picked, window, cx| {
-                if let crate::emoji::EmojiPickerEvent::Picked(emoji) = picked
+                if let Some(emoji) = picked
                     && let Some(edit) = this
                         .editing
-                        .as_ref()
+                        .as_mut()
                         .filter(|edit| edit.event_id == event_id)
                 {
+                    let text = emoji.write(&mut edit.mentions);
                     let input = edit.input.clone();
-                    input.update(cx, |input, cx| input.insert(emoji, window, cx));
+                    input.update(cx, |input, cx| input.insert(&text, window, cx));
                     input.focus_handle(cx).focus(window, cx);
                 }
                 this.picker = None;
