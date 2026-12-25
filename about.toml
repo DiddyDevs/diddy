@@ -9,6 +9,8 @@ targets = [
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
     "x86_64-pc-windows-msvc",
+    # The image of the browser client.
+    "wasm32-unknown-unknown",
 ]
 
 # The licenses we may ship alongside an AGPL-3.0-only work: the `allow` list of

@@ -34,14 +34,15 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=diddy-browser-target-${BUILDARCH},target=/src/target \
-    cargo build -p diddy-browser --locked --profile browser --target wasm32-unknown-unknown \
+    cargo build -p diddy-browser --locked --profile browser-release --target wasm32-unknown-unknown \
     && wasm-bindgen --target web --no-typescript --out-name diddy --out-dir /app \
-        target/wasm32-unknown-unknown/browser/diddy_browser.wasm \
+        target/wasm32-unknown-unknown/browser-release/diddy_browser.wasm \
     && wasm-opt --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int -Os -o /app/diddy_bg.wasm /app/diddy_bg.wasm \
     && cp -R crates/diddy-browser/web/. /app/ \
     && mkdir -p /app/licenses \
     && cp LICENSE /app/licenses/LICENSE.txt \
     && cp assets/fonts/LICENSE-*.txt /app/licenses/ \
+    && { [ ! -f THIRD_PARTY_NOTICES.md ] || cp THIRD_PARTY_NOTICES.md /app/licenses/THIRD_PARTY_NOTICES.txt; } \
     && cargo run -p diddy-browser-server --locked --release -- --compress /app
 
 FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS server

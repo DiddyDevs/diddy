@@ -12,7 +12,7 @@
 # list it in crates/xtask/src/notices.rs or packaging/licenses/bundled.md.
 
 [graph]
-# Only the platforms we ship; wasm/android-only dependencies would otherwise
+# Only the platforms we ship; android-only dependencies would otherwise
 # add noise that we never have to deal with.
 targets = [
     { triple = "x86_64-unknown-linux-gnu" },
@@ -20,6 +20,8 @@ targets = [
     { triple = "x86_64-apple-darwin" },
     { triple = "aarch64-apple-darwin" },
     { triple = "x86_64-pc-windows-msvc" },
+    # The image of the browser client.
+    { triple = "wasm32-unknown-unknown" },
 ]
 # The notices are generated with every feature enabled, so check them all here:
 # a license that only a non-default feature pulls in must not fail a release.
