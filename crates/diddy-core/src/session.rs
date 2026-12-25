@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::keychain::{Keychain, KeychainSecrets, app_keychain};
+use crate::paths::STORES;
 
 #[derive(Clone)]
 pub struct StoredSession {
@@ -157,6 +158,17 @@ fn keychain_account(user_id: &str, device_id: &str) -> String {
     format!("{user_id}/{device_id}")
 }
 
+/// Where the store of the session in the file `session` is now. The file has the whole path from
+/// the day of the sign-in, but iOS moves the data of an app to a folder with another name at every
+/// update, and a profile can be copied: the store beside the file is the one that belongs to it.
+fn moved_store(session: &Path, stored: PathBuf) -> PathBuf {
+    let beside = match (session.parent(), stored.file_name()) {
+        (Some(data), Some(name)) => data.join(STORES).join(name),
+        _ => return stored,
+    };
+    if beside.is_dir() { beside } else { stored }
+}
+
 /// Reads the stored session, fetching its secrets from the OS keychain
 /// when the file says they live there.
 pub fn load(path: &Path) -> Result<Option<StoredSession>> {
@@ -210,7 +222,7 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
     };
     Ok(Some(StoredSession {
         homeserver: file.homeserver,
-        store_dir: file.store_dir,
+        store_dir: moved_store(path, file.store_dir),
         store_passphrase,
         session,
     }))
@@ -490,6 +502,31 @@ mod tests {
 
     fn temp_dir() -> PathBuf {
         std::env::temp_dir().join(format!("diddy-session-{}", random_string(8)))
+    }
+
+    #[test]
+    fn the_store_is_found_after_the_data_moved() {
+        let dir = temp_dir();
+        let (before, after) = (dir.join("before"), dir.join("after"));
+        let keychain = MemoryKeychain::default();
+        let stored = sample(&before);
+        fs::create_dir_all(&stored.store_dir).unwrap();
+        save_with(&keychain, &before.join("session.json"), &stored).unwrap();
+
+        let store_of = |data: &Path| {
+            let session = load_with(&keychain, &data.join("session.json")).unwrap();
+            session.expect("the session is there").store_dir
+        };
+        assert_eq!(store_of(&before), before.join("stores/abc"));
+
+        // An update on an iPhone.
+        fs::rename(&before, &after).unwrap();
+        assert_eq!(store_of(&after), after.join("stores/abc"));
+
+        // A store somewhere else, or one that is gone, stays what the file says.
+        fs::remove_dir_all(after.join("stores")).unwrap();
+        assert_eq!(store_of(&after), before.join("stores/abc"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

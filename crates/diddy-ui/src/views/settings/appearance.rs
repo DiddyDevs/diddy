@@ -29,7 +29,7 @@ use super::kit::{
 use super::layout::Setting;
 use super::rows::Row;
 use crate::app_icon;
-use crate::background_model::{file_hint, is_video};
+use crate::background_model::{file_hint, forget, is_video, keep};
 use crate::components::{IconButton, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
@@ -1065,7 +1065,10 @@ impl SettingsView {
                         "background-clear",
                         diddy_i18n::t!("Remove"),
                         Tone::Quiet,
-                        |_, _, cx| prefs::edit(cx, |s| s.background_file = None),
+                        |_, _, cx| {
+                            prefs::edit(cx, |s| s.background_file = None);
+                            forget(&prefs::data_folder(cx));
+                        },
                     ))
                     .child(choose)
                     .into_any_element()
@@ -1145,30 +1148,44 @@ impl SettingsView {
             multiple: false,
             prompt: Some(diddy_i18n::t!("Choose background").into()),
         });
+        // A phone hands over a copy that does not last.
+        let folder = crate::native::native(cx).map(|_| prefs::data_folder(cx));
         cx.spawn(async move |this, cx| {
-            let result = picked.await;
-            this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        let path = path.to_string_lossy().into_owned();
-                        prefs::edit(cx, |s| s.background_file = Some(path));
-                    }
-                }
+            let chosen = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(err)) => {
-                    this.appearance.background_error = Some(
-                        diddy_i18n::t!(
-                            "Could not open the file dialog: {{error}}",
-                            error = format!("{:#}", err)
-                        )
-                        .into(),
+                    let error = diddy_i18n::t!(
+                        "Could not open the file dialog: {{error}}",
+                        error = format!("{:#}", err)
                     );
-                    cx.notify();
+                    return this.update(cx, |this, cx| this.background_failed(error, cx));
                 }
-                _ => {}
+                _ => None,
+            };
+            let Some(chosen) = chosen else { return Ok(()) };
+            let file = match folder {
+                Some(folder) => {
+                    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
+                    let stamp = now.map_or(0, |now| now.as_millis());
+                    cx.background_spawn(async move { keep(&chosen, &folder, stamp) })
+                        .await
+                }
+                None => Ok(chosen.to_string_lossy().into_owned()),
+            };
+            this.update(cx, |this, cx| match file {
+                Ok(file) => prefs::edit(cx, |s| s.background_file = Some(file)),
+                Err(error) => {
+                    let error = diddy_i18n::t!("Could not read the file: {{error}}", error = error);
+                    this.background_failed(error, cx);
+                }
             })
-            .ok();
         })
-        .detach();
+        .detach_and_log_err(cx);
+    }
+
+    fn background_failed(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.appearance.background_error = Some(error.into());
+        cx.notify();
     }
 }
 
