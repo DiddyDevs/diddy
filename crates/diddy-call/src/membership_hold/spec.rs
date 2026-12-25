@@ -169,7 +169,9 @@ impl Model for TwoPeople {
                 "◇□ (hung_up ⇒ ¬in_call)",
                 |_, s: &State| !s.hung_up || !s.in_call,
             ),
-            Rule::possible("a lapse is bridged", "∃◇ held", |_, s: &State| s.was_held),
+            Rule::possible("a lapse is bridged", "∃◇ held", |_, s: &State| {
+                s.was_held
+            }),
         ]
     }
 }

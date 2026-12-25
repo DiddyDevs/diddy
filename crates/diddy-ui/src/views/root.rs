@@ -269,7 +269,11 @@ impl DiddyRoot {
     fn focus_what_shows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.as_ref().filter(|_| self.settings_open);
         match (
-            keyboard_for(self.workspace_shown, settings.is_some(), self.intro.is_some()),
+            keyboard_for(
+                self.workspace_shown,
+                settings.is_some(),
+                self.intro.is_some(),
+            ),
             settings,
         ) {
             (Keyboard::Settings, Some(settings)) => settings.focus_handle(cx).focus(window, cx),

@@ -16,5 +16,6 @@ pub mod sdk;
 
 pub use sdk::{
     MediaKeyTrust, MembershipFilter, SdkMatrixBackend, TimelineIngest, media_key_trust,
-    refilter_memberships, remove_membership_filter, set_media_key_trust, set_membership_filter, timeline_ingest_from_raw,
+    refilter_memberships, remove_membership_filter, set_media_key_trust, set_membership_filter,
+    timeline_ingest_from_raw,
 };

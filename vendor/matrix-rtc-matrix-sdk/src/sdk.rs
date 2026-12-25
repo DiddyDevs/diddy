@@ -126,7 +126,8 @@ pub trait MembershipFilter: Send + Sync {
 /// Diddy: process-wide like [`VERIFIED_ONLY`], for the same reasons.
 static MEMBERSHIP_FILTER: RwLock<Option<Arc<dyn MembershipFilter>>> = RwLock::new(None);
 /// Diddy: the room for which the filter would answer differently now.
-static REFILTER: LazyLock<watch::Sender<String>> = LazyLock::new(|| watch::Sender::new(String::new()));
+static REFILTER: LazyLock<watch::Sender<String>> =
+    LazyLock::new(|| watch::Sender::new(String::new()));
 
 /// Diddy: sets the filter of the call about to run, in place of the one before.
 pub fn set_membership_filter(filter: Arc<dyn MembershipFilter>) {
