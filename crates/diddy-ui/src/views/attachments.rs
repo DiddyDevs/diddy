@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::theme::img;
 use diddy_core::chosen_files;
 use diddy_core::{
-    AttachmentRequest, AttachmentSource, Mention, SessionState, check_upload_size, format_size,
+    AttachmentRequest, AttachmentSource, SessionState, check_upload_size, format_size,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -28,6 +28,7 @@ use crate::media_model::is_previewable_image;
 use crate::room_files_model::RoomFiles;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::unsent_model::{self, Place, Unsent, UnsentFile};
 
 /// Most files that can wait at once; pasting a whole folder should not stall the UI.
 const MAX_STAGED: usize = 10;
@@ -114,6 +115,8 @@ pub enum AttachmentsEvent {
     Changed,
     /// Something was sent; the timeline should follow.
     Sent,
+    /// These files, and the text if the first is one of them, were not sent.
+    NotSent(Box<(Place, Unsent)>),
     /// The "Send" button of the board: send the files with the composer text.
     SendRequested,
 }
@@ -372,6 +375,16 @@ impl Attachments {
             self.notice = Some(problem);
             return None;
         }
+        Some(self.push_staged(name, size, source, preview))
+    }
+
+    fn push_staged(
+        &mut self,
+        name: String,
+        size: u64,
+        source: AttachmentSource,
+        preview: Option<Preview>,
+    ) -> u64 {
         // A collapsed board would hide what was just added.
         self.open = true;
         self.next_id += 1;
@@ -385,7 +398,28 @@ impl Attachments {
             spoiler: false,
             cover: None,
         });
-        Some(id)
+        id
+    }
+
+    /// Puts files back that could not be sent. They are not checked again: the
+    /// workspace says why they are back, and they can be sent once that is
+    /// solved.
+    pub fn stage_again(&mut self, files: Vec<UnsentFile>, cx: &mut Context<Self>) {
+        for file in files {
+            let pasted = matches!(file.source, AttachmentSource::Bytes { .. });
+            let preview = (pasted || is_previewable_image(&file.name)).then_some(Preview::Loading);
+            let load = preview.is_some();
+            let source = file.source.clone();
+            let id = self.push_staged(file.name, file.size, file.source, preview);
+            if load {
+                self.load_preview(id, source, cx);
+            }
+            if file.spoiler {
+                self.toggle_spoiler(id, cx);
+            }
+        }
+        cx.emit(AttachmentsEvent::Changed);
+        cx.notify();
     }
 
     fn load_preview(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
@@ -466,15 +500,16 @@ impl Attachments {
     }
 
     /// Uploads the staged files to `room_id`, in order, `caption` under the
-    /// first, which is also the one that answers `in_reply_to`. The messages
-    /// appear as local echoes with progress; a failure that happens before
-    /// that (too large, unreadable) shows up as a notice.
+    /// first, with the mentions and the reply of `written`, the message it was
+    /// made of. The messages appear as local echoes with progress; what fails
+    /// before that (too large, unreadable) comes back as
+    /// [`AttachmentsEvent::NotSent`].
     pub fn send(
         &mut self,
         room_id: String,
         caption: Option<String>,
-        mentions: Vec<Mention>,
-        in_reply_to: Option<String>,
+        written: Unsent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.staged.is_empty() {
@@ -482,44 +517,54 @@ impl Attachments {
         }
         let core = self.state.read(cx).core().clone();
         let plain = !crate::settings::markdown(cx);
-        let (names, requests): (Vec<_>, Vec<_>) = std::mem::take(&mut self.staged)
+        let files: Vec<_> = std::mem::take(&mut self.staged)
             .into_iter()
-            .enumerate()
-            .map(|(index, staged)| {
+            .map(|staged| {
                 if let Some(Preview::Ready(image)) = staged.preview {
                     cx.drop_image(image, None);
                 }
-                (
-                    staged.name,
-                    AttachmentRequest {
-                        source: staged.source,
-                        caption: caption.clone().filter(|_| index == 0),
-                        plain,
-                        mentions: if index == 0 {
-                            mentions.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        in_reply_to: in_reply_to.clone().filter(|_| index == 0),
-                        spoiler: staged.spoiler,
-                    },
-                )
+                UnsentFile {
+                    name: staged.name,
+                    size: staged.size,
+                    source: staged.source,
+                    spoiler: staged.spoiler,
+                }
             })
-            .unzip();
+            .collect();
+        let mut with_first = Some((caption, written.mentions.clone(), written.mode.reply_id()));
+        let requests = files
+            .iter()
+            .map(|file| {
+                let (caption, mentions, in_reply_to) = with_first.take().unwrap_or_default();
+                AttachmentRequest {
+                    source: file.source.clone(),
+                    caption,
+                    plain,
+                    mentions,
+                    in_reply_to,
+                    spoiler: file.spoiler,
+                }
+            })
+            .collect();
+        let place = Place::new(&room_id, None, cx);
         self.notice = None;
         cx.emit(AttachmentsEvent::Sent);
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
-        let failed = core.send_attachments(room_id, requests);
-        cx.spawn(async move |this, cx| {
-            while let Ok((index, err)) = failed.recv().await {
-                let name = &names[index];
-                tracing::warn!("sending {name} failed: {err:#}");
-                this.update(cx, |this, cx| {
-                    this.notice = Some(format!("{name}: {err:#}"));
-                    cx.notify();
-                })
-                .ok();
+        let failures = core.send_attachments(room_id, requests);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut first_sent = true;
+            let mut failed = Vec::new();
+            while let Ok((index, err)) = failures.recv().await {
+                let file = files[index].clone();
+                tracing::warn!("sending {} failed: {err:#}", file.name);
+                first_sent &= index != 0;
+                failed.push((file, format!("{err:#}")));
+            }
+            if let Some(message) = written.after_files(first_sent, failed) {
+                unsent_model::give_back(&this, place, message, cx, |_, place, message, _, cx| {
+                    cx.emit(AttachmentsEvent::NotSent(Box::new((place, message))))
+                });
             }
         })
         .detach();

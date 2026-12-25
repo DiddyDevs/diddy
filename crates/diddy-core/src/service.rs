@@ -78,6 +78,8 @@ mod subscription_tests;
 mod test_homeserver;
 #[cfg(test)]
 mod trust_tests;
+#[cfg(test)]
+mod unsent_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
 pub use devices::{DeviceAccountAction, device_account_url};
@@ -89,7 +91,7 @@ mod member_moderation;
 mod members;
 pub use members::RoomPerson;
 mod membership;
-mod message_actions;
+pub(crate) mod message_actions;
 mod message_trust;
 mod oauth;
 mod options_rooms;

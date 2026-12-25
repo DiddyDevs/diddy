@@ -58,6 +58,14 @@ impl ComposerMode {
     pub fn is_send(&self) -> bool {
         matches!(self, Self::Send)
     }
+
+    /// The message being answered.
+    pub fn reply_id(&self) -> Option<String> {
+        match self {
+            Self::Reply { event_id, .. } => Some(event_id.clone()),
+            Self::Send | Self::Edit { .. } => None,
+        }
+    }
 }
 
 /// Which actions the hover bar and the context menu offer for a message.

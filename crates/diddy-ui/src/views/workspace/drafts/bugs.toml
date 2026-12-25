@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "drafts-scheduled-clears-what-was-typed-since"
+file = "views/workspace/drafts.rs"
+find = "(self.text == sent.text)"
+plant = "true"
+rule = "nothing typed is lost"
+
+[[bug]]
+name = "drafts-unsent-goes-into-a-draft-in-use"
+file = "views/workspace/drafts.rs"
+find = "self.get(room_id).is_none() && !staged"
+plant = "!staged"
+rule = "an answer leaves alone what is being written"
+
+[[bug]]
+name = "drafts-unsent-waits-in-every-room"
+file = "unsent_model.rs"
+find = "at == place"
+plant = "at.account == place.account"
+rule = "nothing lands in another room"

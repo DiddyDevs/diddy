@@ -592,12 +592,6 @@ impl Workspace {
         self.mentions_aside.clear();
     }
 
-    /// The mentions of a message that is sent now.
-    pub(super) fn take_mentions(&mut self) -> Vec<Mention> {
-        self.mentions_aside.clear();
-        std::mem::take(&mut self.mentions)
-    }
-
     /// Shows the mentions and links in the text as pills.
     pub(super) fn sync_pills(&mut self, cx: &mut Context<Self>) {
         let spans = diddy_core::mention_spans(self.composer.read(cx).value(), &self.mentions);

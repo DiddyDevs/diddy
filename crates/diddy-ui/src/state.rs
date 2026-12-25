@@ -27,6 +27,7 @@ use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
+use crate::unsent_model::{Place, Unsent};
 use crate::update_model::Updates;
 use crate::waiting_room_model::{Ticket, WaitingRoom};
 use crate::withdraw_model::{self, About, Notified};
@@ -1681,6 +1682,36 @@ impl AppState {
                 room_id: Some(over.room_id),
                 title,
                 body: text.to_owned(),
+                highlight: false,
+                stamp: 0,
+            },
+            cx,
+        );
+    }
+
+    /// A toast about a message that was not sent, written where the user no
+    /// longer is.
+    pub(crate) fn tell_not_sent(
+        &mut self,
+        place: &Place,
+        message: &Unsent,
+        cx: &mut Context<Self>,
+    ) {
+        let same_account = self.own_user_id() == Some(&place.account);
+        let room = self
+            .rooms
+            .iter()
+            .find(|room| same_account && room.id == place.room_id);
+        let title = room.map_or_else(
+            || diddy_i18n::t!("Not sent").to_owned(),
+            |room| room.title().to_owned(),
+        );
+        self.push_toast(
+            Toast {
+                key: format!("{}{}", toast_model::NOT_SENT_KEY, place.room_id),
+                room_id: room.map(|room| room.id.clone()),
+                title,
+                body: message.error_text(),
                 highlight: false,
                 stamp: 0,
             },
