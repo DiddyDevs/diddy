@@ -15,8 +15,9 @@ use native as platform;
 enum TrayAction {
     Show,
     Quit,
+    /// Whether there is a panel that shows the icon.
     #[cfg(target_os = "linux")]
-    Unavailable,
+    Available(bool),
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -27,12 +28,14 @@ pub(crate) fn init(cx: &mut App) {
                 TrayAction::Show => diddy_ui::show_main_window(cx),
                 TrayAction::Quit => cx.quit(),
                 #[cfg(target_os = "linux")]
-                TrayAction::Unavailable => {
-                    cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                }
+                // Without the icon, closing the window has to quit. A Diddy whose
+                // window is closed already goes on: the panel is mostly back in a
+                // moment, and starting Diddy again shows the window too.
+                TrayAction::Available(available) => cx.set_quit_mode(if available {
+                    gpui::QuitMode::Explicit
+                } else {
+                    gpui::QuitMode::LastWindowClosed
+                }),
             });
         }
     })
