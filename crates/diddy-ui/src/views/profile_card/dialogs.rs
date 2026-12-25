@@ -16,6 +16,7 @@ use super::ProfileCard;
 use crate::components::{
     Avatar, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, v_flex,
 };
+use crate::native::FieldKind;
 use crate::profile_card_model::{AwaitedChange, RoomEntry, invite_candidates};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
@@ -54,8 +55,11 @@ impl ProfileCard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reason = cx
-            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::t!("Reason (optional)")));
+        let reason = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Prose)
+                .placeholder(diddy_i18n::t!("Reason (optional)"))
+        });
         cx.subscribe_in(
             &reason,
             window,

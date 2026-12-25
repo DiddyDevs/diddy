@@ -77,7 +77,7 @@ pub(super) fn render(cx: &App) -> Option<Div> {
     Some(
         div()
             .absolute()
-            .bottom(px(16.))
+            .bottom(super::phone::insets().bottom + px(16.))
             .left_0()
             .right_0()
             .flex()

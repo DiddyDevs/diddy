@@ -44,7 +44,7 @@ mod widgets;
 mod words;
 
 pub use header::CallHeaderButton;
-pub use panel::call_panel;
+pub use panel::{call_panel, phone_call_bar};
 
 actions!(call, [ToggleMicrophone, ToggleSound]);
 
@@ -172,6 +172,9 @@ fn toggle_share(state: &Entity<AppState>, sharing: bool, cx: &mut App) {
         run_command(state, cx, |core| core.stop_call_screen_share());
     } else {
         run_command(state, cx, |core| core.start_call_screen_share(None));
+        if let Some(ask) = cx.try_global::<crate::AskForScreen>() {
+            (ask.0)();
+        }
     }
 }
 

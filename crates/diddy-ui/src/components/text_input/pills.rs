@@ -35,6 +35,26 @@ pub fn snap(pills: &[Range<usize>], offset: usize, forward: bool) -> usize {
     }
 }
 
+/// What an on-screen keyboard may change when it asks for `range`: it deletes letter by letter
+/// and corrects words, but a pill goes as a whole or stays. `None` leaves the text alone, for a
+/// keyboard that takes a name for a typing mistake.
+pub fn keyboard_edit(
+    pills: &[Range<usize>],
+    range: Range<usize>,
+    deletes: bool,
+) -> Option<Range<usize>> {
+    let touched = |pill: &&Range<usize>| pill.start < range.end && range.start < pill.end;
+    let within = |pill: &Range<usize>| pill.start <= range.start && range.end <= pill.end;
+    let mut edit = range.clone();
+    for pill in pills.iter().filter(touched) {
+        if !deletes && within(pill) {
+            return None;
+        }
+        edit = edit.start.min(pill.start)..edit.end.max(pill.end);
+    }
+    Some(edit)
+}
+
 /// Splits `0..len` into stretches, each flagged whether it is a pill. Pills
 /// are expected in order; overlapping or out-of-range ones are skipped.
 pub fn segments(len: usize, pills: &[Range<usize>]) -> Vec<(Range<usize>, bool)> {
@@ -77,6 +97,22 @@ mod tests {
         assert_eq!(deletion_after(&pills, 4), Some(3..8));
         assert_eq!(deletion_after(&pills, 8), None);
         assert_eq!(deletion_after(&pills, 0), None);
+    }
+
+    #[test]
+    fn a_keyboard_deletes_a_pill_whole_and_corrects_none() {
+        let pills = [3..8, 10..14];
+        // Its backspace asks for the last letter.
+        assert_eq!(keyboard_edit(&pills, 7..8, true), Some(3..8));
+        assert_eq!(keyboard_edit(&pills, 8..9, true), Some(8..9));
+        assert_eq!(keyboard_edit(&pills, 6..12, true), Some(3..14));
+        // A name is no typing mistake, the word after it may be.
+        assert_eq!(keyboard_edit(&pills, 3..8, false), None);
+        assert_eq!(keyboard_edit(&pills, 4..8, false), None);
+        assert_eq!(keyboard_edit(&pills, 14..19, false), Some(14..19));
+        assert_eq!(keyboard_edit(&pills, 0..9, false), Some(0..9));
+        // Typing between two letters asks for an empty range.
+        assert_eq!(keyboard_edit(&pills, 8..8, false), Some(8..8));
     }
 
     #[test]

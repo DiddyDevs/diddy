@@ -11,7 +11,7 @@
 use web_time::Instant;
 
 use diddy_core::CallAudio;
-use diddy_core::settings::InputMode;
+use diddy_core::settings::{InputMode, Settings};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use gpui::{App, BorrowAppContext as _, Global, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent};
 
@@ -48,7 +48,7 @@ fn sync(cx: &mut App) {
     let delay = settings.push_to_talk_release_ms;
     // The key works the phone's microphone while that is the one in use.
     let audio = AppState::global(cx).read(cx).calls.shown_audio();
-    let wanted = (settings.input_mode == InputMode::PushToTalk)
+    let wanted = wants_key(&settings, cx)
         .then(|| parse_hotkey(&settings.push_to_talk_key))
         .flatten()
         .filter(|_| audio.is_some());
@@ -96,12 +96,17 @@ impl PushToTalkUi {
     }
 }
 
+/// Whether the microphone waits for a key. Never on a phone: the choice may have come from a
+/// computer with the other settings, and nothing on the phone could open the microphone.
+fn wants_key(settings: &Settings, cx: &App) -> bool {
+    settings.input_mode == InputMode::PushToTalk && crate::native::native(cx).is_none()
+}
+
 /// Whether a call we join starts with the microphone closed for push to
 /// talk.
 pub(crate) fn starts_closed(cx: &App) -> bool {
     let settings = settings::current(cx);
-    settings.input_mode == InputMode::PushToTalk
-        && parse_hotkey(&settings.push_to_talk_key).is_some()
+    wants_key(&settings, cx) && parse_hotkey(&settings.push_to_talk_key).is_some()
 }
 
 fn held(source: Source, down: bool, cx: &mut App) {

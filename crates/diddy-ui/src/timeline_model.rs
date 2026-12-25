@@ -444,6 +444,15 @@ pub fn body_indent(layout: MessageLayout, columns: Columns) -> f32 {
     }
 }
 
+/// The layout that fits: beside the column of times and names of Compact, a phone has no room
+/// left for the messages.
+pub fn fitting_layout(chosen: MessageLayout, phone: bool) -> MessageLayout {
+    match chosen {
+        MessageLayout::Compact if phone => MessageLayout::Modern,
+        chosen => chosen,
+    }
+}
+
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
 /// Hidden events in between do not count.

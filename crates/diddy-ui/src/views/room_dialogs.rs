@@ -13,6 +13,7 @@ use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div, px};
 use self::choice::field;
 use self::people::{PeopleEvent, PeoplePicker};
 use crate::components::{Alert, Button, InputEvent, Modal, TextInput, h_flex, v_flex};
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 
@@ -104,7 +105,11 @@ impl RoomDialogs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextInput> {
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Name)
+                .placeholder(placeholder)
+        });
         cx.subscribe_in(
             &input,
             window,

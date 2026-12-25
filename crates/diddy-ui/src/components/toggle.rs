@@ -5,6 +5,7 @@ use gpui::{
 
 use super::{focus, motion};
 
+use crate::native::{Haptic, haptic};
 use crate::theme::ActiveTheme;
 
 type ChangeHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
@@ -140,6 +141,7 @@ impl RenderOnce for Toggle {
             .when_some(self.on_change, |el, handler| {
                 el.on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    haptic(Haptic::Selection, cx);
                     handler(!checked, window, cx)
                 })
             })

@@ -33,6 +33,8 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+#[cfg(not(target_family = "wasm"))]
+pub mod keychain;
 mod language_model;
 mod licenses;
 mod link_cache;
@@ -69,6 +71,7 @@ mod myinstants_model;
 pub mod name_style_model;
 mod nameplate_video;
 mod nameplate_video_model;
+pub mod native;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 mod originals;
@@ -195,7 +198,7 @@ pub fn init(
     cx.on_action(|_: &views::PreviousUnreadRoom, cx| step_room(Step::PreviousUnread, cx));
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
-    timeline_model::set_24_hour_clock(settings::get(cx).hour24_clock);
+    timeline_model::set_24_hour_clock(settings::hour24(cx));
     timeline_model::set_date_format(&settings::get(cx).date_format);
     let mut language = settings::get(cx).language.clone();
     cx.observe(&settings::store(cx), move |store, cx| {
@@ -203,7 +206,7 @@ pub fn init(
             language = store.read(cx).settings().language.clone();
             settings::apply_language(cx);
         }
-        timeline_model::set_24_hour_clock(store.read(cx).settings().hour24_clock);
+        timeline_model::set_24_hour_clock(settings::hour24(cx));
         timeline_model::set_date_format(&store.read(cx).settings().date_format);
         apply_settings_to_audio(store.read(cx).settings(), cx);
         // The cores of the account on screen and of those in the background.
@@ -305,6 +308,10 @@ pub fn open_main_window(cx: &mut App) {
         app_owns_titlebar_drag: views::titlebar::OVERLAY,
         app_id: Some(APP_ID.into()),
         icon: window_icon(cx),
+        // In its power saving mode an iPhone still draws 60 times a second, as fast as many of
+        // them ever do; at GPUI's 30 every swipe would stutter.
+        #[cfg(target_os = "ios")]
+        low_power_frame_interval: Some(std::time::Duration::from_micros(16_667)),
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
@@ -332,6 +339,35 @@ fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
         .map(|picture| std::sync::Arc::new(picture.into_rgba8()))
 }
 
+/// Tells `apply` whether the theme is dark, now and whenever another one is chosen: for the parts
+/// of the screen that the system draws.
+pub fn follow_theme(cx: &mut App, apply: impl Fn(bool) + 'static) {
+    let apply = std::rc::Rc::new(apply);
+    let look = move |cx: &mut App| {
+        // A picture over the whole screen is on black in every theme.
+        apply(cx.global::<theme::Theme>().dark || cx.global::<OnBlack>().0);
+    };
+    cx.set_global(OnBlack(false));
+    look(cx);
+    cx.observe_global::<theme::Theme>(look.clone()).detach();
+    cx.observe_global::<OnBlack>(look).detach();
+}
+
+/// The screen is black up to its edges, whatever the theme is. Only set where the system draws on
+/// it, see [`follow_theme`].
+struct OnBlack(bool);
+
+impl gpui::Global for OnBlack {}
+
+pub(crate) fn set_on_black(black: bool, cx: &mut App) {
+    if cx
+        .try_global::<OnBlack>()
+        .is_some_and(|on_black| on_black.0 != black)
+    {
+        cx.set_global(OnBlack(black));
+    }
+}
+
 pub fn show_main_window(cx: &mut App) {
     if let Some(window) = cx.windows().first() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -355,7 +391,9 @@ pub(crate) fn apply_settings_to_core(
         settings.send_typing_notifications,
         settings.send_read_receipts,
     );
-    core.set_update_checks(foreground && settings.check_updates_at_start);
+    // An app on iOS cannot replace itself.
+    let updates = !cfg!(target_os = "ios");
+    core.set_update_checks(updates && foreground && settings.check_updates_at_start);
     core.set_update_channel(settings.update_channel);
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
@@ -368,6 +406,46 @@ pub(crate) fn apply_settings_to_core(
 fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) {
     if let Some(audio) = cx.try_global::<audio::Audio>() {
         audio.player.set_config(audio::config_for(settings));
+    }
+}
+
+/// Asks the user to have the whole screen recorded, where only the system can start that (iOS). Set
+/// by the app; without it sharing the screen starts by itself.
+pub struct AskForScreen(pub fn());
+impl gpui::Global for AskForScreen {}
+
+/// What a dialog for files answers: the paths, or `None` when nothing was chosen.
+pub type PickedFiles = anyhow::Result<Option<Vec<std::path::PathBuf>>>;
+
+/// Opens the photo library for one or for `several` photos, where photos are not files (iOS). Set
+/// by the app.
+pub struct PhotoLibrary(
+    pub fn(several: bool) -> std::pin::Pin<Box<dyn Future<Output = PickedFiles>>>,
+);
+impl gpui::Global for PhotoLibrary {}
+
+/// Lets the user choose one picture: from the photo library where there is one, else from the
+/// files. Answers as GPUI's dialog for files does.
+pub(crate) fn choose_picture(
+    cx: &App,
+) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
+    let photo = cx
+        .try_global::<PhotoLibrary>()
+        .map(|library| (library.0)(false));
+    let file = photo.is_none().then(|| {
+        cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(diddy_i18n::t!("Choose picture").into()),
+        })
+    });
+    async move {
+        match (photo, file) {
+            (Some(photo), _) => Ok(photo.await),
+            (None, Some(file)) => file.await.map_err(|_| futures_util::future::Aborted),
+            (None, None) => Err(futures_util::future::Aborted),
+        }
     }
 }
 

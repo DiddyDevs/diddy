@@ -556,6 +556,22 @@ impl<'r, 's> SpaceIndex<'r, 's> {
     }
 }
 
+/// How many rooms of a rail entry have something new the user has not silenced.
+pub fn unread_rooms(
+    selection: &RailSelection,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+) -> usize {
+    rooms_of(selection, rooms, spaces)
+        .into_iter()
+        .filter(|room| {
+            !room.is_closed
+                && (room.unread_highlights > 0
+                    || (room.unread_notifications > 0 && !room.is_muted()))
+        })
+        .count()
+}
+
 pub fn unread_for(
     selection: &RailSelection,
     rooms: &[RoomSummary],

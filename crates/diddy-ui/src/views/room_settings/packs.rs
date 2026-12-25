@@ -6,11 +6,12 @@ use diddy_core::room_pack::{PackChange, RoomPack, RoomPacks};
 use diddy_core::stickers::PackUsage;
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, PathPromptOptions, Window, div, px};
+use gpui::{AnyElement, Context, Entity, Window, div, px};
 
 use super::RoomSettingsDialog;
 use crate::components::{EmptyState, TextInput, h_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::theme::img;
 use crate::views::settings::kit::{self, Tone, button, card, hint, row, row_between, section};
 
@@ -33,6 +34,7 @@ impl PacksState {
             busy: false,
             name: cx.new(|cx| {
                 TextInput::new(window, cx)
+                    .kind(FieldKind::Name)
                     .placeholder(diddy_i18n::t!("Pack name"))
                     .text_size(13.)
             }),
@@ -108,12 +110,7 @@ impl RoomSettingsDialog {
     }
 
     fn upload_pack_image(&mut self, key: String, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let Ok(result) = picked.await else { return };
             this.update(cx, |this, cx| {

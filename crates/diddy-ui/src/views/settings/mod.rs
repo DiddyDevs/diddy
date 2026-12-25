@@ -18,10 +18,14 @@ mod search;
 mod search_index;
 mod soundboard;
 
+use std::rc::Rc;
+
+use web_time::Instant;
+
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Entity, EventEmitter,
+    AnyElement, App, BackGestureEvent, BackGesturePhase, Context, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, HighlightStyle, KeyDownEvent, MouseButton, Point,
     ScrollHandle, StyledText, Window, actions, div, point, px,
 };
@@ -29,15 +33,21 @@ use gpui::{
 use self::kit::fs;
 use super::SecurityCenter;
 use super::call_devices::DevicePicker;
-use super::titlebar;
+use super::{phone, titlebar};
+use crate::components::press::press_mark;
+use crate::components::sheet::{self, Pulled, SheetHandle, SheetParts};
 use crate::components::{
-    Button, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput, focus, h_flex, icon,
-    kbd, motion, v_flex,
+    Avatar, Button, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput, focus, h_flex,
+    icon, kbd, motion, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
+use crate::phone_model::nav::Nav;
+use crate::phone_model::{TOUCH_TARGET, slide};
+use crate::phone_theme::faint;
 use crate::settings as prefs;
 use crate::state::{AppState, StateChange, redraw_on};
-use crate::theme::{ActiveTheme as _, font_size, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, radius};
 use diddy_i18n::{t, t_mark};
 
 actions!(
@@ -107,6 +117,26 @@ impl Page {
     }
 }
 
+impl Page {
+    /// The colour of its sign in the list of a phone, as the system's settings have them.
+    fn sign_color(self) -> u32 {
+        match self {
+            Self::Appearance => 0xff2d55,
+            Self::Chat => 0x007aff,
+            Self::Notifications => 0xff3b30,
+            Self::Calls => 0x34c759,
+            Self::Privacy => 0x0a84ff,
+            Self::Profile => 0x5856d6,
+            Self::Account => 0x8e8e93,
+            Self::Devices => 0x8e8e93,
+            Self::Emojis => 0xff9500,
+            Self::Plugins => 0xaf52de,
+            Self::Developer => 0x636366,
+            Self::About => 0x8e8e93,
+        }
+    }
+}
+
 /// A group of the navigation under an optional small heading.
 struct Group {
     label: Option<&'static str>,
@@ -148,13 +178,19 @@ pub struct SettingsView {
     pub(super) security: Entity<SecurityCenter>,
     focus: FocusHandle,
     page: Page,
-    /// On a phone, where the page list and the page do not fit side by side: the list shows.
+    /// On a phone, where the page list and the page do not fit side by side: the list shows, or
+    /// is under the page that slides over it.
     list_shown: bool,
+    nav: Nav,
     /// Settings opened from the sign-in screen have no account to query.
     appearance_only: bool,
     search: Entity<TextInput>,
     /// Where the page on screen is scrolled to.
     scroll: ScrollHandle,
+    /// Where the page list of a phone is.
+    list_scroll: ScrollHandle,
+    /// The accounts of this device, for the list of a phone; `None` until they are read.
+    accounts: Option<Vec<diddy_core::ConnectionProfile>>,
     /// A search result was opened: scroll to its first marked row.
     jump: bool,
     /// The hotkey the next key press sets.
@@ -211,6 +247,7 @@ impl SettingsView {
         .detach();
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(t!("Search"))
                 .bare(true)
                 .text_size(14.)
@@ -245,8 +282,11 @@ impl SettingsView {
             focus: cx.focus_handle(),
             page: Page::Appearance,
             list_shown: true,
+            nav: Nav::default(),
             search,
             scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
+            accounts: None,
             jump: false,
             recording: None,
             devices: cx.new(DevicePicker::for_settings),
@@ -286,6 +326,9 @@ impl SettingsView {
         if self.appearance_only {
             cx.notify();
             return;
+        }
+        if self.state.read(cx).phone {
+            self.load_accounts(cx);
         }
         self.devices.update(cx, DevicePicker::refresh);
         self.account.refresh(&self.state, window, cx);
@@ -355,7 +398,17 @@ impl SettingsView {
             .collect()
     }
 
-    /// Back from a page to the page list, on a phone.
+    /// Back from a page to the page list, on a phone. The page stays until it has slid out.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if self.appearance_only {
+            self.close(cx);
+        } else {
+            self.nav.leave(Instant::now());
+            cx.notify();
+        }
+    }
+
     fn show_list(&mut self, cx: &mut Context<Self>) {
         self.security
             .update(cx, |security, cx| security.leave_inline_recovery(cx));
@@ -530,27 +583,15 @@ impl SettingsView {
                 .update(cx, |security, cx| security.request_logout(cx));
         }));
 
-        let phone = self.state.read(cx).phone;
         v_flex()
-            .map(|el| {
-                if phone {
-                    el.w_full()
-                } else {
-                    el.w(px(SIDEBAR_WIDTH))
-                }
-            })
+            .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
             .bg(theme.window)
-            .children(phone.then(|| {
-                kit::list_header(t!("Settings"), cx.listener(|this, _, _, cx| this.close(cx)))
-            }))
-            .when(!phone, |el| {
-                // Leftmost child of the sheet: its fill must follow the sheet's corners.
-                el.rounded_l(radius::SHEET_INNER)
-                    .border_r_1()
-                    .border_color(theme.border)
-            })
+            // Leftmost child of the sheet: its fill must follow the sheet's corners.
+            .rounded_l(radius::SHEET_INNER)
+            .border_r_1()
+            .border_color(theme.border)
             .child(div().flex_none().px(px(8.)).py(px(12.)).child(search_field))
             .child(
                 div()
@@ -564,7 +605,8 @@ impl SettingsView {
                 div()
                     .flex_none()
                     .p(px(8.))
-                    .when(!phone, |el| el.border_t_1().border_color(theme.border))
+                    .border_t_1()
+                    .border_color(theme.border)
                     .child(log_out),
             )
             .into_any_element()
@@ -670,60 +712,31 @@ impl Render for SettingsView {
         let theme = cx.theme().clone();
         let query = self.search.read(cx).value().to_owned();
         kit::set_search(&query);
+        if self.state.read(cx).phone {
+            return self.on_phone(window, cx);
+        }
         let (sections, actions) = self.page_body(window, cx);
         kit::set_search("");
         if self.jump {
             self.jump_to_match(window, cx);
         }
 
-        let phone = self.state.read(cx).phone;
-        let page = if self.page == Page::Profile {
-            div()
-                .id(("settings-page", self.page as usize))
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_col()
-                .children(sections)
-        } else {
-            let column = v_flex()
-                .gap(px(24.))
-                .pt(px(24.))
-                .pb(px(64.))
-                .children(sections);
-            div()
-                .id(("settings-page", self.page as usize))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                // Nothing beside the column on a phone: the header has the room for its button.
-                .child(kit::centered(column).when(phone, |el| el.pr_0()))
-        };
-
-        let list = !self.appearance_only && (!phone || self.list_shown);
-        let page_shown = !phone || !list;
-        let on_back: Option<kit::ClickHandler> = (phone && !self.appearance_only)
-            .then(|| Box::new(cx.listener(|this, _, _, cx| this.show_list(cx))) as _);
+        let page = self.page_column(sections, false);
+        let list = !self.appearance_only;
         let header = kit::sheet_header(
             cx,
             self.page.name(),
             actions,
-            on_back,
             cx.listener(|this, _, _, cx| this.close(cx)),
         );
         let panel = h_flex()
             .size_full()
             .items_start()
             .overflow_hidden()
-            .when(!phone, |el| el.rounded(radius::SHEET).border_1())
+            .rounded(radius::SHEET)
+            .border_1()
             .border_color(theme.card_line)
-            .bg(if phone {
-                theme.window
-            } else {
-                theme.background
-            })
+            .bg(theme.background)
             .text_color(theme.foreground)
             .shadow(theme.shadow_3())
             .occlude()
@@ -732,33 +745,21 @@ impl Render for SettingsView {
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(list, |el| el.child(self.sidebar(cx)))
-            .when(page_shown, |el| {
-                el.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(header)
-                        .child(page),
-                )
-            })
-            .when(phone, |el| {
-                el.on_back_gesture(cx.listener(|this, event: &BackGestureEvent, _, cx| {
-                    if event.phase != BackGesturePhase::Committed {
-                    } else if this.list_shown || this.appearance_only {
-                        this.close(cx);
-                    } else {
-                        this.show_list(cx);
-                    }
-                }))
-            });
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .child(page),
+            );
         // While a key is recorded, Tab is a key like any other.
         let panel = if self.recording.is_none() {
             focus::trap(panel, &self.focus)
         } else {
             panel
         };
-        let inset = if phone { 0. } else { SHEET_INSET };
+        let inset = SHEET_INSET;
         let sheet = div()
             .absolute()
             .top(px(titlebar::top_below_row(inset)))
@@ -776,11 +777,15 @@ impl Render for SettingsView {
             .id("settings")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(if theme.dark { 0.6 } else { 0.4 }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .child(phone::dim(gpui::black().opacity(if theme.dark {
+                0.6
+            } else {
+                0.4
+            })))
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
@@ -789,6 +794,440 @@ impl Render for SettingsView {
             .when(!self.appearance_only, |el| el.child(self.security.clone()))
             .children(self.report_dialog(cx))
             .children(self.clear_cache_dialog(cx))
+            .into_any_element()
+    }
+}
+
+impl SettingsView {
+    /// The page on screen, scrolling unless it does so itself.
+    fn page_column(&self, sections: Vec<AnyElement>, phone: bool) -> gpui::Stateful<gpui::Div> {
+        let id = ("settings-page", self.page as usize);
+        if self.page == Page::Profile {
+            return div()
+                .id(id)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(sections);
+        }
+        let column = v_flex()
+            .gap(px(24.))
+            .pt(px(24.))
+            .pb(px(64.) + phone::home_indicator())
+            .children(sections);
+        // As far from the edges as the list of the pages, with nothing beside it.
+        let column = if phone {
+            div().px(px(16.)).child(column.w_full().pt(px(12.)))
+        } else {
+            kit::centered(column)
+        };
+        div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(column)
+    }
+
+    /// The settings of a phone are a sheet: the list of pages, over which a page slides.
+    fn on_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page_open = self.appearance_only || !self.list_shown;
+        self.nav.sync(if page_open {
+            vec![self.page.name().to_owned()]
+        } else {
+            Vec::new()
+        });
+        let still = cx.reduce_motion() || self.appearance_only;
+        let frame = self.nav.frame(Instant::now(), still);
+        if frame.moving {
+            window.request_animation_frame();
+        }
+        if let Some(left) = frame.left {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    if this.nav.is_over(left) {
+                        this.show_list(cx);
+                    }
+                })
+                .ok();
+            });
+        }
+        let id = ElementId::from("settings-sheet");
+        let sheet = SheetHandle::new(&id, window, cx);
+        let close: sheet::Close = {
+            let this = cx.weak_entity();
+            Rc::new(move |_, cx| {
+                this.update(cx, |this, cx| this.close(cx)).ok();
+            })
+        };
+        let done = || {
+            let (sheet, close) = (sheet.clone(), close.clone());
+            kit::text_button("settings-done", t!("Done"), &theme)
+                .on_click(move |_, _, cx| sheet.close(close.clone(), cx))
+                .into_any_element()
+        };
+        let (page_left, list_left) = slide(frame.openness);
+        let list = (!self.appearance_only && (!page_open || frame.openness < 1.)).then(|| {
+            let bar = kit::sheet_bar(None, t!("Settings"), vec![done()], &theme);
+            phone::layer(if page_open { list_left } else { 0. })
+                .child(phone::screen(bar, self.phone_list(cx)))
+        });
+        let page = page_open.then(|| {
+            let (sections, actions) = self.page_body(window, cx);
+            let actions = (!actions.is_empty()).then(|| {
+                h_flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .pb(px(8.))
+                    .children(actions)
+            });
+            let back = (!self.appearance_only).then(|| {
+                phone::back_chevron(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+            });
+            let bar = kit::sheet_bar(back, self.page.name(), vec![done()], &theme);
+            let column = self.page_column(sections, true);
+            phone::layer(page_left)
+                .occlude()
+                .bg(theme.window)
+                .when(frame.openness < 1., phone::edge)
+                .child(
+                    v_flex()
+                        .size_full()
+                        .child(bar)
+                        .children(actions)
+                        .child(column),
+                )
+        });
+        kit::set_search("");
+        if self.jump {
+            self.jump_to_match(window, cx);
+        }
+        let shade = (page_open && frame.openness < 1.).then(|| {
+            let shade = gpui::black().opacity(phone::SHADE * frame.openness);
+            div().absolute().inset_0().bg(shade)
+        });
+        let stack = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .children(list)
+            .children(shade)
+            .children(page);
+        let pulled = if !page_open {
+            Pulled::AtStart(self.list_scroll.clone())
+        } else if self.page == Page::Profile {
+            // It scrolls by itself.
+            Pulled::AtTheTop
+        } else {
+            Pulled::AtStart(self.scroll.clone())
+        };
+        let sheet = sheet::sheet(
+            div().id(id),
+            SheetParts {
+                handle: sheet,
+                pulled,
+                close: Some(close),
+                outside: true,
+                full: true,
+                above: None,
+                background: theme.window,
+                grabber_on_top: false,
+                children: vec![stack.into_any_element()],
+            },
+            window,
+            cx,
+        );
+        div()
+            .id("settings")
+            .absolute()
+            .inset_0()
+            .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .child(sheet)
+            .child(phone::hear_back_gesture(cx.listener(
+                |this, event: &BackGestureEvent, window, cx| {
+                    this.on_back_gesture(event, window, cx)
+                },
+            )))
+            .when(!self.appearance_only, |el| el.child(self.security.clone()))
+            .children(self.report_dialog(cx))
+            .children(self.clear_cache_dialog(cx))
+            .into_any_element()
+    }
+
+    /// Who one is, one's accounts, and the pages in groups, each with its coloured sign.
+    fn phone_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let query = self.search.read(cx).value().to_owned();
+        let field = h_flex()
+            .h(px(36.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(11.))
+            .bg(theme.foreground.opacity(0.07))
+            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(self.search.clone()));
+        let heading = |text: &str| {
+            div()
+                .px(px(16.))
+                .pb(px(6.))
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(text.to_owned())
+        };
+        let groups = GROUPS.iter().filter_map(|group| {
+            let rows: Vec<_> = group
+                .pages
+                .iter()
+                .copied()
+                .filter(|page| search::page_matches(*page, &query))
+                .map(|page| self.phone_row(page, &query, &theme, cx))
+                .collect();
+            (!rows.is_empty()).then(|| {
+                v_flex()
+                    .children(group.label.map(|label| heading(diddy_i18n::text(label))))
+                    .child(kit::sign_card(&theme, rows))
+            })
+        });
+        let groups: Vec<_> = groups.collect();
+        let nothing = groups.is_empty().then(|| {
+            EmptyState::new(Icon::Search, t!("No Results"))
+                .compact()
+                .text(t!("Nothing matches “{{query}}”.", query = query.trim()))
+        });
+        let accounts = query
+            .is_empty()
+            .then(|| self.phone_accounts(&theme, cx))
+            .flatten()
+            .map(|card| v_flex().child(heading(t!("Accounts"))).child(card));
+        let log_out = query.is_empty().then(|| {
+            kit::sign_card(
+                &theme,
+                vec![
+                    h_flex()
+                        .id("settings-logout")
+                        .relative()
+                        .min_h(px(TOUCH_TARGET))
+                        .px(px(16.))
+                        .text_size(px(17.))
+                        .text_color(theme.danger)
+                        .child(press_mark(&theme))
+                        .child(t!("Log Out"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.security
+                                .update(cx, |security, cx| security.request_logout(cx));
+                        }))
+                        .into_any_element(),
+                ],
+            )
+        });
+        div()
+            .id("settings-nav")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
+            .child(
+                v_flex()
+                    .px(px(16.))
+                    .pt(px(4.))
+                    .pb(px(32.) + phone::home_indicator())
+                    .gap(px(24.))
+                    .child(field)
+                    .children(accounts)
+                    .children(groups)
+                    .children(nothing)
+                    .children(log_out),
+            )
+            .into_any_element()
+    }
+
+    /// The accounts of this device, the one in use with a check mark, and the way to another.
+    fn phone_accounts(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let accounts = self.accounts.as_ref()?;
+        let state = self.state.read(cx);
+        let mut rows: Vec<AnyElement> = accounts
+            .iter()
+            .map(|account| {
+                let (id, current) = (account.id.clone(), account.current);
+                let user_id = current
+                    .then(|| state.own_user_id())
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_owned();
+                let picture = Avatar::new(account.name.clone())
+                    .seed(if current {
+                        user_id
+                    } else {
+                        account.name.clone()
+                    })
+                    .image(current.then(|| state.own_avatar_url.clone()).flatten())
+                    .size(px(38.));
+                h_flex()
+                    .id(ElementId::Name(format!("account-{id}").into()))
+                    .relative()
+                    .min_h(px(58.))
+                    .px(px(16.))
+                    .gap(px(12.))
+                    .child(press_mark(theme))
+                    .child(picture)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(17.))
+                                    .line_height(px(22.))
+                                    .child(account.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(faint(theme))
+                                    .child(crate::views::connection_hint(account)),
+                            ),
+                    )
+                    .children(current.then(|| icon(Icon::Check, px(20.)).color(theme.primary)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !current {
+                            this.switch_account(id.clone(), cx);
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        rows.push(
+            h_flex()
+                .id("account-add")
+                .relative()
+                .min_h(px(TOUCH_TARGET))
+                .px(px(16.))
+                .gap(px(12.))
+                .text_size(px(17.))
+                .text_color(theme.primary)
+                .child(press_mark(theme))
+                .child(
+                    h_flex()
+                        .w(px(38.))
+                        .justify_center()
+                        .child(icon(Icon::PlusCircle, px(22.)).filled(true)),
+                )
+                .child(t!("Add an account or server …"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close(cx);
+                    window.dispatch_action(Box::new(crate::views::OpenConnections), cx);
+                }))
+                .into_any_element(),
+        );
+        Some(kit::sign_card(theme, rows))
+    }
+
+    fn switch_account(&mut self, id: String, cx: &mut Context<Self>) {
+        self.close(cx);
+        let switch = self
+            .state
+            .update(cx, |state, cx| state.open_account(id, cx));
+        crate::spawn_request(cx, async move {
+            if let Err(err) = switch.await {
+                tracing::warn!("switching the account failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn load_accounts(&mut self, cx: &mut Context<Self>) {
+        let list = self.state.read(cx).core().connection_profiles();
+        cx.spawn(async move |this, cx| {
+            let accounts = match list.await {
+                Ok(accounts) => accounts,
+                Err(err) => return tracing::warn!("listing the accounts failed: {err:#}"),
+            };
+            this.update(cx, |this, cx| {
+                this.accounts = Some(accounts);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn phone_row(
+        &self,
+        page: Page,
+        query: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // What was found on the page, while searching.
+        let found = search::matching_titles(page, query);
+        h_flex()
+            .id(("settings-nav-row", page as usize))
+            .relative()
+            .min_h(px(TOUCH_TARGET))
+            .px(px(16.))
+            .py(px(7.))
+            .gap(px(12.))
+            .child(press_mark(theme))
+            .child(kit::sign(page.icon(), page.sign_color()))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .line_height(px(22.))
+                            .child(page.name()),
+                    )
+                    .children(found.into_iter().map(|title| {
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(title)
+                    })),
+            )
+            .child(icon(Icon::ChevronRight, px(16.)).color(faint(theme)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_result(page, window, cx)))
+            .into_any_element()
+    }
+
+    fn on_back_gesture(
+        &mut self,
+        event: &BackGestureEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Nothing under the settings hears of a swipe over them.
+        cx.stop_propagation();
+        // Only the settings' own sheet is open, or something waits for an answer over it.
+        if phone::sheets_open() > 1 || self.list_shown || self.appearance_only {
+            return;
+        }
+        window.prevent_default();
+        match event.phase {
+            BackGesturePhase::Started | BackGesturePhase::Progressed => {
+                self.nav.swipe(event.progress, Instant::now());
+            }
+            BackGesturePhase::Cancelled => self.nav.stay(Instant::now()),
+            BackGesturePhase::Committed => self.go_back(window, cx),
+        }
+        cx.notify();
     }
 }
 

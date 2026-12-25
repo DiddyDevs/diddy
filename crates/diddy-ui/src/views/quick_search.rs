@@ -12,11 +12,16 @@ use gpui::{
 };
 
 use super::message_search::PendingSearch;
+use super::phone;
 use super::room_dialogs::RoomDialogs;
 use super::settings::OpenSettings;
+use super::settings::kit;
+use crate::components::motion;
+use crate::components::press::press_mark;
 use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, kbd, unread_badge, v_flex};
 use crate::explore_model::ExploreTarget;
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::search_model::{
     ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
     entry_row, match_ranges, quick_list, shortcut_label, step_selection, switch_subtitle,
@@ -63,6 +68,7 @@ impl QuickSearch {
         .detach();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Where would you like to go?"))
                 .bare(true)
                 .text_size(17.);
@@ -186,7 +192,9 @@ impl QuickSearch {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = index == self.selected;
+        // Only the arrow keys select an entry, and a phone has none.
+        let phone = theme.cell.is_some();
+        let selected = index == self.selected && !phone;
         let mark = HighlightStyle {
             color: Some(theme.primary),
             font_weight: Some(FontWeight::BOLD),
@@ -220,13 +228,14 @@ impl QuickSearch {
             .id(ElementId::NamedInteger("quick-entry".into(), index as u64))
             .flex_none()
             .w_full()
-            .h(fs(40.))
+            .h(if phone { fs(48.) } else { fs(40.) })
             .px(px(8.))
             .gap(px(12.))
             .rounded(radius::CONTROL)
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.primary.opacity(0.16)))
             .when(!selected, |el| el.hover(move |el| el.bg(hover)))
+            .when(phone, |el| el.relative().child(press_mark(theme)))
             .child(leading)
             .child(
                 h_flex()
@@ -397,6 +406,10 @@ impl Render for QuickSearch {
             rows.push(self.render_entry(index, entry, &needle, &theme, cx));
         }
 
+        if self.state.read(cx).phone {
+            return self.on_phone(rows, cx).into_any_element();
+        }
+
         let key = |label: &'static str| kbd(label, &theme);
         let hint = |keys: Vec<gpui::Div>, text: &'static str| {
             h_flex().flex_none().gap(px(4.)).children(keys).child(text)
@@ -430,8 +443,13 @@ impl Render for QuickSearch {
             .items_center()
             .pt(top)
             .px(px(16.))
-            .bg(hsla(0., 0., 0., if theme.dark { 0.55 } else { 0.35 }))
             .occlude()
+            .child(phone::dim(hsla(
+                0.,
+                0.,
+                0.,
+                if theme.dark { 0.55 } else { 0.35 },
+            )))
             .child(
                 v_flex()
                     .w(px(600.))
@@ -470,5 +488,64 @@ impl Render for QuickSearch {
                     )
                     .child(footer),
             )
+            .into_any_element()
+    }
+}
+
+impl QuickSearch {
+    /// A screen of its own: the field where the title was, and what is found under it.
+    fn on_phone(&self, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let field = h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .px(px(10.))
+            .gap(px(6.))
+            .rounded(px(11.))
+            .bg(theme.foreground.opacity(0.07))
+            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(self.input.clone()));
+        let cancel = kit::text_button("quick-search-cancel", diddy_i18n::t!("Cancel"), &theme)
+            .flex_none()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(QuickSearchClosed(None))));
+        let insets = phone::insets();
+        let screen = v_flex()
+            .size_full()
+            .bg(theme.window)
+            .text_color(theme.foreground)
+            .occlude()
+            .pt(insets.top)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(phone::BAR))
+                    .pl(px(16.))
+                    .pr(px(6.))
+                    .gap(px(4.))
+                    .child(field)
+                    .child(cancel),
+            )
+            .child(
+                v_flex()
+                    .id("quick-search-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(8.))
+                    .pb(px(16.) + insets.bottom)
+                    .children(rows),
+            );
+        div()
+            .id("quick-search")
+            .absolute()
+            .inset_0()
+            .child(motion::appear(
+                screen,
+                "quick-search-appears",
+                motion::CALM,
+                motion::From::Here,
+            ))
     }
 }

@@ -13,7 +13,7 @@ pub(crate) enum MicAccess {
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     BlockedForDesktopApps,
     /// Diddy itself was refused (macOS).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
     Refused,
 }
 

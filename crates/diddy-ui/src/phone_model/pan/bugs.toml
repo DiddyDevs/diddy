@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "pan-momentum-reaches-what-shows-up-under-it"
+file = "phone_model/pan.rs"
+find = "over || self.began == Some(layers)"
+plant = "over || self.began.is_some()"
+rule = "what a finger moves is what it touched"
+
+[[bug]]
+name = "pan-forgotten-at-the-lift"
+file = "phone_model/pan.rs"
+find = "over || self.began == Some(layers)"
+plant = "(over && self.began.take().is_none_or(|_| true)) || self.began == Some(layers)"
+rule = "a pan nobody interferes with arrives whole"
+
+[[bug]]
+name = "pan-the-end-is-kept-back-too"
+file = "phone_model/pan.rs"
+find = "over || self.began == Some(layers)"
+plant = "self.began == Some(layers)"
+rule = "the end is always heard"

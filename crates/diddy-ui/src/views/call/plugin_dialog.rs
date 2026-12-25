@@ -3,6 +3,7 @@ use gpui::prelude::*;
 use gpui::{Context, EventEmitter, FocusHandle, Focusable, Window, div, px};
 
 use crate::components::{Button, InputEvent, Modal, TextInput, v_flex};
+use crate::native::FieldKind;
 use crate::plugin_page;
 use crate::plugin_page_model::can_submit;
 use crate::theme::ActiveTheme as _;
@@ -36,7 +37,11 @@ impl PluginDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = spec.placeholder.clone();
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Prose)
+                .placeholder(placeholder)
+        });
         cx.subscribe_in(
             &input,
             window,

@@ -21,7 +21,10 @@ use diddy_core::{
     CallAudio, CallParticipant, CallSessionView, CallStatus, EncryptionStatus, LoginRequest,
     Outgoing, SessionState, SetupRecovery, SyncState, SystemSoundState, meter,
 };
-use gpui::{App, AsyncApp};
+use gpui::{
+    App, AsyncApp, BackGestureEvent, BackGesturePhase, PlatformInput, TouchEvent, TouchId,
+    TouchPhase, point, px,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -85,7 +88,34 @@ pub(crate) enum Command {
     Recover {
         key: String,
     },
+    /// One step of a finger, which the headless displays of the tests do not have.
+    Touch {
+        phase: Phase,
+        x: i32,
+        y: i32,
+    },
+    /// The swipe from the left edge of a phone: `percent` of the way across.
+    BackGesture {
+        phase: Phase,
+        percent: u8,
+    },
+    /// What a notch, a home indicator and a keyboard would cover.
+    Insets {
+        top: u16,
+        bottom: u16,
+        #[serde(default)]
+        keyboard: u16,
+    },
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
 }
 
 fn yes() -> bool {
@@ -230,12 +260,63 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             passphrase,
         } => setup_recovery(password, passphrase, cx).await,
         Command::Recover { key } => recover(key, cx).await,
+        Command::Touch { phase, x, y } => {
+            let position = point(px(x as f32), px(y as f32));
+            let event = PlatformInput::Touch(TouchEvent {
+                id: TouchId(1),
+                phase: match phase {
+                    Phase::Started => TouchPhase::Started,
+                    Phase::Moved => TouchPhase::Moved,
+                    Phase::Ended => TouchPhase::Ended,
+                    Phase::Cancelled => TouchPhase::Cancelled,
+                },
+                position,
+                predicted_position: None,
+                force: None,
+            });
+            dispatch(event, cx)
+        }
+        Command::BackGesture { phase, percent } => {
+            let event = PlatformInput::BackGesture(BackGestureEvent {
+                phase: match phase {
+                    Phase::Started => BackGesturePhase::Started,
+                    Phase::Moved => BackGesturePhase::Progressed,
+                    Phase::Ended => BackGesturePhase::Committed,
+                    Phase::Cancelled => BackGesturePhase::Cancelled,
+                },
+                start_position: point(px(4.), px(400.)),
+                progress: f32::from(percent) / 100.,
+            });
+            dispatch(event, cx)
+        }
+        Command::Insets {
+            top,
+            bottom,
+            keyboard,
+        } => cx.update(|cx| {
+            views::phone::pretend_insets(top.into(), bottom.into(), keyboard.into());
+            cx.refresh_windows();
+            Ok(json!({}))
+        }),
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));
             Ok(json!({ "quitting": true }))
         }
     }
+}
+
+/// Hands `event` to the window as the platform would, and says whether something claimed it.
+fn dispatch(event: PlatformInput, cx: &mut AsyncApp) -> Result<Value, String> {
+    cx.update(|cx| {
+        let window = *cx.windows().first().ok_or("no window")?;
+        window
+            .update(cx, |_, window, cx| {
+                let result = window.dispatch_event(event, cx);
+                json!({ "claimed": result.default_prevented })
+            })
+            .map_err(|err| format!("{err:#}"))
+    })
 }
 
 /// Polls `done` until it holds or `timeout` is over; returns whether it held.
@@ -694,6 +775,22 @@ mod tests {
         assert_eq!(
             parse(r#"{"cmd":"set_mute","muted":true}"#),
             Ok(Command::SetMute { muted: true })
+        );
+        assert_eq!(
+            parse(r#"{"cmd":"touch","phase":"started","x":3,"y":4}"#),
+            Ok(Command::Touch {
+                phase: Phase::Started,
+                x: 3,
+                y: 4
+            })
+        );
+        assert_eq!(
+            parse(r#"{"cmd":"insets","top":59,"bottom":34}"#),
+            Ok(Command::Insets {
+                top: 59,
+                bottom: 34,
+                keyboard: 0
+            })
         );
         assert_eq!(parse(r#"{"cmd":"quit"}"#), Ok(Command::Quit));
     }

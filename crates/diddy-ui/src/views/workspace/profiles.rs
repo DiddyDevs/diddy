@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::{Focusable, Window};
 
 use super::{Workspace, header};
+use crate::components::focus;
 use crate::profile_card_model::kept_span;
 use crate::views::OpenProfileSettings;
 use crate::views::profile_card::{ProfileCard, ProfileCardEvent};
@@ -72,7 +73,7 @@ impl Workspace {
 
     fn close_profile_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.profile_card = None;
-        self.composer.focus_handle(cx).focus(window, cx);
+        focus::offer(&self.composer.focus_handle(cx), window, cx);
         cx.notify();
     }
 }

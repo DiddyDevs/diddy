@@ -30,6 +30,7 @@ use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
 use crate::icons::Icon;
 use crate::language_model;
+use crate::native::{self, Haptic};
 use crate::settings as prefs;
 use crate::theme::{self, ActiveTheme as _, radius};
 use crate::theme_choice_model::{
@@ -91,6 +92,8 @@ pub struct AppearanceState {
     emoji_font: Option<&'static str>,
     /// The pictures of the app icon picker.
     icon_previews: Vec<Arc<RenderImage>>,
+    /// Why the system of a phone did not take an icon.
+    icon_error: Option<String>,
     /// The last error of a language file button.
     pub(super) error: Option<SharedString>,
     /// Why the background file dialog could not open.
@@ -134,6 +137,7 @@ impl AppearanceState {
             picker: None,
             emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
             icon_previews: app_icon::previews(),
+            icon_error: None,
             error: None,
             background_error: None,
             language_notice: None,
@@ -168,9 +172,12 @@ impl SettingsView {
             sections.push(self.custom_theme_section(window, cx));
         }
         sections.push(self.display_section(&settings, cx));
-        sections.push(self.background_section(&settings, window, cx));
+        // The screens of a phone slide over each other, so nothing shows through them.
+        if !crate::state::on_phone(cx) {
+            sections.push(self.background_section(&settings, window, cx));
+        }
         sections.push(self.pictures_section(&settings, cx));
-        sections.push(self.app_icon_section(&settings.app_icon, cx));
+        sections.push(self.app_icon_section(cx));
         sections.push(self.emoji_section(cx));
         sections.push(self.language_section(window, cx));
         sections
@@ -178,51 +185,51 @@ impl SettingsView {
 
     /// Text size, motion and what the window and the room list show.
     fn display_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
-        let display = card(
-            cx,
-            vec![
-                text_size_row(cx, settings.font_scale),
-                switch_row(
-                    cx,
-                    "reduce-motion",
-                    diddy_i18n::t!("Reduce Motion"),
-                    Some(diddy_i18n::t!(
-                        "Menus and dialogs appear without moving, and GIFs stand still."
-                    )),
-                    settings.reduce_motion,
-                    |value, _, cx| prefs::edit(cx, |s| s.reduce_motion = value),
-                ),
-                switch_row(
-                    cx,
-                    "monochrome",
-                    diddy_i18n::t!("Monochrome Mode"),
-                    Some(diddy_i18n::t!("Draws the whole app in shades of grey.")),
-                    settings.monochrome_mode,
-                    |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
-                ),
-                switch_row(
-                    cx,
-                    "dms-in-spaces",
-                    diddy_i18n::t!("Direct Messages in Spaces"),
-                    Some(diddy_i18n::t!(
-                        "List your direct messages at the bottom of every space's room list."
-                    )),
-                    settings.direct_messages_in_spaces,
-                    |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
-                ),
-                switch_row(
-                    cx,
-                    "dynamic-title",
-                    diddy_i18n::t!("Dynamic Page Title"),
-                    Some(diddy_i18n::t!(
-                        "Display your current room and space in the window title."
-                    )),
-                    settings.dynamic_page_title,
-                    |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
-                ),
-            ],
-        );
-        section(diddy_i18n::t!("Display"), vec![display])
+        let mut display = vec![
+            text_size_row(cx, settings.font_scale),
+            switch_row(
+                cx,
+                "reduce-motion",
+                diddy_i18n::t!("Reduce Motion"),
+                Some(diddy_i18n::t!(
+                    "Menus and dialogs appear without moving, and GIFs stand still."
+                )),
+                settings.reduce_motion,
+                |value, _, cx| prefs::edit(cx, |s| s.reduce_motion = value),
+            ),
+            switch_row(
+                cx,
+                "monochrome",
+                diddy_i18n::t!("Monochrome Mode"),
+                Some(diddy_i18n::t!("Draws the whole app in shades of grey.")),
+                settings.monochrome_mode,
+                |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
+            ),
+            switch_row(
+                cx,
+                "dms-in-spaces",
+                diddy_i18n::t!("Direct Messages in Spaces"),
+                Some(diddy_i18n::t!(
+                    "List your direct messages at the bottom of every space's room list."
+                )),
+                settings.direct_messages_in_spaces,
+                |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
+            ),
+        ];
+        // The window of a phone has no title.
+        if !crate::state::on_phone(cx) {
+            display.push(switch_row(
+                cx,
+                "dynamic-title",
+                diddy_i18n::t!("Dynamic Page Title"),
+                Some(diddy_i18n::t!(
+                    "Display your current room and space in the window title."
+                )),
+                settings.dynamic_page_title,
+                |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
+            ));
+        }
+        section(diddy_i18n::t!("Display"), vec![card(cx, display)])
     }
 
     fn pictures_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -307,9 +314,15 @@ impl SettingsView {
     /// The five colours and the occasion icons, with a ring on the chosen
     /// one; the choice is applied to the window, Dock, taskbar and tray by
     /// the desktop integration.
-    fn app_icon_section(&self, chosen: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn app_icon_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let chosen = app_icon::find(chosen).id;
+        let chosen = app_icon::current(cx).id;
+        let error = self.appearance.icon_error.clone().map(|error| {
+            kit::error_line(
+                cx,
+                diddy_i18n::t!("The icon could not be changed: {{error}}", error = error),
+            )
+        });
         let icons = h_flex().flex_wrap().gap(px(4.)).p(px(12.)).children(
             app_icon::ALL
                 .iter()
@@ -344,17 +357,45 @@ impl SettingsView {
                                 .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .child(diddy_i18n::text(icon.label)),
                         )
-                        .on_click(move |_, _, cx| {
-                            prefs::edit(cx, |s| s.app_icon = id.to_owned());
-                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.appearance.icon_error = None;
+                            let this = cx.weak_entity();
+                            app_icon::choose(
+                                icon,
+                                move |result, cx| {
+                                    let failed = result.is_err();
+                                    native::haptic(
+                                        if failed {
+                                            Haptic::Failure
+                                        } else {
+                                            Haptic::Success
+                                        },
+                                        cx,
+                                    );
+                                    this.update(cx, |this, cx| {
+                                        this.appearance.icon_error = result.err();
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }))
                 }),
         );
         section(
             diddy_i18n::t!("App Icon"),
             vec![
                 card(cx, vec![icons.into_any_element()]),
-                kit::hint(cx, app_icon::footer(cfg!(target_os = "linux"))),
-            ],
+                kit::hint(
+                    cx,
+                    app_icon::footer(cfg!(target_os = "linux"), native::native(cx).is_some()),
+                ),
+            ]
+            .into_iter()
+            .chain(error)
+            .collect(),
         )
     }
 
@@ -1217,7 +1258,12 @@ fn theme_tile(
         );
     let tile = v_flex()
         .id(SharedString::from(format!("{group}-{id}")))
-        .w(px(TILE_WIDTH))
+        // Three beside each other fill the width of a phone.
+        .w(if theme.cell.is_some() {
+            gpui::Length::from(gpui::relative(0.32))
+        } else {
+            px(TILE_WIDTH).into()
+        })
         .flex_none()
         .items_center()
         .p(px(4.))

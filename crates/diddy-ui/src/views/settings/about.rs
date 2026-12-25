@@ -362,14 +362,17 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut sections = vec![
-            self.about_header(cx),
-            self.updates_section(cx),
+        let mut sections = vec![self.about_header(cx)];
+        // An app on a phone cannot replace itself.
+        if crate::native::native(cx).is_none() {
+            sections.push(self.updates_section(cx));
+        }
+        sections.extend([
             self.diddy_section(cx),
             self.storage_section(cx),
             self.diagnostics_section(cx),
             self.credits_section(cx),
-        ];
+        ]);
         if let Some(notice) = self.about.notice.clone() {
             sections.push(hint(cx, notice));
         }

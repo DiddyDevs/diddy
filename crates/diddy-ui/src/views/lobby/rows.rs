@@ -219,6 +219,8 @@ impl LobbyView {
         let bar = h_flex()
             .id(ElementId::Name(format!("lobby-header-{space_id}").into()))
             .w_full()
+            // A phone has the buttons under the name.
+            .when(theme.cell.is_some(), |el| el.flex_wrap())
             .gap(px(8.))
             .pb(px(4.))
             .rounded(radius::CONTROL)

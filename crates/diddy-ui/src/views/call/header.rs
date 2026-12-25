@@ -98,6 +98,11 @@ impl Render for CallHeaderButton {
             None if elsewhere => diddy_i18n::t!("You're in another call").to_owned(),
             None => diddy_i18n::t!("Call").to_owned(),
         };
+        let glyph = if self.state.read(cx).phone {
+            Icon::Phone
+        } else {
+            Icon::VideoCamera
+        };
         let place = self.place.clone();
         div()
             .relative()
@@ -110,7 +115,7 @@ impl Render for CallHeaderButton {
                     .size_full(),
             )
             .child(
-                IconButton::new("room-call", Icon::VideoCamera, tip)
+                IconButton::new("room-call", glyph, tip)
                     .active(self.open)
                     .disabled(!enabled)
                     .on_click(cx.listener(|this, _, _, cx| {

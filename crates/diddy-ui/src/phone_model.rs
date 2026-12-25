@@ -2,11 +2,14 @@
 //! the room list and the room side by side. Which column shows needs no state of its own: it is
 //! the room or page if one is open, else the lists. Going back closes what is open.
 
-use std::time::Duration;
-
 use gpui::{Pixels, px};
 
+pub mod bounce;
+pub mod flick;
+pub mod glide;
 pub mod nav;
+pub mod pan;
+pub mod pull;
 
 /// The narrowest window with the columns side by side.
 const COLUMNS_FROM: f32 = 700.;
@@ -27,23 +30,20 @@ pub fn drawer_width(window: f32, beside_room: Pixels) -> Pixels {
 /// The smallest thing a finger hits reliably, by Apple's Human Interface Guidelines.
 pub const TOUCH_TARGET: f32 = 44.;
 
-/// The text size in percent. A message is 15 px at 100 %, and body text on a phone is 17.
+/// The text size in percent. A message is 15 px at 100 %, and on a phone 16, a "callout".
 pub fn text_scale(setting: u16, phone: bool) -> u16 {
     if phone {
-        (f32::from(setting) * 17. / 15.).round() as u16
+        (f32::from(setting) * 16. / 15.).round() as u16
     } else {
         setting
     }
 }
 
-/// How long a room takes to slide in or out.
-pub const SLIDE: Duration = Duration::from_millis(350);
+/// How far a screen has moved aside while another covers it, as a share of the width.
+const PARALLAX: f32 = 0.25;
 
-/// How far the lists have moved aside while a room covers them, as a share of the width.
-const PARALLAX: f32 = 0.3;
-
-/// Where the room's left edge and that of the lists under it are, as shares of the width.
-/// `open` is 1 with the room in place and 0 once it has left to the right.
+/// Where the left edges of the topmost screen and of what is under it are, as shares of the width.
+/// `open` is 1 with the topmost in place and 0 once it has left to the right.
 pub fn slide(open: f32) -> (f32, f32) {
     let open = open.clamp(0., 1.);
     (1. - open, -PARALLAX * open)
@@ -52,38 +52,66 @@ pub fn slide(open: f32) -> (f32, f32) {
 /// What is open over the lists.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Open {
+    pub search: bool,
     pub viewer: bool,
     pub profile: bool,
+    pub threads: bool,
     pub thread: bool,
     pub members: bool,
     pub call_chat: bool,
-    /// A room or page.
-    pub content: bool,
+    pub page: bool,
+    pub room: bool,
+}
+
+/// A screen that covers what was before it and slides aside again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Room,
+    /// A page such as a search or the notifications. It can also lie over a room.
+    Page,
+    CallChat,
+    /// The list of a room's threads.
+    Threads,
+    Thread,
+    Members,
+}
+
+/// The screens over the lists, the topmost last.
+pub fn screens(open: Open) -> Vec<Screen> {
+    [
+        (open.room, Screen::Room),
+        (open.page, Screen::Page),
+        // The parts of a room are under the page, so they do not show.
+        (open.call_chat && !open.page, Screen::CallChat),
+        (open.threads && !open.page, Screen::Threads),
+        (open.thread && !open.page, Screen::Thread),
+        (open.members, Screen::Members),
+    ]
+    .into_iter()
+    .filter_map(|(open, screen)| open.then_some(screen))
+    .collect()
 }
 
 /// What going back closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Back {
+    Search,
     Viewer,
     Profile,
-    Thread,
-    Members,
-    CallChat,
-    Content,
+    Screen(Screen),
 }
 
 /// Going back closes one thing, the topmost. `None` with only the lists on screen.
 pub fn back(open: Open) -> Option<Back> {
-    [
-        (open.viewer, Back::Viewer),
-        (open.profile, Back::Profile),
-        (open.members, Back::Members),
-        (open.thread, Back::Thread),
-        (open.call_chat, Back::CallChat),
-        (open.content, Back::Content),
-    ]
-    .into_iter()
-    .find_map(|(open, step)| open.then_some(step))
+    if open.search {
+        Some(Back::Search)
+    } else if open.viewer {
+        Some(Back::Viewer)
+    } else if open.profile {
+        Some(Back::Profile)
+    } else {
+        screens(open).last().copied().map(Back::Screen)
+    }
 }
 
 #[cfg(test)]
@@ -102,9 +130,9 @@ mod tests {
     }
 
     #[test]
-    fn a_message_has_the_size_of_body_text_on_a_phone() {
+    fn a_message_is_a_little_larger_on_a_phone() {
         assert_eq!(text_scale(100, false), 100);
-        assert_eq!((15. * f32::from(text_scale(100, true)) / 100.).round(), 17.);
+        assert_eq!((15. * f32::from(text_scale(100, true)) / 100.).round(), 16.);
         assert!(text_scale(125, true) > text_scale(100, true));
     }
 
@@ -127,29 +155,58 @@ mod tests {
     #[test]
     fn going_back_closes_one_thing_after_the_other_from_the_top() {
         let mut open = Open {
+            search: true,
             viewer: true,
             profile: true,
+            threads: true,
             thread: true,
             members: true,
             call_chat: true,
-            content: true,
+            page: false,
+            room: true,
         };
         let mut closed = Vec::new();
         while let Some(step) = back(open) {
             closed.push(step);
             match step {
+                Back::Search => open.search = false,
                 Back::Viewer => open.viewer = false,
                 Back::Profile => open.profile = false,
-                Back::Thread => open.thread = false,
-                Back::Members => open.members = false,
-                Back::CallChat => open.call_chat = false,
-                Back::Content => open.content = false,
+                Back::Screen(Screen::Threads) => open.threads = false,
+                Back::Screen(Screen::Thread) => open.thread = false,
+                Back::Screen(Screen::Members) => open.members = false,
+                Back::Screen(Screen::CallChat) => open.call_chat = false,
+                Back::Screen(Screen::Page) => open.page = false,
+                Back::Screen(Screen::Room) => open.room = false,
             }
         }
-        use Back::*;
+        use Screen::*;
         assert_eq!(
             closed,
-            [Viewer, Profile, Members, Thread, CallChat, Content]
+            [
+                Back::Search,
+                Back::Viewer,
+                Back::Profile,
+                Back::Screen(Members),
+                Back::Screen(Thread),
+                Back::Screen(Threads),
+                Back::Screen(CallChat),
+                Back::Screen(Room)
+            ]
         );
+    }
+
+    #[test]
+    fn a_page_hides_the_parts_of_the_room_under_it_but_not_its_own_members() {
+        let open = Open {
+            room: true,
+            page: true,
+            thread: true,
+            call_chat: true,
+            members: true,
+            ..Open::default()
+        };
+        assert_eq!(screens(open), [Screen::Room, Screen::Page, Screen::Members]);
+        assert!(screens(Open::default()).is_empty());
     }
 }

@@ -39,7 +39,7 @@ mod incoming_call_service;
 mod invite_details;
 pub mod jump_to_time;
 pub mod key_export;
-mod keychain;
+pub mod keychain;
 pub mod languages;
 pub mod latest_message;
 pub mod link_preview;
@@ -232,8 +232,22 @@ pub use voice::{
     VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,
 };
 
-/// Shown in the user's device list on the homeserver.
-pub const DEVICE_DISPLAY_NAME: &str = "Diddy Desktop";
+/// The name shown in the user's device list on the homeserver, unless the app changes it.
+static DEVICE_DISPLAY_NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Names this app's devices in lists on the homeserver: "Diddy iOS" on a phone, "Diddy Desktop"
+/// on every other system unless it is set before signing in.
+pub fn set_device_display_name(name: &'static str) {
+    let _ = DEVICE_DISPLAY_NAME.set(name);
+}
+
+/// The name shown in the user's device list on the homeserver.
+pub fn device_display_name() -> &'static str {
+    DEVICE_DISPLAY_NAME
+        .get()
+        .copied()
+        .unwrap_or("Diddy Desktop")
+}
 
 #[cfg(target_family = "wasm")]
 pub mod browser_storage;

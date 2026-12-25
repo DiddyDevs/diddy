@@ -146,21 +146,34 @@ impl Render for CreateChatView {
             ))
             .children(self.error.clone().map(warning))
             .child(
-                h_flex().justify_end().child(
-                    Button::new("create-chat-submit", diddy_i18n::t!("Start Chat"))
-                        .primary()
-                        .tall()
-                        .loading(self.busy)
-                        .disabled(self.busy || !ready)
-                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                ),
+                div()
+                    .flex()
+                    .map(|el| {
+                        // As wide as the form on a phone, like the buttons of its sheets.
+                        if crate::state::on_phone(cx) {
+                            el.flex_col()
+                        } else {
+                            el.justify_end()
+                        }
+                    })
+                    .child(
+                        Button::new("create-chat-submit", diddy_i18n::t!("Start Chat"))
+                            .primary()
+                            .tall()
+                            .loading(self.busy)
+                            .disabled(self.busy || !ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    ),
             );
 
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
+            .child(if crate::state::on_phone(cx) {
+                let title = diddy_i18n::t!("New Message");
+                super::phone::nav_bar(title, Vec::new(), theme.window, &theme)
+            } else {
                 h_flex()
                     .h(px(HEADER_HEIGHT))
                     .flex_none()
@@ -185,8 +198,8 @@ impl Render for CreateChatView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |state, cx| state.close_page(cx))
                             })),
-                    ),
-            )
+                    )
+            })
             .child(
                 div()
                     .id("create-chat-scroll")

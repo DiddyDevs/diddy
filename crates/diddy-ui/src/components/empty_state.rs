@@ -108,7 +108,7 @@ impl RenderOnce for EmptyState {
     }
 }
 
-/// A key as it is drawn on a keyboard, for shortcuts in menus and hints.
+/// A key as it is drawn on a keyboard, for shortcuts in menus and hints. Nothing on a phone.
 pub fn kbd(label: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
         .flex()
@@ -121,6 +121,7 @@ pub fn kbd(label: impl Into<SharedString>, theme: &Theme) -> Div {
         .text_size(fs(font_size::CAPTION2))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.foreground.opacity(0.7))
+        .when(theme.cell.is_some(), |el| el.hidden())
         .child(label.into())
 }
 

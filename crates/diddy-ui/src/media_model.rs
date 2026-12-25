@@ -408,6 +408,27 @@ pub fn pan_by(pan: (f32, f32), delta: (f32, f32), zoom: f32) -> (f32, f32) {
     }
 }
 
+/// The zoom and place of a picture after two fingers spread by `factor` around a point that is
+/// `at` from the middle of the screen: what is under the fingers stays there.
+pub fn pinch(zoom: f32, pan: (f32, f32), factor: f32, at: (f32, f32)) -> (f32, (f32, f32)) {
+    let next = (zoom * factor.max(0.)).clamp(1., ZOOM_MAX);
+    if is_fitted(next) {
+        return (1., (0., 0.));
+    }
+    let grown = next / zoom;
+    let keep = |pan: f32, at: f32| at + (pan - at) * grown;
+    (next, (keep(pan.0, at.0), keep(pan.1, at.1)))
+}
+
+/// `pan` as far as a picture of `size` can go without a gap at the edge of `area` it could fill.
+pub fn within_edges(pan: (f32, f32), size: (f32, f32), area: (f32, f32)) -> (f32, f32) {
+    let within = |pan: f32, size: f32, area: f32| {
+        let most = ((size - area) / 2.).max(0.);
+        pan.clamp(-most, most)
+    };
+    (within(pan.0, size.0, area.0), within(pan.1, size.1, area.1))
+}
+
 /// Top left corner of a picture of `size` centred in the area at `origin` with
 /// size `area`, moved by `pan`.
 pub fn picture_origin(
@@ -425,6 +446,24 @@ pub fn picture_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_fingers_zoom_around_what_is_between_them() {
+        let (zoom, pan) = pinch(1., (0., 0.), 2., (50., -20.));
+        assert_eq!((zoom, pan), (2., (-50., 20.)));
+        // The point under the fingers is where it was: at + (0 - at) * 2 + at.
+        assert_eq!(pan.0 + 50. * 2., 50.);
+        // No smaller than the screen, no larger than the pixels are worth.
+        assert_eq!(pinch(1.2, (30., 0.), 0.5, (0., 0.)), (1., (0., 0.)));
+        assert_eq!(pinch(4., (0., 0.), 3., (0., 0.)).0, ZOOM_MAX);
+    }
+
+    #[test]
+    fn a_zoomed_picture_leaves_no_gap_at_the_edges() {
+        let area = (400., 800.);
+        assert_eq!(within_edges((300., -300.), (800., 600.), area), (200., 0.));
+        assert_eq!(within_edges((-90., 40.), (800., 1000.), area), (-90., 40.));
+    }
     use diddy_core::MediaSourceRef;
 
     fn media(kind: MediaKind, filename: &str) -> MediaContent {

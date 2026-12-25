@@ -13,6 +13,7 @@ use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, p
 
 use super::RoomSettingsDialog;
 use crate::components::{InputEvent, TextInput, focus, h_flex, v_flex};
+use crate::native::FieldKind;
 use crate::profile_model::parse_color;
 use crate::theme::{ActiveTheme as _, radius};
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
@@ -74,6 +75,7 @@ fn input(
 ) -> Entity<TextInput> {
     let input = cx.new(|cx| {
         TextInput::new(window, cx)
+            .kind(FieldKind::Name)
             .placeholder(placeholder)
             .bare(true)
             .text_size(13.)

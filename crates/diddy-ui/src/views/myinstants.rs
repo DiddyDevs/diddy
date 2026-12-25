@@ -23,6 +23,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::myinstants_model::{self as model, Tally};
+use crate::native::FieldKind;
 use crate::soundboard_sync;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -80,8 +81,11 @@ impl Focusable for MyInstantsImport {
 
 impl MyInstantsImport {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx
-            .new(|cx| TextInput::new(window, cx).placeholder(diddy_i18n::text(model::PLACEHOLDER)));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Address)
+                .placeholder(diddy_i18n::text(model::PLACEHOLDER))
+        });
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.search(cx),
             InputEvent::Change => cx.notify(),

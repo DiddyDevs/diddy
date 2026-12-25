@@ -1,0 +1,27 @@
+# gpui_platform_ios (patched)
+
+`gpui_platform_ios` 0.3.0 from crates.io (GPUI's experimental platform for iPhone and iPad), patched
+in through `[patch.crates-io]` in the workspace `Cargo.toml`. Its example and tests are left out.
+
+The changes, each marked "Diddy patch":
+
+- `src/ios/files.rs`: `prompt_for_paths` opens the system's dialog for files, `prompt_for_new_path`
+  gives a new file in the app's folder of the Files app, and `ios::pick_photos` opens the dialog for
+  photos and videos. Upstream answers the first two with an error.
+- `src/ios/text_input.rs`: the field the keyboard sees. `ios::set_text_field` says what is typed into
+  it (`TextFieldKind`), from which it has its content type, keyboard, quotes and secrecy;
+  `ios::show_edit_menu` opens the system's menu over a text and does what it offers; the space bar
+  moves the cursor; `ios::on_autofill` hears what a password manager fills into the other field of a
+  sign-in, for which a hidden `UITextField` stands in. The keyboard learns of what the app changed
+  by itself, and grey predictions stay out of the text. The tokenizer is made once.
+- `src/ios/window.rs`, `src/ios/events.rs`: a touch has the phase of the message that brought it and
+  is not held back at the edge of the screen; what the keyboard covers follows its curve in every
+  frame; the back gesture also goes by its speed; two fingers send GPUI's `PinchEvent`.
+- `src/ios/application.rs`: the display link asks for up to 120 frames a second.
+- `src/ios/platform.rs`: pictures come from the pasteboard as well.
+- `src/ios/feedback.rs`: `ios::haptic` lets the phone tick, knock or refuse.
+- `src/ios/rules.rs`: the rules of all this as pure functions with their tests. They run on any
+  computer as part of `diddy-ios`, whose `main.rs` includes the file.
+
+When GPUI is upgraded, check whether upstream has them; re-apply what it lacks. When nothing is
+left, delete this directory and the patch entry.

@@ -18,8 +18,10 @@ use super::intro::IntroOpen;
 use super::oauth;
 use super::oauth::{BrowserButton, BrowserLogin};
 
+use crate::components::focus;
 use crate::components::{Button, ContextMenu, IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
@@ -262,6 +264,7 @@ impl LoginView {
         // only their text.
         let homeserver = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Address)
                 .placeholder(diddy_i18n::t!("Homeserver, e.g. matrix.org"))
                 .default_value(
                     cx.try_global::<crate::DefaultHomeserver>()
@@ -272,12 +275,14 @@ impl LoginView {
         });
         let username = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Username)
                 .placeholder(diddy_i18n::t!("alex or @alex:example.org"))
                 .bare(true)
                 .text_size(15.)
         });
         let password = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Password)
                 .placeholder(diddy_i18n::t!("Password"))
                 .masked(true)
                 .bare(true)
@@ -285,7 +290,7 @@ impl LoginView {
         });
 
         // The homeserver is prefilled, so most people start with the username.
-        window.focus(&username.focus_handle(cx), cx);
+        focus::offer(&username.focus_handle(cx), window, cx);
 
         for input in [&homeserver, &username, &password] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
@@ -471,7 +476,7 @@ impl LoginView {
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.username.focus_handle(cx), cx);
+        focus::offer(&self.username.focus_handle(cx), window, cx);
     }
 
     /// Enter in a field: on to the next empty one, else sign in.

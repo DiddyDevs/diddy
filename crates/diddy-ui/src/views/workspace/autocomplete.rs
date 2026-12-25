@@ -687,6 +687,7 @@ impl Workspace {
                     .border_color(theme.border)
                     .text_size(fs(font_size::CAPTION2))
                     .text_color(theme.muted_foreground)
+                    .when(theme.cell.is_some(), |el| el.hidden())
                     .child(hint("↑ ↓", diddy_i18n::t!("Choose")))
                     .child(hint("Tab", diddy_i18n::t!("Insert")))
                     .child(hint("Esc", diddy_i18n::t!("Close"))),

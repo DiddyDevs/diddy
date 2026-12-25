@@ -215,7 +215,7 @@ impl Core {
             .matrix_auth()
             .login_with_sso_callback(UrlOrQuery::Query(query))
             .context(diddy_i18n::t!("The server did not send a login token."))?
-            .initial_device_display_name(crate::DEVICE_DISPLAY_NAME)
+            .initial_device_display_name(crate::device_display_name())
             .request_refresh_token()
             .await
             .map_err(crate::tasks::error)

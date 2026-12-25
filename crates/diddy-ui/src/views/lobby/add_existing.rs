@@ -7,6 +7,7 @@ use gpui::{
 use crate::components::{Avatar, Button, InputEvent, Modal, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::lobby_model::{Candidate, candidates};
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use diddy_i18n::t;
@@ -41,7 +42,11 @@ impl AddExisting {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| TextInput::new(window, cx).placeholder(t!("Search")));
+        let search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Search)
+                .placeholder(t!("Search"))
+        });
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEscape => cx.emit(AddExistingEvent::Close),

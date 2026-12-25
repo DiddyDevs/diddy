@@ -170,21 +170,9 @@ impl Workspace {
         let mut menu = ContextMenu::new(position, dismiss.clone()).align_end();
         // What the narrow header has no room for.
         if self.state.read(cx).phone {
-            let (search, members) = (cx.weak_entity(), cx.weak_entity());
+            let members = cx.weak_entity();
             let (threads, pins) = (cx.weak_entity(), cx.weak_entity());
             menu = menu
-                .item_with_icon(
-                    diddy_i18n::t!("Search"),
-                    Icon::Search,
-                    move |_, window, cx| {
-                        search
-                            .update(cx, |this, cx| {
-                                this.membership_close_menu(cx);
-                                this.toggle_quick_search(window, cx);
-                            })
-                            .ok();
-                    },
-                )
                 .item_with_icon(diddy_i18n::t!("Members"), Icon::User, move |_, _, cx| {
                     members
                         .update(cx, |this, cx| {

@@ -33,8 +33,8 @@ use crate::manifest::{Permission, validate_command_name};
 
 /// The signed macOS app runs under the hardened runtime, which forbids making
 /// memory executable without an entitlement that would weaken the whole app.
-/// There plugins run in wasmtime's Pulley interpreter, which needs none.
-const INTERPRET: bool = cfg!(target_os = "macos");
+/// There plugins run in wasmtime's Pulley interpreter, which needs none. iOS allows it to no app.
+const INTERPRET: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 
 /// How often the epoch ticker advances. Wall-clock limits are rounded up to it.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
@@ -164,7 +164,7 @@ impl Runtime {
         config.epoch_interruption(true);
         config.wasm_component_model(true);
         if INTERPRET {
-            // All Macs Diddy runs on are 64-bit and little-endian.
+            // All Macs and phones Diddy runs on are 64-bit and little-endian.
             wt(config.target("pulley64").map(drop))?;
         }
         let engine = wt(Engine::new(&config)).context("could not start the WebAssembly engine")?;

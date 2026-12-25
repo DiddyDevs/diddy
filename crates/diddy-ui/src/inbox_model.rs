@@ -203,6 +203,10 @@ pub const SAVED_EMPTY_TITLE: &str = diddy_i18n::t_mark!("No saved messages");
 pub const SAVED_EMPTY_TEXT: &str = diddy_i18n::t_mark!(
     "Right-click a message and choose Save message. Your list is the same on all your devices."
 );
+/// The same on a phone, where nothing is clicked.
+pub const SAVED_EMPTY_ON_PHONE: &str = diddy_i18n::t_mark!(
+    "Hold a finger on a message and choose Save message. Your list is the same on all your devices."
+);
 pub const SAVED_REMOVE_FAILED: &str =
     diddy_i18n::t_mark!("Could not remove this bookmark. Please try again.");
 

@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, ElementId, Entity, FontWeight, Window, div, hsla, px};
 
+use super::phone;
 use crate::components::motion::{self, From};
 use crate::components::{Avatar, IconButton, IconButtonSize, focus, h_flex, v_flex};
 use crate::icons::Icon;
@@ -167,8 +168,13 @@ impl Render for ToastHost {
         div()
             .id("toast-host")
             .absolute()
-            .top(px(12.))
-            .right(px(12.))
+            .top(phone::insets().top + px(12.))
+            // In the middle where there is not much more than the card.
+            .right(if crate::state::on_phone(cx) {
+                (window.viewport_size().width - px(TOAST_WIDTH)) / 2.
+            } else {
+                px(12.)
+            })
             .w(px(TOAST_WIDTH))
             .h(px(height))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

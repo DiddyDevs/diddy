@@ -8,6 +8,7 @@ use gpui::{
 
 use super::layout;
 use crate::components::motion::{self, From};
+use crate::components::sheet::PopoverSheet;
 use crate::components::{Tooltip, close_on_escape, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::on_phone;
@@ -214,6 +215,15 @@ impl RenderOnce for Popover {
         // A native player would draw over the popover.
         crate::plugin_page::cover();
         let theme = cx.theme().clone();
+        if theme.cell.is_some() {
+            let dismiss = self.on_dismiss;
+            let body = div()
+                .px(px(12.))
+                .text_color(theme.foreground)
+                .child(self.body);
+            return PopoverSheet::new(self.id, body, move |window, cx| dismiss(window, cx))
+                .into_any_element();
+        }
         let (outside, escape) = (self.on_dismiss.clone(), self.on_dismiss);
         let upwards = matches!(
             self.corner,
@@ -252,6 +262,7 @@ impl RenderOnce for Popover {
                 )),
         )
         .with_priority(2)
+        .into_any_element()
     }
 }
 

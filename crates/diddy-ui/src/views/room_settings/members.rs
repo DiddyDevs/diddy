@@ -21,6 +21,7 @@ use crate::members_page_model::{
     UnbanRights, count_label, member_detail, show_more_label, visible_count,
 };
 use crate::membership_model::{MemberList, MemberQuery, MemberRow, member_rows, no_members_label};
+use crate::native::FieldKind;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::local_date_label;
@@ -48,6 +49,7 @@ impl MembersState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Type name..."))
                 .bare(true)
                 .text_size(13.)

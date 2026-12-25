@@ -18,6 +18,7 @@ use crate::components::{
     Alert, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, icon, qr_code, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs, radius};
 use crate::verification_model::{
@@ -126,6 +127,7 @@ impl SecurityCenter {
         });
         let password_input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Password)
                 .placeholder(diddy_i18n::t!("Account password"))
                 .masked(true)
         });
@@ -983,7 +985,7 @@ impl SecurityCenter {
             .rounded(radius::ROW)
             .border_1()
             .border_color(theme.border)
-            .bg(theme.card)
+            .bg(theme.on_sheet())
             .when(!option.enabled, |el| el.opacity(0.55))
             .when(enabled, |el| {
                 focus::control(el, &theme)
@@ -1644,7 +1646,7 @@ fn emoji_grid(emojis: &[diddy_core::EmojiEntry], theme: &Theme) -> AnyElement {
             .items_center()
             .gap_1()
             .rounded(radius::ROW)
-            .bg(theme.card)
+            .bg(theme.on_sheet())
             .border_1()
             .border_color(theme.border)
             .child(
@@ -1683,7 +1685,7 @@ fn decimal_row(decimals: (u16, u16, u16), theme: &Theme) -> AnyElement {
                 .px(px(16.))
                 .py(px(10.))
                 .rounded(radius::ROW)
-                .bg(theme.card)
+                .bg(theme.on_sheet())
                 .border_1()
                 .border_color(theme.border)
                 .text_2xl()

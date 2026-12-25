@@ -31,6 +31,7 @@ use super::call_devices::DevicePicker;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::welcome::HomePage;
+use crate::components::bounce::bounce;
 use crate::components::{Button, EmptyState, StatusMenu, Tooltip, h_flex, icon, skeleton, v_flex};
 use crate::home_model::HomeState;
 use crate::icons::Icon;
@@ -361,8 +362,11 @@ impl Sidebar {
             selected,
         };
         let mut rows = room_list_rows::rows(parts);
+        let state = self.state.read(cx);
         if one_list {
             rows = room_list_rows::latest_first(rows);
+        } else if state.phone && in_inbox {
+            rows = room_list_rows::activity(state.rooms.as_slice(), state.invites.len());
         }
         self.sync_list(rows, &selection);
         self.list_empty = empty_state;
@@ -404,14 +408,27 @@ impl Sidebar {
             self.build_list(cx);
         }
         let phone = self.state.read(cx).phone;
-        let settings = crate::settings::get(cx);
-        self.clock = RowClock::now(settings.hour24_clock);
+        self.clock = RowClock::now(crate::settings::hour24(cx));
         // The rows out of view keep the height they were measured with.
         let scale = crate::theme::text_scale(cx);
         if std::mem::replace(&mut self.list_scale, scale) != scale {
             self.list.remeasure();
         }
+        let nothing_new =
+            phone && self.list_rows.is_empty() && self.state.read(cx).rail == RailSelection::Inbox;
         let body = match self.list_empty {
+            _ if nothing_new => div()
+                .id("room-list")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .child(
+                    EmptyState::new(Icon::Bell, diddy_i18n::t!("You're all caught up")).text(
+                        diddy_i18n::t!("Mentions and new messages that notify you show up here."),
+                    ),
+                ),
             Some(kind) => v_flex()
                 .id("room-list")
                 .flex_1()
@@ -429,7 +446,7 @@ impl Sidebar {
                 .map(|rows| {
                     if phone {
                         // Room to scroll the last row out from under the tab bar.
-                        rows.pb(px(crate::views::phone::TAB_BAR_ROOM))
+                        rows.pb(crate::views::phone::tab_bar_room())
                     } else {
                         rows.p(px(8.))
                     }
@@ -437,7 +454,9 @@ impl Sidebar {
                 self.with_keyboard(div().id("room-list"), cx)
                     .flex_1()
                     .min_h_0()
-                    .child(rows)
+                    .flex()
+                    .flex_col()
+                    .child(bounce("room-list-ends", self.list.clone(), rows))
             }
         };
         v_flex()
@@ -523,7 +542,7 @@ impl Render for Sidebar {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let (phone, in_call) = (state.phone, state.calls.active_room().is_some());
+        let phone = state.phone;
         v_flex()
             .track_focus(&self.focus_handle)
             .relative()
@@ -537,10 +556,8 @@ impl Render for Sidebar {
             } else {
                 self.render_list(cx).into_any_element()
             })
-            // A phone has the tab bar instead, and this only during a call.
-            .when(!phone || in_call, |el| {
-                el.child(self.render_account_panel(cx))
-            })
+            // A phone has the "You" tab for it, and a bar of its own for a call.
+            .when(!phone, |el| el.child(self.render_account_panel(cx)))
             .children(self.render_menu(cx))
     }
 }

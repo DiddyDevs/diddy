@@ -576,7 +576,7 @@ impl Render for HomePage {
                 state.invites.clone(),
             )
         };
-        let clock = RowClock::now(crate::settings::get(cx).hour24_clock);
+        let clock = RowClock::now(crate::settings::hour24(cx));
         let mut sections = Vec::new();
         sections.extend(self.render_invites(&invites, &theme, cx));
         let show_all = (unread_total > unread.len()).then(|| {

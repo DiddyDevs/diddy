@@ -14,6 +14,7 @@ use super::SettingsView;
 use super::kit::{Tone, button, card, disabled_button, error_line, field, fs, row, section};
 use crate::components::{IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{local_clock_label, local_day_label};
@@ -305,6 +306,7 @@ impl SettingsView {
         let name = device.display_name.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Name)
                 .placeholder(device.device_id.clone())
                 .default_value(name)
                 .bare(true)
@@ -435,6 +437,7 @@ impl SettingsView {
                     Err(err) if is_password_required(&err) => {
                         let input = cx.new(|cx| {
                             TextInput::new(window, cx)
+                                .kind(FieldKind::Password)
                                 .placeholder(diddy_i18n::t!("Password"))
                                 .masked(true)
                                 .bare(true)

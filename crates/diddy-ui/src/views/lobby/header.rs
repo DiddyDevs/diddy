@@ -8,6 +8,7 @@ use super::LobbyView;
 use crate::components::{Avatar, Button, Modal, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::views::phone;
 use crate::views::sidebar::HEADER_HEIGHT;
 use diddy_i18n::t;
 
@@ -65,15 +66,17 @@ impl LobbyView {
         let menu_open = self.sidebar.read(cx).lobby_menu_open();
         let bounds = self.menu_button.clone();
         let recorded = bounds.clone();
-        h_flex()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .pl(px(16.))
-            .pr(px(8.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(theme.border)
-            .children(crate::views::phone::back_button(cx))
+        let bar = match phone::back_button(cx) {
+            Some(back) => phone::bar(theme.window, &theme).child(back),
+            None => h_flex()
+                .h(px(HEADER_HEIGHT))
+                .flex_none()
+                .pl(px(16.))
+                .pr(px(8.))
+                .border_b_1()
+                .border_color(theme.border),
+        };
+        bar.gap(px(12.))
             .child(
                 Avatar::new(name.clone())
                     .seed(self.space_id.clone())
@@ -161,12 +164,13 @@ impl LobbyView {
                             });
                         })),
                     )
-                    .child(
+                    // On a phone the arrow at the start does it.
+                    .children(theme.cell.is_none().then(|| {
                         header_button("lobby-close", Icon::Cross, t!("Close"), false, &theme)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.update(cx, |state, cx| state.close_page(cx))
-                            })),
-                    ),
+                            }))
+                    })),
             )
             .into_any_element()
     }

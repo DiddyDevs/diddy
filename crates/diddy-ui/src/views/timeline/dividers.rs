@@ -32,18 +32,38 @@ fn across(middle: gpui::Div, line: Hsla) -> AnyElement {
 
 /// The day the messages below are from: quiet text on a hairline.
 pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+    if theme.cell.is_some() {
+        // Only the day, in the middle, on a phone.
+        return h_flex()
+            .w_full()
+            .justify_center()
+            .pt(px(14.))
+            .pb(px(2.))
+            .child(label_text(label).text_color(crate::phone_theme::faint(theme)))
+            .into_any_element();
+    }
     let label = label_text(label).text_color(theme.foreground.opacity(0.65));
-    // Only the day, in the middle, on a phone.
-    let line = if theme.cell.is_some() {
-        gpui::transparent_black()
-    } else {
-        theme.border
-    };
-    across(label, line)
+    across(label, theme.border)
 }
 
 /// The marker above the first unread message, in the accent colour.
 pub fn new_messages_divider(theme: &Theme) -> AnyElement {
+    if theme.cell.is_some() {
+        // A thin line that ends in the word.
+        return h_flex()
+            .w_full()
+            .gap(px(8.))
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(2.))
+            .child(div().flex_1().h(px(1.)).bg(theme.primary.opacity(0.45)))
+            .child(
+                label_text(t!("New").to_uppercase())
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.primary),
+            )
+            .into_any_element();
+    }
     across(
         label_text(t!("New Messages"))
             .px(px(10.))

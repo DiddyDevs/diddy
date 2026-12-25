@@ -367,10 +367,18 @@ impl SettingsView {
                 switch_row(
                     cx,
                     "desktop-notifications",
-                    diddy_i18n::t!("Desktop Notifications"),
-                    Some(diddy_i18n::t!(
-                        "Desktop notifications, their sounds and call ringing on this device."
-                    )),
+                    if crate::state::on_phone(cx) {
+                        diddy_i18n::t!("Notifications")
+                    } else {
+                        diddy_i18n::t!("Desktop Notifications")
+                    },
+                    Some(if crate::state::on_phone(cx) {
+                        diddy_i18n::t!("Messages, their sounds and call ringing on this device.")
+                    } else {
+                        diddy_i18n::t!(
+                            "Desktop notifications, their sounds and call ringing on this device."
+                        )
+                    }),
                     s.show_notifications,
                     |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
                 ),

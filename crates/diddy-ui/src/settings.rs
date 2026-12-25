@@ -7,6 +7,7 @@ use diddy_core::settings::Settings;
 use diddy_core::settings_file::{SettingsFile, SettingsProblem};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
+use crate::native;
 use crate::theme;
 
 pub struct GlobalSettings(pub Entity<SettingsStore>);
@@ -49,7 +50,8 @@ impl SettingsStore {
 
     fn apply_redraw(&self, scope: RedrawScope, cx: &mut Context<Self>) {
         // Refreshes the windows itself when it changed.
-        cx.set_reduce_motion(self.settings.reduce_motion);
+        let less = less_motion(&self.settings, cx);
+        cx.set_reduce_motion(less);
         match scope {
             RedrawScope::None => {}
             RedrawScope::NotifyOnly => cx.notify(),
@@ -139,9 +141,24 @@ fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
 /// Call before the theme is initialised.
 pub fn init(path: PathBuf, cx: &mut App) {
     let store = cx.new(|_| SettingsStore::new(path));
-    let reduce_motion = store.read(cx).settings().reduce_motion;
-    cx.set_reduce_motion(reduce_motion);
     cx.set_global(GlobalSettings(store));
+    follow_system(cx);
+}
+
+fn less_motion(settings: &Settings, cx: &App) -> bool {
+    settings.reduce_motion || native::native(cx).is_some_and(|native| (native.reduce_motion)())
+}
+
+/// Asks the system of a phone again what one can change there while Diddy runs.
+pub fn follow_system(cx: &mut App) {
+    let less = less_motion(get(cx), cx);
+    cx.set_reduce_motion(less);
+    crate::timeline_model::set_24_hour_clock(hour24(cx));
+}
+
+/// Whether times read 16:00 rather than 4:00 PM. A phone has a setting for all its apps.
+pub fn hour24(cx: &App) -> bool {
+    native::native(cx).map_or_else(|| get(cx).hour24_clock, |native| (native.hour24)())
 }
 
 /// The current settings. Views read them in every frame, so not a copy.

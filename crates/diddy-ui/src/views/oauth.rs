@@ -87,7 +87,7 @@ impl BrowserWait {
     }
 
     /// The login is over, however it went.
-    fn ended(&mut self) {
+    pub(super) fn ended(&mut self) {
         self.attempt = None;
     }
 

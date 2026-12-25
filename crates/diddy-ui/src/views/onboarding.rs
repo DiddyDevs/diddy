@@ -668,34 +668,41 @@ impl Render for OnboardingGuide {
                 })
         }));
 
-        let footer = footer_row(&theme)
-            .child(
-                Button::new("onboarding-skip", t!("Skip"))
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
-            )
-            .child(dots)
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .when(step > 0, |el| {
-                        el.child(
-                            Button::new("onboarding-back", t!("Back"))
-                                .secondary()
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.go(back(this.step), cx)),
-                                ),
-                        )
-                    })
-                    .child(
-                        Button::new("onboarding-next", primary_label(step))
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| match next(this.step) {
-                                Some(step) => this.go(step, cx),
-                                None => this.finish(cx),
-                            })),
-                    ),
-            );
+        let skip = Button::new("onboarding-skip", t!("Skip"))
+            .ghost()
+            .on_click(cx.listener(|this, _, _, cx| this.finish(cx)));
+        let back = (step > 0).then(|| {
+            Button::new("onboarding-back", t!("Back"))
+                .on_click(cx.listener(|this, _, _, cx| this.go(back(this.step), cx)))
+        });
+        let next = Button::new("onboarding-next", primary_label(step))
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| match next(this.step) {
+                Some(step) => this.go(step, cx),
+                None => this.finish(cx),
+            }));
+        let footer = if theme.cell.is_some() {
+            v_flex()
+                .flex_none()
+                .px(px(24.))
+                .pb(px(8.))
+                .gap(px(12.))
+                .child(h_flex().justify_center().child(dots))
+                .child(next.large())
+                .child(
+                    h_flex()
+                        .justify_center()
+                        .gap(px(8.))
+                        .children(back.map(|back| back.ghost()))
+                        .child(skip),
+                )
+        } else {
+            let steps = h_flex()
+                .gap(px(8.))
+                .children(back.map(|back| back.secondary()))
+                .child(next);
+            footer_row(&theme).child(skip).child(dots).child(steps)
+        };
 
         let width = px(sheet_width(
             f32::from(window.viewport_size().width),
@@ -738,6 +745,7 @@ impl OnboardingGuide {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let phone = theme.cell.is_some();
         focus::trap(div().id("onboarding"), &self.focus)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -756,36 +764,64 @@ impl OnboardingGuide {
             .left_0()
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(hsla(0., 0., 0., if theme.dark { 0.6 } else { 0.4 }))
             .occlude()
-            .child(
-                // As wide as [`sheet_width`] says, and only as tall as its
-                // content (at most 92 % of the window), so no blank area
-                // stays under the footer; a longer body scrolls.
-                v_flex()
-                    .w(width)
-                    .max_h(relative(0.92))
-                    .overflow_hidden()
-                    .rounded(radius::CARD)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .text_color(theme.foreground)
-                    .shadow_lg()
-                    .child(
+            .map(|el| {
+                if phone {
+                    // The whole screen, with the buttons at its bottom.
+                    let insets = super::phone::insets();
+                    return el.bg(theme.window).child(
                         v_flex()
-                            .id("onboarding-body")
-                            .overflow_y_scroll()
-                            .min_h(px(BODY_MIN_HEIGHT))
-                            .pt(px(24.))
-                            .px(px(24.))
-                            .pb(px(16.))
-                            .child(content),
+                            .size_full()
+                            .pt(insets.top)
+                            .pb(insets.bottom)
+                            .text_color(theme.foreground)
+                            .child(
+                                v_flex()
+                                    .id("onboarding-body")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p(px(24.))
+                                    .child(content),
+                            )
+                            .child(footer),
+                    );
+                }
+                el.items_center()
+                    .justify_center()
+                    .child(super::phone::dim(hsla(
+                        0.,
+                        0.,
+                        0.,
+                        if theme.dark { 0.6 } else { 0.4 },
+                    )))
+                    .child(
+                        // As wide as [`sheet_width`] says, and only as tall as its
+                        // content (at most 92 % of the window), so no blank area
+                        // stays under the footer; a longer body scrolls.
+                        v_flex()
+                            .w(width)
+                            .max_h(relative(0.92))
+                            .overflow_hidden()
+                            .rounded(radius::CARD)
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .text_color(theme.foreground)
+                            .shadow_lg()
+                            .child(
+                                v_flex()
+                                    .id("onboarding-body")
+                                    .overflow_y_scroll()
+                                    .min_h(px(BODY_MIN_HEIGHT))
+                                    .pt(px(24.))
+                                    .px(px(24.))
+                                    .pb(px(16.))
+                                    .child(content),
+                            )
+                            .child(footer),
                     )
-                    .child(footer),
-            )
+            })
             .into_any_element()
     }
 

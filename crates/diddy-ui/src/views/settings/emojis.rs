@@ -7,9 +7,7 @@ use diddy_core::stickers::PackUsage;
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::Focusable as _;
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, Entity, ImageSource, PathPromptOptions, SharedString, Window, div, px,
-};
+use gpui::{AnyElement, Context, Entity, ImageSource, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{
@@ -17,6 +15,7 @@ use super::kit::{
 };
 use crate::components::{InputEvent, TextInput, icon};
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::img;
 
@@ -96,12 +95,7 @@ impl EmojisState {
 impl SettingsView {
     /// "Upload": picks a picture and adds it under a shortcode from its name.
     fn add_pack_image(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
@@ -321,6 +315,7 @@ impl SettingsView {
                 if this.emojis.search.take().is_none() {
                     let input = cx.new(|cx| {
                         TextInput::new(window, cx)
+                            .kind(FieldKind::Search)
                             .placeholder(diddy_i18n::t!("Search rooms and spaces"))
                             .text_size(13.)
                     });

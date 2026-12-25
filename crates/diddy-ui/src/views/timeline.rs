@@ -29,7 +29,8 @@ use super::message_actions::{
 };
 use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
-use super::message_menu::{MenuSubject, message_menu};
+use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
+use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::trust_mark;
@@ -40,10 +41,12 @@ use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
     last_editable, message_text, outgoing_text, thread_root_quote_from_event,
 };
+use crate::native::FieldKind;
 
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{Bodies, CachedBody, mention_context, message_body};
+use crate::components::bounce::bounce;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon,
     v_flex,
@@ -60,8 +63,7 @@ use crate::timeline_model::{
 
 mod cover;
 mod left_rooms;
-pub(super) mod phone;
-mod retention;
+pub(super) mod retention;
 mod state_rows;
 mod typing;
 
@@ -744,6 +746,7 @@ impl TimelineView {
         let previous = self.editing.take().map(|edit| edit.event_id);
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Prose)
                 .multiline(true)
                 .placeholder(diddy_i18n::t!("Edit Message"))
         });
@@ -1046,6 +1049,7 @@ impl TimelineView {
 
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         let data_dir = self.state.read(cx).core().data_dir();
+        crate::native::haptic(crate::native::Haptic::Lift, cx);
         self.menu_recents = actions::recent_emojis(&data_dir, cx);
         self.menu = Some((position, event));
         self.menu_selection = crate::rich_text::active_text(cx);
@@ -1071,6 +1075,13 @@ impl TimelineView {
         self.at_bottom = true;
         self.look_below();
         cx.notify();
+    }
+
+    /// Whether the newest message is so far down that one would want a button for it.
+    fn is_far_from_latest(&self) -> bool {
+        let left = f32::from(self.list.max_offset_for_scrollbar().y)
+            + f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        self.focused || left > FAR_FROM_LATEST
     }
 
     /// Counts the messages below what is on screen again.
@@ -1581,18 +1592,13 @@ impl TimelineView {
             let content = content.clone();
             return self.render_state_event(ix, event, &content, cx);
         }
-        let place = phone::Place::of(ix, &event, group_start, &self.items, &self.filter, cx);
-        // The colours of the text: those of the user's own bubble are others.
-        let ink = match place {
-            Some(place) if place.own => phone::own_colours(&theme),
-            _ => theme.clone(),
-        };
-
+        let phone = self.state.read(cx).phone;
         let sending = event.send_state == SendState::Sending;
-        let mut shape = model::row_layout(self.layout, group_start);
+        let layout = model::fitting_layout(self.layout, phone);
+        let mut shape = model::row_layout(layout, group_start);
         shape.bubble &= model::in_bubble(&event);
         // The date does not fit into Compact's column; the dividers say it.
-        let time_label = if shape.header_above {
+        let time_label = if shape.header_above && !phone {
             self.time_labels.header_label(event.timestamp_ms)
         } else {
             self.time_labels.clock_label(event.timestamp_ms)
@@ -1706,9 +1712,12 @@ impl TimelineView {
 
         // A card replaces the text, links and all.
         let link_cards = match (&event.card, &body) {
-            (None, Some(cached)) => {
-                link_cards::for_urls(&event, &cached.card_urls, IMAGE_MAX.0, cx)
-            }
+            (None, Some(cached)) => link_cards::for_urls(
+                &event,
+                &cached.card_urls,
+                phone::in_message(IMAGE_MAX.0),
+                cx,
+            ),
             _ => None,
         };
         let rich = body.map(|cached| cached.rich);
@@ -1751,10 +1760,7 @@ impl TimelineView {
         };
         let quote = quoted.map(|(reply, kind)| {
             let reply = reply.without_expired(self.filter.expired_before_ms);
-            if place.is_some() {
-                return phone::quote(ix, &reply, kind, &handler, &theme);
-            }
-            let indent = px(model::body_indent(self.layout, columns));
+            let indent = px(model::body_indent(layout, columns));
             let avatar = if shape.avatar_column {
                 px(columns.avatar)
             } else {
@@ -1776,7 +1782,7 @@ impl TimelineView {
             &event.relations.reactions,
             &handler,
             available.react,
-            (place.is_none()).then_some(hovered),
+            (!phone).then_some(hovered),
             &theme,
             Some(cx.entity_id()),
             cx,
@@ -1799,16 +1805,15 @@ impl TimelineView {
             _ => false,
         };
         let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
-        let bar = (available.any() && self.shows_bar(ix, &event))
+        let bar = (!phone && available.any() && self.shows_bar(ix, &event))
             .then(|| self.render_action_bar(ix, &event, available, group_start, cx));
-        let editing = editor.is_some();
         let content = match (editor, &event.card, &event.content) {
             (Some(editor), _, _) => editor,
             (None, Some(card), _) => message_cards::render(
                 &card_key(ix, &event),
                 card,
                 self.room_id.as_deref(),
-                IMAGE_MAX.0,
+                phone::in_message(IMAGE_MAX.0),
                 Some(cx.entity_id()),
                 cx,
             ),
@@ -1823,78 +1828,57 @@ impl TimelineView {
                     .is_some_and(|id| self.failed_votes.contains(id)),
             }
             .render(&theme, handler.clone()),
-            (None, _, _) => render_content(&event, rich.zip(mentions), &ink, cx),
+            (None, _, _) => render_content(&event, rich.zip(mentions), &theme, cx),
         };
-        let (above, below) = if place.is_some() {
-            (1., 1.)
-        } else {
-            model::row_padding(group_start, for_me)
-        };
+        let (above, below) = model::row_padding(group_start, for_me);
 
         let mark = {
             let event = event.clone();
             trust_mark::mark(
                 ElementId::named_usize("trust-mark", ix),
                 diddy_core::warning_at(&self.items, ix),
-                place.is_some(),
+                crate::state::on_phone(cx),
                 &theme,
                 cx.listener(move |this, click: &ClickEvent, _, cx| {
                     this.open_menu(click.position(), event.clone(), cx)
                 }),
             )
         };
-        let inner = match place {
-            Some(place) => {
-                let parts = phone::Parts {
-                    body: content,
-                    bubble: model::in_bubble(&event) && !editing,
-                    link_cards,
-                    quote,
-                    chips,
-                    thread,
-                    not_sent,
-                    mark,
-                    time: self.time_labels.clock_label(event.timestamp_ms).to_string(),
-                };
-                phone::message(ix, &event, place, parts, &theme, cx)
-            }
-            None => v_flex()
-                .w_full()
-                // A reply's quote sits above the avatar row, joined to the avatar.
-                .children(quote)
-                .child(
-                    h_flex().items_start().w_full().child(gutter).child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .children(header)
-                            .child(trust_mark::beside(
-                                bubble(shape, &theme, content, link_cards),
-                                mark,
-                            ))
-                            .children(chips)
-                            .children(thread)
-                            .children(not_sent),
-                    ),
-                )
-                .into_any_element(),
-        };
+        let inner = v_flex()
+            .w_full()
+            // A reply's quote sits above the avatar row, joined to the avatar.
+            .children(quote)
+            .child(
+                h_flex().items_start().w_full().child(gutter).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(header)
+                        .child(trust_mark::beside(
+                            bubble(shape, &theme, content, link_cards),
+                            mark,
+                        ))
+                        .children(chips)
+                        .children(thread)
+                        .children(not_sent),
+                ),
+            );
         let row = v_flex()
             .id(ElementId::named_usize("event", ix))
             .relative()
             .w_full()
             .flex_none()
-            .pl(px(if place.is_some() { 4. } else { 12. }))
-            .pr(px(if place.is_some() { 4. } else { 8. }))
+            .pl(px(if phone { 16. } else { 12. }))
+            .pr(px(if phone { 16. } else { 8. }))
             .pt(px(above))
             .pb(px(below))
-            .rounded(radius::ROW)
+            .when(!phone, |row| row.rounded(radius::ROW))
             .text_size(fs(NAME_SIZE))
             .line_height(fs(LINE_HEIGHT))
             .on_hover(self.hover_listener(ix, Part::Row, cx))
             .when(hovered, |row| row.bg(theme.list_hover))
             // Mentions of me and replies to me.
-            .when(for_me && place.is_none(), |row| {
+            .when(for_me, |row| {
                 row.bg(theme.primary.opacity(if hovered { 0.15 } else { 0.10 }))
                     .child(
                         div()
@@ -1922,9 +1906,13 @@ impl TimelineView {
             .children(bar);
         div()
             .w_full()
-            .px(px(8.))
+            // A phone's rows go from edge to edge.
+            .when(!phone, |el| el.px(px(8.)))
             .pt(if group_start {
-                px(model::group_gap(12., self.spacing))
+                px(model::group_gap(
+                    if phone { 10. } else { 12. },
+                    self.spacing,
+                ))
             } else {
                 px(0.)
             })
@@ -1936,6 +1924,9 @@ impl TimelineView {
 /// The size of the names and texts of messages, and the height of their lines.
 const NAME_SIZE: f32 = 15.;
 const LINE_HEIGHT: f32 = 22.;
+
+/// How far a phone scrolls before it offers the way back to the newest message.
+const FAR_FROM_LATEST: f32 = 160.;
 
 /// The space above and below the text in a bubble.
 const BUBBLE_PADDING: f32 = 6.;
@@ -1986,7 +1977,9 @@ fn render_content(
             Some((rich, mentions)) => message_body(event, &rich, mentions, theme, cx),
             None => body.clone().into_any_element(),
         },
-        EventContent::Media(media) => render_media(event, media, IMAGE_MAX.0, cx),
+        EventContent::Media(media) => {
+            render_media(event, media, phone::in_message(IMAGE_MAX.0), cx)
+        }
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
@@ -2131,6 +2124,7 @@ impl Render for TimelineView {
             self.list.remeasure();
         }
         let theme = cx.theme().clone();
+        let phone = self.state.read(cx).phone;
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
@@ -2169,7 +2163,7 @@ impl Render for TimelineView {
                 || self.marker_index(),
                 self.first_visible,
             );
-        let latest_chip = self.loaded && !self.at_bottom;
+        let latest_chip = self.loaded && !self.at_bottom && (!phone || self.is_far_from_latest());
         let new_below = if self.focused { 0 } else { self.unseen.count() };
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
@@ -2180,27 +2174,44 @@ impl Render for TimelineView {
             }
             let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
+            let dismiss = move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                })
+                .ok();
+            };
+            let trust = event
+                .event_id
+                .as_deref()
+                .and_then(|id| self.index.event_at(id))
+                .and_then(|ix| diddy_core::warning_at(&self.items, ix));
+            if crate::state::on_phone(cx) {
+                let time = self.time_labels.clock_label(event.timestamp_ms).to_string();
+                return phone_message_menu(
+                    Lifted {
+                        event: &event,
+                        trust,
+                        time,
+                    },
+                    available,
+                    &self.menu_recents,
+                    &handler,
+                    &theme,
+                    dismiss,
+                );
+            }
             message_menu(
                 position,
                 available,
                 MenuSubject {
                     has_reactions: !event.relations.reactions.is_empty(),
-                    trust: event
-                        .event_id
-                        .as_deref()
-                        .and_then(|id| self.index.event_at(id))
-                        .and_then(|ix| diddy_core::warning_at(&self.items, ix)),
+                    trust,
                 },
                 &self.menu_recents,
                 &handler,
                 &theme,
-                move |_, cx| {
-                    view.update(cx, |this, cx| {
-                        this.menu = None;
-                        cx.notify();
-                    })
-                    .ok();
-                },
+                dismiss,
             )
         });
         let viewer = self.viewer.as_ref().map(|viewer| {
@@ -2238,13 +2249,14 @@ impl Render for TimelineView {
         });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
-            picker.render(move |_, cx| {
+            let close = move |_: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| {
                     this.picker = None;
                     cx.notify();
                 })
                 .ok();
-            })
+            };
+            picker.render(close, cx)
         });
 
         // Fills the cached view's bounds (see `Workspace::render_room`).
@@ -2260,11 +2272,13 @@ impl Render for TimelineView {
                     .child(
                         div()
                             .size_full()
+                            .flex()
+                            .flex_col()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
                             )
-                            .child(rows),
+                            .child(bounce("timeline-ends", self.list.clone(), rows)),
                     )
                     .children(opening)
                     .children(not_opened)
@@ -2315,7 +2329,19 @@ impl Render for TimelineView {
                                 )),
                         )
                     })
-                    .when(latest_chip, |el| {
+                    .when(latest_chip && phone, |el| {
+                        el.child(div().absolute().bottom(px(12.)).right(px(12.)).child(
+                            floats::latest_button(
+                                new_below,
+                                cx.listener(|this, _, _, cx| {
+                                    this.jump_to_latest(cx);
+                                    this.mark_read(true, cx);
+                                }),
+                                &theme,
+                            ),
+                        ))
+                    })
+                    .when(latest_chip && !phone, |el| {
                         el.child(h_flex().absolute().bottom(px(12.)).right(px(24.)).child(
                             floats::float_chip(
                                 "jump-to-latest",

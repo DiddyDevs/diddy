@@ -6,9 +6,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
-use crate::components::{Alert, Button, InputEvent, TextInput, v_flex};
+use crate::components::{Alert, Button, InputEvent, TextInput, focus, v_flex};
 use crate::emoji;
 use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoing_text};
+use crate::native::FieldKind;
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
@@ -35,7 +36,7 @@ pub(super) struct MessageUi {
     pub(super) mode: ComposerMode,
     /// The room the mode, thread panel and dialog belong to.
     pub(super) room: Option<String>,
-    thread: Option<Entity<ThreadPanel>>,
+    pub(super) thread: Option<Entity<ThreadPanel>>,
     /// Shown in the same place as the thread panel, never along with it.
     pub(super) thread_list: Option<Entity<ThreadList>>,
     delete: Option<PendingDelete>,
@@ -329,7 +330,7 @@ impl Workspace {
         let Some(event_id) = event.event_id.clone() else {
             return;
         };
-        let reason = cx.new(|cx| TextInput::new(window, cx));
+        let reason = cx.new(|cx| TextInput::new(window, cx).kind(FieldKind::Prose));
         cx.subscribe_in(
             &reason,
             window,
@@ -353,7 +354,7 @@ impl Workspace {
 
     fn close_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.message_ui.delete = None;
-        self.composer.focus_handle(cx).focus(window, cx);
+        focus::offer(&self.composer.focus_handle(cx), window, cx);
         cx.notify();
     }
 
@@ -418,7 +419,10 @@ impl Workspace {
         }
         // Drop the old panel first: it closes its thread on drop.
         self.message_ui.thread = None;
-        self.message_ui.thread_list = None;
+        // On a phone the thread lies over the list and goes back to it.
+        if !self.state.read(cx).phone {
+            self.message_ui.thread_list = None;
+        }
         // There is room for one side panel.
         self.state
             .update(cx, |state, cx| state.set_show_members(false, cx));

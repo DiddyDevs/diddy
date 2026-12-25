@@ -16,66 +16,33 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use livekit::webrtc::desktop_capturer::{
-    CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
-};
+use anyhow::{Context, Result};
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
-use tracing::{info, warn};
 
-use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
+use crate::encoder_demand::{self, Watchers};
 use crate::share_quality::{SHARE_FPS, share_frame_size};
 use crate::view::{FrameSlot, ShareSource};
-
-/// Memory measurement against a real server (Linux only: reads `/proc`).
-#[cfg(all(test, target_os = "linux"))]
-mod live_bench;
 
 /// The time between two captures: [`SHARE_FPS`] frames per second keep text
 /// readable and the encoder load low.
 const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
 
-fn screen_source_type() -> DesktopCaptureSourceType {
-    #[cfg(target_os = "linux")]
-    {
-        // Wayland cannot list screens; the capturer shows the desktop portal's
-        // picker instead.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return DesktopCaptureSourceType::Generic;
-        }
-    }
-    DesktopCaptureSourceType::Screen
-}
+/// Memory measurement against a real server (Linux only: reads `/proc`).
+#[cfg(all(test, target_os = "linux"))]
+mod live_bench;
 
-fn capturer(kind: DesktopCaptureSourceType) -> Option<DesktopCapturer> {
-    let mut options = DesktopCapturerOptions::new(kind);
-    options.set_include_cursor(true);
-    DesktopCapturer::new(options)
-}
+/// The computers' own recording. A phone has an extension for it, see `broadcast`.
+#[cfg(not(target_os = "ios"))]
+mod desktop;
+#[cfg(not(target_os = "ios"))]
+pub use desktop::list_sources;
 
-/// Screens and (where the platform lists them) windows.
+/// A phone only has its own screen.
+#[cfg(target_os = "ios")]
 pub fn list_sources() -> Vec<ShareSource> {
-    let mut sources = Vec::new();
-    for (kind, is_window) in [
-        (screen_source_type(), false),
-        (DesktopCaptureSourceType::Window, true),
-    ] {
-        if let Some(capturer) = capturer(kind) {
-            sources.extend(
-                capturer
-                    .get_source_list()
-                    .into_iter()
-                    .map(|source| ShareSource {
-                        id: source.id(),
-                        title: source.title(),
-                        is_window,
-                    }),
-            );
-        }
-    }
-    sources
+    Vec::new()
 }
 
 /// Converts a captured BGRA frame (what libyuv calls ARGB on little-endian
@@ -190,6 +157,7 @@ impl ScreenCapture {
     /// Starts capturing `source` (the default screen, or the portal's choice
     /// on Wayland, when `None`) into `track`. Resolves once the capturer is up
     /// or failed to start.
+    #[cfg(not(target_os = "ios"))]
     pub async fn start(
         track: Arc<dyn LocalTrackHandle>,
         source: Option<ShareSource>,
@@ -204,7 +172,7 @@ impl ScreenCapture {
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
             .spawn(move || {
-                capture_loop(
+                desktop::capture_loop(
                     track,
                     source,
                     slot,
@@ -224,11 +192,11 @@ impl ScreenCapture {
         };
         match ready_rx.await {
             Ok(Ok(())) => {
-                info!("screen share started");
+                tracing::info!("screen share started");
                 Ok(capture)
             }
-            Ok(Err(message)) => bail!(message),
-            Err(_) => bail!("the capture thread stopped unexpectedly"),
+            Ok(Err(message)) => anyhow::bail!(message),
+            Err(_) => anyhow::bail!("the capture thread stopped unexpectedly"),
         }
     }
 
@@ -294,8 +262,6 @@ impl Drop for ScreenCapture {
 pub(crate) struct FrameSender {
     track: Arc<dyn LocalTrackHandle>,
     started: Instant,
-    /// Off while nobody watches and frames are only captured for the preview.
-    sending: AtomicBool,
     /// The last full frame sent, in small, and when it was handed to libwebrtc.
     last: Mutex<Option<(VideoFrame, Instant)>>,
 }
@@ -312,7 +278,6 @@ impl FrameSender {
         Self {
             track,
             started: Instant::now(),
-            sending: AtomicBool::new(false),
             last: Mutex::new(None),
         }
     }
@@ -348,89 +313,6 @@ impl FrameSender {
                 .capture_video(video)
                 .inspect_err(|err| tracing::debug!("miniature screen frame rejected: {err}"));
         }
-    }
-}
-
-fn capture_loop(
-    track: Arc<dyn LocalTrackHandle>,
-    requested: Option<ShareSource>,
-    preview: FrameSlot,
-    stop: Arc<AtomicBool>,
-    ready: tokio::sync::oneshot::Sender<Result<(), String>>,
-    failed_tx: tokio::sync::oneshot::Sender<()>,
-    watchers: &Watchers,
-) {
-    let kind = match &requested {
-        Some(source) if source.is_window => DesktopCaptureSourceType::Window,
-        _ => screen_source_type(),
-    };
-    let Some(mut capturer) = capturer(kind) else {
-        let _ = ready.send(Err(
-            "Screen capture is not available here (missing permission or display server support)."
-                .into(),
-        ));
-        return;
-    };
-
-    let sources = capturer.get_source_list();
-    let selected = match &requested {
-        Some(wanted) => sources.into_iter().find(|s| s.id() == wanted.id),
-        None => sources.into_iter().next(),
-    };
-
-    let failed = Arc::new(AtomicBool::new(false));
-    let failed_in_callback = failed.clone();
-    let sender = Arc::new(FrameSender::new(track));
-    let (callback_sender, callback_preview) = (sender.clone(), preview.clone());
-    capturer.start_capture(selected, move |result| match result {
-        Ok(frame) => {
-            let (sender, preview) = (&callback_sender, &callback_preview);
-            let width = u32::try_from(frame.width()).unwrap_or(0);
-            let height = u32::try_from(frame.height()).unwrap_or(0);
-            let sent = !sender.sending.load(Ordering::Relaxed)
-                || to_i420(frame.data(), width, height, frame.stride())
-                    .is_some_and(|video| sender.send(video));
-            if sent
-                && preview.requested()
-                && let Some(image) =
-                    crate::video::bgra_subsample(frame.data(), width, height, frame.stride(), 640)
-            {
-                preview.publish(image);
-            }
-        }
-        Err(CaptureError::Temporary) => {}
-        Err(CaptureError::Permanent) => failed_in_callback.store(true, Ordering::Relaxed),
-    });
-    let _ = ready.send(Ok(()));
-
-    let mut demand = EncoderDemand::default();
-    while !stop.load(Ordering::Relaxed) {
-        if failed.load(Ordering::Relaxed) {
-            warn!("screen capture failed permanently (picker cancelled or capture refused)");
-            let _ = failed_tx.send(());
-            break;
-        }
-        let send = demand.next(watchers.any());
-        sender
-            .sending
-            .store(send == Send::Picture, Ordering::Relaxed);
-        if send == Send::Miniature {
-            sender.send_miniature();
-        } else if send == Send::Picture || preview.requested() {
-            capturer.capture_frame();
-        }
-        std::thread::sleep(CAPTURE_INTERVAL);
-    }
-    // Stop sending and tear down the platform capturer BEFORE sending the
-    // miniature so an async PipeWire / ScreenCaptureKit callback cannot push
-    // a full-size frame after it and reallocate the ~130 MB VP8 encoder.
-    sender.sending.store(false, Ordering::Release);
-    drop(capturer);
-    if demand.stop() == Send::Miniature {
-        sender.send_miniature();
-        // Give libwebrtc's async encoder thread a moment to ingest the
-        // miniature before the track is unpublished.
-        std::thread::sleep(encoder_demand::PAUSE);
     }
 }
 

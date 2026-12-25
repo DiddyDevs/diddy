@@ -19,6 +19,7 @@ use image::{Frame, RgbaImage};
 use super::image_viewer::{
     Credit, ON_DARK, STAGE, bar_button, credit_line, credit_parts, save_status, top_bar,
 };
+use super::phone;
 use crate::components::{Button, InputEvent, Spinner, TextInput, Tooltip, focus, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
@@ -506,6 +507,13 @@ impl Render for PdfViewer {
         // The page's room: a column of the window, less the padding around the
         // page.
         let fit_width = (f32::from(viewport.width) - 48.).clamp(280., 1100.) - 48.;
+        // A phone has no room to spare beside the page.
+        let phone = theme.cell.is_some();
+        let fit_width = if phone {
+            viewport.width.into()
+        } else {
+            fit_width
+        };
         self.ensure_page(
             PageKey {
                 page: self.page,
@@ -559,7 +567,7 @@ impl Render for PdfViewer {
                             .min_w_full()
                             .flex()
                             .justify_center()
-                            .px(px(24.))
+                            .when(!phone, |el| el.px(px(24.)))
                             .py(px(8.))
                             .child(page),
                     )
@@ -602,7 +610,7 @@ impl Render for PdfViewer {
             .top_0()
             .left_0()
             .size_full()
-            .bg(STAGE)
+            .child(phone::dim(STAGE))
             .text_color(ON_DARK)
             .occlude()
             // A click on the dark area around the page closes the viewer.
@@ -610,6 +618,8 @@ impl Render for PdfViewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .pt(phone::insets().top)
+            .pb(phone::insets().bottom)
             .child(bar)
             .child(body)
             .children(ready.then(|| self.controls(&theme, cx)));

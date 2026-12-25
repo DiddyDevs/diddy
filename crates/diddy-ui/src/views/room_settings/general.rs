@@ -12,14 +12,14 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, PathPromptOptions, SharedString,
-    Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div, px,
 };
 
 use super::addresses::AddressesState;
 use super::pages::{GeneralPart, RoomKind, general_parts};
 use super::{Partner, RoomSettingsDialog};
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
+use crate::native::FieldKind;
 use crate::theme::ActiveTheme as _;
 use crate::views::room_menu::mode_label;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
@@ -118,6 +118,7 @@ fn input(
 ) -> Entity<TextInput> {
     let input = cx.new(|cx| {
         TextInput::new(window, cx)
+            .kind(FieldKind::Prose)
             .placeholder(placeholder)
             .bare(true)
             .text_size(13.)
@@ -366,12 +367,7 @@ impl RoomSettingsDialog {
     }
 
     fn pick_avatar(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {

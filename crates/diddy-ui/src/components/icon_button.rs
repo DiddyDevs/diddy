@@ -5,6 +5,7 @@ use gpui::{
     SharedString, Window, div, prelude::*, px,
 };
 
+use super::press::rounded_press_mark;
 use super::{Tooltip, focus, icon};
 use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
@@ -46,7 +47,6 @@ pub struct IconButton {
     disabled: bool,
     danger: bool,
     round: bool,
-    quiet: bool,
     badge: Option<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -63,7 +63,6 @@ impl IconButton {
             disabled: false,
             danger: false,
             round: false,
-            quiet: false,
             badge: None,
             on_click: None,
         }
@@ -97,12 +96,6 @@ impl IconButton {
         self
     }
 
-    /// Keeps the colour of the text on a phone, where buttons have the tint colour otherwise.
-    pub fn quiet(mut self) -> Self {
-        self.quiet = true;
-        self
-    }
-
     /// Something small at the top right corner, such as an unread badge.
     pub fn badge(mut self, badge: Option<impl IntoElement>) -> Self {
         self.badge = badge.map(IntoElement::into_any_element);
@@ -124,7 +117,7 @@ impl RenderOnce for IconButton {
         let phone = crate::state::on_phone(cx);
         let (side, glyph) = match self.size {
             // Small ones sit in rows that have no room for more.
-            IconButtonSize::Medium | IconButtonSize::Large if phone => (TOUCH_TARGET, 24.),
+            IconButtonSize::Medium | IconButtonSize::Large if phone => (TOUCH_TARGET, 22.),
             size => size.metrics(),
         };
         let rest = theme
@@ -152,15 +145,14 @@ impl RenderOnce for IconButton {
                     el.rounded(radius::SMALL)
                 }
             })
-            .text_color(if phone && !self.danger && !self.quiet {
-                theme.primary
-            } else {
-                rest
-            })
+            .text_color(rest)
             .when(self.active, |el| el.bg(theme.list_active))
             // A finger does not hover, and a long press is for menus.
             .when(!phone, |el| {
                 el.tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
+            })
+            .when(phone, |el| {
+                el.child(rounded_press_mark(px(side / 2.), theme.ghost_active))
             })
             .child(icon(self.glyph, px(glyph)).filled(self.active))
             .children(

@@ -4,12 +4,13 @@ use gpui::prelude::*;
 use gpui::{Entity, Focusable, Window};
 
 use super::Workspace;
+use crate::components::focus;
 use crate::views::quick_search::{self, QuickSearch, QuickSearchClosed};
 
 impl Workspace {
     pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_search.take().is_some() {
-            self.composer.focus_handle(cx).focus(window, cx);
+            focus::offer(&self.composer.focus_handle(cx), window, cx);
             cx.notify();
             return;
         }
@@ -21,7 +22,7 @@ impl Workspace {
                 this.quick_search = None;
                 // A page (if one opened) has its own field to focus.
                 if this.state.read(cx).page.is_none() {
-                    this.composer.focus_handle(cx).focus(window, cx);
+                    focus::offer(&this.composer.focus_handle(cx), window, cx);
                 }
                 if let Some(action) = &closed.0 {
                     quick_search::run(action, &this.membership.dialogs, window, cx);

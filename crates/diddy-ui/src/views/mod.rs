@@ -70,7 +70,7 @@ mod welcome;
 mod workspace;
 
 pub(crate) use call::bind_keys as bind_call_keys;
-pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel};
+pub use call::{CallHeaderButton, CallView, CallViewEvent, call_panel, phone_call_bar};
 #[cfg(feature = "test-control")]
 pub(crate) use call::{join_call, press_microphone};
 pub use connections::{OpenConnections, row_hint as connection_hint};

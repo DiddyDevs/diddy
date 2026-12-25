@@ -15,6 +15,8 @@ mod upgrade;
 
 use std::collections::VecDeque;
 
+use web_time::Instant;
+
 use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch};
 use gpui::prelude::*;
 use gpui::{
@@ -25,8 +27,10 @@ use gpui::{
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
 use super::settings::kit::{self, fs};
 use super::settings::{SHEET_INSET, SIDEBAR_WIDTH};
-use super::titlebar;
+use super::{phone, titlebar};
 use crate::components::{Alert, Avatar, Button, Spinner, focus, h_flex, motion, v_flex};
+use crate::phone_model::nav::Nav;
+use crate::phone_model::slide;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, radius};
 
@@ -53,6 +57,7 @@ pub struct RoomSettingsDialog {
     page: Page,
     /// On a phone, where the page list and the page do not fit side by side: the list shows.
     list_shown: bool,
+    nav: Nav,
     focus: FocusHandle,
     /// The change being sent; one at a time.
     busy: Option<RoomSetting>,
@@ -121,6 +126,7 @@ impl RoomSettingsDialog {
             settings: None,
             page: Page::General,
             list_shown: true,
+            nav: Nav::default(),
             focus,
             busy: None,
             queued: VecDeque::new(),
@@ -223,14 +229,19 @@ impl RoomSettingsDialog {
         }
     }
 
-    /// Closes the sheet, or asks first while permission edits are not
-    /// applied: a stray Escape or click beside the sheet must not lose them.
-    /// Back from a page to the page list, on a phone.
-    fn show_list(&mut self, cx: &mut Context<Self>) {
-        self.list_shown = true;
-        cx.notify();
+    /// Back from a page to the page list, or from that to the room, on a phone.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if self.list_shown && !self.permissions.pending.is_empty() {
+            self.close(cx);
+        } else {
+            self.nav.leave(Instant::now());
+            cx.notify();
+        }
     }
 
+    /// Closes the sheet, or asks first while permission edits are not
+    /// applied: a stray Escape or click beside the sheet must not lose them.
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.permissions.pending.is_empty() {
             cx.emit(RoomSettingsEvent::Close);
@@ -409,70 +420,95 @@ impl RoomSettingsDialog {
         };
         // A person's picture falls back to their colour, as in the room list.
         let seed = partner.map_or_else(|| self.room_id.clone(), |partner| partner.user_id.clone());
-        let top = h_flex()
-            .flex_none()
-            .px(px(16.))
-            .py(px(12.))
-            .gap(px(10.))
-            .child(
-                Avatar::new(name.clone())
-                    .seed(seed)
-                    .image(avatar_url)
-                    .tinted()
-                    .radius(radius::SMALL)
-                    .size(px(32.)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(fs(14.))
-                            .line_height(fs(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(fs(11.))
-                            .line_height(fs(16.))
-                            .text_color(theme.muted_foreground)
-                            .child(sheet_label(kind)),
-                    ),
-            );
+        let phone = self.state.read(cx).phone;
+        let picture = Avatar::new(name.clone())
+            .seed(seed)
+            .image(avatar_url)
+            .tinted();
+        // On a phone the room introduces itself, as a contact does.
+        let top = if phone {
+            v_flex()
+                .items_center()
+                .gap(px(4.))
+                .pt(px(8.))
+                .child(picture.radius(px(26.)).size(px(96.)))
+                .child(
+                    div()
+                        .pt(px(8.))
+                        .max_w_full()
+                        .text_center()
+                        .line_clamp(2)
+                        .text_size(px(26.))
+                        .line_height(px(32.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(20.))
+                        .text_color(theme.muted_foreground)
+                        .child(sheet_label(kind)),
+                )
+        } else {
+            h_flex()
+                .flex_none()
+                .px(px(16.))
+                .py(px(12.))
+                .gap(px(10.))
+                .child(picture.radius(radius::SMALL).size(px(32.)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(fs(14.))
+                                .line_height(fs(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(fs(11.))
+                                .line_height(fs(16.))
+                                .text_color(theme.muted_foreground)
+                                .child(sheet_label(kind)),
+                        ),
+                )
+        };
         let shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
         let rows: Vec<AnyElement> = visible_pages(kind, crate::settings::get(cx).developer_tools)
             .into_iter()
             .map(|page| self.nav_row(page, page == shown, cx))
             .collect();
 
-        let phone = self.state.read(cx).phone;
+        if self.state.read(cx).phone {
+            return div()
+                .id("room-settings-nav")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .px(px(16.))
+                        .pb(px(24.) + phone::insets().bottom)
+                        .gap(px(24.))
+                        .child(top)
+                        .child(kit::nav_group(cx, rows)),
+                )
+                .into_any_element();
+        }
         v_flex()
-            .map(|el| {
-                if phone {
-                    el.w_full()
-                } else {
-                    el.w(px(SIDEBAR_WIDTH))
-                }
-            })
+            .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_none()
             .bg(theme.window)
-            .children(phone.then(|| {
-                kit::list_header(
-                    diddy_i18n::t!("Settings"),
-                    cx.listener(|this, _, _, cx| this.close(cx)),
-                )
-            }))
-            .when(!phone, |el| {
-                // Leftmost child of the sheet: its fill must follow the sheet's corners.
-                el.rounded_l(radius::SHEET_INNER)
-                    .border_r_1()
-                    .border_color(theme.border)
-            })
+            // Leftmost child of the sheet: its fill must follow the sheet's corners.
+            .rounded_l(radius::SHEET_INNER)
+            .border_r_1()
+            .border_color(theme.border)
             .child(top)
             .child(
                 div()
@@ -521,6 +557,10 @@ impl RoomSettingsDialog {
 impl Render for RoomSettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        let viewing = self.media.viewer.is_some();
+        if std::mem::replace(&mut self.media.viewing, viewing) != viewing {
+            super::phone::layers_changed();
+        }
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
         let partner = self.partner(cx);
@@ -539,7 +579,7 @@ impl Render for RoomSettingsDialog {
         let column = v_flex()
             .gap(px(24.))
             .pt(px(24.))
-            .pb(px(64.))
+            .pb(px(64.) + phone::insets().bottom)
             .children(sections);
         let page = div()
             .id(("room-settings-page", page_shown as usize))
@@ -550,18 +590,12 @@ impl Render for RoomSettingsDialog {
             .when(page_shown == Page::MediaFiles, |el| {
                 el.track_scroll(&self.media.scroll)
             })
-            // Nothing beside the column on a phone: the header has the room for its button.
-            .child(kit::centered(column).when(phone, |el| el.pr_0()));
-        let list = !phone || self.list_shown;
-        let on_back: Option<kit::ClickHandler> =
-            phone.then(|| Box::new(cx.listener(|this, _, _, cx| this.show_list(cx))) as _);
-        let header = kit::sheet_header(
-            cx,
-            page_shown.name(),
-            Vec::new(),
-            on_back,
-            cx.listener(|this, _, _, cx| this.close(cx)),
-        );
+            // As wide as the list of the pages on a phone.
+            .child(if phone {
+                div().px(px(16.)).child(column.w_full())
+            } else {
+                kit::centered(column)
+            });
         // Under the header, so it shows wherever the page is scrolled to.
         let error = self.error.clone().map(|error| {
             div()
@@ -575,17 +609,47 @@ impl Render for RoomSettingsDialog {
         // On every page, so edits that are not applied yet are not forgotten.
         let apply_bar = self.apply_bar(cx);
 
+        // Over the sheet, keeping clicks and keys from closing it.
+        let viewer = self.media.viewer.clone().map(|viewer| {
+            div()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_key_down(|_, _, cx| cx.stop_propagation())
+                .child(viewer)
+        });
+        if phone {
+            let page = v_flex()
+                .size_full()
+                .children(error)
+                .child(page)
+                .children(apply_bar.map(|bar| div().pb(phone::insets().bottom).child(bar)));
+            let bar = self.phone_bar(page_shown.name(), cx);
+            let page = phone::screen(bar, page).into_any_element();
+            return self
+                .on_phone(page, kind, partner.as_ref(), window, cx)
+                .children(self.encryption_dialog(cx))
+                .children(self.retention_dialog(cx))
+                .children(self.upgrade_dialog(cx))
+                .children(self.discard_dialog(cx))
+                .children(viewer)
+                .into_any_element();
+        }
+        let header = kit::sheet_header(
+            cx,
+            page_shown.name(),
+            Vec::new(),
+            cx.listener(|this, _, _, cx| this.close(cx)),
+        );
+
         let panel = h_flex()
             .size_full()
             .items_start()
             .overflow_hidden()
-            .when(!phone, |el| el.rounded(radius::SHEET).border_1())
+            .rounded(radius::SHEET)
+            .border_1()
             .border_color(theme.card_line)
-            .bg(if phone {
-                theme.window
-            } else {
-                theme.background
-            })
+            .bg(theme.background)
             .text_color(theme.foreground)
             .shadow(theme.shadow_3())
             .occlude()
@@ -593,33 +657,19 @@ impl Render for RoomSettingsDialog {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(list, |el| {
-                el.child(self.sidebar(kind, partner.as_ref(), cx))
-            })
-            .when(!phone || !list, |el| {
-                el.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(header)
-                        .children(error)
-                        .child(page)
-                        .children(apply_bar),
-                )
-            })
-            .when(phone, |el| {
-                el.on_back_gesture(cx.listener(|this, event: &BackGestureEvent, _, cx| {
-                    if event.phase != BackGesturePhase::Committed {
-                    } else if this.list_shown {
-                        this.close(cx);
-                    } else {
-                        this.show_list(cx);
-                    }
-                }))
-            });
+            .child(self.sidebar(kind, partner.as_ref(), cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .children(error)
+                    .child(page)
+                    .children(apply_bar),
+            );
         let panel = focus::trap(panel, &self.focus);
-        let inset = if phone { 0. } else { SHEET_INSET };
+        let inset = SHEET_INSET;
         let sheet = div()
             .absolute()
             .top(px(titlebar::top_below_row(inset)))
@@ -633,26 +683,20 @@ impl Render for RoomSettingsDialog {
                 motion::From::Below,
             ));
 
-        // Over the sheet, keeping clicks and keys from closing it.
-        let viewer = self.media.viewer.clone().map(|viewer| {
-            div()
-                .absolute()
-                .inset_0()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_key_down(|_, _, cx| cx.stop_propagation())
-                .child(viewer)
-        });
-
         div()
             .id("room-settings")
             .absolute()
             .inset_0()
-            .bg(gpui::black().opacity(if theme.dark { 0.6 } else { 0.4 }))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close(cx)),
             )
+            .child(phone::dim(gpui::black().opacity(if theme.dark {
+                0.6
+            } else {
+                0.4
+            })))
             // The top strip drags the window on macOS. Occluding it keeps a press
             // there from reaching the backdrop, which closes the sheet.
             .children(titlebar::row(None, cx).map(|row| row.absolute().top_0().left_0().occlude()))
@@ -662,5 +706,107 @@ impl Render for RoomSettingsDialog {
             .children(self.upgrade_dialog(cx))
             .children(self.discard_dialog(cx))
             .children(viewer)
+            .into_any_element()
+    }
+}
+
+impl RoomSettingsDialog {
+    fn phone_bar(&self, title: impl Into<SharedString>, cx: &mut Context<Self>) -> gpui::Div {
+        phone::nav_bar_back_to(
+            title,
+            Vec::new(),
+            cx.theme().window,
+            cx.theme(),
+            cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+        )
+    }
+
+    /// The settings slide over the room, and a page of them over their list.
+    fn on_phone(
+        &mut self,
+        page: AnyElement,
+        kind: RoomKind,
+        partner: Option<&Partner>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let page_open = !self.list_shown;
+        let mut open = vec!["list".to_owned()];
+        open.extend(page_open.then(|| format!("{:?}", self.page as usize)));
+        self.nav.sync(open);
+        let frame = self.nav.frame(Instant::now(), cx.reduce_motion());
+        if frame.moving {
+            window.request_animation_frame();
+        }
+        if let Some(left) = frame.left {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| {
+                    if !this.nav.is_over(left) {
+                    } else if this.list_shown {
+                        this.close(cx);
+                    } else {
+                        this.list_shown = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+        }
+        let covered = frame.openness >= 1.;
+        let (top, under) = slide(frame.openness);
+        let list = (!page_open || !covered).then(|| {
+            let bar = self.phone_bar("", cx);
+            phone::layer(if page_open { under } else { top })
+                .bg(theme.window)
+                .occlude()
+                .when(!page_open && !covered, phone::edge)
+                .child(phone::screen(bar, self.sidebar(kind, partner, cx)))
+        });
+        let shade = (!covered).then(|| {
+            let shade = gpui::black().opacity(phone::SHADE * frame.openness);
+            div().absolute().inset_0().bg(shade)
+        });
+        let page = page_open.then(|| {
+            phone::layer(top)
+                .bg(theme.window)
+                .occlude()
+                .when(!covered, phone::edge)
+                .child(page)
+        });
+        let (below, above) = if page_open {
+            (list, page)
+        } else {
+            (None, list)
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .text_color(theme.foreground)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .children(below)
+            .children(shade)
+            .children(above)
+            .child(phone::hear_back_gesture(cx.listener(
+                |this, event: &BackGestureEvent, window, cx| {
+                    // Nothing under the settings hears of a swipe over them.
+                    cx.stop_propagation();
+                    if phone::is_covered() {
+                        return;
+                    }
+                    window.prevent_default();
+                    match event.phase {
+                        BackGesturePhase::Started | BackGesturePhase::Progressed => {
+                            this.nav.swipe(event.progress, Instant::now());
+                        }
+                        BackGesturePhase::Cancelled => this.nav.stay(Instant::now()),
+                        BackGesturePhase::Committed => this.go_back(window, cx),
+                    }
+                    cx.notify();
+                },
+            )))
     }
 }

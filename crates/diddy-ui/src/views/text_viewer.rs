@@ -8,15 +8,17 @@ use std::sync::Arc;
 use diddy_core::{FetchFormat, MediaContent};
 use gpui::prelude::*;
 use gpui::{
-    ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, SharedString, Window, div, hsla, px,
+    AnyElement, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, MouseButton, SharedString, Window, div, hsla, px,
 };
 
 use super::image_viewer::{
     Credit, ON_DARK, STAGE, bar_button, credit_line, credit_parts, save_status, top_bar,
 };
+use super::phone;
+use super::settings::kit;
 use crate::assets::MONO_FONT;
-use crate::components::{Spinner, focus, h_flex, icon, v_flex};
+use crate::components::{IconButton, IconButtonSize, Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{MAX_TEXT_BYTES, TextPage, text_page, text_too_big};
@@ -206,6 +208,9 @@ impl Render for TextViewer {
             }
         };
 
+        if theme.cell.is_some() {
+            return self.on_phone(ready, saving, body, cx);
+        }
         let copy = {
             let chip = h_flex()
                 .id("text-viewer-copy")
@@ -270,7 +275,7 @@ impl Render for TextViewer {
             .left_0()
             .size_full()
             .items_center()
-            .bg(STAGE)
+            .child(phone::dim(STAGE))
             .occlude()
             // A click on the dark area around the text closes the viewer.
             .on_mouse_down(
@@ -293,6 +298,64 @@ impl Render for TextViewer {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(body),
             );
-        focus::trap(root, &self.focus)
+        focus::trap(root, &self.focus).into_any_element()
+    }
+}
+
+impl TextViewer {
+    /// A screen of its own on a phone, with the text from edge to edge.
+    fn on_phone(
+        &self,
+        ready: bool,
+        saving: bool,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let media = self.media.clone();
+        let copy = kit::text_button(
+            "text-viewer-copy",
+            if self.copied {
+                diddy_i18n::t!("Copied")
+            } else {
+                diddy_i18n::t!("Copy All")
+            },
+            &theme,
+        )
+        .flex_none()
+        .when(!ready, |el| el.opacity(0.4))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if ready {
+                this.copy_all(cx)
+            }
+        }));
+        let save = IconButton::new(
+            "text-viewer-save",
+            Icon::Download,
+            diddy_i18n::t!("Download"),
+        )
+        .size(IconButtonSize::Large)
+        .on_click(move |_, _, cx| {
+            if !saving {
+                media_cache::save(&media, cx)
+            }
+        });
+        let bar = phone::nav_bar_back_to(
+            self.media.filename.clone(),
+            vec![copy.into_any_element(), save.into_any_element()],
+            theme.background,
+            &theme,
+            cx.listener(|this, _, _, cx| this.close(cx)),
+        );
+        let screen = phone::screen(bar, body)
+            .absolute()
+            .top_0()
+            .left_0()
+            .id("text-viewer")
+            .track_focus(&self.focus)
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .occlude();
+        focus::trap(screen, &self.focus).into_any_element()
     }
 }

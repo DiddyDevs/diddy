@@ -2,6 +2,7 @@
 
 mod avatar;
 mod blink;
+pub(crate) mod bounce;
 mod button;
 mod context_menu;
 mod empty_state;
@@ -11,8 +12,11 @@ mod icon;
 mod icon_button;
 mod modal;
 pub mod motion;
+pub(crate) mod press;
 mod qr_code;
 mod segmented;
+pub(crate) mod sheet;
+pub(crate) mod shifted;
 mod spinner;
 mod status_menu;
 mod text_input;

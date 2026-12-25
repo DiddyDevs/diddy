@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::connections::OpenConnectionsMenu;
-use super::titlebar;
+use super::{phone, titlebar};
 use crate::assets::LOGO_MARK;
 use crate::components::{Button, FieldFrame, Spinner, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -51,6 +51,74 @@ fn centred_scroll(content: impl IntoElement) -> Stateful<Div> {
                 .pt(px(titlebar::top_below_row(PAGE_MARGIN)))
                 .pb(px(PAGE_MARGIN))
                 .child(content),
+        )
+}
+
+/// How high the logo of a phone's page is with the space under it, and how much stays free under
+/// the footer, while `covered` is what the keyboard or the home indicator takes at the bottom.
+/// Both follow the keyboard on its way up: the logo makes room and the footer goes under it.
+fn beside_keyboard(covered: f32, keyboard: bool) -> (f32, f32) {
+    const LOGO: f32 = 72.;
+    const FOOTER: f32 = 84.;
+    const KEYBOARD: f32 = 290.;
+    if !keyboard {
+        return (LOGO, covered + 8.);
+    }
+    let up = (covered / KEYBOARD).clamp(0., 1.);
+    (LOGO * (1. - up), (covered - FOOTER).max(42.))
+}
+
+/// The page of a phone: the logo and the title straight on the screen, what one fills in under
+/// them, and the small print at the bottom. No card: the screen is one.
+fn phone_page(cx: &App, title: SharedString, content: Div) -> Div {
+    let theme = cx.theme();
+    let insets = phone::insets();
+    let (logo_height, below) = beside_keyboard(insets.bottom.into(), insets.keyboard);
+    v_flex()
+        .relative()
+        .size_full()
+        .bg(theme.window)
+        .text_color(theme.foreground)
+        .child(
+            v_flex()
+                .id("auth-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .w_full()
+                        .min_h_full()
+                        .pt(insets.top + px(24.))
+                        .pb(px(below))
+                        .px(px(24.))
+                        .gap(px(24.))
+                        .child(
+                            v_flex()
+                                .my_auto()
+                                .gap(px(28.))
+                                .child(
+                                    v_flex()
+                                        .items_center()
+                                        .child(
+                                            v_flex()
+                                                .h(px(logo_height))
+                                                .overflow_hidden()
+                                                .child(logo()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(fs(28.))
+                                                .line_height(fs(34.))
+                                                .text_center()
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(title),
+                                        ),
+                                )
+                                .child(content),
+                        )
+                        .child(footer(cx)),
+                ),
         )
 }
 
@@ -100,27 +168,15 @@ pub fn logo() -> Div {
 
 /// The whole page: the centred card with the footer under it, on the dots.
 pub fn page(cx: &App, title: impl Into<SharedString>, content: Div) -> Stateful<Div> {
-    let theme = cx.theme();
-    v_flex()
-        .id("auth-page")
-        .relative()
-        .size_full()
-        .bg(theme.window)
-        .child(dots(theme.window_dot))
-        .child(centred_scroll(
-            v_flex()
-                .w_full()
-                .px(px(16.))
-                .items_center()
-                .gap(px(12.))
-                .child(card(cx, title, content))
-                .child(footer(cx)),
-        ))
+    centred_on_dots(cx, title, content).id("auth-page")
 }
 
 /// A card for waiting and connection trouble, in the same frame as the sign-in.
 pub fn centred_on_dots(cx: &App, title: impl Into<SharedString>, content: Div) -> Div {
     let theme = cx.theme();
+    if theme.cell.is_some() {
+        return phone_page(cx, title.into(), content);
+    }
     v_flex()
         .relative()
         .size_full()
@@ -268,7 +324,7 @@ pub fn input_row(
     let theme = cx.theme();
     let focused = input.clone();
     let mut row = h_flex()
-        .min_h(fs(44.))
+        .min_h(fs(if theme.cell.is_some() { 50. } else { 44. }))
         .rounded(theme::radius::CONTROL)
         .bg(theme.input_background)
         .overflow_hidden()
@@ -440,6 +496,16 @@ mod tests {
     #[test]
     fn dots_sit_in_the_middle_of_every_square() {
         assert_eq!(dot_centers(80., 40.), vec![(20., 20.), (60., 20.)]);
+    }
+
+    #[test]
+    fn the_keyboard_takes_the_logo_and_the_footer_away() {
+        assert_eq!(beside_keyboard(34., false), (72., 42.));
+        assert_eq!(beside_keyboard(34., true).1, 42.);
+        let (logo, below) = beside_keyboard(336., true);
+        assert_eq!((logo, below), (0., 252.));
+        let half = beside_keyboard(145., true);
+        assert_eq!(half, (36., 61.));
     }
 
     #[test]

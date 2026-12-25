@@ -17,6 +17,7 @@ use crate::components::{
     Button, ContextMenu, InputEvent, Modal, TextInput, focus, h_flex, icon, unread_badge, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, radius};
 
@@ -47,9 +48,11 @@ impl EventEmitter<ConnectionsEvent> for ConnectionsView {}
 impl ConnectionsView {
     pub fn new(menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let server = cx.new(|cx| {
-            TextInput::new(window, cx).placeholder(diddy_i18n::t!(
-                "matrix.example.org or http://127.0.0.1:8008"
-            ))
+            TextInput::new(window, cx)
+                .kind(FieldKind::Address)
+                .placeholder(diddy_i18n::t!(
+                    "matrix.example.org or http://127.0.0.1:8008"
+                ))
         });
         cx.subscribe_in(
             &server,
@@ -188,7 +191,13 @@ impl ConnectionsView {
         let theme = cx.theme().clone();
         let accounts = v_flex()
             .id("connection-profiles")
-            .w(px(380.))
+            .map(|el| {
+                if theme.cell.is_some() {
+                    el.w_full()
+                } else {
+                    el.w(px(380.))
+                }
+            })
             .max_h(px(240.))
             .overflow_y_scroll()
             .child(
@@ -427,6 +436,7 @@ impl Render for ConnectionsView {
             .child(self.server.clone())
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new(

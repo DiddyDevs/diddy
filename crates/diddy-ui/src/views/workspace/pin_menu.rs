@@ -10,6 +10,7 @@ use gpui::{
 
 use super::Workspace;
 use super::header::record_bounds;
+use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, IconButtonSize, h_flex, motion, skeleton, v_flex,
 };
@@ -273,17 +274,11 @@ impl Workspace {
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<gpui::AnyElement> {
         if !self.pins.open {
             return None;
         }
         let room_id = self.pins.room_id.clone()?;
-        // On a phone it was opened from the "⋮" menu.
-        let button = if self.state.read(cx).phone {
-            self.header.menu_button.get()?
-        } else {
-            self.pins.button.get()?
-        };
         let theme = cx.theme().clone();
         let cards: Vec<_> = pins_newest_first(&self.pins.ids)
             .into_iter()
@@ -296,6 +291,38 @@ impl Workspace {
                 ))
                 .compact()
         });
+        if self.state.read(cx).phone {
+            let this = cx.weak_entity();
+            let content = v_flex()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(20.))
+                        .pb(px(10.))
+                        .text_size(px(20.))
+                        .line_height(px(26.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(diddy_i18n::t!("Pinned Messages")),
+                )
+                .child(
+                    v_flex()
+                        .id("pin-menu-list")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(12.))
+                        .gap(px(4.))
+                        .pb(px(8.))
+                        .children(cards)
+                        .children(empty),
+                );
+            return Some(
+                PopoverSheet::new("pin-menu-sheet", content, move |_, cx| {
+                    this.update(cx, |this, cx| this.close_pins(cx)).ok();
+                })
+                .into_any_element(),
+            );
+        }
         let popover = v_flex()
             .id("pin-menu")
             .occlude()
@@ -343,6 +370,7 @@ impl Workspace {
                     .children(empty),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_pins(cx)));
+        let button = self.pins.button.get()?;
         // Below the button, aligned to its end like the "⋮" menu.
         let corner = point(button.right(), button.bottom() + px(8.));
         Some(
@@ -358,7 +386,8 @@ impl Workspace {
                         motion::From::Above,
                     )),
             )
-            .with_priority(1),
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 

@@ -46,6 +46,8 @@ pub(super) struct MediaState {
     pub(super) scroll: ScrollHandle,
     /// A picture opened over the sheet.
     pub(super) viewer: Option<Entity<ImageViewer>>,
+    /// Whether the last frame had it.
+    pub(super) viewing: bool,
 }
 
 impl Default for MediaState {
@@ -59,6 +61,7 @@ impl Default for MediaState {
             failed: false,
             scroll: ScrollHandle::new(),
             viewer: None,
+            viewing: false,
         }
     }
 }

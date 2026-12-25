@@ -2319,7 +2319,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
- "keyring",
  "matrix-rtc-call",
  "matrix-sdk 0.20.0",
  "matrix-sdk-base",
@@ -2386,6 +2385,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-ios"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2 0.6.2",
+ "diddy-core",
+ "diddy-ui",
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_ios",
+ "objc2 0.6.5",
+ "objc2-avf-audio",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "diddy-plugins"
 version = "0.1.0"
 dependencies = [
@@ -2434,6 +2453,7 @@ name = "diddy-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "apple-native-keyring-store",
  "async-channel",
  "blurhash",
  "chrono",
@@ -2451,6 +2471,8 @@ dependencies = [
  "gpui",
  "hayro",
  "image",
+ "keyring",
+ "keyring-core",
  "notify-rust",
  "ruma-html",
  "serde",
@@ -3865,8 +3887,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f752d40996a598e51779e512495de347f1e7320c496da2e203b7fc663e5bfd"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3877,8 +3897,10 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-photos-ui",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit",
+ "objc2-uniform-type-identifiers",
  "parking_lot",
  "raw-window-handle",
  "uuid",
@@ -7026,6 +7048,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-avf-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13a380031deed8e99db00065c45937da434ca987c034e13b87e4441f9e4090be"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7257,6 +7290,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-photos-ui"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdddde9dfb986546746e3115021a85c4a83e1c5e9037b3c865a688fe9bf94ebb"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-quartz-core"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7310,6 +7355,7 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
 ]
 

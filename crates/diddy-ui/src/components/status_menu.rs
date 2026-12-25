@@ -13,6 +13,7 @@ use super::{
     v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 use diddy_i18n::{t, t_mark};
@@ -140,6 +141,7 @@ impl StatusMenu {
     ) -> Self {
         let message = cx.new(|cx| {
             TextInput::new(window, cx)
+                .kind(FieldKind::Prose)
                 .placeholder(t!("Set a status message"))
                 .default_value(status_message.unwrap_or_default())
         });

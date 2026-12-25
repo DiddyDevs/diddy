@@ -16,7 +16,6 @@ use crate::components::{
     self, Account, Avatar, StatusMenu, StatusMenuEvent, Tooltip, focus, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
-use crate::phone_model::TOUCH_TARGET;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::call;
@@ -181,55 +180,6 @@ impl Sidebar {
                             .child(settings),
                     ),
             )
-            .into_any_element()
-    }
-
-    /// The own picture at the end of a phone's list header, which opens the account menu.
-    pub(super) fn render_account_picture(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let state = self.state.read(cx);
-        let user_id = state.own_user_id().unwrap_or_default().to_owned();
-        let avatar = Avatar::new(own_display_name(state, &user_id))
-            .seed(user_id)
-            .place(AvatarPlace::Account)
-            .image(state.own_avatar_url.clone())
-            .size(px(32.))
-            .presence(state.own_presence.presence)
-            .presence_ring(theme.side_panel);
-        let menu = self.status_menu.clone().map(|menu| {
-            let close = cx.listener(|this, _, _, cx| {
-                if !this.over_menu_button {
-                    this.close_status_menu(cx);
-                }
-            });
-            div().absolute().bottom_0().right_0().child(
-                deferred(
-                    anchored()
-                        .anchor(Anchor::TopRight)
-                        .offset(point(px(0.), px(8.)))
-                        .snap_to_window_with_margin(px(8.))
-                        .child(div().on_mouse_down_out(close).child(menu)),
-                )
-                .with_priority(1),
-            )
-        });
-        let button = div()
-            .id("own-picture")
-            .size(px(TOUCH_TARGET))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                this.over_menu_button = *hovered;
-            }))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_status_menu(window, cx)))
-            .child(avatar);
-        div()
-            .relative()
-            .flex_none()
-            .child(focus::control(button, &theme))
-            .children(menu)
             .into_any_element()
     }
 

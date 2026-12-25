@@ -6,6 +6,7 @@ use gpui::{
     SharedString, Styled, Window, img, prelude::*, px,
 };
 
+use super::press::rounded_press_mark;
 use super::{Spinner, focus, h_flex};
 use crate::components::icon::Glyph;
 use crate::theme::{ActiveTheme, fs};
@@ -284,6 +285,15 @@ impl RenderOnce for Button {
                     .cursor_pointer()
                     .hover(|el| el.bg(hover))
                     .active(|el| el.bg(active))
+            })
+            .when(!inert && theme.cell.is_some(), |el| {
+                let radius = if self.pill {
+                    px(20.)
+                } else {
+                    crate::theme::radius::CONTROL
+                };
+                el.relative()
+                    .child(rounded_press_mark(radius, theme.ghost_active))
             })
             .when(self.loading, |el| {
                 el.child(Spinner::new().size(px(14.)).color(fg))

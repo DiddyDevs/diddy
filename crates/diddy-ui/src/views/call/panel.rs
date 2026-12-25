@@ -7,6 +7,7 @@ use super::controls::share_label;
 use super::widgets::{Tone, hovered, soft};
 use super::{run_command, set_camera, toggle_share};
 use crate::call_state::{self, CallLock};
+use crate::components::press::rounded_press_mark;
 use crate::components::{Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -250,6 +251,131 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
             )
             .into_any_element(),
     )
+}
+
+/// The running call over the tabs of a phone: a tap goes back to it, and it can be muted and left
+/// from there. `None` when we are in no call.
+pub fn phone_call_bar(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement> {
+    let theme = cx.theme().clone();
+    let app = state.read(cx);
+    let session = app.calls.session.clone()?;
+    if matches!(session.status, CallStatus::Ended(_)) {
+        return None;
+    }
+    let room_id = session.room_id.clone();
+    let room_name = app
+        .rooms
+        .iter()
+        .find(|room| room.id == room_id)
+        .map_or_else(|| room_id.clone(), |room| room.title().to_owned());
+    let muted = app.calls.shown_audio().is_some_and(|audio| audio.muted);
+    let round = |id: &'static str, glyph: Icon, label: &'static str, bg, fg| {
+        focus::control(
+            div()
+                .id(id)
+                .relative()
+                .flex_none()
+                .size(px(44.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(bg)
+                .text_color(fg)
+                .aria_label(label)
+                .child(icon(glyph, px(20.)).filled(true))
+                .child(rounded_press_mark(px(22.), theme.foreground.opacity(0.14))),
+            &theme,
+        )
+    };
+    let mic = round(
+        "call-bar-mic",
+        if muted { Icon::MicMute } else { Icon::Mic },
+        if muted {
+            diddy_i18n::t!("Unmute microphone")
+        } else {
+            diddy_i18n::t!("Mute microphone")
+        },
+        theme.foreground.opacity(0.1),
+        if muted {
+            theme.danger
+        } else {
+            theme.foreground
+        },
+    )
+    .on_click({
+        let state = state.clone();
+        move |_, _, cx| {
+            crate::native::haptic(crate::native::Haptic::Selection, cx);
+            super::press_microphone(&state, cx);
+        }
+    });
+    let leave = round(
+        "call-bar-leave",
+        Icon::PhoneDown,
+        diddy_i18n::t!("Leave call"),
+        theme.danger,
+        theme.danger_foreground,
+    )
+    .on_click({
+        let state = state.clone();
+        move |_, _, cx| run_command(&state, cx, |core| core.leave_call())
+    });
+    let status = match status_label(&session.status) {
+        Some(status) => div().truncate().child(status).into_any_element(),
+        None => h_flex()
+            .gap(px(4.))
+            .child(diddy_i18n::t!("In call"))
+            .child("\u{b7}")
+            .child(CallClock)
+            .into_any_element(),
+    };
+    let status_color = if session.status == CallStatus::Reconnecting {
+        theme.warning
+    } else {
+        theme.success
+    };
+    let state = state.clone();
+    let bar = h_flex()
+        .flex_none()
+        .mx(px(8.))
+        .mb(px(8.))
+        .p(px(8.))
+        .gap(px(8.))
+        .rounded(px(20.))
+        .bg(theme.surface_variant)
+        .child(
+            v_flex()
+                .id("call-bar-open")
+                .relative()
+                .px(px(8.))
+                .py(px(4.))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(16.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(room_name),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .text_color(status_color)
+                        .child(status),
+                )
+                .child(rounded_press_mark(px(12.), theme.foreground.opacity(0.08)))
+                .on_click(move |_, _, cx| {
+                    let room_id = room_id.clone();
+                    state.update(cx, |state, cx| state.reveal_room(room_id, cx));
+                }),
+        )
+        .child(mic)
+        .child(leave);
+    Some(bar.into_any_element())
 }
 
 #[cfg(test)]

@@ -3,13 +3,12 @@
 
 use diddy_core::{ConnectionProfile, OwnProfile, SessionState, ThirdPartyId};
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, PathPromptOptions, SharedString, Window, div, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, row, row_between, row_with, section};
 use crate::components::{Avatar, InputEvent, TextInput, h_flex};
+use crate::native::FieldKind;
 use crate::state::AppState;
 
 /// The card a change was made in, where its error shows.
@@ -42,7 +41,12 @@ impl AccountState {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let name = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        let name = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Name)
+                .bare(true)
+                .text_size(13.)
+        });
         cx.subscribe_in(
             &name,
             window,
@@ -276,12 +280,7 @@ impl SettingsView {
     }
 
     fn pick_profile_picture(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_picture(cx);
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {

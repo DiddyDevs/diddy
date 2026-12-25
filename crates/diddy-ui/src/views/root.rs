@@ -1,8 +1,10 @@
+mod sign_in;
+
 use web_time::{Duration, Instant};
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{DismissEvent, Entity, Task, Window, div, px};
+use gpui::{DismissEvent, Edges, Entity, FocusHandle, Focusable as _, Task, Window, div, px};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
@@ -10,6 +12,7 @@ use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections, Ope
 use super::intro::{Intro, IntroOpen, OpenIntro};
 use super::login::{CreateAccount, ResetPassword};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
+use super::phone::{self, Insets};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
@@ -19,8 +22,10 @@ use super::settings::{
 };
 use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth};
+use crate::components::press;
 use crate::idle;
 use crate::phone_model::is_phone;
+use crate::phone_model::nav::Nav;
 use crate::settings as prefs;
 use crate::startup_stats;
 use crate::state::AppState;
@@ -31,9 +36,13 @@ const KEEP_SETTINGS: Duration = Duration::from_secs(20);
 
 pub struct DiddyRoot {
     state: Entity<AppState>,
+    /// Has the keyboard while nothing better does.
+    focus: FocusHandle,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
     reset_password: Option<Entity<ResetPasswordView>>,
+    /// On a phone those two slide over the sign-in.
+    sign_in_nav: Nav,
     workspace: Entity<Workspace>,
     /// Built when it opens and dropped some time after it closed: it takes
     /// dozens of inputs and the pictures of its pages.
@@ -101,6 +110,10 @@ impl DiddyRoot {
             this.state.update(cx, |state, _| {
                 state.set_window_focused(window.is_window_active());
             });
+            if window.is_window_active() {
+                // Back from the settings of the phone, perhaps.
+                prefs::follow_system(cx);
+            }
         })
         .detach();
         // What had the keyboard is gone, for example a closed dialog. Without a focus no action
@@ -127,14 +140,20 @@ impl DiddyRoot {
         if let Some(stats) = startup_stats::store(cx) {
             cx.observe(&stats, |_, _, cx| cx.notify()).detach();
         }
+        // What had the keyboard is gone from the screen: a search field, the settings, the sign-in.
+        // Keys and actions would start at the window then and pass by everything that hears them.
+        cx.on_focus_lost(window, |this, window, cx| this.focus_what_shows(window, cx))
+            .detach();
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
         Self {
             state,
+            focus: cx.focus_handle(),
             login,
             register: None,
             reset_password: None,
+            sign_in_nav: Nav::default(),
             workspace,
             settings: None,
             settings_drop: None,
@@ -221,13 +240,47 @@ impl DiddyRoot {
         settings
     }
 
+    fn focus_what_shows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_rooms(cx) {
+            self.workspace
+                .update(cx, |workspace, cx| workspace.leave_fields(window, cx));
+        } else if let Some(settings) = self.settings.as_ref().filter(|_| self.settings_open) {
+            settings.focus_handle(cx).focus(window, cx);
+        } else if self.state.read(cx).phone {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// The back button of a phone, wherever it is.
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings.clone().filter(|_| self.settings_open) {
+            Some(settings) => settings.update(cx, |settings, cx| settings.go_back(window, cx)),
+            None if self.register.is_some() || self.reset_password.is_some() => {
+                self.leave_sign_in_page(window, cx)
+            }
+            None => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.go_back(window, cx)),
+        }
+    }
+
+    pub fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(None, window, cx);
+    }
+
+    pub fn open_profile_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Some(Page::Profile), window, cx);
+    }
+
     /// Opens the settings, on their first page or on `page`.
     fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
         // Only device appearance is available before signing in.
         if page.is_some() && !matches!(self.state.read(cx).session, SessionState::LoggedIn { .. }) {
             return;
         }
-        self.settings_open = true;
+        if !std::mem::replace(&mut self.settings_open, true) {
+            phone::layers_changed();
+        }
         self.settings_drop = None;
         crate::components::cover_tooltips(window);
         self.workspace
@@ -250,7 +303,9 @@ impl DiddyRoot {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        if std::mem::replace(&mut self.settings_open, false) {
+            phone::layers_changed();
+        }
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.stop_recording(cx));
             self.drop_settings_later(cx);
@@ -290,9 +345,7 @@ impl DiddyRoot {
             |this, _, event: &CreateAccount, window, cx| {
                 let register = cx.new(|cx| RegisterView::new(&event.homeserver, window, cx));
                 cx.subscribe_in(&register, window, |this, _, _: &BackToLogin, window, cx| {
-                    this.register = None;
-                    this.login.update(cx, |login, cx| login.focus(window, cx));
-                    cx.notify();
+                    this.back_to_login(window, cx);
                 })
                 .detach();
                 this.register = Some(register);
@@ -307,9 +360,7 @@ impl DiddyRoot {
                 let reset = cx
                     .new(|cx| ResetPasswordView::new(&event.homeserver, &event.email, window, cx));
                 cx.subscribe_in(&reset, window, |this, _, _: &BackToLogin, window, cx| {
-                    this.reset_password = None;
-                    this.login.update(cx, |login, cx| login.focus(window, cx));
-                    cx.notify();
+                    this.back_to_login(window, cx);
                 })
                 .detach();
                 this.reset_password = Some(reset);
@@ -441,15 +492,7 @@ impl Render for DiddyRoot {
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;
         let content = match &self.state.read(cx).session {
-            SessionState::LoggedOut => {
-                if let Some(register) = &self.register {
-                    register.clone().into_any_element()
-                } else if let Some(reset) = &self.reset_password {
-                    reset.clone().into_any_element()
-                } else {
-                    self.login.clone().into_any_element()
-                }
-            }
+            SessionState::LoggedOut => self.sign_in(window, cx),
             SessionState::LoggedIn { user_id, .. } => {
                 let state = self.state.read(cx);
                 match self
@@ -479,20 +522,30 @@ impl Render for DiddyRoot {
             .flatten()
             .map(|row| row.absolute().top_0().left_0());
         // What the notch, the home indicator and the keyboard of a phone cover; nothing elsewhere.
-        let covered = window.insets().effective();
-        // The strips around the app continue what they border on.
-        let around = if workspace_shown && self.state.read(cx).phone {
-            if self.settings_open {
-                theme.window
-            } else {
-                theme.card
-            }
+        let covered = phone::covered(window);
+        let narrow = self.state.read(cx).phone;
+        // The screens of a phone go to the edges and keep clear of it themselves.
+        let (insets, top, bottom) = if narrow {
+            let insets = Insets {
+                top: covered.top,
+                bottom: covered.bottom,
+                keyboard: phone::keyboard_shown(window),
+            };
+            (insets, px(0.), px(0.))
         } else {
-            theme.window_bg
+            (Insets::default(), covered.top, covered.bottom)
         };
+        let outside = Edges {
+            top,
+            bottom,
+            ..covered
+        };
+        phone::set_insets(insets, outside, narrow, window);
         let app = div()
             .relative()
             .size_full()
+            // A tap beside a field takes the keyboard off the screen.
+            .when(narrow, |app| app.track_focus(&self.focus))
             .bg(theme.window_bg)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
@@ -538,9 +591,11 @@ impl Render for DiddyRoot {
                     cx.stop_propagation();
                 }
             })
-            .child(super::phone::long_press_menus())
+            .child(press::follow_touches())
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            // Before everything that scrolls.
+            .when(narrow, |app| app.child(phone::follow_pans()))
             .child(self.backdrop.clone())
             .child(content)
             .children(drag_strip)
@@ -555,6 +610,7 @@ impl Render for DiddyRoot {
             .children(self.intro.clone())
             .children(super::settings_notice::render(cx))
             .child(self.toasts.clone())
+            .child(phone::long_press_menus())
             .when_some(startup_stats::shown_text(cx), |el, text| {
                 el.child(
                     div()
@@ -572,10 +628,10 @@ impl Render for DiddyRoot {
             });
         div()
             .size_full()
-            .bg(around)
-            .pt(covered.top)
+            .bg(theme.window_bg)
+            .pt(top)
             .pr(covered.right)
-            .pb(covered.bottom)
+            .pb(bottom)
             .pl(covered.left)
             .child(app)
     }

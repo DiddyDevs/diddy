@@ -6,6 +6,7 @@ use crate::components::{
     Button, IconButton, InputEvent, Modal, SegmentedControl, TextInput, h_flex, v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
 
@@ -49,7 +50,11 @@ impl PollDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextInput> {
-        let input = cx.new(|cx| TextInput::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Prose)
+                .placeholder(placeholder)
+        });
         cx.subscribe_in(
             &input,
             window,
