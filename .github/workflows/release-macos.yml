@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the dependencies an earlier release built
 
 env:
   CARGO_TERM_COLOR: always
@@ -54,6 +55,10 @@ jobs:
           "$RUNNER_TEMP/dmg/bin/pip" install dmgbuild==2.0.0
           echo "$RUNNER_TEMP/dmg/bin" >> "$GITHUB_PATH"
 
+      - id: deps
+        uses: ./.github/actions/release-deps/restore
+        with:
+          name: macos-arm64
       # packaging/macos/build-app.sh builds the binary itself.
       - name: Build and bundle
         run: packaging/macos/build-app.sh
@@ -65,3 +70,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # For the next release; this one does not need it.
+      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact != 'true'
+        continue-on-error: true
+        uses: ./.github/actions/release-deps/save
+        with:
+          name: macos-arm64
+          key: ${{ steps.deps.outputs.key }}

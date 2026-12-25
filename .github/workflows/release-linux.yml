@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the dependencies an earlier release built
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,7 +29,8 @@ env:
 
 jobs:
   # No Rust cache here: a release build cache is as large as a CI one, and the repository's
-  # 10 GB are better spent on CI, which runs far more often.
+  # 10 GB are better spent on CI, which runs far more often. The dependencies come from the
+  # artifact of an earlier release instead.
   build:
     name: .deb, .rpm and AppImage
     strategy:
@@ -69,6 +71,10 @@ jobs:
         if: steps.tools.outputs.cache-hit != 'true'
         run: cargo install --locked "cargo-deb@$CARGO_DEB_VERSION" "cargo-generate-rpm@$CARGO_GENERATE_RPM_VERSION"
 
+      - id: deps
+        uses: ./.github/actions/release-deps/restore
+        with:
+          name: linux-${{ matrix.arch }}
       - name: Build release binary
         run: cargo build --release --locked -p diddy
       - name: Build .deb
@@ -100,6 +106,13 @@ jobs:
           path: target/release/diddy
           if-no-files-found: error
           retention-days: 1
+      # For the next release; this one does not need it.
+      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact != 'true'
+        continue-on-error: true
+        uses: ./.github/actions/release-deps/save
+        with:
+          name: linux-${{ matrix.arch }}
+          key: ${{ steps.deps.outputs.key }}
 
   # Packs the binary from `build` (packaging/flatpak/app.diddy.Diddy.yml); compiling it again
   # inside flatpak-builder would double the build time and needs network access for libwebrtc.

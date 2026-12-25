@@ -172,6 +172,9 @@ jobs:
   linux:
     name: Linux
     needs: [plan, inputs]
+    permissions:
+      contents: read
+      actions: read # the dependencies an earlier release built
     uses: ./.github/workflows/release-linux.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
@@ -180,6 +183,9 @@ jobs:
   macos:
     name: macOS
     needs: [plan, inputs]
+    permissions:
+      contents: read
+      actions: read # the dependencies an earlier release built
     uses: ./.github/workflows/release-macos.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
@@ -191,6 +197,9 @@ jobs:
     name: iOS
     needs: [plan, inputs]
     if: needs.plan.outputs.ios == 'true'
+    permissions:
+      contents: read
+      actions: read # the dependencies an earlier release built
     uses: ./.github/workflows/release-ios.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
@@ -199,6 +208,9 @@ jobs:
   windows:
     name: Windows
     needs: [plan, inputs]
+    permissions:
+      contents: read
+      actions: read # the dependencies an earlier release built
     uses: ./.github/workflows/release-windows.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}

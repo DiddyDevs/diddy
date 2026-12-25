@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the dependencies an earlier release built
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,6 +46,10 @@ jobs:
         with:
           name: ${{ inputs.inputs-artifact }}
 
+      - id: deps
+        uses: ./.github/actions/release-deps/restore
+        with:
+          name: ios-arm64
       # packaging/ios/build-ipa.sh builds the binary itself.
       - name: Build and bundle
         run: packaging/ios/build-ipa.sh
@@ -56,3 +61,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      # For the next release; this one does not need it.
+      - if: github.ref == 'refs/heads/main' && steps.deps.outputs.exact != 'true'
+        continue-on-error: true
+        uses: ./.github/actions/release-deps/save
+        with:
+          name: ios-arm64
+          key: ${{ steps.deps.outputs.key }}
