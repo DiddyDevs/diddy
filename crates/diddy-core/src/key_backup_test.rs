@@ -20,6 +20,8 @@ use matrix_sdk_ui::timeline::RoomExt as _;
 use serde_json::{Value, json};
 
 use crate::encryption::encryption_settings;
+#[cfg(not(target_family = "wasm"))]
+use crate::key_export::download_backed_up_keys;
 use crate::quotes::{self, Loaded};
 
 // The secret storage of matrix-sdk's own recovery tests: the passphrase, the
@@ -312,4 +314,66 @@ async fn messages_seen_before_recovery_get_their_keys_after_it() {
             .all(|path| !path.ends_with("/room_keys/keys")),
         "{requests:?}"
     );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn an_export_first_fetches_the_keys_nobody_asked_for() {
+    let room = room_id!("!unread:example.org");
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_encryption_settings(encryption_settings()))
+        .build()
+        .await;
+    client
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+
+    let unread = locked(room, event_id!("$unread")).await;
+    set_up_recovery(&server, &[&unread]).await;
+    let sessions = json!({ (unread.session.as_str()): unread.backed_up.clone() });
+    get(
+        &server,
+        r"/room_keys/keys/[^/]+$",
+        json!({ "sessions": sessions }),
+    )
+    .await;
+    // The room is known, its locked message is not.
+    let newer = json!({
+        "type": "m.room.message",
+        "event_id": "$newer",
+        "sender": "@bob:example.org",
+        "origin_server_ts": 2,
+        "content": { "msgtype": "m.text", "body": "newer" },
+    });
+    sync(&server, &client, "1", &[(room, &newer)]).await;
+    client
+        .encryption()
+        .secret_storage()
+        .open_secret_store(PASSPHRASE)
+        .await
+        .unwrap()
+        .import_secrets()
+        .await
+        .unwrap();
+    assert_eq!(key_requests(&server).await, Vec::<String>::new());
+
+    download_backed_up_keys(&client).await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let exported = std::sync::Mutex::new(Vec::new());
+    client
+        .encryption()
+        .export_room_keys(dir.path().join("keys.txt"), "password", |session| {
+            exported
+                .lock()
+                .unwrap()
+                .push(session.session_id().to_owned());
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(*exported.lock().unwrap(), [unread.session]);
 }

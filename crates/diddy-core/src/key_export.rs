@@ -2,7 +2,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+use matrix_sdk::Client;
 use matrix_sdk::encryption::{KeyExportError, RoomKeyImportError};
+use matrix_sdk::ruma::api::error::ErrorKind;
 
 use crate::service::{Core, CoreFuture};
 
@@ -58,10 +60,28 @@ fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
         .with_context(|| diddy_i18n::t!("Could not write {{path}}", path = target.display()))
 }
 
+/// Fetches what the backup holds for every room this account knows. Keys are
+/// otherwise downloaded as messages need them, so an export without this would
+/// lack the history nobody has looked at. A forgotten room is not covered.
+/// Does nothing on a session without the backup's key.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn download_backed_up_keys(client: &Client) -> matrix_sdk::Result<()> {
+    let backups = client.encryption().backups();
+    for room in client.rooms() {
+        match backups.download_room_keys_for_room(room.room_id()).await {
+            Err(err) if err.client_api_error_kind() != Some(&ErrorKind::NotFound) => {
+                return Err(err);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl Core {
-    /// Writes every room key this device has to `path`, encrypted with the
-    /// passphrase (#81).
+    /// Writes every room key this device has, or can get from the key backup,
+    /// to `path`, encrypted with the passphrase (#81, #995).
     pub fn export_room_keys(&self, path: PathBuf, passphrase: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
@@ -75,6 +95,10 @@ impl Core {
             // so a failed export leaves an older one as it was.
             let staging = staging_dir(&path)?;
             let staged = staging.path().join(KEY_EXPORT_FILE_NAME);
+            // An incomplete file would pass for a full one: fail instead.
+            download_backed_up_keys(&client)
+                .await
+                .context(diddy_i18n::t!("Could not export the keys"))?;
             client
                 .encryption()
                 .export_room_keys(staged.clone(), &passphrase, |_| true)
