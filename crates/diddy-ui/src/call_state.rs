@@ -8,7 +8,8 @@ use std::time::Duration;
 use diddy_core::companion::CompanionView;
 use diddy_core::companion_phone::PhoneRoleView;
 use diddy_core::{
-    CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallSessionView,
+    CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallParticipant,
+    CallSessionView,
     CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem, SystemSoundState,
 };
 
@@ -111,7 +112,91 @@ pub struct CallOver {
     pub reason: CallEndReason,
 }
 
+/// How much of the UI a new state of our call changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionChange {
+    Nothing,
+    /// Only who speaks, the reactions and the ping. They change several times a
+    /// second and show in the call and the sidebar only.
+    Activity,
+    More,
+}
+
+/// What differs between the call as it is shown and as it is now.
+pub fn session_change(shown: &CallSessionView, now: &CallSessionView) -> SessionChange {
+    // Every field is named, so that a new one has to be sorted in here.
+    let CallSessionView {
+        room_id,
+        direct,
+        status,
+        muted,
+        deafened,
+        camera_on,
+        screen_sharing,
+        system_sound,
+        watching,
+        encrypted,
+        participants,
+        video,
+        notice,
+        mic_problem,
+        missing_keys,
+        unverified_device,
+        ping_ms,
+    } = now;
+    let same_video = shown.video.len() == video.len()
+        && shown.video.iter().zip(video).all(|(shown, now)| {
+            shown.member_id == now.member_id
+                && shown.user_id == now.user_id
+                && shown.source == now.source
+                && shown.is_local == now.is_local
+                && shown.slot.same_as(&now.slot)
+        });
+    let still = |person: &CallParticipant| CallParticipant {
+        speaking: false,
+        reaction: None,
+        ..person.clone()
+    };
+    let same_people = shown.participants.len() == participants.len()
+        && shown
+            .participants
+            .iter()
+            .zip(participants)
+            .all(|(shown, now)| shown == now || still(shown) == still(now));
+    let same = same_video
+        && same_people
+        && shown.room_id == *room_id
+        && shown.direct == *direct
+        && shown.status == *status
+        && shown.muted == *muted
+        && shown.deafened == *deafened
+        && shown.camera_on == *camera_on
+        && shown.screen_sharing == *screen_sharing
+        && shown.system_sound == *system_sound
+        && shown.watching == *watching
+        && shown.encrypted == *encrypted
+        && shown.notice == *notice
+        && shown.mic_problem == *mic_problem
+        && shown.missing_keys == *missing_keys
+        && shown.unverified_device == *unverified_device;
+    if !same {
+        SessionChange::More
+    } else if shown.participants != *participants || shown.ping_ms != *ping_ms {
+        SessionChange::Activity
+    } else {
+        SessionChange::Nothing
+    }
+}
+
 impl CallUiState {
+    /// What `event`, not applied yet, changes on the screen.
+    pub fn change(&self, event: &CallEvent) -> SessionChange {
+        match (event, &self.session) {
+            (CallEvent::Session(Some(now)), Some(shown)) => session_change(shown, now),
+            _ => SessionChange::More,
+        }
+    }
+
     /// A join of `room_id` was asked for.
     pub fn start_join(&mut self, room_id: &str) {
         self.joining = Some(room_id.to_owned());
@@ -1188,8 +1273,6 @@ mod spec;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use diddy_core::CallParticipant;
-
     use super::*;
 
     pub(crate) fn session(room: &str, status: CallStatus) -> CallSessionView {
@@ -1212,6 +1295,65 @@ pub(crate) mod tests {
             unverified_device: false,
             ping_ms: None,
         }
+    }
+
+    #[test]
+    fn speaking_and_the_ping_change_little_of_the_ui() {
+        let person = CallParticipant {
+            member_id: "1".into(),
+            user_id: "@ava:x".into(),
+            device_id: None,
+            is_local: false,
+            connected: true,
+            speaking: false,
+            mic_muted: false,
+            camera_on: false,
+            screen_sharing: false,
+            hand_raised: false,
+            reaction: None,
+            key_problem: None,
+        };
+        let mut shown = session("!a", CallStatus::Connected);
+        shown.participants.push(person);
+        let changed = |change: &dyn Fn(&mut CallSessionView)| {
+            let mut now = shown.clone();
+            change(&mut now);
+            session_change(&shown, &now)
+        };
+        assert_eq!(changed(&|_| ()), SessionChange::Nothing);
+        assert_eq!(
+            changed(&|now| now.participants[0].speaking = true),
+            SessionChange::Activity
+        );
+        assert_eq!(
+            changed(&|now| now.participants[0].reaction = Some("👍".into())),
+            SessionChange::Activity
+        );
+        assert_eq!(
+            changed(&|now| now.ping_ms = Some(20)),
+            SessionChange::Activity
+        );
+        // Together with anything else it is more than that.
+        let muted = |now: &mut CallSessionView| {
+            now.participants[0].speaking = true;
+            now.participants[0].mic_muted = true;
+        };
+        assert_eq!(changed(&muted), SessionChange::More);
+        assert_eq!(changed(&|now| now.muted = true), SessionChange::More);
+        assert_eq!(
+            changed(&|now| now.participants.clear()),
+            SessionChange::More
+        );
+
+        let mut state = CallUiState::default();
+        let event = CallEvent::Session(Some(shown.clone()));
+        assert_eq!(state.change(&event), SessionChange::More, "a new call");
+        state.apply(event.clone());
+        assert_eq!(state.change(&event), SessionChange::Nothing);
+        assert_eq!(
+            state.change(&CallEvent::Session(None)),
+            SessionChange::More
+        );
     }
 
     #[test]

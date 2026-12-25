@@ -130,7 +130,7 @@ impl Sidebar {
         redraw_on(&state, cx, |this: &Self, change, cx| {
             let state = this.state.read(cx);
             match change {
-                StateChange::RoomTyping => true,
+                StateChange::RoomTyping | StateChange::CallActivity => true,
                 StateChange::Presence(user_id) => state.is_dm_partner(user_id),
                 // Also the people in a call, listed under its room.
                 StateChange::Profile(user_id) => {

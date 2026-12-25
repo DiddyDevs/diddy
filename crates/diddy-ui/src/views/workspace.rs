@@ -277,7 +277,7 @@ impl Workspace {
                 let room = this.state.read(cx).selected_room();
                 room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
             }
-            StateChange::RoomTyping | StateChange::Toasts => false,
+            StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
 
         let composer = cx.new(|cx| {
