@@ -25,6 +25,7 @@ use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
 use crate::theme::{ActiveTheme as _, fs, img};
 use crate::video_model::play_label;
 use crate::video_player::{self, VideoPlayback};
+use crate::views::image_viewer::thumbnails;
 use crate::watchers::{self, Watched};
 
 /// Text and icons on the dark video.
@@ -164,6 +165,9 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             )
+        })
+        .when(theme.cell.is_some(), |el| {
+            el.child(thumbnails::note(key, cx.entity_id()))
         })
         .when(hidden, |el| {
             el.child(spoiler_cover(key, media.spoiler.as_ref(), &theme))

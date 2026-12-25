@@ -30,12 +30,13 @@ gpui_platform.workspace = true
 # The photo library and the status bar, which `gpui_platform` does not pass on.
 gpui_platform_ios = "0.3.0"
 anyhow.workspace = true
+async-channel.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 gpui.workspace = true
 objc2 = "0.6"
 block2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDateFormatter", "NSEnumerator", "NSError", "NSFormatter", "NSGeometry", "NSLocale", "NSRunLoop", "NSSet", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSDateFormatter", "NSEnumerator", "NSError", "NSFormatter", "NSGeometry", "NSLocale", "NSRunLoop", "NSSet", "NSString", "NSURL"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIAccessibility", "UIApplication", "UIButton", "UIControl", "UIResponder", "UIScene", "UIView", "UIWindow", "UIWindowScene"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIAccessibility", "UIActivity", "UIActivityViewController", "UIApplication", "UIButton", "UIControl", "UIPopoverPresentationController", "UIPresentationController", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }

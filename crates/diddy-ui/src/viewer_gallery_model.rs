@@ -2,7 +2,7 @@
 //! opened from goes on: pictures arrive, load from history, are deleted or
 //! pass the room's retention time.
 
-use diddy_core::{MediaContent, MediaKind};
+use diddy_core::{EventItem, MediaContent, MediaKind};
 
 #[cfg(test)]
 mod spec;
@@ -19,6 +19,17 @@ pub struct Credit {
 pub struct ViewerEntry {
     pub media: MediaContent,
     pub credit: Credit,
+    /// The picture in the message, see [`picture_key`].
+    pub key: String,
+    /// The message, if one can reply to it.
+    pub reply_to: Option<String>,
+}
+
+/// Tells a picture from the same upload in another message.
+pub fn picture_key(event: &EventItem, media: &MediaContent) -> String {
+    let id = event.event_id.as_deref();
+    let id = id.or(event.transaction_id.as_deref()).unwrap_or("local");
+    format!("{id}:{}", media.source.uri())
 }
 
 impl ViewerEntry {
@@ -41,9 +52,14 @@ fn entry_of(entries: &[ViewerEntry], open: &MediaContent) -> Option<usize> {
         })
 }
 
+/// The one of `entries` that `open` is.
+pub fn find<'a>(entries: &'a [ViewerEntry], open: &MediaContent) -> Option<&'a ViewerEntry> {
+    entry_of(entries, open).map(|at| &entries[at])
+}
+
 /// Who sent `open`, if it is one of `entries`.
 pub fn credit_of(entries: &[ViewerEntry], open: &MediaContent) -> Option<Credit> {
-    entry_of(entries, open).map(|at| entries[at].credit.clone())
+    find(entries, open).map(|entry| entry.credit.clone())
 }
 
 /// Whether the arrows stop at a picture: not one hidden behind a spoiler.
@@ -115,6 +131,11 @@ impl Gallery {
         }
     }
 
+    /// The picture that many further on, or back.
+    pub fn beside(&self, by: isize) -> Option<&ViewerEntry> {
+        self.pictures.get(self.at.checked_add_signed(by)?)
+    }
+
     /// Moves one picture on and returns it.
     pub fn step(&mut self, forward: bool) -> Option<ViewerEntry> {
         if !self.can_step(forward) {
@@ -159,6 +180,21 @@ mod tests {
         // The spoiler one was just revealed by opening it.
         assert_eq!(position(2), Some((1, 3)));
         assert_eq!(position(1), None);
+    }
+
+    #[test]
+    fn the_pictures_beside_the_shown_one_end_with_the_gallery() {
+        let entries: Vec<_> = ["a", "b", "c", "d"]
+            .into_iter()
+            .zip(1..)
+            .map(|(name, at)| entry(name, at, MediaKind::Image, false))
+            .collect();
+        let gallery = Gallery::open(entries.clone(), &entries[1].media);
+        let beside = |by| gallery.beside(by).map(|entry| entry.key.as_str());
+        assert_eq!(
+            [-2, -1, 1, 2, 3].map(beside),
+            [None, Some("a"), Some("c"), Some("d"), None]
+        );
     }
 
     #[test]

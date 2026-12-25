@@ -32,6 +32,7 @@ pub fn run() {
             cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
             // Before the settings are read: some of them are the system's.
             cx.set_global(system::native());
+            cx.set_global(crate::share::sharing());
             system::fill_credentials(cx);
             cx.set_global(diddy_ui::AskForScreen(system::ask_for_screen));
             cx.set_global(diddy_ui::PhotoLibrary(|several| {

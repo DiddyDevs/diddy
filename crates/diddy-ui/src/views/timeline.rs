@@ -212,6 +212,17 @@ impl TimelineView {
         super::image_viewer::viewer_entries(&self.items, &self.filter)
     }
 
+    /// Begins a reply to one of the messages, as its menu does.
+    pub fn reply_to(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        let event = self.items.iter().find_map(|item| match &item.kind {
+            ItemKind::Event(event) if event.event_id.as_deref() == Some(event_id) => Some(event),
+            _ => None,
+        });
+        if let Some(event) = event {
+            cx.emit(MessageIntent::Reply(Box::new(EventItem::clone(event))));
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::memory_report::count_messages(cx, Self::message_counts);
         let state = AppState::global(cx);
@@ -2119,6 +2130,7 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
         let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)));

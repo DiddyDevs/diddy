@@ -244,7 +244,10 @@ impl Workspace {
         match back(self.open_over_lists(cx)) {
             Some(Back::Search) => self.toggle_quick_search(window, cx),
             Some(Back::Viewer) => {
-                self.viewer = None;
+                if let Some(viewer) = &self.viewer {
+                    // It is gone once it has flown back.
+                    viewer.update(cx, |viewer, cx| viewer.close(cx));
+                }
                 self.text_viewer = None;
                 self.pdf_viewer = None;
             }

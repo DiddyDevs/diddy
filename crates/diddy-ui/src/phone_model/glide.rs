@@ -66,6 +66,12 @@ impl Glide {
         self.drawn = None;
     }
 
+    /// [`throw`](Self::throw) with a spring that pulls that hard from now on.
+    pub fn throw_with(&mut self, at: f32, speed: f32, goal: f32, pull: f32) {
+        self.pull = pull;
+        self.throw(at, speed, goal);
+    }
+
     /// Puts it there at once.
     pub fn put(&mut self, at: f32) {
         self.throw(at, 0., at);

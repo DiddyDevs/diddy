@@ -1,15 +1,50 @@
 # Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
 
 [[bug]]
-name = "flick-one-on-its-way-out-is-caught-again"
-file = "phone_model/flick.rs"
-find = "!self.held || self.ends.is_some() || (x == 0. && y == 0.)"
-plant = "!self.held || (x == 0. && y == 0.)"
-rule = "every picture that was flicked away makes room for the next, once"
-
-[[bug]]
 name = "flick-the-last-picture-goes-as-well"
 file = "phone_model/flick.rs"
 find = "beside.next && on(-1.)"
 plant = "on(-1.)"
 rule = "it never goes past the first or the last picture"
+
+[[bug]]
+name = "flick-the-picture-before-comes-from-the-edge"
+file = "phone_model/flick.rs"
+find = "at - 1."
+plant = "-1."
+rule = "a finger that lets a picture in leaves no jump"
+
+[[bug]]
+name = "flick-one-on-its-way-out-is-caught-again"
+file = "phone_model/flick.rs"
+find = "!self.leaving && self.pinch.is_none()"
+plant = "self.pinch.is_none()"
+rule = "one that is on its way out stays on it"
+
+[[bug]]
+name = "flick-a-finger-goes-on-beside-two"
+file = "phone_model/flick.rs"
+find = "!self.leaving && self.pinch.is_none()"
+plant = "!self.leaving"
+rule = "a finger does nothing while two of them zoom"
+
+[[bug]]
+name = "flick-a-cancelled-touch-leaves-it-between"
+file = "phone_model/flick.rs"
+find = "self.stay(touch.zoom)"
+plant = "()"
+rule = "a picture that stays fills its place, and none is stuck between two"
+
+[[bug]]
+name = "flick-it-never-says-that-it-is-gone"
+file = "phone_model/flick.rs"
+find = "self.leaving && !self.open.is_moving()"
+plant = "false"
+rule = "one that is put away is gone at last"
+
+[[bug]]
+name = "flick-a-double-tap-hides-the-bars"
+file = "phone_model/flick.rs"
+find = "self.tapped.take_if(|(waits, _)| *waits == tap).is_some()"
+plant = "true"
+rule = "every single tap shows or hides the bars, and a double tap does not"

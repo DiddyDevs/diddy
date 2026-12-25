@@ -276,6 +276,8 @@
 	<string>Diddy uses the microphone for calls and voice messages.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Diddy uses the camera for video calls.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Diddy adds the pictures and videos you save to your photos.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

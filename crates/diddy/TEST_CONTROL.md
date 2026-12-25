@@ -40,8 +40,10 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 | `list_devices` | | `inputs[]`, `outputs[]`, selected devices, `test_audio_input` |
 | `call_state` | | See below. |
 | `touch` | `phase` (`started`, `moved`, `ended`, `cancelled`), `x`, `y` | One step of a finger, as a phone reports it. A window narrower than 700 px has the layout of a phone. |
+| `pinch` | `phase` (as above), `x`, `y`, `percent` | Two fingers around that point, spread to `percent` of their distance since the last step. |
 | `back_gesture` | `phase` (as above), `percent` | The swipe from the left edge, so far across. Replies whether something `claimed` it. |
 | `insets` | `top`, `bottom`, `keyboard?` | What a notch, a home indicator and a keyboard cover, in px, from now on. |
+| `sharing` | | From now on the picture viewer has its buttons to share and to save to the photos, as on an iPhone. |
 | `quit` | | Replies, then quits (leaving the call). |
 
 `encryption` has `own_device_cross_signed` (this device is verified by the account's cross-signing), `device`, `cross_signing {master, self_signing, user_signing, complete}`, `has_identity`, `recovery`, `backup`. Media keys are only accepted from cross-signed devices, so a call between two devices where one has `own_device_cross_signed: false` is expected to be silent.

@@ -92,6 +92,7 @@ pub enum Icon {
     Send,
     Server,
     Setting,
+    Share,
     ShieldLock,
     ShieldUser,
     Smile,
@@ -219,6 +220,7 @@ impl Icon {
             Icon::Send => "icons/diddy/send.svg",
             Icon::Server => "icons/diddy/server.svg",
             Icon::Setting => "icons/diddy/setting.svg",
+            Icon::Share => "icons/diddy/share.svg",
             Icon::ShieldLock => "icons/folds/shield-lock.svg",
             Icon::ShieldUser => "icons/folds/shield-user.svg",
             Icon::Smile => "icons/diddy/smile.svg",
@@ -346,6 +348,7 @@ impl Icon {
             Icon::Send => "icons/diddy/send-filled.svg",
             Icon::Server => "icons/diddy/server-filled.svg",
             Icon::Setting => "icons/diddy/setting-filled.svg",
+            Icon::Share => "icons/diddy/share-filled.svg",
             Icon::ShieldLock => "icons/folds/shield-lock-filled.svg",
             Icon::ShieldUser => "icons/folds/shield-user-filled.svg",
             Icon::Smile => "icons/diddy/smile-filled.svg",
@@ -1148,6 +1151,14 @@ pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
     (
         "icons/folds/shield-user-filled.svg",
         include_bytes!("../../../assets/icons/folds/shield-user-filled.svg"),
+    ),
+    (
+        "icons/diddy/share.svg",
+        include_bytes!("../../../assets/icons/diddy/share.svg"),
+    ),
+    (
+        "icons/diddy/share-filled.svg",
+        include_bytes!("../../../assets/icons/diddy/share-filled.svg"),
     ),
     (
         "icons/diddy/smile.svg",
