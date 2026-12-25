@@ -105,6 +105,11 @@ jobs:
           workspace-copy: true
           env-mapping: |
             CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+      # rust-cache's key knows nothing of vendor/: without this main kept a cache of old ones.
+      - name: Key the cache by the vendored crates as well
+        shell: bash
+        run: python3 .github/scripts/rust_cache.py key
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # After the Dev Drive, so that its post step (the save) runs before the drive is dismounted.
       - id: cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
