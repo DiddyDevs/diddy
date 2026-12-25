@@ -29,7 +29,8 @@ use crate::moderation::{
     RedactFilter, redaction_summary, select_for_redaction,
 };
 use crate::profile::ImageUpload;
-use crate::server_acl::{self, ServerAcl};
+use crate::room_settings::server_content;
+use crate::server_acl::{self, SERVER_ACL_EVENT, ServerAcl};
 use crate::slash_commands::{AclChange, Targets, users_on_servers};
 
 /// Times a request is repeated when the server asks to slow down.
@@ -488,25 +489,15 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
     })
 }
 
+/// Asked from the server: sync does not bring this event, so the store has no
+/// list even in a room with one, and a change would replace the real list.
 async fn read_acl(room: &Room) -> Result<Option<ServerAcl>> {
-    let Some(event) = room
-        .get_state_event_static::<RoomServerAclEventContent>()
+    let content = server_content(&room.client(), room, SERVER_ACL_EVENT)
         .await
-        .map_err(crate::tasks::error)?
-    else {
-        return Ok(None);
-    };
-    let RawSyncOrStrippedState::Sync(raw) = event else {
-        return Ok(None);
-    };
-    Ok(match raw.deserialize()? {
-        SyncStateEvent::Original(original) => Some(ServerAcl {
-            allow: original.content.allow,
-            deny: original.content.deny,
-            allow_ip_literals: original.content.allow_ip_literals,
-        }),
-        SyncStateEvent::Redacted(_) => None,
-    })
+        .context(diddy_i18n::t!(
+            "Could not load the server list of the room."
+        ))?;
+    server_acl::from_content(&content)
 }
 
 async fn direct_map(client: &Client) -> Result<DirectMap> {
@@ -614,5 +605,55 @@ fn failure_text(err: &matrix_sdk::Error) -> String {
             diddy_i18n::t!("The server is limiting requests; try again in a moment.").to_owned()
         }
         _ => err.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use serde_json::json;
+
+    use super::*;
+
+    /// Sync never asks for the event, so the store says "no list" for every
+    /// room. `/acl deny` then wrote a new list over the one with the bans.
+    #[tokio::test]
+    async fn the_server_list_comes_from_the_server_not_from_the_store() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        let event = StateEventType::RoomServerAcl;
+        {
+            let _bans = server
+                .mock_get_room_state_event(&event, "")
+                .ok_json(json!({
+                    "allow": ["*"],
+                    "deny": ["evil.example"],
+                    "allow_ip_literals": false,
+                }))
+                .mount_as_scoped()
+                .await;
+            let acl = read_acl(&room).await.unwrap().unwrap();
+            assert_eq!(acl.deny, ["evil.example"]);
+            assert!(!acl.allow_ip_literals);
+        }
+        {
+            let _none = server
+                .mock_get_room_state_event(&event, "")
+                .error_not_found()
+                .mount_as_scoped()
+                .await;
+            assert_eq!(read_acl(&room).await.unwrap(), None);
+        }
+        // Not "no list": nothing may be written after this.
+        let _down = server
+            .mock_get_room_state_event(&event, "")
+            .error_unrecognized()
+            .mount_as_scoped()
+            .await;
+        assert!(read_acl(&room).await.is_err());
     }
 }
