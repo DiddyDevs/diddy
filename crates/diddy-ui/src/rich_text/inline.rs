@@ -4,7 +4,8 @@
 //! sit in the same line box and wrap like prose. What a text style cannot draw is
 //! painted from the laid-out text: the border around inline code, mention pills
 //! and spoiler boxes behind it, custom emoji on top of the spaces reserved for
-//! them. Clicks and hover are resolved against the same ranges.
+//! them, and a cover over a spoiler that is still hidden. Clicks and hover are
+//! resolved against the same ranges.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -148,6 +149,8 @@ pub struct Laid {
 
 pub struct Painted {
     quads: Vec<gpui::PaintQuad>,
+    /// Over the text and the images: spoilers that have not been revealed.
+    covers: Vec<gpui::PaintQuad>,
     selection: Vec<gpui::PaintQuad>,
     /// Click and hover areas, innermost first.
     areas: Rc<Vec<Area>>,
@@ -328,6 +331,7 @@ impl Element for InlineFlow {
 
         // Boxes, outermost first so that a code chip stays on a spoiler's fill.
         let mut quads = Vec::new();
+        let mut covers = Vec::new();
         if let Some(geometry) = geometry.as_ref()
             && !flow.boxes.is_empty()
         {
@@ -335,6 +339,9 @@ impl Element for InlineFlow {
             boxes.sort_by_key(|span| std::cmp::Reverse(span.range.len()));
             for span in boxes {
                 let (fill, line) = self.palette.fill_of(span.kind);
+                // Nothing shines through a cover, whatever the theme's colour.
+                let fill = if span.covers { fill.alpha(1.) } else { fill };
+                let quads = if span.covers { &mut covers } else { &mut quads };
                 for segment in geometry.segments(&span.range) {
                     quads.push(box_quad(geometry, &segment, span.kind, fill, line));
                 }
@@ -361,7 +368,15 @@ impl Element for InlineFlow {
         // Custom emoji go on top of the spaces reserved for them.
         let mut images = Vec::new();
         if let Some(geometry) = geometry.as_ref() {
-            for slot in &flow.slots {
+            let covered = |slot: &&flow::Slot| {
+                let over = |span: &flow::BoxSpan| {
+                    span.covers
+                        && span.range.start <= slot.range.start
+                        && slot.range.end <= span.range.end
+                };
+                flow.boxes.iter().any(over)
+            };
+            for slot in flow.slots.iter().filter(|slot| !covered(slot)) {
                 let image = match &slot.content {
                     SlotContent::Emoticon(image) => image,
                     SlotContent::Note(text) => {
@@ -420,6 +435,7 @@ impl Element for InlineFlow {
 
         Painted {
             quads,
+            covers,
             selection: selected,
             areas: Rc::new(areas),
             hitbox,
@@ -448,6 +464,9 @@ impl Element for InlineFlow {
             .paint(None, inspector_id, bounds, &mut (), &mut (), window, cx);
         for image in &mut painted.images {
             image.paint(window, cx);
+        }
+        for quad in painted.covers.drain(..) {
+            window.paint_quad(quad);
         }
 
         let Some(global_id) = global_id else { return };
@@ -657,9 +676,7 @@ fn emoticon_source(image: &InlineImage) -> (MediaSourceRef, FetchFormat) {
 /// The text style of a part.
 fn highlight(look: &Look, palette: &Palette) -> HighlightStyle {
     let sender = look.foreground.as_deref().and_then(parse_color);
-    let color = if look.hidden {
-        Some(gpui::transparent_black())
-    } else if let Some(color) = sender {
+    let color = if let Some(color) = sender {
         Some(color)
     } else if let Some(kind) = look.boxed {
         palette.text_of(kind)
@@ -681,7 +698,13 @@ fn highlight(look: &Look, palette: &Palette) -> HighlightStyle {
         color,
         font_weight: weight,
         font_style: look.italic.then_some(gpui::FontStyle::Italic),
-        background_color: look.background.as_deref().and_then(parse_color),
+        background_color: look
+            .background
+            .as_deref()
+            .filter(|_| !look.hidden)
+            .and_then(parse_color),
+        // A transparent `color` would be mixed into the text's and change nothing.
+        fade_out: look.hidden.then_some(1.),
         underline: (look.underline || look.hovered).then_some(UnderlineStyle {
             color: None,
             thickness: px(1.),
@@ -691,7 +714,6 @@ fn highlight(look: &Look, palette: &Palette) -> HighlightStyle {
             color: None,
             thickness: px(1.),
         }),
-        ..Default::default()
     }
 }
 
@@ -862,4 +884,36 @@ pub(super) fn selection_quads(
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_text_has_no_colour_left() {
+        let palette = Palette::of(&Theme::light(None));
+        let drawn = |look: &Look| {
+            let text = gpui::TextStyle {
+                color: gpui::black(),
+                ..Default::default()
+            };
+            text.highlight(highlight(look, &palette))
+        };
+        let look = Look {
+            foreground: Some("#ff0000".into()),
+            background: Some("#00ff00".into()),
+            ..Look::default()
+        };
+        assert_eq!(drawn(&look).color.a, 1.);
+        assert!(drawn(&look).background_color.is_some());
+        for look in [look, Look::default()] {
+            let hidden = drawn(&Look {
+                hidden: true,
+                ..look
+            });
+            assert_eq!(hidden.color.a, 0.);
+            assert_eq!(hidden.background_color, None);
+        }
+    }
 }
