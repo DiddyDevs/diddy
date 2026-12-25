@@ -149,7 +149,8 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
 }
 
 /// Whether the row at `ix` is drawn. Events the settings hide take no space,
-/// and a date divider only shows above a drawn event of its day.
+/// a date divider only shows above a drawn event of its day, and the "New
+/// Messages" line only above somebody else's.
 pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     match items.get(ix).map(|item| &item.kind) {
         Some(ItemKind::Event(event)) => filter.shows(event),
@@ -157,10 +158,16 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
             .iter()
             .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
             .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
-        // Unread messages that have all expired leave no line behind.
-        Some(ItemKind::ReadMarker) if filter.expired_before_ms.is_some() => items[ix + 1..]
-            .iter()
-            .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
+        Some(ItemKind::ReadMarker) => {
+            // The first row under the line. If that is one's own message, the
+            // user has surely read what is there. Nothing there, or only what
+            // the settings hide or has expired, is nothing to point at.
+            let next = items[ix + 1..].iter().find_map(|item| match &item.kind {
+                ItemKind::Event(event) if filter.shows(event) => Some(event),
+                _ => None,
+            });
+            next.is_some_and(|event| !event.is_own)
+        }
         Some(_) => true,
         None => false,
     }
@@ -593,16 +600,6 @@ pub fn read_target<'a>(
         return None;
     }
     latest_event_id(items).filter(|id| Some(*id) != last_requested)
-}
-
-/// Whether the "New Messages" marker at `ix` shows: not above one's own
-/// message, since the user has surely read what they wrote themselves.
-pub fn read_marker_visible(items: &[TimelineItem], ix: usize) -> bool {
-    let next_event = items.iter().skip(ix + 1).find_map(|item| match &item.kind {
-        ItemKind::Event(event) => Some(event),
-        _ => None,
-    });
-    next_event.is_some_and(|event| !event.is_own)
 }
 
 /// Receipts to show as avatars plus how many more there are.
@@ -1749,11 +1746,26 @@ mod tests {
             event.is_own = true;
         }
         let items = vec![text("a", "al", 0), marker.clone(), text("c", "bo", 2)];
-        assert!(read_marker_visible(&items, 1));
+        assert!(is_shown(&items, 1, ALL));
         let items = vec![text("a", "al", 0), marker.clone(), own];
-        assert!(!read_marker_visible(&items, 1));
+        assert!(!is_shown(&items, 1, ALL));
         // Nothing after it: nothing unread to point at.
-        assert!(!read_marker_visible(&[text("a", "al", 0), marker], 1));
+        assert!(!is_shown(&[text("a", "al", 0), marker.clone()], 1, ALL));
+
+        // Somebody joined, which the settings hide.
+        let hides = &TimelineFilter {
+            hide_membership: true,
+            ..*ALL
+        };
+        let mut joined = state("s", "bo", 2);
+        if let ItemKind::Event(event) = &mut joined.kind {
+            event.category = EventCategory::Membership;
+        }
+        let mut items = vec![text("a", "al", 0), marker, joined];
+        assert!(is_shown(&items, 1, ALL));
+        assert!(!is_shown(&items, 1, hides));
+        items.push(text("c", "bo", 3));
+        assert!(is_shown(&items, 1, hides));
     }
 
     #[test]
