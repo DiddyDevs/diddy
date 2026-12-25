@@ -1,0 +1,69 @@
+name: Prepare the checks
+description: >-
+  What every job of checks.yml that compiles the workspace needs first: the toolchain, the system
+  packages, a fast drive on Windows, and main's cache of the dependencies and the vendored crates.
+  The workspace is at `env.DEV_DRIVE_WORKSPACE || '.'` afterwards. Needs $SOURCES, the file with
+  the vendored files the cache was built from (.github/scripts/rust_cache.py).
+
+inputs:
+  runner:
+    description: The label of the runner, for the cache of macOS
+    required: true
+  save:
+    description: Whether to save the cache at the end of the job
+    required: false
+    default: 'false'
+
+outputs:
+  cache-hit:
+    description: Whether the cache is the one of exactly these dependencies
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/rust-toolchain
+    - name: System packages (Linux)
+      if: runner.os == 'Linux'
+      uses: ./.github/actions/linux-deps
+    # Windows builds on a trusted Dev Drive (ReFS, no Defender scan of every object file), as
+    # release-windows.yml does: on NTFS this was the slowest job. The workspace itself is copied
+    # there (DEV_DRIVE_WORKSPACE) rather than only CARGO_TARGET_DIR: rust-cache joins its target
+    # path onto the workspace root, so a target directory on another drive would not be cached.
+    # Elsewhere DEV_DRIVE_WORKSPACE is empty and the steps below run in the checkout.
+    # CARGO_HOME goes there as well: rust-cache keeps the crates packed, and unpacking a thousand
+    # of them onto C: took 95 s before the first one compiled. The disk image lies on D:, the
+    # runner's temporary disk: restoring the cache took half as long there as on C:.
+    - name: Dev Drive (Windows)
+      if: runner.os == 'Windows'
+      uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
+      with:
+        drive-size: 40GB
+        drive-path: D:/dev_drive.vhdx
+        trusted-dev-drive: true
+        workspace-copy: true
+        env-mapping: |
+          CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+    # rust-cache's key knows nothing of vendor/: without this main kept a cache of old ones.
+    - name: Key the cache by the vendored crates as well
+      shell: bash
+      run: python3 .github/scripts/rust_cache.py key
+      working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+    # After the Dev Drive, so that its post step (the save) runs before the drive is dismounted.
+    - id: cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+        # One cache for every job of a platform. What was built against the SDK of one macOS is
+        # no use on another.
+        shared-key: ${{ runner.os == 'macOS' && format('{0}-check', inputs.runner) || 'check' }}
+        # For the vendored crates; .github/scripts/rust_cache.py drops our own ones again.
+        cache-workspace-crates: true
+        cache-directories: ${{ env.SOURCES }}
+        # Only one job on main saves (PRs restore main's cache): the repository has 10 GB of
+        # cache, and one set of these three caches already takes most of it.
+        save-if: ${{ inputs.save == 'true' }}
+    - name: Reuse the vendored crates of the cache
+      shell: bash
+      run: python3 .github/scripts/rust_cache.py restored
+      working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}

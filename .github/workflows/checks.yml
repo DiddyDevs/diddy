@@ -29,6 +29,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
+  # The vendored files the cache was built from (.github/scripts/rust_cache.py).
+  SOURCES: ~/.diddy-vendored-sources
 
 jobs:
   fmt:
@@ -75,61 +77,25 @@ jobs:
         os: ${{ fromJSON(inputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      # The vendored files the cache was built from (.github/scripts/rust_cache.py).
-      SOURCES: ~/.diddy-vendored-sources
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - name: System packages (Linux)
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/linux-deps
-      # Windows builds on a trusted Dev Drive (ReFS, no Defender scan of every object file), as
-      # release-windows.yml does: on NTFS this was the slowest job. The workspace itself is copied
-      # there (DEV_DRIVE_WORKSPACE) rather than only CARGO_TARGET_DIR: rust-cache joins its target
-      # path onto the workspace root, so a target directory on another drive would not be cached.
-      # Elsewhere DEV_DRIVE_WORKSPACE is empty and the steps below run in the checkout.
-      # CARGO_HOME goes there as well: rust-cache keeps the crates packed, and unpacking a thousand
-      # of them onto C: took 95 s before the first one compiled. The disk image lies on D:, the
-      # runner's temporary disk: restoring the cache took half as long there as on C:.
-      - name: Dev Drive (Windows)
-        if: runner.os == 'Windows'
-        uses: samypr100/setup-dev-drive@562171fe8df7401fdf582d766cd3b6ab80d5b1a0 # v4.1.0
+      - id: prepare
+        uses: ./.github/actions/rust-checks
         with:
-          drive-size: 40GB
-          drive-path: D:/dev_drive.vhdx
-          trusted-dev-drive: true
-          workspace-copy: true
-          env-mapping: |
-            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
-      # rust-cache's key knows nothing of vendor/: without this main kept a cache of old ones.
-      - name: Key the cache by the vendored crates as well
-        shell: bash
-        run: python3 .github/scripts/rust_cache.py key
-        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
-      # After the Dev Drive, so that its post step (the save) runs before the drive is dismounted.
-      - id: cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
-          # What was built against the SDK of one macOS is no use on another.
-          key: ${{ runner.os == 'macOS' && matrix.os || '' }}
-          # For the vendored crates; .github/scripts/rust_cache.py drops our own ones again.
-          cache-workspace-crates: true
-          cache-directories: ${{ env.SOURCES }}
-          # Only main saves (PRs restore main's cache): the repository has 10 GB of cache, and
-          # one set of these three caches already takes about half of it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Reuse the vendored crates of the cache
-        shell: bash
-        run: python3 .github/scripts/rust_cache.py restored
-        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+          runner: ${{ matrix.os }}
+          save: ${{ github.ref == 'refs/heads/main' }}
       # --locked: a pull request that changes the dependencies must commit the Cargo.lock that goes
       # with them, or the release builds (which are --locked) fail later.
-      - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+      #
+      # Pull requests lint Linux and Windows in `clippy`, next to this. macOS does it here, as
+      # GitHub runs five macOS jobs at once for the whole organisation, and so does main: the
+      # cache it saves here serves both jobs.
+      - name: Clippy
+        if: runner.os == 'macOS' || github.ref == 'refs/heads/main'
+        run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # Builds the tests and the app itself: test binaries never reach every native library the
       # app links (libwebrtc's screen capture needs GIO on Linux, for one). With --all-targets the
@@ -157,13 +123,48 @@ jobs:
           cargo clippy -p diddy-ios --target aarch64-apple-ios --locked --profile ci -- -D warnings
         env:
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
-      # Whether the specs (crates/diddy-spec) notice bugs: the same on every platform, so one is
-      # enough. Compiles our crates once more, from a copy with the bugs in it (target/planted).
-      - name: Planted bugs (Linux)
-        if: runner.os == 'Linux'
-        run: cargo run --locked --profile ci --package xtask -- plant-bugs
       - name: Leave out of the cache what no later run can use
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' # it saves
+        if: github.ref == 'refs/heads/main' && steps.prepare.outputs.cache-hit != 'true' # it saves
         shell: bash
         run: python3 .github/scripts/rust_cache.py save
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.ref != 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+        exclude:
+          - os: macos-26
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-checks
+        with:
+          runner: ${{ matrix.os }}
+      - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+
+  # Whether the specs (crates/diddy-spec) notice bugs: the same on every platform, so one is
+  # enough. Compiles our crates from a copy with the bugs in it (target/planted), so it shares
+  # nothing with the tests but the dependencies.
+  planted-bugs:
+    name: Planted bugs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-checks
+        with:
+          runner: ubuntu-latest
+      - run: cargo run --locked --profile ci --package xtask -- plant-bugs
