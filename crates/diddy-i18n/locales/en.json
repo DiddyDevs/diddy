@@ -281,6 +281,7 @@
       "other": "{{count}} could not be deleted."
     },
     "The room is too long to look through everything; run it again.": "The room is too long to look through everything; run it again.",
+    "Diddy can’t reach the server. Check your internet connection and try again.": "Diddy can’t reach the server. Check your internet connection and try again.",
     "New message": "New message",
     "Your homeserver does not offer this setting.": "Your homeserver does not offer this setting.",
     "This keyword is no longer there.": "This keyword is no longer there.",
@@ -1459,7 +1460,6 @@
     "{{error}} Check your internet connection and the server address.": "{{error}} Check your internet connection and the server address.",
     "No Matrix server found at {{server}}. Check the spelling, for example matrix.org.": "No Matrix server found at {{server}}. Check the spelling, for example matrix.org.",
     "Too many attempts. Wait a moment, then try again.": "Too many attempts. Wait a moment, then try again.",
-    "Diddy can’t reach the server. Check your internet connection and try again.": "Diddy can’t reach the server. Check your internet connection and try again.",
     "This account is deactivated. Ask the server’s administrator.": "This account is deactivated. Ask the server’s administrator.",
     "Wrong username or password. Try again or reset your password.": "Wrong username or password. Try again or reset your password.",
     "Choose a regular file.": "Choose a regular file.",

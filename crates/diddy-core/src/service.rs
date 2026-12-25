@@ -917,6 +917,7 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
                 .context("core task aborted")?
+                .map_err(crate::no_answer::worded)
         })
     }
 

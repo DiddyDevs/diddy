@@ -364,7 +364,7 @@ impl Core {
                 records,
                 key,
                 Delivery::Failed {
-                    reason: format!("{err:#}"),
+                    reason: crate::no_answer::text(err),
                 },
             ),
         };
