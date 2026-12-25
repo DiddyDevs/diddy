@@ -5,7 +5,7 @@
 //! SDK already merges Matrix membership with live media state; this module
 //! only adds who is speaking, our own local flags and wording for the UI.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use matrix_rtc_call::{
@@ -250,6 +250,18 @@ impl Lingering {
     }
 }
 
+/// The members whose sound or pictures reach us. `None` while our own connection is down: then
+/// nobody's do, which says nothing about them.
+pub fn sending(participants: &[Participant], we_are_connected: bool) -> Option<BTreeSet<String>> {
+    we_are_connected.then(|| {
+        participants
+            .iter()
+            .filter(|p| !p.is_local && !p.streams.is_empty())
+            .map(|p| p.member_id.clone())
+            .collect()
+    })
+}
+
 /// Everything the UI shows about our call.
 pub struct SessionInputs<'a> {
     pub room_id: &'a str,
@@ -486,6 +498,17 @@ mod tests {
         lingering.update(&roster(ConnectionState::Unreachable), false, after);
         assert!(lingering.gone(after + GONE_AFTER).is_empty());
         assert_eq!(lingering.next_change(after), None);
+    }
+
+    #[test]
+    fn only_media_that_reaches_us_counts_as_sending() {
+        let others = [
+            member("0", "@me:x", true, &[(MediaStreamKind::Microphone, false)]),
+            member("1", "@amy:x", false, &[(MediaStreamKind::Microphone, true)]),
+            member("2", "@zed:x", false, &[]),
+        ];
+        assert_eq!(sending(&others, true), Some(BTreeSet::from(["1".into()])));
+        assert_eq!(sending(&others, false), None);
     }
 
     #[test]

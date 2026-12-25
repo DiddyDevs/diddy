@@ -136,7 +136,9 @@ pulley-interpreter.opt-level = 3
 # Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
 # of the spec-current call format that upstream still leaves out (#38), call
 # media keys exchanged with unverified devices unless the user asks for verified
-# ones only (#737), and sent again after an expired access token (#839): see the "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src/sdk.rs. Taken from the
+# ones only (#737), and sent again after an expired access token (#839), and room-state
+# memberships that pass a filter and never read as gone when the store fails (#909): see the
+# "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src. Taken from the
 # matrix-rust-rtc rev pinned above; when that pin moves, copy the crate again
 # from the new rev and re-apply those changes, or drop this patch once upstream
 # sends the delayed sticky leave itself.

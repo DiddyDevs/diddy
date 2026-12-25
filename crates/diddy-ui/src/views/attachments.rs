@@ -446,8 +446,9 @@ impl Attachments {
     }
 
     /// Uploads the staged files to `room_id`, in order, `caption` under the
-    /// first, which is also the one that answers `in_reply_to`. The messages appear as local echoes with progress; a failure
-    /// that happens before that (too large, unreadable) shows up as a notice.
+    /// first, which is also the one that answers `in_reply_to`. The messages
+    /// appear as local echoes with progress; a failure that happens before
+    /// that (too large, unreadable) shows up as a notice.
     pub fn send(
         &mut self,
         room_id: String,
@@ -460,7 +461,7 @@ impl Attachments {
             return;
         }
         let core = self.state.read(cx).core().clone();
-        let requests: Vec<_> = std::mem::take(&mut self.staged)
+        let (names, requests): (Vec<_>, Vec<_>) = std::mem::take(&mut self.staged)
             .into_iter()
             .enumerate()
             .map(|(index, staged)| {
@@ -482,21 +483,21 @@ impl Attachments {
                     },
                 )
             })
-            .collect();
+            .unzip();
         self.notice = None;
         cx.emit(AttachmentsEvent::Sent);
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
+        let failed = core.send_attachments(room_id, requests);
         cx.spawn(async move |this, cx| {
-            for (name, request) in requests {
-                if let Err(err) = core.send_attachment(room_id.clone(), request).await {
-                    tracing::warn!("sending {name} failed: {err:#}");
-                    this.update(cx, |this, cx| {
-                        this.notice = Some(format!("{name}: {err:#}"));
-                        cx.notify();
-                    })
-                    .ok();
-                }
+            while let Ok((index, err)) = failed.recv().await {
+                let name = &names[index];
+                tracing::warn!("sending {name} failed: {err:#}");
+                this.update(cx, |this, cx| {
+                    this.notice = Some(format!("{name}: {err:#}"));
+                    cx.notify();
+                })
+                .ok();
             }
         })
         .detach();

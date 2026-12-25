@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "membership-lapse-ends-the-call"
+file = "membership_hold.rs"
+find = "sending.contains(&known.member) && now < ends"
+plant = "false"
+rule = "somebody whose media arrives stays in the call when the membership lapses"
+
+[[bug]]
+name = "membership-held-without-end"
+file = "membership_hold.rs"
+find = "sending.contains(&known.member) && now < ends"
+plant = "sending.contains(&known.member)"
+rule = "nobody without a membership is held for longer than 30 s"
+
+[[bug]]
+name = "membership-held-after-hanging-up"
+file = "membership_hold.rs"
+find = "sending.contains(&known.member) && now < ends"
+plant = "now < ends"
+rule = "whoever hung up is gone from the call"
+
+[[bug]]
+name = "membership-hold-is-not-looked-at-again"
+file = "membership_hold.rs"
+find = "ask_again = Some(ask_again.map_or(ends, |at| at.min(ends)))"
+plant = "()"
+rule = "nobody without a membership is held for longer than 30 s"

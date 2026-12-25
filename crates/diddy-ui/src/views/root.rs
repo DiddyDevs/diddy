@@ -37,7 +37,11 @@ const KEEP_SETTINGS: Duration = Duration::from_secs(20);
 pub struct DiddyRoot {
     state: Entity<AppState>,
     /// Has the keyboard while nothing better does.
+    /// Has the keyboard when nothing else on the screen can.
     focus: FocusHandle,
+    /// Whether the last frame had the workspace, and not the sign-in or the
+    /// connection card.
+    workspace_shown: bool,
     login: Entity<LoginView>,
     register: Option<Entity<RegisterView>>,
     reset_password: Option<Entity<ResetPasswordView>>,
@@ -66,6 +70,28 @@ pub struct DiddyRoot {
     recovery: Recovery,
     /// Whether the last look at the session found it signed in.
     was_logged_in: bool,
+}
+
+/// What gets the keyboard when nothing on the screen has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keyboard {
+    Workspace,
+    Settings,
+    /// The window itself: actions work, no field is written in.
+    Window,
+}
+
+/// The introduction lies over the settings, those over the workspace.
+fn keyboard_for(workspace_shown: bool, settings_open: bool, intro_open: bool) -> Keyboard {
+    if intro_open {
+        Keyboard::Window
+    } else if settings_open {
+        Keyboard::Settings
+    } else if workspace_shown {
+        Keyboard::Workspace
+    } else {
+        Keyboard::Window
+    }
 }
 
 impl DiddyRoot {
@@ -116,15 +142,6 @@ impl DiddyRoot {
             }
         })
         .detach();
-        // What had the keyboard is gone, for example a closed dialog. Without a focus no action
-        // reaches us: the settings button, "Verify" and shortcuts would do nothing.
-        cx.on_focus_lost(window, |this, window, cx| {
-            window
-                .focus_lost_restore_target(cx)
-                .unwrap_or_else(|| this.workspace.read(cx).focus_handle())
-                .focus(window, cx);
-        })
-        .detach();
         state.update(cx, |state, _| {
             state.set_window_focused(window.is_window_active())
         });
@@ -140,16 +157,24 @@ impl DiddyRoot {
         if let Some(stats) = startup_stats::store(cx) {
             cx.observe(&stats, |_, _, cx| cx.notify()).detach();
         }
-        // What had the keyboard is gone from the screen: a search field, the settings, the sign-in.
-        // Keys and actions would start at the window then and pass by everything that hears them.
-        cx.on_focus_lost(window, |this, window, cx| this.focus_what_shows(window, cx))
-            .detach();
+        // What had the keyboard is gone from the screen: a search field, a dialog, the message
+        // field of a room whose call shows instead. Keys and actions would start at the window
+        // then and pass by everything that hears them: the settings button, "Verify" and
+        // shortcuts would do nothing. What was around it takes over, if it is still there.
+        cx.on_focus_lost(window, |this, window, cx| {
+            match window.focus_lost_restore_target(cx) {
+                Some(around) => around.focus(window, cx),
+                None => this.focus_what_shows(window, cx),
+            }
+        })
+        .detach();
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
         Self {
             state,
             focus: cx.focus_handle(),
+            workspace_shown: false,
             login,
             register: None,
             reset_password: None,
@@ -240,14 +265,18 @@ impl DiddyRoot {
         settings
     }
 
+    /// Gives the keyboard to something that is on the screen: a focus on anything else is none.
     fn focus_what_shows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shows_rooms(cx) {
-            self.workspace
-                .update(cx, |workspace, cx| workspace.leave_fields(window, cx));
-        } else if let Some(settings) = self.settings.as_ref().filter(|_| self.settings_open) {
-            settings.focus_handle(cx).focus(window, cx);
-        } else if self.state.read(cx).phone {
-            self.focus.focus(window, cx);
+        let settings = self.settings.as_ref().filter(|_| self.settings_open);
+        match (
+            keyboard_for(self.workspace_shown, settings.is_some(), self.intro.is_some()),
+            settings,
+        ) {
+            (Keyboard::Settings, Some(settings)) => settings.focus_handle(cx).focus(window, cx),
+            (Keyboard::Workspace, _) => self
+                .workspace
+                .update(cx, |workspace, cx| workspace.leave_fields(window, cx)),
+            _ => self.focus.focus(window, cx),
         }
     }
 
@@ -517,6 +546,13 @@ impl Render for DiddyRoot {
             }
             SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
+        if std::mem::replace(&mut self.workspace_shown, workspace_shown) != workspace_shown
+            && workspace_shown
+            && self.focus.is_focused(window)
+        {
+            // Held for it: shortcuts and typing go to the workspace again.
+            cx.defer_in(window, |this, window, cx| this.focus_what_shows(window, cx));
+        }
         let drag_strip = (!workspace_shown)
             .then(|| titlebar::row(None, cx))
             .flatten()
@@ -546,6 +582,11 @@ impl Render for DiddyRoot {
             .size_full()
             // A tap beside a field takes the keyboard off the screen.
             .when(narrow, |app| app.track_focus(&self.focus))
+            // Elsewhere a click beside a field leaves the focus where it is, so nothing that can
+            // be clicked has the handle.
+            .when(!narrow, |app| {
+                app.child(div().absolute().size_0().track_focus(&self.focus))
+            })
             .bg(theme.window_bg)
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
@@ -634,5 +675,21 @@ impl Render for DiddyRoot {
             .pb(bottom)
             .pl(covered.left)
             .child(app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keyboard_only_goes_to_what_is_on_the_screen() {
+        assert_eq!(keyboard_for(true, false, false), Keyboard::Workspace);
+        assert_eq!(keyboard_for(true, true, false), Keyboard::Settings);
+        assert_eq!(keyboard_for(false, true, false), Keyboard::Settings);
+        // The sign-in and the connection card stand in place of the workspace.
+        assert_eq!(keyboard_for(false, false, false), Keyboard::Window);
+        // What is under the introduction must not hear what is typed.
+        assert_eq!(keyboard_for(true, false, true), Keyboard::Window);
     }
 }
