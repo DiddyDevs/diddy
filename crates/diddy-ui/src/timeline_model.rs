@@ -493,6 +493,8 @@ pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter
     // group: the bend of its quote needs the sender's avatar.
     !(event.relations.in_reply_to.is_none()
         && event.relations.thread_root.is_none()
+        // Under a "Thread" row this message would seem to be in the thread, too.
+        && previous.relations.thread_root.is_none()
         && groupable(&event.content)
         && groupable(&previous.content)
         && previous.sender.id == event.sender.id
@@ -2075,6 +2077,10 @@ mod tests {
             event.relations.thread_root = Some("$a".into());
         }
         assert!(is_group_start(&items, 1, ALL));
+        // What the same person writes in the room after it is not in the thread.
+        items.extend([text("c", "al", 2_000), text("d", "al", 3_000)]);
+        assert!(is_group_start(&items, 2, ALL));
+        assert!(!is_group_start(&items, 3, ALL));
     }
 
     #[test]
