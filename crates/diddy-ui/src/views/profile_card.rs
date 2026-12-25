@@ -22,16 +22,18 @@ use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
-    FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollHandle, SharedString, Task, Window, anchored, deferred, div, linear_color_stop,
-    linear_gradient, point, px,
+    AnyElement, App, ClipboardItem, Corners, ElementId, Entity, EntityId, EventEmitter,
+    FocusHandle, FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point,
+    RenderImage, ScrollHandle, SharedString, Task, Window, anchored, deferred, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
+use super::positioned_image::positioned_image;
 use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
+use crate::avatar_motion_model::{AvatarPlace, animates};
 use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
@@ -42,6 +44,7 @@ use crate::profile_model::{name_color, parse_color, presence_label, shown_presen
 use crate::rail::RailSelection;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use diddy_core::profile::ImagePos;
 use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     CardLayout, CardTab, CardTheme, card_layout, hero_size, meta_chips, shown_layout,
@@ -154,7 +157,7 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
                 .or_else(|| data.fallback_avatar.map(str::to_owned));
             let mut avatar = Avatar::new(name.clone())
                 .seed(data.user_id.to_owned())
-                .place(crate::avatar_motion_model::AvatarPlace::ProfileCard)
+                .place(AvatarPlace::ProfileCard)
                 .image(url)
                 .size(px(avatar_size));
             if let Some(presence) = data.presence {
@@ -295,6 +298,39 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
         .into_any_element()
 }
 
+enum CardFile {
+    Banner(String),
+    Badge(String),
+}
+
+/// A picture of the card besides the profile picture. It moves where that one
+/// does.
+#[derive(IntoElement)]
+struct CardPicture {
+    still: Arc<RenderImage>,
+    /// Where it may have more frames.
+    file: Option<CardFile>,
+    pos: Option<ImagePos>,
+    corners: Corners<Pixels>,
+    view: EntityId,
+}
+
+impl RenderOnce for CardPicture {
+    // The frame is chosen here and not by the card: only what is laid out within
+    // the sheet of a phone knows that no sheet lies over it.
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let places = &crate::settings::get(cx).animated_avatars;
+        let moves = animates(AvatarPlace::ProfileCard, places, false, false);
+        let view = Some(self.view);
+        let frame = match self.file.filter(|_| moves) {
+            Some(CardFile::Banner(uri)) => images::moving_banner(&uri, view, cx),
+            Some(CardFile::Badge(uri)) => images::animated_thumbnail(&uri, 16, view, cx),
+            None => None,
+        };
+        positioned_image(frame.unwrap_or(self.still), self.pos, self.corners)
+    }
+}
+
 /// The banner picture, else the card colours of the profile, else the name
 /// colour.
 fn banner(
@@ -307,18 +343,38 @@ fn banner(
     cx: &mut App,
 ) -> AnyElement {
     let diddy = profile.and_then(|p| p.diddy.as_ref());
+    let picked = preview.is_some();
     let picture = preview.or_else(|| {
         diddy
             .and_then(|d| d.banner_mxc())
             .and_then(|uri| images::banner(uri, Some(view), cx))
     });
     if let Some(picture) = picture {
-        return img(ImageSource::from(picture))
+        // A picture that is only picked has no position yet.
+        let pos = diddy
+            .and_then(|d| d.card.as_ref())
+            .and_then(|card| card.banner_pos)
+            .filter(|_| !picked);
+        let top = Corners {
+            top_left: corner,
+            top_right: corner,
+            ..Corners::default()
+        };
+        return div()
+            .relative()
             .w_full()
             .h(px(height))
             .flex_none()
-            .rounded_t(corner)
-            .object_fit(ObjectFit::Cover)
+            .child(CardPicture {
+                still: picture,
+                file: diddy
+                    .and_then(|d| d.banner_mxc())
+                    .filter(|_| !picked)
+                    .map(|uri| CardFile::Banner(uri.to_owned())),
+                pos,
+                corners: top,
+                view,
+            })
             .into_any_element();
     }
     let card = diddy.and_then(|d| d.card.as_ref());
@@ -355,10 +411,15 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, view: EntityId, cx: &mut 
         .as_deref()
         .and_then(parse_color)
         .unwrap_or(theme.border);
-    let picture = badge
-        .image_mxc
-        .as_deref()
-        .and_then(|uri| images::thumbnail(uri, 16, Some(view), cx));
+    let picture = badge.image_mxc.as_deref().and_then(|uri| {
+        Some(CardPicture {
+            still: images::thumbnail(uri, 16, Some(view), cx)?,
+            file: Some(CardFile::Badge(uri.to_owned())),
+            pos: None,
+            corners: Corners::default(),
+            view,
+        })
+    });
     let emoji = badge.emoji.clone().filter(|_| picture.is_none());
     let tooltip: SharedString = match &badge.given_by {
         Some(giver) => diddy_i18n::t!(
@@ -378,7 +439,7 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, view: EntityId, cx: &mut 
         .border_1()
         .border_color(border)
         .text_xs()
-        .children(picture.map(|picture| img(ImageSource::from(picture)).size(px(14.))))
+        .children(picture.map(|picture| div().relative().flex_none().size(px(14.)).child(picture)))
         .children(emoji)
         .child(badge.label().to_owned())
         .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
