@@ -255,7 +255,7 @@ async fn share_memory() {
     );
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    let encoding = share_quality::share_encoding();
+    let encoding = share_quality::share_encoding(false);
     let mut options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         simulcast: false,

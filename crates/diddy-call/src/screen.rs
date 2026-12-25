@@ -168,13 +168,13 @@ impl ScreenCapture {
         let slot = preview.clone();
         let thread_stop = stop.clone();
         let watchers = Watchers::follow(track.clone());
+        let sender = FrameSender::new(track, interval);
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
             .spawn(move || {
                 desktop::capture_loop(
-                    track,
+                    sender,
                     source,
-                    interval,
                     slot,
                     thread_stop,
                     ready_tx,
