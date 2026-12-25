@@ -11,8 +11,8 @@
 //! active one and, once known, the server and Matrix ID of each. It holds no
 //! secrets: tokens and store passphrases stay in the OS keychain, keyed by
 //! user and device id ([`crate::session`]). A missing file means the original
-//! account only. Loading is forward compatible: unknown keys are ignored and
-//! broken entries dropped.
+//! account only. Loading is forward compatible: unknown keys are ignored, and
+//! an entry that names no account is not shown but kept in the file.
 //!
 //! Everything here is pure or plain file I/O; the `Core` commands that use it
 //! are in `service/accounts.rs`.
@@ -86,16 +86,16 @@ pub struct ConnectionProfile {
 }
 
 /// One account in `accounts.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AccountEntry {
     pub id: String,
     /// Homeserver URL: the one entered when adding the account, replaced by
     /// the one signed in to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// The Matrix ID last signed in. Kept after signing out, to name the
     /// entry; [`ConnectionProfile::signed_in`] says whether a session is kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
@@ -106,6 +106,19 @@ impl AccountEntry {
             server,
             user_id: None,
         }
+    }
+
+    /// The entry as it stands in the file, or `None` if it names no account.
+    /// The id alone finds the account's directory with its session, so a
+    /// server or Matrix ID that is not text only leaves the row without it.
+    fn read(value: &serde_json::Value) -> Option<Self> {
+        let text = |key| value.get(key).and_then(|value| value.as_str());
+        let id = text("id").filter(|id| is_valid_id(id))?;
+        Some(Self {
+            id: id.to_owned(),
+            server: text("server").map(str::to_owned),
+            user_id: text("user_id").map(str::to_owned),
+        })
     }
 
     pub fn is_original(&self) -> bool {
@@ -142,6 +155,9 @@ impl AccountEntry {
 pub struct Registry {
     accounts: Vec<AccountEntry>,
     active: String,
+    /// What the file lists but this version cannot read. Written back as it
+    /// was: a save must not be what loses it.
+    unread: Vec<serde_json::Value>,
 }
 
 impl Default for Registry {
@@ -150,6 +166,7 @@ impl Default for Registry {
         Self {
             accounts: vec![AccountEntry::new(ORIGINAL_ID, None)],
             active: ORIGINAL_ID.to_owned(),
+            unread: Vec::new(),
         }
     }
 }
@@ -167,22 +184,22 @@ struct RegistryFile {
 
 impl Registry {
     /// Reads `accounts.json` text. Never fails on content written by another
-    /// version: broken or duplicate entries are dropped, the original
-    /// account is always there and first, an unknown active account falls
-    /// back to the original one.
+    /// version: entries that name no account are set aside, duplicate ones
+    /// dropped, the original account is always there and first, an unknown
+    /// active account falls back to the original one.
     pub fn decode(text: &str) -> Result<Self> {
         let file: RegistryFile =
             serde_json::from_str(text).context("accounts.json is not valid JSON")?;
         let mut accounts: Vec<AccountEntry> = Vec::new();
+        let mut unread = Vec::new();
         for value in file.accounts {
-            match serde_json::from_value::<AccountEntry>(value) {
-                Ok(entry) if is_valid_id(&entry.id) => {
-                    if !accounts.iter().any(|known| known.id == entry.id) {
-                        accounts.push(entry);
-                    }
-                }
-                Ok(entry) => warn!(id = entry.id, "ignoring an account with an invalid id"),
-                Err(err) => warn!("ignoring a broken account entry: {err}"),
+            let Some(entry) = AccountEntry::read(&value) else {
+                warn!("an entry of accounts.json names no account; it is kept, but not shown");
+                unread.push(value);
+                continue;
+            };
+            if !accounts.iter().any(|known| known.id == entry.id) {
+                accounts.push(entry);
             }
         }
         match accounts.iter().position(AccountEntry::is_original) {
@@ -197,7 +214,11 @@ impl Registry {
             .active
             .filter(|id| accounts.iter().any(|entry| &entry.id == id))
             .unwrap_or_else(|| ORIGINAL_ID.to_owned());
-        Ok(Self { accounts, active })
+        Ok(Self {
+            accounts,
+            active,
+            unread,
+        })
     }
 
     pub fn encode(&self) -> Result<String> {
@@ -208,6 +229,7 @@ impl Registry {
                 .accounts
                 .iter()
                 .map(serde_json::to_value)
+                .chain(self.unread.iter().cloned().map(Ok))
                 .collect::<Result<_, _>>()?,
         };
         Ok(serde_json::to_string_pretty(&file)?)
@@ -578,7 +600,8 @@ mod tests {
             }}"#
         );
         let registry = Registry::decode(&text).unwrap();
-        // The original comes first, the broken and duplicate entries are gone.
+        // The original comes first, the unreadable and duplicate entries are
+        // not listed.
         assert_eq!(ids(&registry), [ORIGINAL_ID, A, B]);
         assert_eq!(
             registry.get(A).unwrap().server.as_deref(),
@@ -589,6 +612,52 @@ mod tests {
             Some("@me:x.org")
         );
         assert_eq!(registry.active(), B);
+    }
+
+    #[test]
+    fn an_account_with_unreadable_details_stays_in_the_list() {
+        let text = format!(
+            r#"{{
+                "active": "{B}",
+                "accounts": [
+                    {{ "id": "{A}", "server": 5, "user_id": "@a:a.org" }},
+                    {{ "id": "{B}", "server": "https://b.org", "user_id": ["@b:b.org"] }}
+                ]
+            }}"#
+        );
+        let registry = Registry::decode(&text).unwrap();
+        assert_eq!(ids(&registry), [ORIGINAL_ID, A, B]);
+        assert_eq!(registry.active(), B);
+        let a = registry.get(A).unwrap();
+        assert_eq!(a.server, None);
+        assert_eq!(a.user_id.as_deref(), Some("@a:a.org"));
+        let b = registry.get(B).unwrap();
+        assert_eq!(b.server.as_deref(), Some("https://b.org"));
+        assert_eq!(b.user_id, None);
+    }
+
+    #[test]
+    fn saving_keeps_the_entries_that_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let newer = serde_json::json!({ "id": "a-newer-kind-of-id", "server": "https://a.org" });
+        let nameless = serde_json::json!({ "server": "https://b.org" });
+        let file = serde_json::json!({ "accounts": [newer, { "id": A }, nameless] });
+        fs::write(&path, file.to_string()).unwrap();
+
+        update(&path, |registry| {
+            assert_eq!(ids(registry), [ORIGINAL_ID, A]);
+            registry.add(B.to_owned(), "https://b.org".into()).map(drop)
+        })
+        .unwrap();
+        update(&path, |registry| registry.set_active(A)).unwrap();
+
+        assert_eq!(ids(&load(&path)), [ORIGINAL_ID, A, B]);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let accounts = saved["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 5);
+        assert_eq!(accounts[3..], [newer, nameless]);
     }
 
     #[test]
