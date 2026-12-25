@@ -177,7 +177,7 @@ impl Workspace {
             return;
         };
         let typed = self.composer.read(cx).value().trim().to_owned();
-        let body = emoji::replace_shortcodes(&typed);
+        let body = emoji::replace_shortcodes(&typed, &self.mentions);
         if body.is_empty() || self.attachments.read(cx).has_staged() || self.is_editing() {
             dialog.update(cx, |dialog, cx| {
                 dialog.finish(

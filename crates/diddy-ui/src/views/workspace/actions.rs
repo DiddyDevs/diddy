@@ -237,7 +237,7 @@ impl Workspace {
             }
             return true;
         };
-        let body = emoji::replace_shortcodes(&text);
+        let body = emoji::replace_shortcodes(&text, &self.mentions);
         let core = self.state.read(cx).core().clone();
         let mentions = std::mem::take(&mut self.mentions);
         let markdown = crate::settings::get(cx).markdown_formatting;

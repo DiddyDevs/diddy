@@ -155,7 +155,8 @@ pub fn message_text(event: &EventItem) -> Option<String> {
 
 /// The mentions of a message about to be edited, each with the text it
 /// stands on ("Alice" of a pill), so the edit keeps them as links and pings
-/// whoever it still names. Only a formatted message has them.
+/// whoever it still names, and its custom emoji, which stay images. Only a
+/// formatted message has them.
 pub fn edit_mentions(event: &EventItem) -> Vec<Mention> {
     match &event.content {
         EventContent::Message {
@@ -170,6 +171,16 @@ fn mentions_in_html(html: &str) -> Vec<Mention> {
     fn runs_of(runs: &[InlineRun], out: &mut Vec<Mention>) {
         let mut current: Option<Mention> = None;
         for run in runs {
+            if let Some(image) = run.image.as_ref().filter(|image| image.emoticon) {
+                out.extend(current.take());
+                // The text says `:party:`; some clients name the image without
+                // the colons.
+                out.push(Mention {
+                    label: format!(":{}:", run.text.trim_matches(':')),
+                    target: image.mxc.clone(),
+                });
+                continue;
+            }
             let target = match &run.link {
                 Some(LinkTarget::Mention(rich_text::Mention::User(id)))
                 | Some(LinkTarget::Mention(rich_text::Mention::Room(id))) => Some(id),
@@ -631,6 +642,28 @@ pub(crate) mod tests {
         assert_eq!(
             edit_failed_text("offline"),
             "Could not save the edit: offline"
+        );
+    }
+
+    #[test]
+    fn an_edit_keeps_custom_emoji() {
+        let mentions = mentions_in_html(
+            "<img data-mx-emoticon src='mxc://x/1' alt=':fire:'> \
+             <img data-mx-emoticon src='mxc://x/2' alt='party'> \
+             <img src='mxc://x/3' alt='a picture'>",
+        );
+        let named = |label: &str, target: &str| Mention {
+            label: label.into(),
+            target: target.into(),
+        };
+        assert_eq!(
+            mentions,
+            [named(":fire:", "mxc://x/1"), named(":party:", "mxc://x/2")]
+        );
+        let edited = ":fire: :party: :cat: now";
+        assert_eq!(
+            crate::emoji::replace_shortcodes(edited, &mentions),
+            ":fire: :party: 🐱 now"
         );
     }
 

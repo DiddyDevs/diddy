@@ -536,7 +536,11 @@ impl ThreadPanel {
             return;
         };
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let body = emoji::replace_shortcodes(&text);
+        let mentions = match &self.mode {
+            ComposerMode::Edit { .. } => std::mem::take(&mut self.edit_mentions),
+            _ => Vec::new(),
+        };
+        let body = emoji::replace_shortcodes(&text, &mentions);
         let message = Outgoing {
             body: body.clone(),
             plain: !markdown,
@@ -554,7 +558,6 @@ impl ThreadPanel {
                 "sending the reply",
             ),
             ComposerMode::Edit { event_id, original } => {
-                let mentions = std::mem::take(&mut self.edit_mentions);
                 let message = edit_outgoing(body, mentions.clone(), markdown);
                 let request = self
                     .core

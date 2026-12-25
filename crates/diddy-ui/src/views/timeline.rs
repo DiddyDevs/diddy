@@ -841,7 +841,7 @@ impl TimelineView {
             None,
             event_id.clone(),
             edit_outgoing(
-                emoji::replace_shortcodes(&text),
+                emoji::replace_shortcodes(&text, &edit.mentions),
                 edit.mentions.clone(),
                 markdown,
             ),

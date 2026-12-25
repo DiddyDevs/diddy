@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use web_time::{SystemTime, UNIX_EPOCH};
 
+use diddy_core::Mention;
 use diddy_core::private_file::{self, Stored};
 use emojis::{Emoji, Group, SkinTone};
 use gpui::AppContext as _;
@@ -130,10 +131,25 @@ fn match_for(emoji: &'static Emoji, tone: SkinTone, score: u8) -> Option<EmojiMa
 }
 
 /// Replace complete known `:shortcode:` tokens outside Markdown inline code.
-pub fn replace_shortcodes(text: &str) -> String {
+/// One that touches a word (`a:b:c`, `root:x:0`) is no shortcode, as in the
+/// autocomplete, and what `mentions` names (people, rooms, custom emoji) stays
+/// as it is: the message finds it again by its label.
+pub fn replace_shortcodes(text: &str, mentions: &[Mention]) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut kept = diddy_core::mention_spans(text, mentions)
+        .into_iter()
+        .peekable();
     let mut cursor = 0;
+    // Where the last emoji ended: the next one may follow without a space.
+    let mut emoji_end = None;
     while cursor < text.len() {
+        while kept.next_if(|span| span.start < cursor).is_some() {}
+        if let Some(span) = kept.next_if(|span| span.start == cursor) {
+            out.push_str(&text[span.clone()]);
+            cursor = span.end;
+            emoji_end = text[span].ends_with(':').then_some(cursor);
+            continue;
+        }
         let rest = &text[cursor..];
         if rest.starts_with('`') {
             let ticks = rest.chars().take_while(|ch| *ch == '`').count();
@@ -146,15 +162,16 @@ pub fn replace_shortcodes(text: &str) -> String {
             out.push_str(&text[cursor..]);
             break;
         }
-        if let Some(after_colon) = rest.strip_prefix(':')
-            && let Some(end) = after_colon.find(':')
+        if let Some(code) = leading_code(rest)
+            && (emoji_end == Some(cursor) || may_precede_code(&text[..cursor]))
+            && let Some(emoji) = emojis::get_by_shortcode(code)
         {
-            let code = &after_colon[..end];
-            if valid_shortcode(code)
-                && let Some(emoji) = emojis::get_by_shortcode(code)
-            {
+            let end = cursor + code.len() + 2;
+            let named_next = kept.peek().is_some_and(|span| span.start == end);
+            if named_next || may_follow_code(&text[end..]) {
                 out.push_str(emoji.as_str());
-                cursor += end + 2;
+                cursor = end;
+                emoji_end = Some(end);
                 continue;
             }
         }
@@ -163,6 +180,37 @@ pub fn replace_shortcodes(text: &str) -> String {
         cursor += ch.len_utf8();
     }
     out
+}
+
+/// The `cat` of a text that starts with `:cat:`.
+fn leading_code(text: &str) -> Option<&str> {
+    let (code, _) = text.strip_prefix(':')?.split_once(':')?;
+    valid_shortcode(code).then_some(code)
+}
+
+/// Whether a colon after `before` belongs to a word. An underscore belongs to
+/// the word next to it (`snake_`) or is Markdown around the shortcode.
+fn touches_word(before: &str) -> bool {
+    before
+        .trim_end_matches('_')
+        .ends_with(char::is_alphanumeric)
+}
+
+/// Whether a shortcode can start after `before`: not in a word, nor with the
+/// second colon of `std::cat::Cat`.
+fn may_precede_code(before: &str) -> bool {
+    !touches_word(before) && !before.ends_with(':')
+}
+
+/// Whether a shortcode can end before `after`: no word goes on there, and a
+/// colon only as the start of the next code (`:cat::dog:`).
+fn may_follow_code(after: &str) -> bool {
+    if after.starts_with(':') {
+        return leading_code(after).is_some();
+    }
+    !after
+        .trim_start_matches('_')
+        .starts_with(char::is_alphanumeric)
 }
 
 fn matching_backtick_run(text: &str, ticks: usize) -> Option<usize> {
@@ -192,8 +240,7 @@ pub fn shortcode_completion(text_before_cursor: &str) -> Option<(std::ops::Range
     if query.chars().count() < 2 || !valid_shortcode(query) {
         return None;
     }
-    let before = text_before_cursor[..colon].chars().next_back();
-    if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+    if touches_word(&text_before_cursor[..colon]) {
         return None;
     }
     Some((colon..text_before_cursor.len(), query.to_owned()))
@@ -536,13 +583,70 @@ mod tests {
     #[test]
     fn shortcode_replacement_skips_code_and_keeps_unknown_codes() {
         assert_eq!(
-            replace_shortcodes("hi :rocket: `:smile:` :not_a_real_emoji:"),
+            replace_shortcodes("hi :rocket: `:smile:` :not_a_real_emoji:", &[]),
             "hi 🚀 `:smile:` :not_a_real_emoji:"
         );
         assert_eq!(
-            replace_shortcodes("```:rocket:``` :smile:"),
+            replace_shortcodes("```:rocket:``` :smile:", &[]),
             "```:rocket:``` 😄"
         );
+    }
+
+    #[test]
+    fn a_shortcode_inside_a_word_is_text() {
+        for text in [
+            "root:x:0:0:root:/root:/bin/sh",
+            "a:b:c",
+            "a:b: c",
+            "12:a:30",
+            "std::cat::Cat",
+            "::1:a:b",
+            "snake_:x:",
+            ":x:_y",
+            ":x:y",
+            "Größe:x:",
+        ] {
+            assert_eq!(replace_shortcodes(text, &[]), text);
+        }
+    }
+
+    #[test]
+    fn shortcodes_next_to_each_other_and_to_punctuation_are_emoji() {
+        for (text, sent) in [
+            (":cat::dog:", "🐱🐶"),
+            (":cat::dog: :cat:", "🐱🐶 🐱"),
+            (":cat::not_a_real_emoji:", "🐱:not_a_real_emoji:"),
+            (":cat:🐶:cat:", "🐱🐶🐱"),
+            ("(:cat:), **:cat:**!", "(🐱), **🐱**!"),
+            ("_so good :cat:_ _:cat: yes_", "_so good 🐱_ _🐱 yes_"),
+            (":) :cat: :D", ":) 🐱 :D"),
+            ("yes: :cat:\n:dog:", "yes: 🐱\n🐶"),
+        ] {
+            assert_eq!(replace_shortcodes(text, &[]), sent);
+        }
+    }
+
+    #[test]
+    fn what_a_message_names_keeps_its_shortcodes() {
+        let named = |label: &str, target: &str| Mention {
+            label: label.into(),
+            target: target.into(),
+        };
+        let mentions = [
+            named(":fire:", "mxc://example.org/fire"),
+            named("@Al :cat: Smith", "@al:example.org"),
+        ];
+        for (text, sent) in [
+            (":fire: :cat:", ":fire: 🐱"),
+            (":cat::fire::cat:", "🐱:fire:🐱"),
+            ("hi @Al :cat: Smith :dog:", "hi @Al :cat: Smith 🐶"),
+            // In code nothing is named, and nothing is replaced either.
+            ("`:fire:` :fire:", "`:fire:` :fire:"),
+        ] {
+            assert_eq!(replace_shortcodes(text, &mentions), sent);
+        }
+        // Not chosen for this message: the standard emoji.
+        assert_eq!(replace_shortcodes(":fire:", &[]), "🔥");
     }
 
     #[test]
@@ -553,6 +657,7 @@ mod tests {
         );
         assert_eq!(shortcode_completion(":r"), None);
         assert_eq!(shortcode_completion("word:roc"), None);
+        assert_eq!(shortcode_completion("snake_:roc"), None);
     }
 
     #[test]
