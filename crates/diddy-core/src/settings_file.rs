@@ -42,7 +42,7 @@ pub struct SettingsFile {
 
 /// The stored settings, or the defaults where there are none to use.
 fn read(path: &Path) -> (Read, Settings) {
-    match private_file::read_stored(path, settings::parse) {
+    match private_file::read_untold(path, settings::parse) {
         Stored::Found(settings) => (Read::Fine, settings),
         // A first launch.
         Stored::Missing => (Read::Fine, Settings::default()),

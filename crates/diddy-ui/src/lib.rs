@@ -45,6 +45,7 @@ mod linux_notifications;
 pub mod list_menu;
 mod load_more_model;
 pub mod lobby_model;
+mod lost_stores;
 pub mod media_budget;
 mod media_cache;
 #[cfg(not(target_family = "wasm"))]
@@ -177,6 +178,7 @@ pub fn init(
     core.load_language_files();
     diddy_i18n::select(&settings::get(cx).language);
     startup_stats::init(cx);
+    lost_stores::init(cx);
     spelling::init(spelling_file, cx);
     window_bounds::init(window_state_file, cx);
     core.initialize_call_devices(settings::get(cx).call_devices.clone());

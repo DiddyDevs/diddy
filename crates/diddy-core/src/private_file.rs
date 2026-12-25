@@ -15,6 +15,7 @@ use std::io;
 #[cfg(not(target_family = "wasm"))]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use tracing::warn;
 
@@ -152,9 +153,52 @@ pub enum Stored<T> {
     Blocked,
 }
 
+/// A local store that Diddy goes on without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unusable {
+    pub path: PathBuf,
+    /// The copy of its damaged contents. `None` if it cannot be read: it is
+    /// left as it is then.
+    pub kept: Option<PathBuf>,
+}
+
+type Reports = (
+    async_channel::Sender<Unusable>,
+    async_channel::Receiver<Unusable>,
+);
+
+fn reports() -> &'static Reports {
+    static REPORTS: OnceLock<Reports> = OnceLock::new();
+    REPORTS.get_or_init(async_channel::unbounded)
+}
+
+/// The stores that [`read_stored`] could not use, for the UI to tell: also
+/// those it came upon before anybody listened, and one again each time it is
+/// read.
+pub fn unusable_stores() -> async_channel::Receiver<Unusable> {
+    reports().1.clone()
+}
+
 /// Reads a local store. A store that cannot be used is not an empty one:
-/// writing over it would lose what it holds.
+/// writing over it would lose what it holds. The user hears of it through
+/// [`unusable_stores`].
 pub fn read_stored<T, E: Display>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Stored<T> {
+    let stored = read_untold(path, parse);
+    let kept = match &stored {
+        Stored::Missing | Stored::Found(_) => return stored,
+        Stored::Damaged(kept) => Some(kept.clone()),
+        Stored::Blocked => None,
+    };
+    let path = path.to_owned();
+    let _ = reports().0.try_send(Unusable { path, kept });
+    stored
+}
+
+/// [`read_stored`] for a caller that tells the user itself.
+pub fn read_untold<T, E: Display>(
     path: &Path,
     parse: impl FnOnce(&[u8]) -> Result<T, E>,
 ) -> Stored<T> {
@@ -204,6 +248,40 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert_eq!(read_stored(&path, number), Stored::Blocked);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_used_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        // Other tests read broken stores at the same time.
+        let told = || {
+            std::iter::from_fn(|| unusable_stores().try_recv().ok())
+                .filter(|store| store.path.starts_with(dir.path()))
+                .collect::<Vec<_>>()
+        };
+        let number = |bytes: &[u8]| std::str::from_utf8(bytes).unwrap_or("").parse::<u32>();
+        let words = dir.path().join("words.txt");
+        read_stored(&words, number);
+        write(&words, "7").unwrap();
+        read_stored(&words, number);
+        assert_eq!(told(), []);
+
+        write(&words, "seven").unwrap();
+        read_untold(&words, number);
+        assert_eq!(told(), []);
+        read_stored(&words, number);
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        read_stored(&folder, number);
+        let damaged = Unusable {
+            path: words,
+            kept: Some(dir.path().join("words.txt.unreadable")),
+        };
+        let blocked = Unusable {
+            path: folder,
+            kept: None,
+        };
+        assert_eq!(told(), [damaged, blocked]);
     }
 
     #[test]
