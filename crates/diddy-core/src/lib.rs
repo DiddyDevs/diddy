@@ -207,9 +207,9 @@ pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
     OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,
     RegistrationForm, RegistrationPolicy, RegistrationProgress, RegistrationRequest,
-    RegistrationStep, RegistrationVerification, RoomAvatar, RoomPerson, RoutePreview,
+    RegistrationStep, RegistrationVerification, RoomAvatar, RoomMessages, RoomPerson, RoutePreview,
     ScheduleOutcome, ScheduleRequest, SsoAuthorization, SsoLoginRequest, SwitchedAccount,
-    UsernameAvailability, email_problem, normalize_registration_username,
+    UsernameAvailability, email_problem, normalize_registration_username, rooms_to_prepare,
 };
 pub use service::{DeviceAccountAction, device_account_url};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};

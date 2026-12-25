@@ -1,0 +1,253 @@
+//! A room is opened, left and opened again, at its newest messages or at an event, while answers
+//! arrive or fail in every order: it never stays empty without a word.
+
+use std::collections::BTreeSet;
+
+use diddy_spec::{Model, Rule, check};
+
+use super::*;
+
+/// How often the user opens or leaves the room, how often requests fail, how many pages of history
+/// there are.
+const CLICKS: u8 = 3;
+const FAILURES: u8 = 2;
+const PAGES: u8 = 2;
+
+struct Room;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Asked {
+    Live(u64),
+    Around(u64),
+    Older(u64),
+}
+
+#[derive(Clone, Debug)]
+struct State {
+    loading: Loading,
+    /// Requests the core has yet to answer.
+    asked: BTreeSet<Asked>,
+    /// The newest request to show the room: the core answers no older one.
+    newest: u64,
+    /// Whether the core sends the messages of the room.
+    sends: bool,
+    /// Pages of history it has loaded. None of them has a message to show, as in a room of
+    /// hidden updates.
+    pages: u8,
+    rows: usize,
+    clicks: u8,
+    failures: u8,
+    /// An answer to an earlier visit changed what is shown.
+    mixed_up: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Action {
+    Open {
+        at_event: bool,
+        kept: bool,
+    },
+    Leave,
+    Answer {
+        to: Asked,
+        ok: bool,
+    },
+    /// "Try again", or the connection is back.
+    Again,
+}
+
+impl State {
+    fn open_live(&mut self, kept: bool) {
+        let visit = self.loading.open(kept).0;
+        self.newest = visit;
+        self.asked.insert(Asked::Live(visit));
+    }
+
+    /// What the view does after every change.
+    fn fill(&mut self) {
+        if let Some(visit) = self.loading.fill(self.rows) {
+            self.asked.insert(Asked::Older(visit.0));
+        }
+    }
+
+    fn follow(&mut self, again: Again) {
+        match again {
+            Again::Nothing => {}
+            Again::Open => self.open_live(false),
+            Again::Older => self.fill(),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.loading.stage != Stage::Closed
+    }
+}
+
+impl Model for Room {
+    type State = State;
+    type Action = Action;
+
+    fn start(&self) -> State {
+        State {
+            loading: Loading::default(),
+            asked: BTreeSet::new(),
+            newest: 0,
+            sends: false,
+            pages: 0,
+            rows: 0,
+            clicks: 0,
+            failures: 0,
+            mixed_up: false,
+        }
+    }
+
+    fn actions(&self, state: &State) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for &to in &state.asked {
+            actions.push(Action::Answer { to, ok: true });
+            if state.failures < FAILURES {
+                actions.push(Action::Answer { to, ok: false });
+            }
+        }
+        if state.clicks < CLICKS {
+            for at_event in [false, true] {
+                actions.push(Action::Open {
+                    at_event,
+                    kept: false,
+                });
+            }
+            actions.push(Action::Open {
+                at_event: false,
+                kept: true,
+            });
+            actions.push(Action::Leave);
+            actions.push(Action::Again);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Action) -> bool {
+        matches!(action, Action::Answer { .. })
+    }
+
+    fn apply(&self, state: &mut State, action: &Action) {
+        match action {
+            Action::Open { at_event, kept } => {
+                state.clicks += 1;
+                // A jump within the open room leaves everything else as it is.
+                if !(*at_event && state.is_open()) {
+                    state.loading.close();
+                    state.rows = usize::from(*kept);
+                    state.sends = false;
+                }
+                if *at_event {
+                    let visit = state.loading.open_around().0;
+                    state.newest = visit;
+                    state.asked.insert(Asked::Around(visit));
+                } else {
+                    state.open_live(*kept);
+                }
+            }
+            Action::Leave => {
+                state.clicks += 1;
+                state.loading.close();
+                (state.rows, state.newest, state.sends) = (0, 0, false);
+            }
+            Action::Again => {
+                state.clicks += 1;
+                let again = state.loading.again();
+                state.follow(again);
+            }
+            Action::Answer { to, ok } => {
+                state.asked.remove(to);
+                state.failures += u8::from(!ok);
+                let before = state.loading.clone();
+                let (Asked::Live(id) | Asked::Around(id) | Asked::Older(id)) = *to;
+                let current = Visit(id) == before.visit;
+                match to {
+                    // The core sends nothing for a request that is not the newest.
+                    Asked::Live(id) | Asked::Around(id) if *ok => {
+                        if *id == state.newest {
+                            state.loading.snapshot();
+                            (state.rows, state.pages, state.sends) = (0, 0, true);
+                        }
+                    }
+                    Asked::Live(id) => {
+                        state.loading.open_failed(Visit(*id), "offline".to_owned());
+                    }
+                    Asked::Around(id) => {
+                        let again = state.loading.around_failed(Visit(*id));
+                        state.follow(again);
+                    }
+                    Asked::Older(id) => {
+                        let result = if *ok {
+                            // Of the timeline that was asked, not of the one on screen now.
+                            let start = !current || state.pages + 1 >= PAGES;
+                            Ok(start)
+                        } else {
+                            Err(())
+                        };
+                        if state.loading.older_done(Visit(*id), result) && *ok {
+                            state.pages += 1;
+                        }
+                    }
+                }
+                state.mixed_up |=
+                    !current && *ok && matches!(to, Asked::Older(_)) && state.loading != before;
+            }
+        }
+        if state.is_open() {
+            state.fill();
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "placeholders only show while an answer is due",
+                "□ (body = Placeholders ⇒ asked(visit))",
+                |_, s: &State| {
+                    let id = s.loading.visit.0;
+                    s.loading.body(s.rows > 0) != Body::Placeholders
+                        || [Asked::Live(id), Asked::Around(id), Asked::Older(id)]
+                            .iter()
+                            .any(|to| s.asked.contains(to))
+                },
+            ),
+            Rule::always(
+                "a room without messages is only empty when its start is loaded",
+                "□ (open ∧ rows = 0 ∧ body = Rows ⇒ reached_start)",
+                |_, s: &State| {
+                    !s.is_open()
+                        || s.rows > 0
+                        || s.loading.body(false) != Body::Rows
+                        || s.loading.reached_start()
+                },
+            ),
+            Rule::settled(
+                "the room shows its messages in the end, or that they did not come",
+                "◇□ (open ⇒ sends ∧ takes_changes ∨ failure ≠ ∅)",
+                |_, s: &State| {
+                    !s.is_open()
+                        || (s.sends && s.loading.takes_changes())
+                        || s.loading.failure().is_some()
+                },
+            ),
+            Rule::always(
+                "an answer to an earlier visit changes nothing",
+                "□ ¬mixed_up",
+                |_, s: &State| !s.mixed_up,
+            ),
+            Rule::possible(
+                "a room that failed shows its start after trying again",
+                "∃◇ (failures > 0 ∧ clicks > 1 ∧ reached_start)",
+                |_, s: &State| s.failures > 0 && s.clicks > 1 && s.loading.reached_start(),
+            ),
+        ]
+    }
+}
+
+#[test]
+fn a_room_never_stays_empty_without_a_word() {
+    check(&Room);
+}

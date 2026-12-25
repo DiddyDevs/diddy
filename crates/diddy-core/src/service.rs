@@ -92,7 +92,7 @@ mod scheduled;
 pub use scheduled::{RoutePreview, ScheduleOutcome, ScheduleRequest};
 mod thread_unread;
 mod timelines;
-pub use timelines::PAGINATION_BATCH;
+pub use timelines::{PAGINATION_BATCH, RoomMessages, rooms_to_prepare};
 
 /// How long logging out of an OAuth session waits for a fresh access token.
 const REFRESH_BEFORE_LOGOUT: Duration = Duration::from_secs(10);
@@ -656,6 +656,26 @@ impl Core {
             }
             Ok(())
         })
+    }
+
+    /// The device has slept, or the system had suspended the app: asks the homeserver at once
+    /// what is new, over a connection that works.
+    pub fn woke(&self) {
+        let core = self.clone();
+        self.spawn(async move {
+            let active = core.inner.active.lock().await;
+            let session = active
+                .as_ref()
+                .map(|active| (active.client.clone(), active.sync_control.clone()));
+            drop(active);
+            let Some((client, sync)) = session else {
+                return;
+            };
+            core.spawn(probe_connections(client));
+            // They have to take the old connections first, or the sync gets one.
+            crate::tasks::time::sleep(PROBE_HEAD_START).await;
+            sync.woke().await;
+        });
     }
 
     /// The access token of the signed-in session, for Settings → Developer
@@ -1633,6 +1653,29 @@ async fn publish_dnd_marker(client: &Client, is_dnd: bool) -> Result<()> {
         .await
         .map_err(crate::tasks::error)?;
     Ok(())
+}
+
+/// Connections that are looked at after waking: about as many as opening a room uses at once.
+const PROBES: usize = 8;
+/// How long a connection may take to show that it still works.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const PROBE_HEAD_START: Duration = Duration::from_millis(50);
+
+/// Takes the idle connections out of the pool and asks something small over each. The ones that
+/// died in the sleep give no error: a request over them only ends when it times out, and then the
+/// connection goes. Whatever asks meanwhile gets a new one.
+async fn probe_connections(client: Client) {
+    let Ok(url) = client.homeserver().join("_matrix/client/versions") else {
+        return;
+    };
+    let http = client.http_client().raw();
+    let probes = (0..PROBES).map(|_| http.get(url.clone()).timeout(PROBE_TIMEOUT).send());
+    let dead = futures_util::future::join_all(probes)
+        .await
+        .iter()
+        .filter(|answer| answer.is_err())
+        .count();
+    tracing::debug!(dead, "looked at the connections after waking");
 }
 
 /// Case-insensitive string ordering without heap allocations.

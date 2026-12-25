@@ -29,9 +29,6 @@ use crate::room_settings::has_state_type;
 const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 /// How long to wait after the server could not be asked.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
-/// How long showing a room nothing is known about waits for the server, so
-/// that expired messages do not appear only to vanish.
-const FIRST_ANSWER: Duration = Duration::from_millis(1500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Upper bound on cached room retention entries to prevent unbounded growth.
@@ -272,24 +269,29 @@ impl Core {
         Ok(())
     }
 
+    /// The age at which the room's messages are hidden, as far as it is known.
+    /// Of a room nothing is known about the server is asked, for the next time.
+    pub(crate) async fn expected_retention(&self, room: &Room) -> Option<u64> {
+        if let Some(content) = stored(room).await {
+            return hide_after(&content);
+        }
+        let (core, room) = (self.clone(), room.clone());
+        self.spawn(async move { core.retention_content(&room, MAX_AGE).await });
+        None
+    }
+
     /// The age at which the room's messages are hidden, kept up to date while
-    /// the receiver lives. What is known already is there at once; a room seen
-    /// for the first time waits a moment for the server.
+    /// the receiver lives. What is known already is there at once. A room seen
+    /// for the first time does not wait for the server: its messages would
+    /// wait with it, for a limit that hardly any room has.
     pub(crate) async fn watch_retention(&self, room: Room) -> watch::Receiver<Option<u64>> {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = room.client().subscribe_to_room_updates(room.room_id());
         let cache = self.retention_cache().clone();
         let mut known = cache.fresh(room.room_id(), MAX_AGE);
-        let mut ask = known.is_none();
+        let ask = known.is_none();
         if known.is_none() {
             known = stored(&room).await;
-        }
-        if known.is_none()
-            && let Ok(Ok(content)) =
-                crate::tasks::time::timeout(FIRST_ANSWER, fetch(&cache, &room)).await
-        {
-            known = Some(content);
-            ask = false;
         }
         let (tx, rx) = watch::channel(known.as_ref().and_then(hide_after));
         self.spawn(async move {

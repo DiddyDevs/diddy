@@ -117,6 +117,12 @@ impl Pacer {
         *self = Self::default();
     }
 
+    /// The device was asleep, or the app suspended: whatever failed belongs to the time before.
+    /// Whether to start the sync afresh; one that nobody wants stays stopped.
+    fn woke(&mut self) -> bool {
+        self.wanted.then(|| self.start()).is_some()
+    }
+
     /// The service went offline after running for `ran`. With a pause, it is
     /// stopped now and started again when the pause ends; without, it is left
     /// to retry by itself.
@@ -167,6 +173,8 @@ impl Syncs for Arc<SyncService> {
 pub(crate) enum Command {
     Start,
     Stop,
+    /// See [`SyncControl::woke`].
+    Woke,
 }
 
 /// A command and where to say that it is done.
@@ -191,6 +199,13 @@ impl SyncControl {
 
     pub(crate) async fn stop(&self) {
         self.send(Command::Stop).await;
+    }
+
+    /// The device slept or the app was suspended. The request the sync waits for was sent over a
+    /// connection that is gone, which nobody tells it: it would wait for its timeout, a minute.
+    /// Starts it afresh if it is meant to run.
+    pub(crate) async fn woke(&self) {
+        self.send(Command::Woke).await;
     }
 
     async fn send(&self, command: Command) {
@@ -262,6 +277,12 @@ pub(crate) async fn drive(
                     Command::Stop => {
                         pacer.stop();
                         service.stop().await;
+                    }
+                    Command::Woke => {
+                        if pacer.woke() {
+                            service.stop().await;
+                            service.start().await;
+                        }
                     }
                 }
                 running_since = None;
@@ -537,6 +558,27 @@ mod tests {
         assert_eq!(
             seen.into_inner()[..2],
             [SyncState::Running, SyncState::Offline]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waking_starts_the_sync_afresh_only_while_it_is_wanted() {
+        let service = Fake::new(State::Running);
+        let calls = service.calls.clone();
+        let (control, requests) = SyncControl::new();
+        let updates = timed(vec![(10_000, State::Running)]);
+        let commands = async {
+            control.woke().await;
+            control.start().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            control.woke().await;
+            control.stop().await;
+            control.woke().await;
+        };
+        tokio::join!(drive(service, updates, requests, |_| {}), commands);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [(0, "start"), (100, "stop"), (100, "start"), (100, "stop")]
         );
     }
 

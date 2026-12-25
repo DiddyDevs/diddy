@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::tasks::task::JoinHandle;
+use crate::tasks::{task::JoinHandle, time::Instant};
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
+use matrix_sdk_ui::sync_service::SyncService;
 use matrix_sdk_ui::timeline::{
     RoomExt as _, SendTarget, Timeline, TimelineEventFocusThreadMode, TimelineEventItemId,
     TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
@@ -25,7 +26,8 @@ use super::{Core, CoreEvent, CoreFuture};
 use crate::events::RoomSummary;
 use crate::quotes::Originals;
 use crate::timeline::{
-    NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
+    NameCache, TimelineItem, TimelineUpdate, is_stable_poll_event, is_unknown_message_type,
+    shows_in_timeline,
 };
 use crate::trust;
 
@@ -55,6 +57,23 @@ const RESTORE_WAIT: Duration = Duration::from_millis(300);
 const PREPARE_AFTER: Duration = Duration::from_secs(2);
 const PREPARED_ROOMS: usize = 2;
 
+/// The log target of what opening a room takes, step by step (`DIDDY_LOG=diddy::opening=debug`).
+const OPENING: &str = "diddy::opening";
+
+/// One room at a time: the one that is really opened must not wait for guesses.
+static PREPARING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// The most items in a [`RoomMessages`]: some screens of messages.
+const PREVIEW_ITEMS: usize = 80;
+
+/// See [`Core::room_preview_messages`].
+#[derive(Clone, Debug)]
+pub struct RoomMessages {
+    pub messages: Vec<TimelineItem>,
+    /// The age at which the room's messages are hidden, as far as it is known.
+    pub hide_after: Option<u64>,
+}
+
 /// Receipts are coalesced over this window; the latest event at the end wins.
 const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(800);
 
@@ -64,17 +83,16 @@ pub const PAGINATION_BATCH: u16 = 30;
 /// Events loaded around the target when a timeline opens at an event.
 const CONTEXT_EVENTS: u16 = 30;
 
-#[derive(Default)]
-pub(super) struct Timelines {
-    inner: Mutex<TimelineCache>,
+/// `T` is the SDK's timeline but for the tests.
+pub(super) struct Timelines<T = Timeline> {
+    inner: Mutex<TimelineCache<T>>,
     /// Numbers each request to show a room (live or at an event), so a slower
     /// older request cannot replace what a newer one shows.
     view_seq: AtomicU64,
 }
 
-#[derive(Default)]
-struct TimelineCache {
-    entries: HashMap<OwnedRoomId, Entry>,
+struct TimelineCache<T> {
+    entries: HashMap<OwnedRoomId, Entry<T>>,
     /// Monotonic counter for "least recently used".
     clock: u64,
     /// The newest request to show each room, see [`Timelines::view_seq`].
@@ -86,7 +104,22 @@ struct TimelineCache {
     left: HashMap<OwnedRoomId, usize>,
 }
 
-impl TimelineCache {
+impl<T> Default for Timelines<T> {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(TimelineCache {
+                entries: HashMap::new(),
+                clock: 0,
+                latest_view: HashMap::new(),
+                building: HashMap::new(),
+                left: HashMap::new(),
+            }),
+            view_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<T> TimelineCache<T> {
     /// Drops the timeline of a room that is not open.
     fn drop_timeline(&mut self, room_id: &RoomId) {
         if let Some(entry) = self.entries.remove(room_id) {
@@ -98,11 +131,18 @@ impl TimelineCache {
     }
 
     /// Marks the room as the one used last.
-    fn touch(&mut self, room_id: &RoomId) -> Option<&mut Entry> {
+    fn touch(&mut self, room_id: &RoomId) -> Option<&mut Entry<T>> {
         self.clock += 1;
         let entry = self.entries.get_mut(room_id)?;
         entry.last_used = self.clock;
         Some(entry)
+    }
+
+    /// Whether the UI shows the room or waits for it. Opening takes a while, a
+    /// jump to an event a request: a timeline that goes in between would leave
+    /// the UI waiting for messages that nobody sends.
+    fn is_open(&self, room_id: &RoomId) -> bool {
+        self.latest_view.contains_key(room_id)
     }
 
     /// Drops the timelines there is no room for, but never the one of `spared`.
@@ -110,7 +150,7 @@ impl TimelineCache {
         let usage: Vec<_> = self
             .entries
             .iter()
-            .map(|(id, entry)| (id.clone(), entry.usage()))
+            .map(|(id, entry)| (id.clone(), entry.usage(self.is_open(id))))
             .collect();
         for id in to_evict(&usage) {
             if id != spared {
@@ -120,12 +160,12 @@ impl TimelineCache {
     }
 }
 
-struct Entry {
-    timeline: Arc<Timeline>,
+struct Entry<T> {
+    timeline: Arc<T>,
     /// A timeline around one event that the UI shows instead of the live one
     /// (after jumping to an event that was not loaded). Sending, receipts and
     /// typing keep using the live timeline.
-    focused: Option<Arc<Timeline>>,
+    focused: Option<Arc<T>>,
     last_used: u64,
     /// Forwarding tasks; non-empty while the UI has the room open.
     tasks: Vec<JoinHandle<()>>,
@@ -164,11 +204,11 @@ impl ReadQueue {
     }
 }
 
-impl Entry {
-    fn usage(&self) -> Usage {
+impl<T> Entry<T> {
+    fn usage(&self, open: bool) -> Usage {
         Usage {
             last_used: self.last_used,
-            open: !self.tasks.is_empty(),
+            open,
             items: self.items.load(Ordering::Relaxed),
         }
     }
@@ -209,7 +249,7 @@ fn to_evict<K: Clone>(entries: &[(K, Usage)]) -> Vec<K> {
 
 /// The rooms that are most likely opened next: those with unread messages,
 /// then the others, the most recently active first.
-fn rooms_to_prepare(rooms: &[RoomSummary], max: usize) -> Vec<String> {
+pub fn rooms_to_prepare(rooms: &[RoomSummary], max: usize) -> Vec<String> {
     let mut rooms: Vec<&RoomSummary> = rooms.iter().collect();
     rooms.sort_by_key(|room| {
         std::cmp::Reverse((
@@ -221,13 +261,23 @@ fn rooms_to_prepare(rooms: &[RoomSummary], max: usize) -> Vec<String> {
     rooms.iter().take(max).map(|room| room.id.clone()).collect()
 }
 
-impl Timelines {
-    fn lock(&self) -> MutexGuard<'_, TimelineCache> {
+impl<T> Timelines<T> {
+    fn lock(&self) -> MutexGuard<'_, TimelineCache<T>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self, room_id: &RoomId) -> Option<Arc<Timeline>> {
+    fn get(&self, room_id: &RoomId) -> Option<Arc<T>> {
         Some(self.lock().touch(room_id)?.timeline.clone())
+    }
+
+    /// The live timeline of the room, without counting as use of it.
+    fn live(&self, room_id: &RoomId) -> Option<Arc<T>> {
+        Some(self.lock().entries.get(room_id)?.timeline.clone())
+    }
+
+    /// Whether the UI shows any room, or waits for one.
+    fn shows_any(&self) -> bool {
+        !self.lock().latest_view.is_empty()
     }
 
     /// The lock to hold while building the timeline of `room_id`.
@@ -240,7 +290,7 @@ impl Timelines {
     }
 
     /// Stores `timeline` unless another task was faster; returns the stored one.
-    fn insert(&self, room_id: OwnedRoomId, timeline: Arc<Timeline>) -> Arc<Timeline> {
+    fn insert(&self, room_id: OwnedRoomId, timeline: Arc<T>) -> Arc<T> {
         let mut cache = self.lock();
         cache.clock += 1;
         let clock = cache.clock;
@@ -303,7 +353,7 @@ impl Timelines {
     /// Stops forwarding what the room shows and sets the timeline it shows
     /// next: `None` for the live one. Returns `false`, changing nothing, if a
     /// newer request to show the room came in meanwhile.
-    fn switch_view(&self, room_id: &RoomId, seq: u64, focused: Option<Arc<Timeline>>) -> bool {
+    fn switch_view(&self, room_id: &RoomId, seq: u64, focused: Option<Arc<T>>) -> bool {
         let mut cache = self.lock();
         if cache.latest_view.get(room_id) != Some(&seq) {
             return false;
@@ -318,7 +368,7 @@ impl Timelines {
 
     /// The timeline the UI shows and pages through: the one around an event
     /// if the room was opened at one, otherwise the live one.
-    fn shown(&self, room_id: &RoomId) -> Option<Arc<Timeline>> {
+    fn shown(&self, room_id: &RoomId) -> Option<Arc<T>> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id)?;
         Some(
@@ -334,9 +384,9 @@ impl Timelines {
         let mut cache = self.lock();
         let idle: Vec<_> = cache
             .entries
-            .iter()
-            .filter(|(_, entry)| entry.tasks.is_empty())
-            .map(|(id, _)| id.clone())
+            .keys()
+            .filter(|id| !cache.is_open(id))
+            .cloned()
             .collect();
         for id in idle {
             cache.drop_timeline(&id);
@@ -376,7 +426,7 @@ impl Timelines {
         (cache.entries.len(), items)
     }
 
-    fn read_state(&self, room_id: &RoomId) -> Option<(Arc<Timeline>, Arc<ReadQueue>)> {
+    fn read_state(&self, room_id: &RoomId) -> Option<(Arc<T>, Arc<ReadQueue>)> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id)?;
         Some((entry.timeline.clone(), entry.reads.clone()))
@@ -439,17 +489,13 @@ impl Core {
         }
         self.run(async move {
             let room_id = parsed?;
-            if let Some(active) = core.inner.active.lock().await.as_ref()
-                && !core
-                    .inner
-                    .timelines
-                    .lock()
-                    .latest_view
-                    .contains_key(&room_id)
+            // Every change of the subscriptions makes the sync ask again, and drop
+            // what it is just receiving: with another room on screen, which
+            // subscribes in place of this one, it is not done twice.
+            if !core.inner.timelines.shows_any()
+                && let Some(sync) = core.sync_service().await
             {
-                active
-                    .sync
-                    .room_list_service()
+                sync.room_list_service()
                     .remove_room_subscriptions(&[&room_id]);
             }
             Ok(())
@@ -481,6 +527,13 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
         })
+    }
+
+    /// Not the lock around it: whoever holds that while waiting for the sync or
+    /// the store keeps every other command from its client.
+    async fn sync_service(&self) -> Option<Arc<SyncService>> {
+        let active = self.inner.active.lock().await;
+        active.as_ref().map(|active| active.sync.clone())
     }
 
     async fn shown_timeline(&self, room_id: &RoomId) -> Result<Arc<Timeline>> {
@@ -695,16 +748,41 @@ impl Core {
     }
 
     /// Builds the timeline of a room that is likely to be opened next, so
-    /// that opening it shows its messages at once. One at a time: the room
-    /// that is really opened must not wait for guesses.
+    /// that opening it shows its messages at once.
     pub fn prepare_room(&self, room_id: String) -> CoreFuture<()> {
-        static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
-            let _one = ONE.acquire().await?;
+            let _one = PREPARING.acquire().await?;
             core.timeline_for(&room_id).await?;
             Ok(())
+        })
+    }
+
+    /// The newest messages of a room as the store has them, to show in the
+    /// moment the room is opened. Unlike [`Self::prepare_room`] it keeps no
+    /// timeline in memory, and nothing waits for the server.
+    pub fn room_preview_messages(&self, room_id: String) -> CoreFuture<RoomMessages> {
+        let core = self.clone();
+        self.run(async move {
+            let room_id = RoomId::parse(&room_id)?;
+            let _one = PREPARING.acquire().await?;
+            let room = core.client().await?.get_room(&room_id);
+            let room = room
+                .filter(|room| room.state() == RoomState::Joined)
+                .context("room is not joined")?;
+            let timeline = match core.inner.timelines.live(&room_id) {
+                Some(timeline) => timeline,
+                // Not shared: it goes again, and must not push out one that was opened.
+                None => Arc::new(build_timeline(&room).await?),
+            };
+            let items = timeline.items().await;
+            let newest = items.iter().skip(items.len().saturating_sub(PREVIEW_ITEMS));
+            let messages = NameCache::new(room.clone()).map_items(newest).await;
+            Ok(RoomMessages {
+                messages,
+                hide_after: core.expected_retention(&room).await,
+            })
         })
     }
 
@@ -729,7 +807,10 @@ impl Core {
         at_event: Option<matrix_sdk::ruma::OwnedEventId>,
     ) -> Result<()> {
         let room_id = room_id.to_owned();
+        let started = Instant::now();
+        let cached = self.inner.timelines.live(&room_id).is_some();
         let (timeline, room) = self.timeline_for(&room_id).await?;
+        debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
         let focused = match at_event {
             Some(target) => Some(Arc::new(
                 room.timeline_builder()
@@ -782,16 +863,15 @@ impl Core {
         });
         // After the tasks: what is known already shows without waiting for the
         // sync, which may be busy.
-        if let Some(active) = self.inner.active.lock().await.as_ref()
+        if let Some(sync) = self.sync_service().await
             && self.inner.timelines.is_latest_view(&room_id, seq)
         {
             // Makes sliding sync deliver this room's events even if it is far
             // down the room list.
-            active
-                .sync
-                .room_list_service()
+            sync.room_list_service()
                 .set_room_subscriptions(&[&room_id])
                 .await;
+            debug!(target: OPENING, %room_id, "subscribed after {:?}", started.elapsed());
         }
         Ok(())
     }
@@ -804,6 +884,7 @@ impl Core {
         room: Room,
     ) {
         // `None` for a timeline opened at an event: only the live one is restored.
+        let started = Instant::now();
         let counter = self
             .inner
             .timelines
@@ -821,6 +902,7 @@ impl Core {
                 counter.store(items, Ordering::Relaxed);
             }
         };
+        let restored = started.elapsed();
         let (mut items, stream) = timeline.subscribe().await;
         count(items.len());
         // Before the first look at the marks, or a change in between is lost.
@@ -832,6 +914,13 @@ impl Core {
         self.load_originals(&mut names, &on_loaded);
         let room = room_id.to_string();
         let hide_after = *retention.borrow_and_update();
+        debug!(
+            target: OPENING,
+            %room_id,
+            items = items.len(),
+            "snapshot after {:?}, {restored:?} of it for its history",
+            started.elapsed()
+        );
         for update in [
             TimelineUpdate::Retention(hide_after),
             TimelineUpdate::Snapshot(snapshot),
@@ -1035,6 +1124,9 @@ async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1143,7 +1235,7 @@ mod tests {
 
     #[test]
     fn closing_a_room_invalidates_an_open_still_waiting_for_sync() {
-        let cache = Timelines::default();
+        let cache = Timelines::<()>::default();
         let room = RoomId::parse("!slow:example.org").unwrap();
         let first = cache.begin_view(&room);
         cache.close_view(&room);
@@ -1163,7 +1255,7 @@ mod tests {
 
     #[test]
     fn a_left_room_is_restored_once_and_not_without_end() {
-        let timelines = Timelines::default();
+        let timelines = Timelines::<()>::default();
         let room = RoomId::parse("!long:example.org").unwrap();
         assert_eq!(timelines.take_left(&room), 0);
         timelines.lock().left.insert(room.clone(), 250);

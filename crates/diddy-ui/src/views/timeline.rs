@@ -63,11 +63,16 @@ use crate::timeline_model::{
 
 mod cover;
 mod left_rooms;
+mod opening;
 pub(super) mod retention;
 mod state_rows;
 mod typing;
+mod warm;
 
+use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, Visit};
+use crate::warm_rooms_model::WarmRooms;
 use left_rooms::LeftRooms;
+use opening::Opening;
 pub use typing::TypingPill;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
@@ -113,20 +118,18 @@ pub struct TimelineView {
     /// changes so typing and cursor blinks in the workspace never rescan.
     readers_cache: RefCell<Option<CachedReaders>>,
     list: ListState,
-    /// The snapshot of the current room arrived.
-    loaded: bool,
-    /// The room shows as it was left or covered; the core's snapshot is yet
-    /// to come.
-    awaits_snapshot: bool,
+    /// How far the messages of the room have come.
+    load: Loading,
     /// The rooms left last, to show at once when they are opened again.
     left_rooms: LeftRooms,
-    paginating: bool,
-    reached_start: bool,
-    /// Showing the messages around an event that was not loaded instead of
-    /// the live timeline; "Jump to Latest" goes back.
-    focused: bool,
-    /// Newer messages of a focused timeline are being loaded.
-    paginating_forwards: bool,
+    /// Which rooms' newest messages are read ahead into `left_rooms`.
+    warm: WarmRooms,
+    warm_timer: Option<Task<()>>,
+    /// What [`Self::follow_core`] has seen last.
+    rooms_revision: Option<u64>,
+    online: bool,
+    /// How long the room took to show, for the log.
+    opening: Opening,
     /// The event to scroll to once the focused timeline's snapshot arrives.
     jump_target: Option<String>,
     /// The message that was jumped to, highlighted for [`HIGHLIGHT_FOR`].
@@ -135,12 +138,6 @@ pub struct TimelineView {
     highlight_seq: u64,
     /// The newest [`crate::state::EventTarget`] already handled.
     handled_target: u64,
-    /// Set after a failed pagination so we do not retry in a tight loop; the
-    /// next scroll clears it.
-    pagination_failed: bool,
-    /// Why the room's messages did not open; shown with Retry instead of a
-    /// spinner that never ends.
-    load_error: Option<String>,
     at_bottom: bool,
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
@@ -229,6 +226,7 @@ impl TimelineView {
         cx.observe_in(&state, window, |this, state, window, cx| {
             this.sync_room(cx);
             this.follow_event_target(cx);
+            this.follow_core(cx);
             // Messages that arrived behind a page count as read once it closes.
             let covered = state.read(cx).page.is_some();
             if std::mem::replace(&mut this.covered, covered) && !covered {
@@ -298,19 +296,17 @@ impl TimelineView {
             time_labels: TimeLabelCache::default(),
             readers_cache: RefCell::new(None),
             list,
-            loaded: false,
-            awaits_snapshot: false,
+            load: Loading::default(),
             left_rooms: LeftRooms::default(),
-            paginating: false,
-            reached_start: false,
-            focused: false,
-            paginating_forwards: false,
+            warm: WarmRooms::default(),
+            warm_timer: None,
+            rooms_revision: None,
+            online: false,
+            opening: Opening::default(),
             jump_target: None,
             highlight: None,
             highlight_seq: 0,
             handled_target,
-            pagination_failed: false,
-            load_error: None,
             at_bottom: true,
             last_read_event: None,
             typing: cx.new(|_| TypingPill::default()),
@@ -553,14 +549,7 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        let was_focused = self.focused;
-        self.focused = true;
-        self.loaded = false;
-        self.awaits_snapshot = false;
-        self.paginating = false;
-        self.paginating_forwards = false;
-        self.reached_start = false;
-        self.pagination_failed = false;
+        let visit = self.load.open_around();
         self.at_bottom = false;
         self.jump_target = Some(event_id.clone());
         cx.notify();
@@ -574,16 +563,13 @@ impl TimelineView {
                 return;
             };
             tracing::warn!("loading the messages around {event_id} failed: {err:#}");
-            // The room keeps showing what it showed before.
             this.update(cx, |this, cx| {
-                if this.is_current(&room_id)
-                    && this.jump_target.as_deref() == Some(event_id.as_str())
-                {
+                // The room keeps showing what it showed before, if it did.
+                let again = this.load.around_failed(visit);
+                if again == Again::Open || this.load.is_open() {
                     this.jump_target = None;
-                    this.focused = was_focused;
-                    this.loaded = true;
-                    cx.notify();
                 }
+                this.load_again(again, cx);
             })
             .ok();
         })
@@ -595,31 +581,22 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        self.focused = false;
         self.jump_target = None;
-        self.loaded = false;
-        self.awaits_snapshot = false;
-        self.paginating = false;
-        self.paginating_forwards = false;
-        self.reached_start = false;
-        self.pagination_failed = false;
-        self.open_live(room_id, cx);
+        self.open_live(room_id, false, cx);
     }
 
     /// Opens the live timeline of `room_id`; a failure shows with Retry.
-    fn open_live(&mut self, room_id: String, cx: &mut Context<Self>) {
-        self.load_error = None;
-        let request = self.state.read(cx).core().open_room(room_id.clone());
+    /// `kept`: what shows stays until the core has sent it.
+    fn open_live(&mut self, room_id: String, kept: bool, cx: &mut Context<Self>) {
+        let visit = self.load.open(kept);
+        let request = self.state.read(cx).core().open_room(room_id);
         cx.spawn(async move |this, cx| {
             let Err(err) = request.await else {
                 return;
             };
             tracing::warn!("opening the room failed: {err:#}");
             this.update(cx, |this, cx| {
-                if this.is_current(&room_id) && (!this.loaded || this.awaits_snapshot) {
-                    this.loaded = false;
-                    this.awaits_snapshot = false;
-                    this.load_error = Some(format!("{err:#}"));
+                if this.load.open_failed(visit, format!("{err:#}")) {
                     cx.notify();
                 }
             })
@@ -631,13 +608,19 @@ impl TimelineView {
     /// Retry on a failed load: opens the room again, or asks for older
     /// messages again.
     fn retry_load(&mut self, cx: &mut Context<Self>) {
-        if self.load_error.is_some() {
-            if let Some(room_id) = self.room_id.clone() {
-                self.open_live(room_id, cx);
+        let again = self.load.again();
+        self.load_again(again, cx);
+    }
+
+    fn load_again(&mut self, again: Again, cx: &mut Context<Self>) {
+        match again {
+            Again::Nothing => {}
+            Again::Open => {
+                if let Some(room_id) = self.room_id.clone() {
+                    self.open_live(room_id, false, cx);
+                }
             }
-        } else if self.pagination_failed {
-            self.pagination_failed = false;
-            self.paginate(cx);
+            Again::Older => self.paginate(cx),
         }
         cx.notify();
     }
@@ -1079,7 +1062,7 @@ impl TimelineView {
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
-        if self.focused {
+        if self.load.is_around() {
             self.back_to_live(cx);
         }
         self.list.set_follow_mode(FollowMode::Tail);
@@ -1092,7 +1075,7 @@ impl TimelineView {
     fn is_far_from_latest(&self) -> bool {
         let left = f32::from(self.list.max_offset_for_scrollbar().y)
             + f32::from(self.list.scroll_px_offset_for_scrollbar().y);
-        self.focused || left > FAR_FROM_LATEST
+        self.load.is_around() || left > FAR_FROM_LATEST
     }
 
     /// Counts the messages below what is on screen again.
@@ -1120,7 +1103,7 @@ impl TimelineView {
             self.list.scroll_to_reveal_item(ix);
             self.at_bottom = false;
             cx.notify();
-        } else if self.reached_start || self.pagination_failed {
+        } else if !self.load.has_older() {
             self.jumping_to_unread = false;
         } else {
             self.paginate(cx);
@@ -1158,12 +1141,19 @@ impl TimelineView {
         let account = state.own_user_id().map(str::to_owned);
         if let Some(old) = self.room_id.take() {
             if self.left_rooms.are_of(account.as_deref()) {
+                self.warm.visited(&old, &state.rooms);
                 self.keep_left_room(old.clone());
             }
             crate::media_budget::leave_room(cx);
             detach_logged(cx, core.close_room(old), "closing the room");
         }
-        self.left_rooms.belong_to(account.as_deref());
+        if !self.left_rooms.are_of(account.as_deref()) {
+            self.left_rooms.belong_to(account.as_deref());
+            self.warm.clear();
+        }
+        if let Some(new) = &selected {
+            self.warm.visited(new, &self.state.read(cx).rooms);
+        }
         self.items.clear();
         self.items.shrink_to_fit();
         self.event_rcs.clear();
@@ -1174,16 +1164,9 @@ impl TimelineView {
         self.rich.clear();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
-        self.loaded = false;
-        self.awaits_snapshot = false;
-        self.paginating = false;
-        self.reached_start = false;
-        self.focused = false;
-        self.paginating_forwards = false;
+        self.load.close();
         self.jump_target = None;
         self.highlight = None;
-        self.pagination_failed = false;
-        self.load_error = None;
         self.at_bottom = true;
         self.last_read_event = None;
         self.typing.update(cx, |typing, cx| typing.clear(cx));
@@ -1207,6 +1190,7 @@ impl TimelineView {
         self.filter.expired_before_ms = None;
         self.room_id = selected.clone();
         if let Some(new) = selected {
+            self.opening.start();
             self.load_intro(new.clone(), cx);
             // Opened to show an event (a search result, a notification…):
             // start at that event rather than at the newest messages.
@@ -1222,14 +1206,29 @@ impl TimelineView {
                     self.load_around(target.event_id, cx);
                 }
                 None => {
-                    self.show_left_room(&new);
+                    let kept = self.show_left_room(&new);
+                    self.open_live(new.clone(), kept, cx);
                     self.expire(cx);
-                    self.open_live(new.clone(), cx)
                 }
             }
             self.load_permissions(new, cx);
         }
         cx.notify();
+    }
+
+    /// Follows the room list, and the connection: once it is back, what did
+    /// not come is asked for again without a click.
+    fn follow_core(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let rooms = state.rooms_spaces_revision;
+        let online = state.sync == diddy_core::SyncState::Running;
+        if self.rooms_revision.replace(rooms) != Some(rooms) {
+            self.warm_soon(cx);
+        }
+        if online && !std::mem::replace(&mut self.online, online) && self.room_id.is_some() {
+            self.retry_load(cx);
+        }
+        self.online = online;
     }
 
     fn on_core_event(&mut self, event: &CoreEvent, window: &Window, cx: &mut Context<Self>) {
@@ -1258,9 +1257,9 @@ impl TimelineView {
         let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot(_));
         match update {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
-            TimelineUpdate::Snapshot(items) if self.awaits_snapshot => self.take_over(items, cx),
+            TimelineUpdate::Snapshot(items) if self.load.is_kept() => self.take_over(items, cx),
             // Of the stream that ended when the room was left.
-            TimelineUpdate::Diffs(_) if self.awaits_snapshot => return,
+            TimelineUpdate::Diffs(_) if !self.load.takes_changes() => return,
             TimelineUpdate::Snapshot(items) => {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
@@ -1268,8 +1267,8 @@ impl TimelineView {
                 self.invalidate_readers();
                 self.list.reset(self.items.len());
                 self.hover.clear();
-                self.loaded = true;
-                if self.focused {
+                self.load.snapshot();
+                if self.load.is_around() {
                     self.list.set_follow_mode(FollowMode::Normal);
                     self.at_bottom = false;
                     if let Some(target) = self.jump_target.take()
@@ -1318,11 +1317,9 @@ impl TimelineView {
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
         ) {
-            self.reached_start = true;
+            self.load.saw_start();
         }
-        if self.loaded && model::needs_more_history(&self.items) {
-            self.paginate(cx);
-        }
+        self.fill(cx);
         self.continue_jump_to_unread(cx);
         cx.notify();
     }
@@ -1370,12 +1367,12 @@ impl TimelineView {
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
         // Must not touch `self.list` here: the list is borrowed while calling us.
         // A focused timeline's last row is not the newest message.
-        self.at_bottom = !self.focused && (!event.is_scrolled || event.is_following_tail);
+        self.at_bottom = !self.load.is_around() && (!event.is_scrolled || event.is_following_tail);
         self.look_below();
         self.first_visible = event.visible_range.start;
-        self.pagination_failed = false;
+        self.load.scrolled();
         let older = event.visible_range.start <= PAGINATE_WITHIN_ROWS;
-        let newer = self.focused
+        let newer = self.load.is_around()
             && wants_newer_page(
                 event.visible_range.end,
                 self.items.len(),
@@ -1399,30 +1396,42 @@ impl TimelineView {
         self.mark_read(window_active, cx);
     }
 
+    /// How many rows the messages take, up to `limit`.
+    fn rows_up_to(&self, limit: usize) -> usize {
+        crate::state_rows_model::rows_up_to(&self.items, &self.filter, &self.runs, limit)
+    }
+
+    /// Asks for older messages while those there do not fill the window: a
+    /// list that cannot be scrolled never gets to its top.
+    fn fill(&mut self, cx: &mut Context<Self>) {
+        let visit = self.load.fill(self.rows_up_to(FULL_ROWS));
+        self.request_older(visit, cx);
+    }
+
     fn paginate(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded
-            || self.awaits_snapshot
-            || self.paginating
-            || self.reached_start
-            || self.pagination_failed
-        {
-            return;
-        }
-        let Some(room_id) = self.room_id.clone() else {
+        let visit = self.load.start_older();
+        self.request_older(visit, cx);
+    }
+
+    fn request_older(&mut self, visit: Option<Visit>, cx: &mut Context<Self>) {
+        let (Some(visit), Some(room_id)) = (visit, self.room_id.clone()) else {
             return;
         };
-        self.paginating = true;
-        self.list.remeasure_items(0..1);
+        if !self.items.is_empty() {
+            self.list.remeasure_items(0..1);
+        }
         cx.notify();
         let request = self
             .state
             .read(cx)
             .core()
-            .paginate_backwards(room_id.clone(), PAGINATION_BATCH);
+            .paginate_backwards(room_id.clone(), self.load.page_size());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| this.pagination_done(&room_id, result, cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.pagination_done(room_id, visit, result, cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -1430,32 +1439,28 @@ impl TimelineView {
     /// Loads newer messages into a focused timeline; once the newest is
     /// loaded, goes back to the live timeline, which gets new messages.
     fn paginate_forwards(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded || !self.focused || self.paginating_forwards || self.pagination_failed {
-            return;
-        }
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        self.paginating_forwards = true;
+        let Some(visit) = self.load.start_newer() else {
+            return;
+        };
         let request = self
             .state
             .read(cx)
             .core()
-            .paginate_forwards(room_id.clone(), PAGINATION_BATCH);
+            .paginate_forwards(room_id, PAGINATION_BATCH);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                if !this.is_current(&room_id) || !this.focused {
+                let outcome = result.as_ref().map(|end| *end).map_err(|_| ());
+                if !this.load.newer_done(visit, outcome) {
                     return;
                 }
-                this.paginating_forwards = false;
                 match result {
                     Ok(true) => this.back_to_live(cx),
                     Ok(false) => {}
-                    Err(err) => {
-                        tracing::warn!("loading newer messages failed: {err:#}");
-                        this.pagination_failed = true;
-                    }
+                    Err(err) => tracing::warn!("loading newer messages failed: {err:#}"),
                 }
                 cx.notify();
             })
@@ -1466,30 +1471,25 @@ impl TimelineView {
 
     fn pagination_done(
         &mut self,
-        room_id: &str,
+        room_id: String,
+        visit: Visit,
         result: anyhow::Result<bool>,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_current(room_id) {
+        let had_start = self.load.reached_start();
+        let outcome = result.as_ref().map(|start| *start).map_err(|_| ());
+        if !self.load.older_done(visit, outcome) {
             return;
         }
-        self.paginating = false;
-        self.list.remeasure_items(0..1);
-        match result {
-            Ok(reached_start) => {
-                if reached_start && !self.reached_start {
-                    self.load_intro(room_id.to_owned(), cx);
-                }
-                self.reached_start |= reached_start
-            }
-            Err(err) => {
-                tracing::warn!("loading older messages failed: {err:#}");
-                self.pagination_failed = true;
-            }
+        if !self.items.is_empty() {
+            self.list.remeasure_items(0..1);
         }
-        if self.loaded && model::needs_more_history(&self.items) {
-            self.paginate(cx);
+        if let Err(err) = result {
+            tracing::warn!("loading older messages failed: {err:#}");
+        } else if self.load.reached_start() && !had_start {
+            self.load_intro(room_id, cx);
         }
+        self.fill(cx);
         self.continue_jump_to_unread(cx);
         cx.notify();
     }
@@ -1500,7 +1500,7 @@ impl TimelineView {
         let Some(latest) = model::read_target(
             &self.items,
             self.last_read_event.as_deref(),
-            self.loaded && !self.awaits_snapshot && self.at_bottom && !self.focused,
+            self.load.is_open() && self.at_bottom && !self.load.is_around(),
             self.state.read(cx).page.is_some(),
             engaged,
         ) else {
@@ -2104,7 +2104,8 @@ pub(super) fn sync_event_rcs(rcs: &mut Vec<Option<Rc<EventItem>>>, change: &RowC
 impl TimelineView {
     /// Instead of the messages when the room could not be opened.
     fn render_not_opened(&self, cx: &mut Context<Self>) -> AnyElement {
-        let detail = self.load_error.clone().unwrap_or_default();
+        let why = self.load.failure().and_then(|(_, why)| why);
+        let detail = why.unwrap_or_default().to_owned();
         v_flex()
             .absolute()
             .top_0()
@@ -2132,6 +2133,10 @@ impl Render for TimelineView {
         crate::media_budget::begin(cx);
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
+        if let Some(room_id) = &self.room_id {
+            self.opening
+                .drawn(room_id, &self.items, self.load.is_kept(), window);
+        }
         self.time_labels.sync(TimeContext::now());
         let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)));
         if columns != self.columns {
@@ -2146,40 +2151,43 @@ impl Render for TimelineView {
         )
         .size_full();
 
-        let failure = if !self.loaded && self.load_error.is_some() {
-            Some(LoadFailure::Open)
-        } else if self.pagination_failed && !self.reached_start && !self.paginating {
-            Some(LoadFailure::History)
-        } else {
-            None
-        };
-        let empty = !self.loaded && self.items.is_empty() && self.room_id.is_some();
+        // The last row is nearly always one that shows.
+        let visible = self.rows_up_to(1) > 0;
+        let body = self.load.body(visible);
+        let failure = self.load.failure().map(|(failure, _)| failure);
         // Older history shows its own placeholders above the first message.
-        let busy = failure.is_none() && !self.loaded && !empty && self.room_id.is_some();
-        let opening = (empty && failure.is_none()).then(|| self.render_opening(cx));
-        let not_opened = (empty && failure.is_some()).then(|| self.render_not_opened(cx));
-        let failure = failure.filter(|_| !empty).map(|failure| {
+        let busy = visible && failure.is_none() && !self.load.is_open() && !self.load.is_kept();
+        let opening = (body == Body::Placeholders).then(|| self.render_opening(cx));
+        let not_opened = match body {
+            Body::Failed => Some(self.render_not_opened(cx)),
+            Body::Rows | Body::Placeholders => None,
+        };
+        let failure = failure.filter(|_| visible).map(|failure| {
             let view = cx.weak_entity();
             load_failure_notice(
                 "timeline-load-failed",
                 model::load_failure_text(failure, false),
-                self.load_error
-                    .clone()
-                    .filter(|_| failure == LoadFailure::Open),
+                self.load
+                    .failure()
+                    .and_then(|(_, why)| why.map(str::to_owned)),
                 move |_, cx| {
                     view.update(cx, |this, cx| this.retry_load(cx)).ok();
                 },
                 cx,
             )
         });
-        let unread_chips = self.loaded
+        let unread_chips = visible
             && unread_chips_visible(
                 self.has_unread(cx),
                 || self.marker_index(),
                 self.first_visible,
             );
-        let latest_chip = self.loaded && !self.at_bottom && (!phone || self.is_far_from_latest());
-        let new_below = if self.focused { 0 } else { self.unseen.count() };
+        let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());
+        let new_below = if self.load.is_around() {
+            0
+        } else {
+            self.unseen.count()
+        };
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
             available.selection = self.menu_selection.is_some();

@@ -65,7 +65,7 @@ impl TimelineView {
             }
             None => self.render_item(ix, cx),
         };
-        let row = if ix == 0 && self.paginating {
+        let row = if ix == 0 && self.load.loads_older() && self.rows_up_to(1) > 0 {
             v_flex()
                 .w_full()
                 .child(self.render_skeleton(cx))
