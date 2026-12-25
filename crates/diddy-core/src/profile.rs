@@ -904,24 +904,24 @@ pub struct SaveOutcome {
 // Own-profile copy in the account data (ownProfileBackup.ts)
 // ---------------------------------------------------------------------------
 
-/// A copy saved with a clock far ahead would win over every later change.
-const MAX_AHEAD_MS: u64 = 10 * 60 * 1000;
-
 /// Content of `app.diddy.my_profile`.
 pub fn backup_content(profile: &Value, ts: u64) -> Value {
     serde_json::json!({ "v": 1, "ts": ts, "profile": profile })
 }
 
-/// A stored copy as `(profile content, ts)`, unusable ones are `None`.
+/// The stored copy, `None` if there is none.
+///
+/// A time that cannot be right never makes the copy go away: the next change
+/// starts from what is read here, so it would replace the whole profile with
+/// that one change. A time ahead of ours counts as now (one of the two clocks
+/// is wrong, and the account data holds what was written last), a missing one
+/// as the oldest.
 pub fn parse_backup(content: &Value, now_ms: u64) -> Option<StoredProfile> {
-    let ts = content.get("ts")?.as_f64()?;
-    if !ts.is_finite() || ts <= 0. || ts > (now_ms + MAX_AHEAD_MS) as f64 {
-        return None;
-    }
     let profile = content.get("profile")?;
+    let ts = content.get("ts").and_then(Value::as_f64).unwrap_or(0.);
     profile.is_object().then(|| StoredProfile {
         content: profile.clone(),
-        ts: ts as u64,
+        ts: (ts as u64).min(now_ms),
     })
 }
 
@@ -1742,9 +1742,22 @@ mod tests {
         let stored = parse_backup(&content, now).unwrap();
         assert_eq!(stored.ts, now - 1000);
         assert_eq!(stored.content["bio"], "x");
-        assert!(parse_backup(&backup_content(&json!({ "v": 1 }), now + 3_600_000), now).is_none());
         assert!(parse_backup(&json!({ "v": 1, "ts": 5, "profile": [] }), now).is_none());
         assert!(parse_backup(&json!({}), now).is_none());
+    }
+
+    /// One device's clock an hour ahead made the profile look like it did not
+    /// exist, and choosing "Do Not Disturb" saved a new one with only that.
+    #[test]
+    fn a_backup_with_a_wrong_time_is_still_the_profile() {
+        let now = 1_700_000_000_000;
+        let bio = json!({ "v": 1, "bio": "x" });
+        let ahead = parse_backup(&backup_content(&bio, now + 3_600_000), now).unwrap();
+        assert_eq!((ahead.ts, &ahead.content), (now, &bio));
+        for ts in [json!(null), json!(-5), json!("yesterday")] {
+            let copy = parse_backup(&json!({ "v": 1, "ts": ts, "profile": bio }), now).unwrap();
+            assert_eq!((copy.ts, &copy.content), (0, &bio));
+        }
     }
 
     #[test]
