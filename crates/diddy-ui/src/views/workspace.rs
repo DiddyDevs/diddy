@@ -697,7 +697,7 @@ impl Workspace {
         {
             return;
         }
-        let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
+        let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
@@ -1287,7 +1287,7 @@ impl Workspace {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return false;
         };
-        let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim());
+        let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
         let caption = (!text.is_empty()).then_some(text);
         let reply_to = self.take_reply_target();
         let mentions = std::mem::take(&mut self.mentions);
