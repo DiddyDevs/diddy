@@ -1,0 +1,58 @@
+name: Release iOS
+
+# Builds the app for iPhone and iPad as an unsigned .ipa. Called by release.yml, which publishes it.
+#
+# Not signed: an app for everybody needs a paid Apple developer account. Whoever installs it signs
+# it with their own Apple ID, which AltStore, SideStore, Sideloadly and xtool do by themselves.
+# ios.yml builds the same by hand from any branch, faster and with less optimisation.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        type: string
+        required: true
+      inputs-artifact:
+        description: Artifact of release-inputs.yml (versioned Cargo files, notices)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  # No Rust cache here, see release-linux.yml.
+  ipa:
+    name: .ipa (arm64)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-apple-ios
+      # Cargo.toml and Cargo.lock with the release's version, and THIRD_PARTY_NOTICES.md.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.inputs-artifact }}
+
+      # packaging/ios/build-ipa.sh builds the binary itself.
+      - name: Build and bundle
+        run: packaging/ios/build-ipa.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diddy-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

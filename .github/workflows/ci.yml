@@ -42,6 +42,7 @@ jobs:
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
       runners: ${{ steps.scope.outputs.runners }}
+      ios: ${{ steps.scope.outputs.ios }}
       workflows: ${{ steps.scope.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,6 +64,7 @@ jobs:
     uses: ./.github/workflows/checks.yml
     with:
       runners: ${{ needs.changes.outputs.runners }}
+      ios: ${{ needs.changes.outputs.ios == 'true' }}
 
   # Only main saves Rust caches, and every Cargo.lock or toolchain change saves a new set (2 to
   # 2.5 GB per OS) next to the old one: the repository's 10 GB filled up and GitHub evicted by

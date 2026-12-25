@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     gate::is_documentation,
+    ios,
     plan::{gh, output},
 };
 
@@ -94,13 +95,25 @@ pub fn pull_request_scope(files: &[String]) -> Scope {
         .unwrap_or(Scope::All)
 }
 
+/// Whether a pull request has to check the code for iPhone and iPad, by the same rule about its
+/// list of files. That check runs on macOS.
+pub fn checks_ios(files: &[String]) -> bool {
+    pull_request_scope(files) == Scope::All
+        && (files.is_empty()
+            || files.len() >= PULL_REQUEST_FILE_LIMIT
+            || files
+                .iter()
+                .any(|file| ios::is_part(file) || file == ".github/workflows/checks.yml"))
+}
+
 /// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches, which check everything)
 /// and writes `scope`, `rust` (fmt, plugins, release inputs, cargo-deny), `runners` (the
-/// matrix of the OS checks) and `workflows` (actionlint) to `$GITHUB_OUTPUT`.
+/// matrix of the OS checks), `ios` (the lints of the iOS code) and `workflows` (actionlint) to
+/// `$GITHUB_OUTPUT`.
 pub fn run() -> Result<()> {
     let number = env::var("PR_NUMBER").unwrap_or_default();
-    let scope = if number.trim().is_empty() {
-        Scope::All
+    let (scope, ios) = if number.trim().is_empty() {
+        (Scope::All, true)
     } else {
         let repo = env::var("GH_REPO").context("Missing environment variable GH_REPO")?;
         let listing = gh(&[
@@ -117,13 +130,14 @@ pub fn run() -> Result<()> {
             .filter(|line| !line.is_empty())
             .map(str::to_owned)
             .collect();
-        pull_request_scope(&files)
+        (pull_request_scope(&files), checks_ios(&files))
     };
     println!("Checks needed: {}.", scope.name());
     output(&[
         ("scope", scope.name().to_owned()),
         ("rust", (scope >= Scope::Linux).to_string()),
         ("runners", scope.runners().to_owned()),
+        ("ios", ios.to_string()),
         ("workflows", (scope >= Scope::Workflows).to_string()),
     ])
 }
@@ -186,6 +200,19 @@ mod tests {
         );
         // A crate whose name merely starts like xtask is no tooling.
         assert_eq!(scope(&["crates/xtaskish/src/lib.rs"]), Scope::All);
+    }
+
+    #[test]
+    fn only_what_the_app_for_phones_is_built_from_checks_it() {
+        let ios =
+            |files: &[&str]| checks_ios(&files.iter().map(|&f| f.to_owned()).collect::<Vec<_>>());
+        assert!(ios(&["crates/diddy-core/src/settings.rs"]));
+        assert!(ios(&[".github/workflows/checks.yml"]));
+        assert!(ios(&[]));
+        assert!(!ios(&["crates/diddy/src/main.rs"]));
+        assert!(!ios(&["crates/diddy-web/src/main.rs", "README.md"]));
+        // Without a macOS runner there is nowhere to check it.
+        assert!(!ios(&["packaging/ios/build-ipa.sh"]));
     }
 
     #[test]

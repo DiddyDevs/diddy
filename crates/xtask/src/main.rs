@@ -36,6 +36,7 @@ mod claims;
 mod files;
 mod gate;
 mod i18n;
+mod ios;
 mod notices;
 mod plan;
 mod plant_bugs;
