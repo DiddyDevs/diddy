@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "links-an-open-row-is-folded-away"
+file = "link_card_model.rs"
+find = "self.is_open(message, url)"
+plant = "url.is_empty()"
+rule = "what is open is shown"
+
+[[bug]]
+name = "links-folding-keeps-the-rows-open"
+file = "link_card_model.rs"
+find = "self.open.remove(&(message.to_owned(), (**url).to_owned()))"
+plant = "self.open.contains(&(message.to_owned(), (**url).to_owned()))"
+rule = "folding leaves the first three"
