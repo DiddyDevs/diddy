@@ -786,6 +786,9 @@ pub struct AttachmentRequest {
     pub source: AttachmentSource,
     /// Markdown shown under the file.
     pub caption: Option<String>,
+    /// The caption is sent as typed, without Markdown, see
+    /// [`Outgoing::plain`](crate::Outgoing::plain).
+    pub plain: bool,
     /// Event id of the message this file answers.
     pub in_reply_to: Option<String>,
     /// People and rooms named in the caption.
@@ -852,6 +855,7 @@ struct Prepared {
 /// What [`Core::send_prepared`] needs of a request besides the file.
 struct Outgoing {
     caption: Option<String>,
+    plain: bool,
     in_reply_to: Option<String>,
     mentions: Vec<crate::Mention>,
     spoiler: bool,
@@ -865,6 +869,7 @@ async fn prepare_request(
     let AttachmentRequest {
         source,
         caption,
+        plain,
         in_reply_to,
         mentions,
         spoiler,
@@ -875,6 +880,7 @@ async fn prepare_request(
         .context("preparing the file was interrupted")??;
     let outgoing = Outgoing {
         caption,
+        plain,
         in_reply_to,
         mentions,
         spoiler,
@@ -1091,7 +1097,7 @@ impl Core {
                 .caption
                 .map(|c| c.trim().to_owned())
                 .filter(|c| !c.is_empty())
-                .map(|c| caption_content(c, &request.mentions))
+                .map(|c| caption_content(c, &request.mentions, request.plain))
             {
                 Some((caption, mentions)) => (Some(caption), mentions),
                 None => (None, None),
