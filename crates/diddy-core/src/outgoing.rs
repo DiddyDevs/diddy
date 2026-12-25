@@ -4,9 +4,11 @@
 //! into a link to the person (a pill in other clients) and fills `m.mentions`
 //! so the person is notified. The plain `body` keeps the text as typed.
 
+use std::ops::Range;
+
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::message::{
-    MessageType, RoomMessageEventContent, TextMessageEventContent,
+    FormattedBody, RoomMessageEventContent, TextMessageEventContent,
 };
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 
@@ -140,7 +142,7 @@ pub fn link_mentions(body: &str, mentions: &[Mention]) -> String {
         }
         out.push('[');
         for ch in mention.label.chars() {
-            if matches!(ch, '[' | ']' | '\\') {
+            if matches!(ch, '[' | ']' | '\\' | '<' | '&') {
                 out.push('\\');
             }
             out.push(ch);
@@ -184,6 +186,117 @@ pub fn spoiler_markup(text: &str) -> String {
         at += ch.len_utf8();
     }
     out
+}
+
+/// The HTML Diddy itself writes into a message, by what opens and closes it:
+/// underlined text from the toolbar, and spoilers, which older versions put
+/// into the plain text, where an edit finds them.
+const OWN_TAGS: [(&str, &str); 2] = [("<u>", "</u>"), ("<span data-mx-spoiler>", "</span>")];
+
+/// What a link in angle brackets can start with. The rest would be dropped by
+/// the clients that get it, so it is text.
+const LINK_SCHEMES: [&str; 6] = ["https:", "http:", "ftp:", "mailto:", "magnet:", "matrix:"];
+
+/// Whether Markdown would take the `<` or `&` that `text` starts with for HTML:
+/// a tag, a comment or an entity. Links in angle brackets are none.
+fn starts_html(text: &str) -> bool {
+    if let Some(entity) = text.strip_prefix('&') {
+        let name = entity.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '#');
+        return name.len() < entity.len() && name.starts_with(';');
+    }
+    let Some(tag) = text.strip_prefix('<') else {
+        return false;
+    };
+    let link = LINK_SCHEMES.iter().any(|scheme| {
+        tag.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    let mut words = tag.split(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>' | '/'));
+    let address = tag.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+        && words.next().is_some_and(|word| word.contains('@'));
+    let opens = |ch: char| ch.is_ascii_alphabetic() || matches!(ch, '/' | '!' | '?');
+    tag.starts_with(opens) && !link && !address
+}
+
+/// Where a `<` or `&` in `body` was typed as text but is HTML to Markdown.
+/// Pairs of [`OWN_TAGS`] outside of code are formatting, and what stands in the
+/// labels of `mentions` is escaped with them.
+fn typed_html(body: &str, mentions: &[Range<usize>]) -> Vec<usize> {
+    let mut typed = Vec::new();
+    // The own tags still open: where, and what closes them.
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    let mut code_end = 0;
+    let mut at = 0;
+    while let Some(ch) = body[at..].chars().next() {
+        let rest = &body[at..];
+        if let Some(label) = mentions.iter().find(|label| label.start == at) {
+            at = label.end;
+            continue;
+        }
+        let in_code = at < code_end;
+        match ch {
+            '`' if !in_code => {
+                code_end = at + code_len(rest);
+                at += rest.len() - rest.trim_start_matches('`').len();
+                continue;
+            }
+            // Markdown's own way to write the next character as it is.
+            '\\' if !in_code => at += rest[1..].chars().next().map_or(0, char::len_utf8),
+            '<' if !in_code => {
+                let closes = open.iter().rposition(|(_, close)| rest.starts_with(close));
+                if let Some(pair) = closes {
+                    typed.retain(|other| *other != open[pair].0);
+                    open.truncate(pair);
+                } else if starts_html(rest) {
+                    typed.push(at);
+                    let own = OWN_TAGS.iter().find(|(tag, _)| rest.starts_with(tag));
+                    open.extend(own.map(|(_, close)| (at, *close)));
+                }
+            }
+            '<' | '&' if starts_html(rest) => typed.push(at),
+            _ => {}
+        }
+        at += ch.len_utf8();
+    }
+    typed
+}
+
+/// `body` as HTML: Markdown, spoilers, and the mentions as in
+/// [`link_mentions`]. HTML that was typed is text, as other clients drop the
+/// tags they do not know, words in angle brackets among them. `None` if the
+/// plain text says the same.
+fn markdown_html(body: &str, mentions: &[Mention]) -> Option<String> {
+    // While Markdown is applied, a mark that it takes for punctuation as well
+    // stands for each character of HTML that was typed.
+    let mut marks = ('\u{2e0e}'..='\u{2e16}').filter(|mark| !body.contains(*mark));
+    let (Some(less), Some(and)) = (marks.next(), marks.next()) else {
+        return Some(plain_html(body, mentions));
+    };
+    let mut marked = String::with_capacity(body.len());
+    let mut copied = 0;
+    for at in typed_html(body, &mention_spans(body, mentions)) {
+        marked.push_str(&body[copied..at]);
+        marked.push(if body[at..].starts_with('<') {
+            less
+        } else {
+            and
+        });
+        copied = at + 1;
+    }
+    marked.push_str(&body[copied..]);
+    let html = FormattedBody::markdown(spoiler_markup(&link_mentions(&marked, mentions)))?.body;
+    // The address of a link has its characters percent-encoded.
+    let in_address = |mark: char| {
+        let mut bytes = [0; 4];
+        let bytes = mark.encode_utf8(&mut bytes).bytes();
+        bytes.map(|byte| format!("%{byte:02X}")).collect::<String>()
+    };
+    Some(
+        html.replace(less, "&lt;")
+            .replace(and, "&amp;")
+            .replace(&in_address(less), "%3C")
+            .replace(&in_address(and), "&amp;"),
+    )
 }
 
 /// `body` as HTML with each mention label a link to its target (a custom
@@ -266,6 +379,19 @@ fn mentions_of(body: &str, mentions: &[Mention]) -> Option<Mentions> {
     Some(result)
 }
 
+/// The HTML to send along with `body`, which is always sent as typed. `None` if
+/// that says it all.
+fn html_of(body: &str, mentions: &[Mention], plain: bool) -> Option<String> {
+    if !plain {
+        return markdown_html(body, mentions);
+    }
+    // Without Markdown only a link to a person or room, or a custom emoji.
+    find_mentions(body, mentions)
+        .iter()
+        .any(|(_, mention)| mention.target != ROOM_MENTION)
+        .then(|| plain_html(body, mentions))
+}
+
 /// The event content for a text message.
 pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
     let Outgoing {
@@ -274,55 +400,17 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
         mentions,
         plain,
     } = message;
-    if plain || kind == TextKind::Plain {
-        return plain_content(body, kind, &mentions);
-    }
-    let linked = spoiler_markup(&link_mentions(&body, &mentions));
-    let mut content = match kind {
-        TextKind::Text => RoomMessageEventContent::text_markdown(linked),
-        TextKind::Plain => RoomMessageEventContent::text_plain(body.clone()),
-        TextKind::Emote => RoomMessageEventContent::emote_markdown(linked),
-        TextKind::Notice => RoomMessageEventContent::notice_markdown(linked),
-    };
-    // Other clients show the typed text where they cannot show HTML.
-    if !mentions.is_empty() {
-        match &mut content.msgtype {
-            MessageType::Text(text) => text.body.clone_from(&body),
-            MessageType::Emote(text) => text.body.clone_from(&body),
-            MessageType::Notice(text) => text.body.clone_from(&body),
-            _ => {}
+    let named = mentions_of(&body, &mentions);
+    let html = html_of(&body, &mentions, plain || kind == TextKind::Plain);
+    let content = match (kind, html) {
+        (TextKind::Emote, Some(html)) => RoomMessageEventContent::emote_html(body, html),
+        (TextKind::Emote, None) => RoomMessageEventContent::emote_plain(body),
+        (TextKind::Notice, Some(html)) => RoomMessageEventContent::notice_html(body, html),
+        (TextKind::Notice, None) => RoomMessageEventContent::notice_plain(body),
+        (TextKind::Text | TextKind::Plain, Some(html)) => {
+            RoomMessageEventContent::text_html(body, html)
         }
-    }
-    match mentions_of(&body, &mentions) {
-        Some(mentions) => content.add_mentions(mentions),
-        None => content,
-    }
-}
-
-/// Whether text sent without Markdown needs HTML all the same: for a link to a
-/// person or room, or a custom emoji.
-fn needs_html(body: &str, mentions: &[Mention]) -> bool {
-    find_mentions(body, mentions)
-        .iter()
-        .any(|(_, mention)| mention.target != ROOM_MENTION)
-}
-
-/// A message sent as typed: HTML only where it names someone.
-fn plain_content(body: String, kind: TextKind, mentions: &[Mention]) -> RoomMessageEventContent {
-    let named = mentions_of(&body, mentions);
-    let content = if !needs_html(&body, mentions) {
-        match kind {
-            TextKind::Emote => RoomMessageEventContent::emote_plain(body),
-            TextKind::Notice => RoomMessageEventContent::notice_plain(body),
-            TextKind::Text | TextKind::Plain => RoomMessageEventContent::text_plain(body),
-        }
-    } else {
-        let html = plain_html(&body, mentions);
-        match kind {
-            TextKind::Emote => RoomMessageEventContent::emote_html(body, html),
-            TextKind::Notice => RoomMessageEventContent::notice_html(body, html),
-            TextKind::Text | TextKind::Plain => RoomMessageEventContent::text_html(body, html),
-        }
+        (TextKind::Text | TextKind::Plain, None) => RoomMessageEventContent::text_plain(body),
     };
     match named {
         Some(mentions) => content.add_mentions(mentions),
@@ -338,20 +426,10 @@ pub(crate) fn caption_content(
     plain: bool,
 ) -> (TextMessageEventContent, Option<Mentions>) {
     let named = mentions_of(&caption, mentions);
-    if plain {
-        let content = if needs_html(&caption, mentions) {
-            let html = plain_html(&caption, mentions);
-            TextMessageEventContent::html(caption, html)
-        } else {
-            TextMessageEventContent::plain(caption)
-        };
-        return (content, named);
-    }
-    let mut content =
-        TextMessageEventContent::markdown(spoiler_markup(&link_mentions(&caption, mentions)));
-    if !mentions.is_empty() {
-        content.body = caption;
-    }
+    let content = match html_of(&caption, mentions, plain) {
+        Some(html) => TextMessageEventContent::html(caption, html),
+        None => TextMessageEventContent::plain(caption),
+    };
     (content, named)
 }
 
@@ -369,7 +447,23 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::events::room::message::MessageType;
+
     use super::*;
+
+    /// The HTML of a message with Markdown on; its plain text is as typed.
+    fn html(body: &str, mentions: &[Mention]) -> Option<String> {
+        let content = text_content(Outgoing {
+            body: body.into(),
+            mentions: mentions.to_vec(),
+            ..Outgoing::default()
+        });
+        let MessageType::Text(text) = content.msgtype else {
+            panic!("not text");
+        };
+        assert_eq!(text.body, body);
+        text.formatted.map(|formatted| formatted.body)
+    }
 
     fn mention(label: &str, target: &str) -> Mention {
         Mention {
@@ -438,6 +532,106 @@ mod tests {
         assert_eq!(spoiler_markup("||a\nb||"), "||a\nb||");
         assert_eq!(spoiler_markup("`||x||`"), "`||x||`");
         assert_eq!(spoiler_markup("```\n||x||\n```"), "```\n||x||\n```");
+    }
+
+    #[test]
+    fn typed_html_is_text() {
+        let html = |body: &str| html(body, &[]);
+        // Nothing to format: the plain text says it.
+        assert_eq!(html("set <name> to x & y"), None);
+        assert_eq!(html("a < b, <3, &amp;"), None);
+        for (typed, sent) in [
+            ("**set** <name>", "<strong>set</strong> &lt;name&gt;"),
+            ("<b>*x*</b>", "&lt;b&gt;<em>x</em>&lt;/b&gt;"),
+            ("_a_<b>", "<em>a</em>&lt;b&gt;"),
+            ("*x* <!-- y -->", "<em>x</em> &lt;!-- y --&gt;"),
+            (
+                "*x* &lt;b&gt; &#60;",
+                "<em>x</em> &amp;lt;b&amp;gt; &amp;#60;",
+            ),
+            // Code is as it was.
+            ("`<b>&amp;`", "<code>&lt;b&gt;&amp;amp;</code>"),
+            ("`<u>x</u>`", "<code>&lt;u&gt;x&lt;/u&gt;</code>"),
+            ("```\n<b>\n```", "<pre><code>&lt;b&gt;\n</code></pre>\n"),
+            // Not code: Markdown ends it with the paragraph.
+            ("` a\n\n<b> `", "<p>` a</p>\n<p>&lt;b&gt; `</p>\n"),
+            // Escaped by hand.
+            ("\\<b>", "&lt;b&gt;"),
+        ] {
+            assert_eq!(html(typed).as_deref(), Some(sent), "{typed}");
+        }
+    }
+
+    #[test]
+    fn links_in_angle_brackets_stay_links() {
+        let html = |body: &str| html(body, &[]).unwrap();
+        assert_eq!(
+            html("<https://example.org/?a=1&b=2>"),
+            "<a href=\"https://example.org/?a=1&amp;b=2\">https://example.org/?a=1&amp;b=2</a>"
+        );
+        assert_eq!(
+            html("<me@example.org>"),
+            "<a href=\"mailto:me@example.org\">me@example.org</a>"
+        );
+        // Typed HTML in the address and the title of a link.
+        assert_eq!(
+            html("[a](https://example.org/<b>?x&lt;y \"<i>\")"),
+            "<a href=\"https://example.org/%3Cb%3E?x&amp;lt;y\" title=\"&lt;i&gt;\">a</a>"
+        );
+    }
+
+    #[test]
+    fn what_diddy_writes_stays_formatting() {
+        let mentions = [mention("@<b>Al</b>", "@al:x"), mention(":p:", "mxc://x/p")];
+        let html = |body: &str| html(body, &mentions);
+        assert_eq!(
+            html("<u>a **b**</u>").unwrap(),
+            "<u>a <strong>b</strong></u>"
+        );
+        assert_eq!(
+            html("a ||<b> :p:|| c").unwrap(),
+            "a <span data-mx-spoiler>&lt;b&gt; <img data-mx-emoticon src=\"mxc://x/p\" \
+             alt=\":p:\" title=\":p:\" height=\"32\" /></span> c"
+        );
+        assert_eq!(
+            html("hi @<b>Al</b>").unwrap(),
+            "hi <a href=\"https://matrix.to/#/@al:x\">@&lt;b&gt;Al&lt;/b&gt;</a>"
+        );
+        // The first is escaped, the second is none the less a mention.
+        assert_eq!(
+            html("\\@<b>Al</b> @<b>Al</b>")
+                .unwrap()
+                .matches("matrix.to")
+                .count(),
+            1
+        );
+        // An edit of a message whose plain text has the spoiler as HTML.
+        assert_eq!(
+            html("a <span data-mx-spoiler>b</span>").unwrap(),
+            "a <span data-mx-spoiler>b</span>"
+        );
+        // Half a pair, or a pair around nothing of the kind.
+        assert_eq!(html("<u>a"), None);
+        assert_eq!(html("a</u> </span>"), None);
+        assert_eq!(
+            html("<u>a <span data-mx-spoiler>b</u>").unwrap(),
+            "<u>a &lt;span data-mx-spoiler&gt;b</u>"
+        );
+    }
+
+    #[test]
+    fn a_spoiler_is_no_html_in_the_plain_text() {
+        let secret = "a <span data-mx-spoiler>secret</span> b";
+        assert_eq!(html("a ||secret|| b", &[]).unwrap(), secret);
+        let (caption, _) = caption_content("a ||secret|| b".into(), &[], false);
+        assert_eq!(caption.body, "a ||secret|| b");
+        assert_eq!(caption.formatted.unwrap().body, secret);
+        let emote = text_content(Outgoing {
+            body: "says ||x||".into(),
+            kind: TextKind::Emote,
+            ..Outgoing::default()
+        });
+        assert_eq!(emote.body(), "says ||x||");
     }
 
     #[test]
