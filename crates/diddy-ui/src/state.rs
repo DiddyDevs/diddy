@@ -984,6 +984,11 @@ impl AppState {
         std::iter::once(&self.core).chain(self.background.iter().map(|account| &account.core))
     }
 
+    /// See [`Core::woke`]; also for the accounts in the background.
+    pub(crate) fn woke(&self) {
+        self.cores().for_each(Core::woke);
+    }
+
     /// See [`Core::release_memory`]; also for the accounts in the background.
     pub(crate) fn release_memory(&self) {
         self.cores().for_each(Core::release_memory);

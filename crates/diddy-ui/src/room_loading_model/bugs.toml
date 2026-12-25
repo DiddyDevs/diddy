@@ -1,0 +1,32 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+# How it was: once the core had sent its messages the room counted as loaded, also with none.
+[[bug]]
+name = "room-loading-empty-counts-as-loaded"
+file = "room_loading_model.rs"
+find = "self.is_open() && self.reached_start"
+plant = "self.is_open()"
+rule = "a room without messages is only empty when its start is loaded"
+
+# How it was: a notification whose message could not be loaded left an empty room.
+[[bug]]
+name = "room-loading-failed-jump-leaves-nothing"
+file = "room_loading_model.rs"
+find = "self.before.is_none()"
+plant = "false"
+rule = "the room shows its messages in the end, or that they did not come"
+
+# How it was: only the room was compared, not the visit.
+[[bug]]
+name = "room-loading-old-answers-count"
+file = "room_loading_model.rs"
+find = "visit == self.visit"
+plant = "true"
+rule = "an answer to an earlier visit changes nothing"
+
+[[bug]]
+name = "room-loading-failure-is-silent"
+file = "room_loading_model.rs"
+find = "self.stage = Stage::Failed(why)"
+plant = "drop(why)"
+rule = "the room shows its messages in the end, or that they did not come"

@@ -1,17 +1,20 @@
-//! The rooms that were open last, as they were shown: going back to one shows
-//! its messages in the same frame, while the core opens the room and brings
-//! what is new.
+//! The rooms that were open last, as they were shown, and the messages read ahead
+//! of those likely opened next: opening one shows its messages in the same frame,
+//! while the core opens the room and brings what is new.
 
 use std::collections::VecDeque;
 
-use diddy_core::{ItemKind, RoomIntroInfo, RoomPermissions, RoomSenders, TimelineItem};
+use diddy_core::{
+    ItemKind, RoomIntroInfo, RoomMessages, RoomPermissions, RoomSenders, TimelineItem,
+};
 use gpui::{Context, ListOffset};
 
 use super::TimelineView;
 use crate::views::message_body::Bodies;
+use crate::warm_rooms_model::WARM_ROOMS;
 
-/// Rooms kept. Going back and forth between a few is what has to be instant.
-const MAX_LEFT_ROOMS: usize = 8;
+/// Rooms kept: those that are read ahead, and some more that were open.
+const MAX_LEFT_ROOMS: usize = WARM_ROOMS + 4;
 
 /// The messages kept of a room: some screens of its newest ones. It opens at
 /// the bottom, and the core has the rest a moment later.
@@ -28,8 +31,21 @@ pub(super) struct LeftRoom {
     pub permissions: RoomPermissions,
     pub pinned: Vec<String>,
     pub intro: Option<RoomIntroInfo>,
-    pub reached_start: bool,
     pub hide_after: Option<u64>,
+}
+
+impl From<RoomMessages> for LeftRoom {
+    fn from(room: RoomMessages) -> Self {
+        Self {
+            items: room.messages,
+            rich: Bodies::default(),
+            senders: RoomSenders::default(),
+            permissions: RoomPermissions::default(),
+            pinned: Vec::new(),
+            intro: None,
+            hide_after: room.hide_after,
+        }
+    }
 }
 
 /// The rooms left last, by room id, the latest at the back. All of them belong
@@ -67,6 +83,19 @@ impl<T> LeftRooms<T> {
         while self.rooms.len() > MAX_LEFT_ROOMS {
             self.rooms.pop_front();
         }
+    }
+
+    /// Keeps what was read ahead of a room. It only takes the place of the same
+    /// room or of the one left the longest.
+    pub fn offer(&mut self, room_id: String, room: T) {
+        if let Some((_, kept)) = self.rooms.iter_mut().find(|(id, _)| *id == room_id) {
+            *kept = room;
+            return;
+        }
+        if self.rooms.len() >= MAX_LEFT_ROOMS {
+            self.rooms.pop_front();
+        }
+        self.rooms.push_back((room_id, room));
     }
 
     pub fn all(&self) -> impl Iterator<Item = &T> {
@@ -127,7 +156,7 @@ impl TimelineView {
     /// Keeps what is shown of the open room, which is about to be left. Only
     /// the live timeline: one opened at an event is no place to come back to.
     pub(super) fn keep_left_room(&mut self, room_id: String) {
-        if !self.loaded || self.focused {
+        if !(self.load.is_open() || self.load.is_kept()) || self.load.is_around() {
             return;
         }
         let first = first_kept(self.items.len(), |ix| {
@@ -146,17 +175,16 @@ impl TimelineView {
                 permissions: self.permissions,
                 pinned: std::mem::take(&mut self.pinned),
                 intro: self.intro.take(),
-                reached_start: self.reached_start && first == 0,
                 hide_after: self.hide_after,
             },
         );
     }
 
     /// Shows `room_id` as it was left, if it is one of the last ones, until
-    /// the core answers. The caller has cleared the room before.
-    pub(super) fn show_left_room(&mut self, room_id: &str) {
+    /// the core answers. Returns whether it is. The caller has cleared the room before.
+    pub(super) fn show_left_room(&mut self, room_id: &str) -> bool {
         let Some(room) = self.left_rooms.take(room_id) else {
-            return;
+            return false;
         };
         self.items = room.items;
         self.event_rcs = vec![None; self.items.len()];
@@ -167,21 +195,16 @@ impl TimelineView {
         self.permissions = room.permissions;
         self.pinned = room.pinned;
         self.intro = room.intro;
-        self.reached_start = room.reached_start;
         self.hide_after = room.hide_after;
         self.list.reset(self.items.len());
         self.refresh_runs();
-        self.loaded = true;
-        self.awaits_snapshot = true;
+        true
     }
 
     /// Replaces what was kept with the core's `items`. If the reader has
     /// scrolled up meanwhile, the row at the top of the view stays there.
     pub(super) fn take_over(&mut self, items: &[TimelineItem], cx: &mut Context<Self>) {
-        self.awaits_snapshot = false;
-        // The core may have built the timeline again since, with only the
-        // newest messages: older ones are asked for again.
-        self.reached_start = false;
+        self.load.snapshot();
         if self.items == items {
             return;
         }
@@ -292,6 +315,19 @@ mod tests {
         let mut left = rooms(&ids.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(left.take("!0"), None);
         assert_eq!(left.take("!1"), Some(1));
+    }
+
+    #[test]
+    fn what_is_read_ahead_replaces_the_same_room_or_the_oldest() {
+        let ids: Vec<String> = (0..MAX_LEFT_ROOMS).map(|n| format!("!{n}")).collect();
+        let mut left = rooms(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        left.offer("!1".into(), 99);
+        assert_eq!(left.rooms.len(), MAX_LEFT_ROOMS);
+        left.offer("!new".into(), 100);
+        assert_eq!(left.rooms.len(), MAX_LEFT_ROOMS);
+        assert_eq!(left.take("!0"), None);
+        assert_eq!(left.take("!1"), Some(99));
+        assert_eq!(left.take("!new"), Some(100));
     }
 
     #[test]

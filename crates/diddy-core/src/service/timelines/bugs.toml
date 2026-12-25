@@ -1,0 +1,17 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+# How it was: a room counted as open only once its messages went out. A window that closed or
+# rooms that were prepared in between took its timeline away, and the room stayed empty.
+[[bug]]
+name = "timelines-a-room-being-opened-is-idle"
+file = "service/timelines.rs"
+find = "self.latest_view.contains_key(room_id)"
+plant = "self.entries.get(room_id).is_some_and(|entry| !entry.tasks.is_empty())"
+rule = "the room on screen gets its messages in the end"
+
+[[bug]]
+name = "timelines-an-older-request-shows-its-room"
+file = "service/timelines.rs"
+find = "cache.latest_view.get(room_id) == Some(&seq)"
+plant = "true"
+rule = "only the newest request sends messages"

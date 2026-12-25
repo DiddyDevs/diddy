@@ -142,6 +142,27 @@ pub fn find_update_runs(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<
     runs
 }
 
+/// How many rows with an event the list draws, counted from the newest and only up to `limit`: a
+/// run of updates is one, however many it folds, and what the settings hide is none.
+pub fn rows_up_to(
+    items: &[TimelineItem],
+    filter: &TimelineFilter,
+    runs: &[UpdateRun],
+    limit: usize,
+) -> usize {
+    let has_row = |ix: usize| match &items[ix].kind {
+        ItemKind::Event(event) => {
+            filter.shows(event) && run_at(runs, ix).is_none_or(|run| run.range.start == ix)
+        }
+        _ => false,
+    };
+    (0..items.len())
+        .rev()
+        .filter(|&ix| has_row(ix))
+        .take(limit)
+        .count()
+}
+
 /// "4 joined · 4 invited · 2 left · 2 changes".
 pub fn summarize_updates(kinds: &[StateKind]) -> String {
     let (mut joined, mut invited, mut left, mut other) = (0, 0, 0, 0);
@@ -535,6 +556,29 @@ mod tests {
     fn intro_avatar_is_round_only_for_direct_chats() {
         assert_eq!(intro_avatar_radius(true), None);
         assert_eq!(intro_avatar_radius(false), Some(intro::ROOM_RADIUS));
+    }
+
+    #[test]
+    fn folded_and_hidden_updates_do_not_fill_a_window() {
+        let everything = TimelineFilter::default();
+        let mut items: Vec<_> = (0..40)
+            .map(|n| state(&n.to_string(), StateKind::Join))
+            .collect();
+        let runs = find_update_runs(&items, &everything);
+        assert_eq!(rows_up_to(&items, &everything, &runs, 25), 1);
+        assert_eq!(rows_up_to(&items, &everything, &[], 25), 25);
+        let message = EventContent::Message {
+            style: diddy_core::MessageStyle::Text,
+            body: "hi".into(),
+            formatted_html: None,
+            edited: false,
+        };
+        items.push(item("m", ItemKind::Event(event(message))));
+        items.push(item("d", ItemKind::DateDivider { timestamp_ms: 0 }));
+        let runs = find_update_runs(&items, &everything);
+        assert_eq!(rows_up_to(&items, &everything, &runs, 25), 2);
+        assert_eq!(rows_up_to(&items, &everything, &runs, 1), 1);
+        assert_eq!(rows_up_to(&[], &everything, &[], 25), 0);
     }
 
     #[test]

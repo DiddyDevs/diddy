@@ -1,0 +1,412 @@
+//! How far the messages of the open room have come: from the tap on the room over its first
+//! messages to the history above them. Answers arrive in any order, also for a room that was left
+//! or opened again since. The rule that matters: whoever sees no messages sees that they are
+//! coming, that they did not come, or that there are none.
+
+use diddy_core::PAGINATION_BATCH;
+
+use crate::timeline_model::LoadFailure;
+
+/// Messages that fill a tall window. Below that nothing can be scrolled, so older ones are asked
+/// for without anybody reaching the top.
+pub const FULL_ROWS: usize = 25;
+
+/// Pages asked for that way in a row while something shows: a room that thousands have joined would
+/// load all of it to fill a window with one folded row. Scrolling goes on from there.
+const FILL_PAGES: u8 = 10;
+
+/// Tells the answers to what the open room asked for from those to an earlier visit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Visit(u64);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    /// No room is open.
+    #[default]
+    Closed,
+    /// The core has yet to send the messages; `kept` ones from before show until then.
+    Opening { kept: bool },
+    /// They are there and follow what happens in the room.
+    Open,
+    /// They did not come, and why.
+    Failed(String),
+}
+
+/// A request for messages at one end of the timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Idle,
+    Loading,
+    /// Not asked for again before the user scrolls or retries, or the connection is back.
+    Failed,
+}
+
+/// What to do about messages that did not come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    Nothing,
+    /// Open the live timeline.
+    Open,
+    /// Ask for older messages with [`Loading::start_older`].
+    Older,
+}
+
+/// What stands where the messages belong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The messages, or the start of a room without any.
+    Rows,
+    /// Placeholders: messages are on their way.
+    Placeholders,
+    /// That they did not come, with a button to try again.
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loading {
+    visit: Visit,
+    stage: Stage,
+    /// The messages around an event, instead of the live timeline.
+    around: bool,
+    /// What the core goes on sending until it has the messages around an event, and after it
+    /// could not get them: those around another event (`true`), the live ones, or nothing.
+    before: Option<bool>,
+    older: Page,
+    newer: Page,
+    reached_start: bool,
+    /// Pages that [`Self::fill`] asked for since the user scrolled.
+    filled: u8,
+}
+
+impl Loading {
+    /// The room is left.
+    pub fn close(&mut self) {
+        self.begin(Stage::Closed, false);
+    }
+
+    /// The live timeline is asked for. `kept`: messages from an earlier visit show meanwhile.
+    pub fn open(&mut self, kept: bool) -> Visit {
+        self.begin(Stage::Opening { kept }, false)
+    }
+
+    /// The messages around an event are asked for instead.
+    pub fn open_around(&mut self) -> Visit {
+        let before = match self.stage {
+            Stage::Open => Some(self.around),
+            Stage::Opening { .. } if self.around => self.before,
+            _ => None,
+        };
+        let visit = self.begin(Stage::Opening { kept: false }, true);
+        self.before = before;
+        visit
+    }
+
+    fn begin(&mut self, stage: Stage, around: bool) -> Visit {
+        *self = Self {
+            visit: Visit(self.visit.0 + 1),
+            stage,
+            around,
+            ..Self::default()
+        };
+        self.visit
+    }
+
+    /// Whether an answer is to something that was asked during this visit.
+    fn answers(&self, visit: Visit) -> bool {
+        visit == self.visit
+    }
+
+    /// The core sent all messages it has. Whether they replace kept ones.
+    pub fn snapshot(&mut self) -> bool {
+        let kept = self.is_kept();
+        self.stage = Stage::Open;
+        // The core may have built the timeline again since, with only the newest messages.
+        self.reached_start = false;
+        kept
+    }
+
+    /// The live timeline could not be opened. Whether that is news.
+    pub fn open_failed(&mut self, visit: Visit, why: String) -> bool {
+        let waits = self.answers(visit) && matches!(self.stage, Stage::Opening { .. });
+        if waits {
+            self.stage = Stage::Failed(why);
+        }
+        waits
+    }
+
+    /// The messages around an event could not be loaded: the core goes on sending what the room
+    /// showed before. Where that was nothing, the live timeline has to be opened.
+    pub fn around_failed(&mut self, visit: Visit) -> Again {
+        if !self.answers(visit) || !matches!(self.stage, Stage::Opening { .. }) {
+            return Again::Nothing;
+        }
+        if self.before.is_none() {
+            return Again::Open;
+        }
+        self.around = self.before == Some(true);
+        self.stage = Stage::Open;
+        Again::Nothing
+    }
+
+    /// Asks for older messages, unless there is nothing to ask for now.
+    pub fn start_older(&mut self) -> Option<Visit> {
+        let ask = self.stage == Stage::Open && self.older == Page::Idle && !self.reached_start;
+        ask.then(|| {
+            self.older = Page::Loading;
+            self.visit
+        })
+    }
+
+    /// [`Self::start_older`] while the `rows` there are do not fill the window.
+    pub fn fill(&mut self, rows: usize) -> Option<Visit> {
+        if rows >= FULL_ROWS || (rows > 0 && self.filled >= FILL_PAGES) {
+            return None;
+        }
+        let visit = self.start_older()?;
+        self.filled = self.filled.saturating_add(1);
+        Some(visit)
+    }
+
+    /// How many events to ask for: more at a time where the pages before have not filled the
+    /// window, as in a room of updates that the settings hide. Each takes a round trip.
+    pub fn page_size(&self) -> u16 {
+        match self.filled {
+            0 | 1 => PAGINATION_BATCH,
+            _ => 100,
+        }
+    }
+
+    /// Older messages have come, `Ok(true)` with the start of the room, or not. Whether that
+    /// concerns what is shown.
+    pub fn older_done(&mut self, visit: Visit, result: Result<bool, ()>) -> bool {
+        if !self.answers(visit) {
+            return false;
+        }
+        self.older = match result {
+            Ok(_) => Page::Idle,
+            Err(()) => Page::Failed,
+        };
+        self.reached_start |= result == Ok(true);
+        true
+    }
+
+    /// Asks for newer messages, which only a timeline around an event lacks.
+    pub fn start_newer(&mut self) -> Option<Visit> {
+        let ask = self.stage == Stage::Open && self.around && self.newer == Page::Idle;
+        ask.then(|| {
+            self.newer = Page::Loading;
+            self.visit
+        })
+    }
+
+    pub fn newer_done(&mut self, visit: Visit, result: Result<bool, ()>) -> bool {
+        if !self.answers(visit) {
+            return false;
+        }
+        self.newer = match result {
+            Ok(_) => Page::Idle,
+            Err(()) => Page::Failed,
+        };
+        true
+    }
+
+    /// The first item is the start of the room.
+    pub fn saw_start(&mut self) {
+        self.reached_start = true;
+    }
+
+    /// The user scrolls: what failed may be asked for again.
+    pub fn scrolled(&mut self) {
+        self.filled = 0;
+        for page in [&mut self.older, &mut self.newer] {
+            if *page == Page::Failed {
+                *page = Page::Idle;
+            }
+        }
+    }
+
+    /// The user wants what failed again, or the connection is back.
+    pub fn again(&mut self) -> Again {
+        if matches!(self.stage, Stage::Failed(_)) {
+            return Again::Open;
+        }
+        let older = self.older == Page::Failed;
+        self.scrolled();
+        if older { Again::Older } else { Again::Nothing }
+    }
+
+    /// Whether the messages are there and follow the room.
+    pub fn is_open(&self) -> bool {
+        self.stage == Stage::Open
+    }
+
+    /// Whether changes belong to the messages that are there. Those of a room that was left come
+    /// late, and have nothing to do with what shows until its messages are sent again.
+    pub fn takes_changes(&self) -> bool {
+        self.is_open() || (self.around && self.before.is_some())
+    }
+
+    /// Whether the core has yet to send the messages.
+    pub fn is_opening(&self) -> bool {
+        matches!(self.stage, Stage::Opening { .. })
+    }
+
+    /// Whether messages of an earlier visit show until the core sends them.
+    pub fn is_kept(&self) -> bool {
+        self.stage == Stage::Opening { kept: true }
+    }
+
+    pub fn is_around(&self) -> bool {
+        self.around
+    }
+
+    pub fn reached_start(&self) -> bool {
+        self.reached_start
+    }
+
+    pub fn loads_older(&self) -> bool {
+        self.older == Page::Loading
+    }
+
+    /// Whether older messages can still come without the user doing anything.
+    pub fn has_older(&self) -> bool {
+        !self.reached_start && self.older != Page::Failed
+    }
+
+    /// What did not come and why, if the user has to know.
+    pub fn failure(&self) -> Option<(LoadFailure, Option<&str>)> {
+        if let Stage::Failed(why) = &self.stage {
+            return Some((LoadFailure::Open, Some(why)));
+        }
+        let pages = [self.older, self.newer];
+        (pages.contains(&Page::Failed) && !self.reached_start && !self.loads_older())
+            .then_some((LoadFailure::History, None))
+    }
+
+    /// What to show, with or without a `visible` message.
+    pub fn body(&self, visible: bool) -> Body {
+        if visible || self.stage == Stage::Closed {
+            return Body::Rows;
+        }
+        if self.failure().is_some() {
+            return Body::Failed;
+        }
+        if self.is_open() && self.reached_start {
+            return Body::Rows;
+        }
+        Body::Placeholders
+    }
+}
+
+#[cfg(test)]
+mod spec;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened() -> Loading {
+        let mut loading = Loading::default();
+        loading.open(false);
+        loading.snapshot();
+        loading
+    }
+
+    #[test]
+    fn an_empty_room_shows_placeholders_until_its_start_is_there() {
+        let mut loading = Loading::default();
+        assert_eq!(loading.body(false), Body::Rows);
+        loading.open(false);
+        assert_eq!(loading.body(false), Body::Placeholders);
+        // The core has nothing yet: that is not an empty room.
+        assert!(!loading.snapshot());
+        assert_eq!(loading.body(false), Body::Placeholders);
+        let visit = loading.fill(0).unwrap();
+        assert_eq!(loading.fill(0), None);
+        assert_eq!(loading.body(false), Body::Placeholders);
+        assert!(loading.older_done(visit, Ok(true)));
+        assert_eq!(loading.body(false), Body::Rows);
+        assert_eq!(loading.fill(0), None);
+    }
+
+    #[test]
+    fn messages_that_did_not_come_can_be_asked_for_again() {
+        let mut loading = opened();
+        let visit = loading.fill(3).unwrap();
+        loading.older_done(visit, Err(()));
+        assert_eq!(loading.body(false), Body::Failed);
+        assert_eq!(loading.body(true), Body::Rows);
+        assert_eq!(loading.failure(), Some((LoadFailure::History, None)));
+        assert_eq!(loading.fill(3), None);
+        assert_eq!(loading.again(), Again::Older);
+        assert!(loading.start_older().is_some());
+
+        let mut loading = Loading::default();
+        let visit = loading.open(true);
+        assert!(loading.open_failed(visit, "offline".into()));
+        assert_eq!(loading.body(false), Body::Failed);
+        assert_eq!(
+            loading.failure(),
+            Some((LoadFailure::Open, Some("offline")))
+        );
+        assert_eq!(loading.again(), Again::Open);
+    }
+
+    #[test]
+    fn a_failed_jump_goes_back_to_what_was_shown_or_opens_the_room() {
+        let mut loading = opened();
+        let visit = loading.open_around();
+        assert_eq!(loading.around_failed(visit), Again::Nothing);
+        assert!(loading.is_open() && !loading.is_around());
+
+        // Straight from a notification there is nothing to go back to.
+        let mut loading = Loading::default();
+        let visit = loading.open_around();
+        assert_eq!(loading.around_failed(visit), Again::Open);
+    }
+
+    #[test]
+    fn answers_to_an_earlier_visit_change_nothing() {
+        let mut loading = opened();
+        let old = loading.start_older().unwrap();
+        let old_open = loading.open(false);
+        loading.close();
+        loading.open(false);
+        loading.snapshot();
+        let new = loading.start_older().unwrap();
+        assert!(!loading.older_done(old, Ok(true)));
+        assert!(!loading.open_failed(old_open, String::new()));
+        assert!(loading.loads_older() && !loading.reached_start());
+        assert!(loading.older_done(new, Ok(false)));
+    }
+
+    #[test]
+    fn a_room_of_folded_updates_is_not_loaded_to_its_start() {
+        let mut loading = opened();
+        let mut page = |rows| {
+            let visit = loading.fill(rows)?;
+            loading.older_done(visit, Ok(false)).then_some(())
+        };
+        assert_eq!(
+            std::iter::from_fn(|| page(1)).count(),
+            usize::from(FILL_PAGES)
+        );
+        assert_eq!(loading.page_size(), 100);
+        let mut page = |rows| {
+            let visit = loading.fill(rows)?;
+            loading.older_done(visit, Ok(false)).then_some(())
+        };
+        // Nothing to see at all is another matter.
+        assert!(page(0).is_some());
+        loading.scrolled();
+        assert_eq!(loading.page_size(), PAGINATION_BATCH);
+        assert!(loading.fill(1).is_some());
+    }
+
+    #[test]
+    fn a_window_that_is_full_asks_for_nothing() {
+        assert_eq!(opened().fill(FULL_ROWS), None);
+        assert!(opened().fill(FULL_ROWS - 1).is_some());
+    }
+}

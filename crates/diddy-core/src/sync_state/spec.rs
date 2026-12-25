@@ -181,6 +181,8 @@ struct Sync {
 enum Step {
     Start,
     Stop,
+    /// The device wakes up.
+    Wake,
     /// The service goes offline, after a long run or a short one.
     Fails(bool),
     PauseEnds,
@@ -205,7 +207,7 @@ impl Model for Retry {
     fn actions(&self, state: &Sync) -> Vec<Step> {
         let mut actions = Vec::new();
         if state.commands < COMMANDS {
-            actions.extend([Step::Start, Step::Stop]);
+            actions.extend([Step::Start, Step::Stop, Step::Wake]);
         }
         if state.on && state.failures < FAILURES {
             actions.extend([Step::Fails(false), Step::Fails(true)]);
@@ -234,6 +236,13 @@ impl Model for Retry {
                 state.pacer.stop();
                 (state.on, state.asked_for) = (false, false);
                 state.pauses.clear();
+            }
+            Step::Wake => {
+                state.commands += 1;
+                if state.pacer.woke() {
+                    state.on = true;
+                    state.pauses.clear();
+                }
             }
             Step::Fails(after_a_long_run) => {
                 state.failures += 1;
@@ -269,6 +278,13 @@ impl Model for Retry {
                 "a sync that was asked for is running again in the end",
                 "◇□ (asked_for ⇒ on)",
                 |_, s: &Sync| !s.asked_for || s.on,
+            ),
+            Rule::step(
+                "waking starts a sync that was asked for at once, also in a pause",
+                "□ (wake ∧ asked_for ⇒ on′)",
+                |_, before: &Sync, step: &Step, after: &Sync| {
+                    !matches!(step, Step::Wake) || !before.asked_for || after.on
+                },
             ),
             Rule::always(
                 "only the first failure in a row is retried at once",

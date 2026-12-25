@@ -117,6 +117,8 @@ pub(crate) enum Command {
     },
     /// From now on files can be shared as on a phone. The system is slow and takes them all.
     Sharing,
+    /// The computer wakes up, or a phone app comes back from the background.
+    Wake,
     Quit,
 }
 
@@ -337,6 +339,10 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             cx.refresh_windows();
             Ok(json!({}))
         }),
+        Command::Wake => {
+            cx.update(crate::wake::woke);
+            Ok(json!({}))
+        }
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));

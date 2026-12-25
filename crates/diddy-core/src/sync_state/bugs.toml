@@ -62,3 +62,17 @@ file = "sync_state.rs"
 find = "std::mem::take(&mut self.pausing)"
 plant = "false"
 rule = "a sync that was asked for is running again in the end"
+
+[[bug]]
+name = "sync-wake-starts-a-stopped-sync"
+file = "sync_state.rs"
+find = "self.wanted.then(|| self.start()).is_some()"
+plant = "{ self.start(); true }"
+rule = "a stopped sync stays stopped"
+
+[[bug]]
+name = "sync-wake-remembers-old-failures"
+file = "sync_state.rs"
+find = "self.wanted.then(|| self.start()).is_some()"
+plant = "self.wanted"
+rule = "the first failure is retried at once"
