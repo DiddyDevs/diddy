@@ -7,7 +7,7 @@ use std::rc::Rc;
 use diddy_core::retention::now_ms;
 use diddy_core::{
     Core, CoreEvent, EventContent, EventItem, ItemKind, Outgoing, RoomPermissions, RoomSenders,
-    SendState, TimelineFilter, TimelineItem, TimelineUpdate,
+    SendState, SyncState, TimelineFilter, TimelineItem, TimelineUpdate,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -165,6 +165,14 @@ impl ThreadPanel {
             // The computer may have slept.
             this.expire(cx);
             this.mark_read(window.is_window_active(), cx)
+        })
+        .detach();
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            // The connection is back: does again what failed without it.
+            if matches!(event, CoreEvent::Sync(SyncState::Running)) {
+                this.retry_load(cx);
+                this.mark_read(window.is_window_active(), cx);
+            }
         })
         .detach();
         // The workspace draws the panel as a cached view (#559), so it
@@ -460,7 +468,14 @@ impl ThreadPanel {
         let request = self
             .core
             .mark_thread_read(self.room_id.clone(), self.root_event_id.clone());
-        Self::detach(cx, request, "marking the thread as read");
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                tracing::warn!("marking the thread as read failed: {err:#}");
+                // The next scroll, activation or connection tries again.
+                this.update(cx, |this, _| this.last_read_event = None).ok();
+            }
+        })
+        .detach();
     }
 
     fn retry(&self, transaction_id: String, cx: &mut Context<Self>) {
