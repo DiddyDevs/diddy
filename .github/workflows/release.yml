@@ -30,7 +30,7 @@ name: Release
 # crates/xtask/src/gate.rs).
 #
 # Jobs: plan → inputs (versioned Cargo files, notices, Windows icon; release-inputs.yml) → the
-# platform builds (release-linux/-macos/-windows.yml) → publish. A run that failed only because
+# platform builds (release-linux/-macos/-ios/-windows.yml) → publish. A run that failed only because
 # GitHub had no runner for a job is re-run by retry.yml, which keeps the finished builds.
 
 on:
@@ -113,6 +113,8 @@ jobs:
       verified: ${{ steps.plan.outputs.verified }}
       channel: ${{ steps.plan.outputs.channel }}
       ref: ${{ steps.plan.outputs.ref }}
+      ios: ${{ steps.plan.outputs.ios }}
+      ios_tag: ${{ steps.plan.outputs.ios_tag }}
       version: ${{ steps.plan.outputs.version }}
       next_version: ${{ steps.plan.outputs.next_version }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -178,6 +180,17 @@ jobs:
     name: macOS
     needs: [plan, inputs]
     uses: ./.github/workflows/release-macos.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+      inputs-artifact: release-inputs
+
+  # A nightly has the app only when something it is built from changed since the last release
+  # with one (crates/xtask/src/ios.rs). Stable releases and previews always have it.
+  ios:
+    name: iOS
+    needs: [plan, inputs]
+    if: needs.plan.outputs.ios == 'true'
+    uses: ./.github/workflows/release-ios.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
       inputs-artifact: release-inputs
@@ -301,10 +314,12 @@ jobs:
   # job skips everything after it by default.
   release:
     name: Publish GitHub release
-    needs: [plan, checks, linux, macos, windows]
+    needs: [plan, checks, linux, macos, ios, windows]
     if: >-
       !cancelled() && needs.linux.result == 'success' && needs.macos.result == 'success' &&
       needs.windows.result == 'success' &&
+      (needs.ios.result == 'success' ||
+       (needs.ios.result == 'skipped' && needs.plan.outputs.ios == 'false')) &&
       (needs.checks.result == 'success' ||
        (needs.checks.result == 'skipped' && needs.plan.outputs.verified == 'true'))
     runs-on: ubuntu-24.04
@@ -318,6 +333,8 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       REF: ${{ needs.plan.outputs.ref }}
       PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+      IOS: ${{ needs.plan.outputs.ios }}
+      IOS_TAG: ${{ needs.plan.outputs.ios_tag }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -339,7 +356,9 @@ jobs:
         working-directory: dist
         run: |
           missing=0
-          for pattern in '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
+          ios=()
+          if [ "$IOS" = true ]; then ios=('*-ios.ipa'); fi
+          for pattern in "${ios[@]}" '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
             '*_arm64.deb' '*.aarch64.rpm' '*-aarch64.AppImage' '*-aarch64.flatpak' '*-windows-arm64-setup.exe' \
             '*-macos-arm64.dmg' '*-windows-x64-setup.exe' 'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
@@ -376,15 +395,24 @@ jobs:
           Built from \`$REF\`.
           EOF
           else
+            if [ "$IOS" = true ]; then
+              ipa=", \`.ipa\` (iPhone and iPad, iOS 16 or newer)"
+              phones="iPhone and iPad: AltStore, SideStore, Sideloadly or xtool sign the \`.ipa\` with your own Apple ID
+          and install it. With a free Apple ID it has to be signed again every 7 days."
+            else
+              ipa=
+              phones="iPhone and iPad: the app did not change since [$IOS_TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$IOS_TAG), get it there."
+            fi
             cat > notes.md <<EOF
           ### Installers
 
           \`.dmg\` (macOS, Apple silicon), \`-setup.exe\` (Windows, x64 and ARM64), \`.deb\`, \`.rpm\`, \`.AppImage\` and
-          \`.flatpak\` (Linux, x86_64 and ARM64). Checksums are in \`SHA256SUMS\`.
+          \`.flatpak\` (Linux, x86_64 and ARM64)$ipa. Checksums are in \`SHA256SUMS\`.
 
           The installers are not code-signed. macOS: open Diddy once, then System Settings →
           Privacy & Security → "Open Anyway" (or \`xattr -dr com.apple.quarantine /Applications/Diddy.app\`).
           Windows SmartScreen: "More info" → "Run anyway".
+          $phones
 
           Diddy is licensed under AGPL-3.0-only. Source code of this release:
           [\`${REF:0:12}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$REF) (also as the archives

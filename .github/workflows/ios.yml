@@ -1,7 +1,8 @@
 name: iOS app
 
 # The app for iPhone and iPad as an unsigned .ipa: whoever installs it signs it with their own Apple
-# ID (packaging/ios/build-ipa.sh says how). Only by hand, as macOS runners are scarce.
+# ID (packaging/ios/build-ipa.sh says how). By hand, to try a branch on a device; the releases have
+# theirs from release-ios.yml.
 #   gh workflow run ios.yml --ref <branch>
 
 on:

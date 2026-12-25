@@ -19,7 +19,7 @@ use crate::{
         CiRun, Comparison, LastNightly, checks_decision, ci_state, is_automatic_nightly,
         nightly_gate, stable_tag_refusal,
     },
-    time,
+    ios, time,
     version::{
         Channel, channel_of_tag, is_plain_release, next_nightly_number, next_patch,
         nightly_target_version, nightly_version, parse, preview_version, previous_tag,
@@ -101,6 +101,22 @@ fn published_releases() -> Result<Vec<Release>> {
         "tagName,publishedAt",
     ])?;
     Ok(serde_json::from_str(&json)?)
+}
+
+/// The newest published release that has the app for iPhone and iPad. Looks at the last ones
+/// only: without it, the app is built, which is never wrong.
+fn last_ios_release(repo: &str) -> Result<Option<String>> {
+    let tags = gh(&[
+        "api",
+        &format!("repos/{repo}/releases?per_page=100"),
+        "--jq",
+        &format!(
+            "[.[] | select(.draft | not) | select(any(.assets[]; .name | endswith(\"{}\")))] \
+             | sort_by(.published_at) | last | .tag_name // empty",
+            ios::ASSET
+        ),
+    ])?;
+    Ok((!tags.is_empty()).then_some(tags))
 }
 
 fn latest_nightly(releases: &[Release]) -> Result<Option<LastNightly>> {
@@ -295,6 +311,16 @@ pub fn run() -> Result<()> {
         return output(&[("release", "false".into())]);
     }
 
+    let last_ios = if channel == Channel::Nightly {
+        last_ios_release(&repo)?
+    } else {
+        None
+    };
+    let ios = ios::decide(channel, last_ios.as_deref(), || {
+        compare(&repo, last_ios.as_deref().unwrap_or_default(), &git_ref)
+    })?;
+    notice(&ios.reason);
+
     let tag = format!("v{version}");
     let short_sha: String = git_ref.chars().take(12).collect();
     let plain = channel == Channel::Stable && is_plain_release(&version);
@@ -303,6 +329,9 @@ pub fn run() -> Result<()> {
         ("verified", checks.verified.to_string()),
         ("channel", channel.to_string()),
         ("ref", git_ref),
+        ("ios", ios.build.to_string()),
+        // Where the app is when this release has none.
+        ("ios_tag", last_ios.unwrap_or_default()),
         ("version", version.clone()),
         // The version main moves to after this stable ships; `finalize` uses it. Nightly and
         // preview runs compute it as well and simply do not use it.

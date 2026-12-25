@@ -35,8 +35,9 @@ System packages:
 
 ## Installers
 
-Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported) and a `-setup.exe` (Windows); [`release.yml`](.github/workflows/release.yml) explains the channels.
+Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported), a `-setup.exe` (Windows) and an `.ipa` (iPhone and iPad, iOS 16 or newer; a nightly has it only when that app changed); [`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
+The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
 
 ## Nix and NixOS
 
