@@ -780,6 +780,7 @@ impl ReactionPicker {
         on_event: impl Fn(&mut V, &str, &EmojiPickerEvent, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
+        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
         let target = event_id;
         let subscription = cx.subscribe_in(
             &picker,
