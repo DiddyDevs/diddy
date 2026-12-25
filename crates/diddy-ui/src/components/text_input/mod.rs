@@ -642,6 +642,24 @@ impl TextInput {
         self.edit(range, text, EditKind::Atomic, window, cx);
     }
 
+    /// Takes over what the system's field in this one's place holds, with its selection in UTF-16
+    /// units.
+    pub(crate) fn take_typed(
+        &mut self,
+        text: &str,
+        selection: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content.as_ref() != text {
+            self.replace_range(0..self.content.len(), text, window, cx);
+        }
+        let selection = self.range_from_utf16(&selection);
+        if self.selected_range != selection {
+            self.select_range(selection, window, cx);
+        }
+    }
+
     /// Inserts `text` at the cursor, replacing the selection, as one undo step.
     pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let range = self.selected_range.clone();
@@ -1106,6 +1124,10 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        self.press_enter(cx);
+    }
+
+    pub(crate) fn press_enter(&mut self, cx: &mut Context<Self>) {
         cx.emit(InputEvent::PressEnter {
             shift: false,
             secondary: false,
@@ -2478,8 +2500,25 @@ impl Element for TextElement {
         {
             (native.field)(input.kind, input.masked);
         }
-        let kind = input.kind;
-        native::offer(kind, self.input.downgrade(), window.window_handle(), cx);
+        if !input.read_only {
+            let (kind, focused) = (input.kind, focus_handle.is_focused(window));
+            let field = |cx: &App| {
+                let input = self.input.read(cx);
+                native::FormField {
+                    id: self.input.entity_id().as_u64(),
+                    kind,
+                    secret: input.masked,
+                    label: input.placeholder.clone(),
+                    text: input.content.clone(),
+                    selection: input.range_to_utf16(&input.selected_range),
+                    focused,
+                    bounds,
+                    action: keyboard(kind, false, input.masked).input_action,
+                }
+            };
+            let handle = window.window_handle();
+            native::drawing_field(self.input.downgrade(), handle, cx, field, kind);
+        }
         self.hear_long_presses(bounds, window);
 
         let line_height = window.line_height();
@@ -2563,7 +2602,9 @@ fn keyboard(kind: FieldKind, multiline: bool, masked: bool) -> TextInputConfigur
         input_action: match kind {
             _ if multiline => TextInputAction::Unspecified,
             FieldKind::Search => TextInputAction::Search,
-            FieldKind::Username | FieldKind::Email => TextInputAction::Next,
+            FieldKind::Username | FieldKind::NewPassword | FieldKind::Email => {
+                TextInputAction::Next
+            }
             FieldKind::Password | FieldKind::Address => TextInputAction::Go,
             _ => TextInputAction::Done,
         },

@@ -3,6 +3,14 @@
 #[cfg(target_os = "ios")]
 mod app;
 #[cfg(target_os = "ios")]
+mod background;
+#[cfg(any(target_os = "ios", test))]
+mod form;
+#[cfg(target_os = "ios")]
+mod form_fields;
+#[cfg(any(target_os = "ios", test))]
+mod keep_alive;
+#[cfg(target_os = "ios")]
 mod share;
 #[cfg(target_os = "ios")]
 mod system;

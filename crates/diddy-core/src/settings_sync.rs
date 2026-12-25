@@ -348,6 +348,7 @@ mod tests {
         for key in [
             "font_scale",
             "show_notifications",
+            "stay_connected",
             "notification_content",
             "notification_sounds",
             "sync_settings",

@@ -26,6 +26,11 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs, radius};
 use diddy_i18n::{t, t_mark};
 
+/// Whether the guide is open, or may still open for the account that was just signed in.
+pub(crate) struct GuideAhead(pub bool);
+
+impl gpui::Global for GuideAhead {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     pub icon: Icon,
@@ -367,6 +372,7 @@ impl OnboardingGuide {
         self.mine = None;
         self.saved = None;
         self.closed_for_session = false;
+        cx.set_global(GuideAhead(user_id.is_some()));
         cx.notify();
         if user_id.is_none() {
             return;
@@ -374,12 +380,16 @@ impl OnboardingGuide {
         self.scan(cx);
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(onboarding) = read.await else { return };
+            let Ok(onboarding) = read.await else {
+                cx.update(|_, cx| cx.set_global(GuideAhead(false))).ok();
+                return;
+            };
             this.update_in(cx, |this, _, cx| {
                 if this.user_id != user_id {
                     return;
                 }
                 let show = shows_guide(Some(&onboarding));
+                cx.set_global(GuideAhead(show));
                 this.onboarding = Some(onboarding);
                 if show {
                     this.ready_at = Some(Instant::now());
@@ -403,6 +413,7 @@ impl OnboardingGuide {
             return;
         };
         onboarding.finish();
+        cx.set_global(GuideAhead(false));
         self.save(cx);
     }
 
@@ -732,6 +743,7 @@ impl OnboardingGuide {
     fn escape(&mut self, cx: &mut Context<Self>) {
         if shows_guide(self.onboarding.as_ref()) {
             self.closed_for_session = true;
+            cx.set_global(GuideAhead(false));
             cx.notify();
         }
     }

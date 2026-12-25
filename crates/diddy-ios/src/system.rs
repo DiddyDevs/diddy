@@ -4,17 +4,20 @@
 use std::cell::Cell;
 
 use block2::RcBlock;
-use diddy_ui::native::{FieldKind, Haptic, IconAnswer, Native};
+use diddy_ui::native::{FieldKind, Haptic, IconAnswer, Native, Notice};
+use diddy_ui::phone_alerts::Access;
 use gpui_platform_ios::ios::{self, TextFieldKind};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyClass;
-use objc2::{MainThreadMarker, msg_send};
+use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
     AVAudioSessionModeDefault,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSBundle, NSDateFormatter, NSError, NSLocale, NSRunLoop, NSString};
+use objc2_foundation::{
+    NSBundle, NSDateFormatter, NSError, NSLocale, NSObjectProtocol, NSRunLoop, NSString,
+};
 use objc2_ui_kit::{
     UIAccessibilityIsReduceMotionEnabled, UIApplication, UIButton, UIControlEvents, UIView,
     UIWindow, UIWindowScene,
@@ -39,18 +42,41 @@ pub fn native() -> Native {
         edit_menu: |menu| ios::show_edit_menu(menu.at, menu.field),
         hour24,
         reduce_motion: || UIAccessibilityIsReduceMotionEnabled(),
-        app_icon,
+        form: crate::form_fields::drawn,
+        notify,
+        badge: |count| ios::set_badge(usize::try_from(count).unwrap_or(usize::MAX)),
+        notification_access: |ask| Box::pin(notification_access(ask)),
+        open_notification_settings: ios::open_notification_settings,
         set_app_icon,
     }
 }
 
-fn app_icon() -> Option<String> {
-    let main = MainThreadMarker::new()?;
-    let name = UIApplication::sharedApplication(main).alternateIconName()?;
-    Some(name.to_string())
+fn notify(notice: &Notice) {
+    let style = ios::NotificationStyle {
+        thread: Some(&notice.thread),
+        sound: notice.sound.as_deref(),
+        in_front: notice.in_front,
+    };
+    ios::show_notification(&notice.notification, style);
 }
 
-/// iOS shows a message of its own once the icon has changed.
+async fn notification_access(ask: bool) -> Access {
+    match ios::notification_access(ask).await {
+        ios::NotificationAccess::NotAsked => Access::NotAsked,
+        ios::NotificationAccess::Allowed => Access::Allowed,
+        ios::NotificationAccess::Denied => Access::Denied,
+    }
+}
+
+/// Where iOS looks for the sounds of notifications, beside the app itself.
+pub fn sound_folder() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::PathBuf::from(home).join("Library/Sounds"))
+}
+
+/// Until iOS 26.0 the call behind the public one changes the icon without a message about it, and
+/// as nobody reviews this app, it may take that. Later systems show the message themselves, and
+/// answer once the user has closed it.
 fn set_app_icon(name: Option<&'static str>, answer: IconAnswer) {
     let Some(main) = MainThreadMarker::new() else {
         return answer(Err("not on the main thread".into()));
@@ -70,7 +96,15 @@ fn set_app_icon(name: Option<&'static str>, answer: IconAnswer) {
         }
     });
     let name = name.map(NSString::from_str);
-    app.setAlternateIconName_completionHandler(name.as_deref(), Some(&done));
+    if app.respondsToSelector(sel!(_setAlternateIconName:completionHandler:)) {
+        // SAFETY: the same parameters as the public method.
+        unsafe {
+            let () =
+                msg_send![&*app, _setAlternateIconName: name.as_deref(), completionHandler: &*done];
+        }
+    } else {
+        app.setAlternateIconName_completionHandler(name.as_deref(), Some(&done));
+    }
 }
 
 /// Runs `call` on the main thread once what runs there now is done.
@@ -86,7 +120,7 @@ fn later(call: impl FnOnce() + 'static) {
     unsafe { NSRunLoop::mainRunLoop().performBlock(&block) };
 }
 
-fn field(kind: FieldKind) -> TextFieldKind {
+pub fn field(kind: FieldKind) -> TextFieldKind {
     match kind {
         FieldKind::Prose | FieldKind::Name => TextFieldKind::Text,
         FieldKind::Search => TextFieldKind::Search,
@@ -98,19 +132,6 @@ fn field(kind: FieldKind) -> TextFieldKind {
         FieldKind::Code => TextFieldKind::OneTimeCode,
         FieldKind::Exact => TextFieldKind::Exact,
     }
-}
-
-/// Writes what a password manager chose into the sign-in, also where it has no cursor.
-pub fn fill_credentials(cx: &gpui::App) {
-    let cx = cx.to_async();
-    ios::on_autofill(move |kind, text| {
-        let kind = match kind {
-            TextFieldKind::Username => FieldKind::Username,
-            TextFieldKind::Password => FieldKind::Password,
-            _ => return,
-        };
-        cx.update(|cx| diddy_ui::native::fill(kind, &text, cx));
-    });
 }
 
 /// Whether the user's region or their setting writes 16:00: then the pattern for the hours has no
@@ -183,7 +204,7 @@ pub fn ask_for_screen() {
     }
 }
 
-fn key_window(main: MainThreadMarker) -> Option<Retained<UIWindow>> {
+pub fn key_window(main: MainThreadMarker) -> Option<Retained<UIWindow>> {
     UIApplication::sharedApplication(main)
         .connectedScenes()
         .into_iter()

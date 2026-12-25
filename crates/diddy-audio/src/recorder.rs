@@ -8,6 +8,7 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use tracing::warn;
 
+use crate::in_use::{Device, Using};
 use crate::voice_encode::{LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix};
 
 /// A finished recording.
@@ -73,6 +74,7 @@ impl VoiceRecorder {
             std::thread::Builder::new()
                 .name("diddy-voice".into())
                 .spawn(move || {
+                    let _using = Using::new(Device::Microphone);
                     let stream = open_input(wanted.as_deref(), messages);
                     match stream {
                         Ok((stream, rate)) => {

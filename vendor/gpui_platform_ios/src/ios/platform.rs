@@ -61,7 +61,8 @@ pub struct IosPlatform(Rc<IosPlatformState>);
 pub(crate) struct IosPlatformState {
     pub(super) application: IosApplicationState,
     background_executor: BackgroundExecutor,
-    foreground_executor: ForegroundExecutor,
+    pub(super) foreground_executor: ForegroundExecutor,
+    pub(super) notifications: super::notifications::Notifications,
     text_system: Arc<dyn PlatformTextSystem>,
     thermal_observer: RefCell<Option<ProcessInfoObserver>>,
     power_mode_observer: RefCell<Option<ProcessInfoObserver>>,
@@ -87,6 +88,7 @@ impl IosPlatform {
             application: IosApplicationState::default(),
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
+            notifications: Default::default(),
             text_system,
             thermal_observer: RefCell::new(None),
             power_mode_observer: RefCell::new(None),
@@ -201,6 +203,23 @@ impl Platform for IosPlatform {
             os: gpui::OperatingSystem::Ios,
             target: gpui::PlatformTarget::Native,
         }
+    }
+
+    // Diddy patch: the notifications of `notifications`.
+    fn show_system_notification(&self, notification: gpui::SystemNotification) {
+        super::notifications::show_notification(&notification, Default::default());
+    }
+
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
+        super::notifications::dismiss_notification(tag);
+        Task::ready(())
+    }
+
+    fn on_system_notification_response(
+        &self,
+        callback: Box<dyn FnMut(gpui::SystemNotificationResponse)>,
+    ) {
+        super::notifications::listen(&self.0, callback);
     }
 
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {

@@ -30,7 +30,7 @@ mod message_menu;
 mod message_search;
 mod myinstants;
 mod oauth;
-mod onboarding;
+pub(crate) mod onboarding;
 mod page_kit;
 mod pdf_viewer;
 pub(crate) mod phone;

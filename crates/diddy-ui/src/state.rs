@@ -18,8 +18,9 @@ use crate::account_start_model::{self, AccountStarts, has_started};
 use crate::audio::{AppSound, Audio};
 use crate::call_state::{self, CallOver, CallUiState, SessionChange, over_text};
 use crate::components::IdleTracker;
-use crate::desktop;
+use crate::desktop::{self, Alert};
 use crate::idle;
+use crate::phone_alerts;
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::search_model::SearchScope;
@@ -195,12 +196,12 @@ fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
 /// screen shows at once when the account is switched to.
 pub struct BackgroundSession {
     serial: u64,
-    core: Core,
+    pub(crate) core: Core,
     /// The account's name in the connection list, for while it is not
     /// signed in.
     name: String,
-    session: SessionState,
-    sync: SyncState,
+    pub(crate) session: SessionState,
+    pub(crate) sync: SyncState,
     rooms: Vec<RoomSummary>,
     spaces: Vec<SpaceSummary>,
     invites: Vec<InviteSummary>,
@@ -865,10 +866,9 @@ impl AppState {
                     let (title, body) = invite_notification(new);
                     let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
-                    desktop::show_invite_notification(&account.account_id(), title, body, cx);
-                    if let Some(audio) = cx.try_global::<Audio>() {
-                        audio.player.play(AppSound::Invitation);
-                    }
+                    let id = account.account_id();
+                    desktop::show_invite_notification(&id, title, body, true, cx);
+                    play_arrival(AppSound::Invitation, self.window_focused, cx);
                 } else if invites.len() < account.invites.len() {
                     desktop::dismiss_invite_notification(&account.account_id(), cx);
                 }
@@ -891,7 +891,8 @@ impl AppState {
                 if !account.session_expired && account.core.notifications_allowed_in(&call.room_id)
                 {
                     let account_id = account.account_id();
-                    announce_incoming_call(&account_id, Some(account.label()), &call, cx);
+                    let name = Some(account.label());
+                    announce_incoming_call(&account_id, name, &call, self.window_focused, cx);
                     let tag = desktop::notification_tag(&account_id, &call.room_id);
                     self.notified.note(tag, About::Call);
                 }
@@ -922,8 +923,13 @@ impl AppState {
                         .note_message(tag, event_id, thread_root, sent_ts_ms);
                     let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
-                    desktop::show_notification(&account_id, room_id, title, body, cx);
-                    play_message_sound(is_highlight, cx);
+                    let sound = message_sound(is_highlight);
+                    let alert = Alert {
+                        sound: Some(sound),
+                        behind: true,
+                    };
+                    desktop::show_notification(&account_id, room_id, title, body, alert, cx);
+                    play_arrival(sound, self.window_focused, cx);
                 }
                 return;
             }
@@ -1676,9 +1682,31 @@ impl AppState {
         self.dismiss_toast(key, cx);
     }
 
-    pub(crate) fn set_window_focused(&mut self, focused: bool) {
-        self.window_focused = focused;
+    /// Returns whether that is news: a phone says twice that the app has left the screen.
+    pub(crate) fn set_window_focused(&mut self, focused: bool) -> bool {
+        let changed = std::mem::replace(&mut self.window_focused, focused) != focused;
         self.update_focused_room();
+        changed
+    }
+
+    pub(crate) fn window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    /// A phone came to the front or left it while somebody calls: in front the app rings and
+    /// asks, behind other apps its notification does.
+    pub(crate) fn hand_over_ringing(&mut self, cx: &mut Context<Self>) {
+        self.sync_ringing(cx);
+        for call in self.calls.incoming().to_vec() {
+            if self.window_focused {
+                let tag = desktop::notification_tag(&self.core.account_id(), &call.room_id);
+                desktop::withdraw_notification(&tag, cx);
+            } else {
+                self.announce_incoming_call(&call, cx);
+            }
+        }
+        // The badge, and the question for notifications.
+        cx.notify();
     }
 
     /// Starts or stops the ringtone to match the incoming calls and the user's
@@ -1695,7 +1723,8 @@ impl AppState {
                 .background
                 .iter()
                 .any(|account| account.calls.should_ring(account.alerts_allowed()));
-        if self.calls.should_ring(allowed) || background_rings {
+        let here = phone_alerts::app_sounds(self.window_focused, cx);
+        if here && (self.calls.should_ring(allowed) || background_rings) {
             // Ignored while it is already ringing.
             audio.player.play(AppSound::CallRinging);
         } else {
@@ -1713,7 +1742,7 @@ impl AppState {
             return;
         }
         let account_id = self.core.account_id();
-        announce_incoming_call(&account_id, None, call, cx);
+        announce_incoming_call(&account_id, None, call, self.window_focused, cx);
         let tag = desktop::notification_tag(&account_id, &call.room_id);
         self.notified.note(tag, About::Call);
     }
@@ -1872,11 +1901,10 @@ impl AppState {
                             cx,
                         );
                     } else {
-                        desktop::show_invite_notification(&self.core.account_id(), title, body, cx);
+                        let id = self.core.account_id();
+                        desktop::show_invite_notification(&id, title, body, false, cx);
                     }
-                    if let Some(audio) = cx.try_global::<Audio>() {
-                        audio.player.play(AppSound::Invitation);
-                    }
+                    play_arrival(AppSound::Invitation, self.window_focused, cx);
                 } else if invites.len() < self.invites.len() {
                     // Accepted or declined, here or elsewhere: the notice is stale.
                     desktop::dismiss_invite_notification(&self.core.account_id(), cx);
@@ -2008,6 +2036,7 @@ impl AppState {
                 is_highlight,
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
+                    let sound = message_sound(is_highlight);
                     let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
                     self.notified
                         .note_message(tag, event_id, thread_root, sent_ts_ms);
@@ -2030,10 +2059,14 @@ impl AppState {
                             room_id,
                             title,
                             body,
+                            Alert {
+                                sound: Some(sound),
+                                behind: false,
+                            },
                             cx,
                         );
                     }
-                    play_message_sound(is_highlight, cx);
+                    play_arrival(sound, self.window_focused, cx);
                 }
                 return;
             }
@@ -2175,32 +2208,48 @@ impl AppState {
 
 /// Tells about an incoming call; `account` names an account in the
 /// background.
-fn announce_incoming_call(account_id: &str, account: Option<&str>, call: &IncomingCall, cx: &App) {
-    let (title, body) = call_state::incoming_notification(call);
+fn announce_incoming_call(
+    account_id: &str,
+    account: Option<&str>,
+    call: &IncomingCall,
+    window_focused: bool,
+    cx: &App,
+) {
+    let content = crate::settings::get(cx).notification_content;
+    let (title, body) = call_state::incoming_notification(call, content);
     let title = match account {
-        Some(account) => desktop::naming_account(
-            crate::settings::get(cx).notification_content,
-            &title,
-            account,
-        ),
+        Some(account) => desktop::naming_account(content, &title, account),
         None => title,
     };
-    desktop::show_notification(account_id, call.room_id.clone(), title, body, cx);
-    // A ring has its own sound, played by `sync_ringing`.
-    if call.kind == IncomingCallKind::Notify
-        && let Some(audio) = cx.try_global::<Audio>()
-    {
-        audio.player.play(AppSound::Notification);
+    let sound = match call.kind {
+        IncomingCallKind::Ring => AppSound::CallRinging,
+        IncomingCallKind::Notify => AppSound::Notification,
+    };
+    let alert = Alert {
+        sound: Some(sound),
+        behind: account.is_some(),
+    };
+    desktop::show_notification(account_id, call.room_id.clone(), title, body, alert, cx);
+    // A ring is played by `sync_ringing`.
+    if call.kind == IncomingCallKind::Notify {
+        play_arrival(sound, window_focused, cx);
     }
 }
 
-fn play_message_sound(is_highlight: bool, cx: &App) {
-    if let Some(audio) = cx.try_global::<Audio>() {
-        audio.player.play(if is_highlight {
-            AppSound::Mention
-        } else {
-            AppSound::Message
-        });
+fn message_sound(is_highlight: bool) -> AppSound {
+    if is_highlight {
+        AppSound::Mention
+    } else {
+        AppSound::Message
+    }
+}
+
+/// The sound of something that arrived, unless the notification has it.
+fn play_arrival(sound: AppSound, window_focused: bool, cx: &App) {
+    if phone_alerts::app_sounds(window_focused, cx)
+        && let Some(audio) = cx.try_global::<Audio>()
+    {
+        audio.player.play(sound);
     }
 }
 

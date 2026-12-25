@@ -8,15 +8,19 @@ The changes, each marked "Diddy patch":
 - `src/ios/files.rs`: `prompt_for_paths` opens the system's dialog for files, `prompt_for_new_path`
   gives a new file in the app's folder of the Files app, and `ios::pick_photos` opens the dialog for
   photos and videos. Upstream answers the first two with an error.
+- `src/ios/notifications.rs`: GPUI's system notifications, which upstream leaves out, with the sound,
+  the badge and the permission of a phone (`ios::show_notification`, `ios::set_badge`,
+  `ios::notification_access`). A tap that starts the app is kept until the app listens.
 - `src/ios/text_input.rs`: the field the keyboard sees. `ios::set_text_field` says what is typed into
   it (`TextFieldKind`), from which it has its content type, keyboard, quotes and secrecy;
   `ios::show_edit_menu` opens the system's menu over a text and does what it offers; the space bar
-  moves the cursor; `ios::on_autofill` hears what a password manager fills into the other field of a
-  sign-in, for which a hidden `UITextField` stands in. The keyboard learns of what the app changed
-  by itself, and grey predictions stay out of the text. The tokenizer is made once.
+  moves the cursor; `ios::set_keyboard_field` gives the keyboard to a `UITextField` of the app
+  instead, as password managers only know those. The keyboard learns of what the app changed by
+  itself, and grey predictions stay out of the text. The tokenizer is made once.
 - `src/ios/window.rs`, `src/ios/events.rs`: a touch has the phase of the message that brought it and
   is not held back at the edge of the screen; what the keyboard covers follows its curve in every
   frame; the back gesture also goes by its speed; two fingers send GPUI's `PinchEvent`.
+  A window is only active once its scene is.
 - `src/ios/application.rs`: the display link asks for up to 120 frames a second. `active_window`
   tells the window while the user is in the app; upstream always answers that there is none.
 - `src/ios/platform.rs`: pictures come from the pasteboard as well.

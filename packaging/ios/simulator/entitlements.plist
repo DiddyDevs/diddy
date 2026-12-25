@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What signing with an Apple ID gives an app, for the simulator, where nobody signs. -->
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>SIMULATOR0.app.diddy.ios</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>SIMULATOR0.app.diddy.ios</string>
+	</array>
+</dict>
+</plist>

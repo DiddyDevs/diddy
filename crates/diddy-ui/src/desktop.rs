@@ -1,3 +1,4 @@
+use diddy_audio::AppSound;
 use diddy_core::settings::NotificationContent;
 use diddy_core::{RoomSummary, SessionState};
 use gpui::{App, SystemNotification, SystemNotificationAction};
@@ -11,18 +12,24 @@ pub(crate) fn init(cx: &mut App) {
     #[cfg(target_os = "linux")]
     crate::linux_notifications::init(open_from_notification, cx);
     cx.on_system_notification_response(|response, cx| {
-        open_from_notification(response.tag.as_ref(), cx);
+        if crate::native::native(cx).is_some() {
+            crate::phone_alerts::tapped(response.tag.as_ref(), cx);
+        } else {
+            open_from_notification(response.tag.as_ref(), cx);
+        }
     });
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
-            AppState::global(cx).update(cx, |state, _| state.set_window_focused(false));
+            AppState::global(cx).update(cx, |state, _| {
+                state.set_window_focused(false);
+            });
         }
     })
     .detach();
 }
 
 /// A click on the notification with `tag`: opens what it is about.
-fn open_from_notification(tag: &str, cx: &mut App) {
+pub(crate) fn open_from_notification(tag: &str, cx: &mut App) {
     let state = AppState::global(cx);
     let (account, target) = parse_tag(tag);
     if let Some(account) = account
@@ -54,15 +61,30 @@ fn open_from_notification(tag: &str, cx: &mut App) {
     let app = state.read(cx);
     if matches!(app.session, SessionState::LoggedIn { .. })
         && !app.session_expired
-        && app.rooms.iter().any(|room| room.id == room_id)
+        // A phone may have started for this tap: its list is still to come.
+        && (app.phone || app.rooms.iter().any(|room| room.id == room_id))
     {
-        state.update(cx, |state, cx| state.select_room(room_id, cx));
+        state.update(cx, |state, cx| {
+            state.select_room_when_available(room_id, cx)
+        });
         show_main_window(cx);
     }
 }
 
+/// What a phone has to know of a notification. Elsewhere the app plays the sound itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Alert {
+    pub sound: Option<AppSound>,
+    /// It is for an account behind the one on screen, which shows nothing of it.
+    pub behind: bool,
+}
+
 /// Hands a notification to the system.
-fn post(notification: SystemNotification, cx: &App) {
+fn post(notification: SystemNotification, alert: Alert, cx: &App) {
+    let posted = crate::phone_alerts::post(notification, alert.sound, alert.behind, cx);
+    let Some(notification) = posted else {
+        return;
+    };
     // GPUI cannot withdraw on Linux, so those are posted here.
     #[cfg(target_os = "linux")]
     crate::linux_notifications::show("Diddy", notification, cx);
@@ -118,6 +140,7 @@ pub(crate) fn show_notification(
     room_id: String,
     title: String,
     body: String,
+    alert: Alert,
     cx: &App,
 ) {
     #[cfg(target_os = "linux")]
@@ -133,21 +156,28 @@ pub(crate) fn show_notification(
             label: diddy_i18n::t!("Open room").into(),
         }],
     };
-    post(notification, cx);
+    post(notification, alert, cx);
 }
 
 /// Target of the notification about new invitations; room ids start with
 /// `!`, so it never names a room.
 const INVITES_TAG: &str = "invites";
 
-pub(crate) fn show_invite_notification(account_id: &str, title: String, body: String, cx: &App) {
+pub(crate) fn show_invite_notification(
+    account_id: &str,
+    title: String,
+    body: String,
+    behind: bool,
+    cx: &App,
+) {
     let notification = SystemNotification {
         tag: notification_tag(account_id, INVITES_TAG).into(),
         title: title.into(),
         body: body.into(),
         actions: Vec::new(),
     };
-    post(notification, cx);
+    let sound = Some(AppSound::Invitation);
+    post(notification, Alert { sound, behind }, cx);
 }
 
 pub(crate) fn dismiss_invite_notification(account_id: &str, cx: &App) {

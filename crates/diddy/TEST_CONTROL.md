@@ -15,6 +15,9 @@ cargo build --profile ci -p diddy --features test-control
 | `DIDDY_TEST_CONTROL=<port>` | Listen on `127.0.0.1:<port>` (loopback only). Unset: nothing listens. |
 | `DIDDY_TEST_AUDIO_INPUT=<file.wav>` | The microphone reads this WAV (signed 16-bit PCM, mono or stereo, any rate; resampled to 48 kHz) in a loop, in real time, through the normal audio processing. No microphone permission is needed. Unset: the real device. |
 | `DIDDY_TEST_PHONE_SCREEN=1` | Sharing the screen waits for the recording extension of the iOS app on 127.0.0.1:47812 instead of recording this computer. `scripts/fake-broadcast.py` plays the extension. |
+| `DIDDY_TEST_HOMESERVER=<url>` | The homeserver the sign-in of the app for iPhone starts with. |
+| `DIDDY_TEST_SETTINGS=<json>` | The app for iPhone starts with these settings, if it has none yet, and without the introductions of a first start. |
+| `DIDDY_TEST_LOG=<file>` | The app for iPhone writes its log there. |
 | `DIDDY_PROFILE_DIR=<dir>` | A separate profile (existing). |
 | `DIDDY_LOG_DIR=<dir>` | A separate log folder (not feature-gated). |
 
@@ -45,6 +48,9 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 | `insets` | `top`, `bottom`, `keyboard?` | What a notch, a home indicator and a keyboard cover, in px, from now on. |
 | `sharing` | | From now on the picture viewer has its buttons to share and to save to the photos, as on an iPhone. |
 | `wake` | | What waking from sleep, or coming back from the background on a phone, does: the sync starts afresh. |
+| `open_settings` | `page?` (as `notifications`) | Opens the settings. |
+| `change_settings` | `values` | Changes settings by their names in `settings.json`, for example `{"stay_connected": false}`. |
+| `choose_icon` | `id` | What a press on an app icon in Settings, Appearance does. Returns the `app_icon` that is marked at once; `status` has it once the system took it. Needs open settings. |
 | `quit` | | Replies, then quits (leaving the call). |
 
 `encryption` has `own_device_cross_signed` (this device is verified by the account's cross-signing), `device`, `cross_signing {master, self_signing, user_signing, complete}`, `has_identity`, `recovery`, `backup`. Media keys are only accepted from cross-signed devices, so a call between two devices where one has `own_device_cross_signed: false` is expected to be silent.
@@ -75,6 +81,10 @@ Each meter is `{rms_dbfs, peak_dbfs, window_samples, frames, samples}`: RMS and 
 - `published_mic`: frames handed to LiveKit for publishing, after noise suppression and the soundboard mix (`diddy-call/src/microphone.rs`, `forward`). A muted microphone sends nothing, so `frames` stops growing.
 - `remote[]` and `participants[].audio_meter`: decoded PCM of each remote audio track after E2EE decryption (`session.rs`, receiving task of `start_receiving`). A meter exists only while the track is subscribed (`audio_track_subscribed`); frames that cannot be decrypted show up as no frames or silence.
 - `playback_mix`: what the playback callback hands to the output device (`audio.rs`, `MixSource::refill`).
+
+## iPhone
+
+`.github/workflows/ios-simulator.yml` builds the app for the simulator of an iPhone with this feature, starts a homeserver and runs the tests in `packaging/ios/simulator/DiddyUITests`, which use both real taps and this protocol. It keeps their screenshots.
 
 ## Client
 

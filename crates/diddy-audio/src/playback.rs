@@ -10,6 +10,7 @@ use rodio::mixer::{Mixer, MixerSource, mixer};
 use rodio::{ChannelCount, OutputStream, OutputStreamBuilder, Sample, SampleRate, Sink, Source};
 use web_time::Instant;
 
+use crate::in_use::{Device, Using};
 use crate::synthesis;
 use crate::track::{TrackSource, WeakTrack};
 use crate::{
@@ -127,10 +128,12 @@ struct Output {
     sounds: Mixer,
     playing: Arc<Playing>,
     watch: Watch,
+    _using: Using,
 }
 
 impl Output {
     fn open() -> Option<Self> {
+        let using = Using::new(Device::Speakers);
         let stream = open_stream()?;
         let config = stream.config();
         let (sounds, playing) = Playing::new(config.channel_count(), config.sample_rate());
@@ -140,6 +143,7 @@ impl Output {
             sounds,
             playing,
             watch: Watch::new(Instant::now()),
+            _using: using,
         })
     }
 

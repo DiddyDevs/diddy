@@ -3,6 +3,7 @@ use std::f32::consts::TAU;
 use rodio::buffer::SamplesBuffer;
 
 use crate::AppSound;
+use crate::decode::PcmClip;
 
 #[cfg(test)]
 pub(crate) const SOUNDS: [AppSound; 23] = [
@@ -37,6 +38,14 @@ const SAMPLE_RATE: u32 = 48_000;
 enum Wave {
     Sine,
     Triangle,
+}
+
+pub(crate) fn clip(sound: AppSound) -> PcmClip {
+    PcmClip {
+        sample_rate: SAMPLE_RATE,
+        channels: 1,
+        samples: synthesize(sound),
+    }
 }
 
 pub(crate) fn buffer(sound: AppSound) -> SamplesBuffer {

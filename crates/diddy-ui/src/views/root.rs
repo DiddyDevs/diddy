@@ -136,17 +136,22 @@ impl DiddyRoot {
         .detach();
         crate::hidden_window::follow(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            this.state.update(cx, |state, _| {
-                state.set_window_focused(window.is_window_active());
-            });
+            let focused = window.is_window_active();
+            let changed = this
+                .state
+                .update(cx, |state, _| state.set_window_focused(focused));
             if window.is_window_active() {
                 // Back from the settings of the phone, perhaps.
                 prefs::follow_system(cx);
+                crate::phone_alerts::refresh_access(cx);
+            }
+            if changed && crate::native::native(cx).is_some() {
+                this.state.update(cx, AppState::hand_over_ringing);
             }
         })
         .detach();
         state.update(cx, |state, _| {
-            state.set_window_focused(window.is_window_active())
+            state.set_window_focused(window.is_window_active());
         });
         let login = Self::new_login(window, cx);
         let core_generation = state.read(cx).core_generation();
@@ -313,6 +318,37 @@ impl DiddyRoot {
         self.open_settings(Some(Page::Profile), window, cx);
     }
 
+    /// Opens the settings on the page called `name`, as `notifications`. Whether there is one.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn show_settings_page(
+        &mut self,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let page = name.map(super::settings::page_named);
+        if page == Some(None) {
+            return false;
+        }
+        self.open_settings(page.flatten(), window, cx);
+        true
+    }
+
+    /// Presses an icon in the open settings. Returns the one that is marked then.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn choose_icon(
+        &mut self,
+        icon: &'static crate::app_icon::AppIcon,
+        cx: &mut Context<Self>,
+    ) -> Option<&'static str> {
+        self.settings.as_ref().map(|settings| {
+            settings.update(cx, |settings, cx| {
+                settings.choose_icon(icon, cx);
+                settings.shown_icon(cx)
+            })
+        })
+    }
+
     /// Opens the settings, on their first page or on `page`.
     fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
         // Only device appearance is available before signing in.
@@ -335,6 +371,19 @@ impl DiddyRoot {
             }
         };
         settings.update(cx, |settings, cx| settings.opened(page, window, cx));
+        cx.notify();
+    }
+
+    /// Closes what lies over the rooms, for a room that opens by itself.
+    pub(crate) fn close_what_covers_rooms(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(cx);
+        }
+        self.connections = None;
+        self.myinstants = None;
+        if self.intro.take().is_some() {
+            cx.set_global(IntroOpen(false));
+        }
         cx.notify();
     }
 
@@ -677,6 +726,7 @@ impl Render for DiddyRoot {
             .children(super::settings_notice::render(cx))
             .child(self.toasts.clone())
             .child(phone::long_press_menus())
+            .children(crate::native::follow_drawing(cx))
             .when_some(startup_stats::shown_text(cx), |el, text| {
                 el.child(
                     div()

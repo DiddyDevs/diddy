@@ -415,6 +415,8 @@ pub struct Settings {
     // Notifications and sounds
     /// Desktop notifications.
     pub show_notifications: bool,
+    /// A phone keeps running in the background, so that messages and calls arrive. Per device.
+    pub stay_connected: bool,
     /// How much of a message notifications show, in the app too. Per device.
     pub notification_content: NotificationContent,
     /// Play a sound when messages arrive.
@@ -568,6 +570,7 @@ impl Default for Settings {
             hour24_clock: false,
             date_format: DATE_FORMAT_DEFAULT.into(),
             show_notifications: true,
+            stay_connected: true,
             notification_content: NotificationContent::Full,
             notification_sounds: true,
             disabled_sounds: vec!["invitation".into()],
