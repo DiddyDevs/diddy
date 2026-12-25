@@ -1,11 +1,12 @@
 use diddy_i18n::{t, t_mark, tn};
-use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
-use matrix_sdk::ruma::events::{Mentions, relation::Reply};
+use matrix_sdk::ruma::events::Mentions;
+use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk::ruma::{EventId, OwnedUserId, UserId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::outgoing::{Mention, Outgoing, text_content};
+use crate::reply_relation::reply_relation;
 
 /// The feature flag of MSC4140 in `/versions`.
 pub const DELAYED_EVENTS_FEATURE: &str = "org.matrix.msc4140";
@@ -311,6 +312,9 @@ pub struct ScheduledReply {
     /// For the reply bar when the message is edited.
     pub sender: String,
     pub snippet: String,
+    /// The thread it is in, looked up when the answer is scheduled.
+    #[serde(default)]
+    pub thread_root: Option<String>,
 }
 
 /// A person or room named in the text.
@@ -599,7 +603,9 @@ pub fn message_content(
     if let Some(reply) = reply
         && let Ok(event_id) = EventId::parse(&reply.event_id)
     {
-        content.relates_to = Some(Relation::Reply(Reply::with_event_id(event_id)));
+        let thread_root = reply.thread_root.as_deref();
+        let thread_root = thread_root.and_then(|root| EventId::parse(root).ok());
+        content.relates_to = Some(reply_relation(event_id, thread_root));
         // The author of the message answered is told, as with a normal reply.
         if let Ok(user) = UserId::parse(reply.sender_id.as_str()) {
             let user: OwnedUserId = user;
@@ -1082,10 +1088,21 @@ mod tests {
             sender_id: "@bob:x".into(),
             sender: "Bob".into(),
             snippet: "hi".into(),
+            thread_root: None,
         };
         let content = message_content("ok".to_owned().into(), Some(&reply)).unwrap();
         assert_eq!(content["m.relates_to"]["m.in_reply_to"]["event_id"], "$abc");
         assert_eq!(content["m.mentions"]["user_ids"][0], "@bob:x");
+        assert!(content["m.relates_to"].get("rel_type").is_none());
+        // An answer to a message in a thread is sent to the thread.
+        let in_thread = ScheduledReply {
+            thread_root: Some("$root".into()),
+            ..reply.clone()
+        };
+        let content = message_content("ok".to_owned().into(), Some(&in_thread)).unwrap();
+        assert_eq!(content["m.relates_to"]["rel_type"], "m.thread");
+        assert_eq!(content["m.relates_to"]["event_id"], "$root");
+        assert_eq!(content["m.relates_to"]["m.in_reply_to"]["event_id"], "$abc");
         // A broken event id sends a plain message instead of a broken one.
         let broken = ScheduledReply {
             event_id: "nonsense".into(),
