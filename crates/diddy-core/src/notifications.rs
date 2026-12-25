@@ -8,7 +8,11 @@ use matrix_sdk::ruma::{
     events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
         receipt::{ReceiptEventContent, ReceiptThread, ReceiptType, SyncReceiptEvent},
-        room::message::{OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent},
+        room::message::{
+            EmoteMessageEventContent, MessageFormat, MessageType, NoticeMessageEventContent,
+            OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent,
+            TextMessageEventContent,
+        },
     },
     push::Action,
 };
@@ -18,6 +22,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::CoreEvent;
 use crate::events::{ReadMark, ReadThread};
+use crate::message_actions::quote_text;
 use crate::retention::is_expired;
 use crate::service::known_cutoff;
 use crate::settings::NotificationContent;
@@ -119,7 +124,7 @@ impl Notifications {
                     };
                     let content = raw.get_field::<Value>("content").ok().flatten();
                     let thread_root = content.as_ref().and_then(thread_root);
-                    let Some(preview) = message_preview(&event) else {
+                    let Some(preview) = &message_preview(&event) else {
                         return;
                     };
                     let room_id = room.room_id().as_str();
@@ -285,14 +290,30 @@ fn remember(recent: &Mutex<VecDeque<OwnedEventId>>, event_id: OwnedEventId) -> b
     true
 }
 
-fn message_preview(event: &AnySyncTimelineEvent) -> Option<&str> {
+fn message_preview(event: &AnySyncTimelineEvent) -> Option<String> {
     match event {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
             SyncMessageLikeEvent::Original(message),
-        )) => Some(message.content.body()),
+        )) => Some(match &message.content.msgtype {
+            MessageType::Text(TextMessageEventContent {
+                body, formatted, ..
+            })
+            | MessageType::Notice(NoticeMessageEventContent {
+                body, formatted, ..
+            })
+            | MessageType::Emote(EmoteMessageEventContent {
+                body, formatted, ..
+            }) => {
+                let html = formatted
+                    .as_ref()
+                    .filter(|formatted| formatted.format == MessageFormat::Html);
+                quote_text(body, html.map(|html| html.body.as_str()))
+            }
+            other => other.body().to_owned(),
+        }),
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
             SyncMessageLikeEvent::Original(_),
-        )) => Some(t!("Encrypted message")),
+        )) => Some(t!("Encrypted message").to_owned()),
         _ => None,
     }
 }
@@ -382,6 +403,37 @@ mod tests {
             MilliSecondsSinceUnixEpoch(uint!(101)),
             false
         ));
+    }
+
+    #[test]
+    fn a_notification_shows_what_the_message_shows() {
+        let preview = |content: Value| {
+            let event = serde_json::json!({
+                "type": "m.room.message", "event_id": "$a", "sender": "@ava:example.org",
+                "origin_server_ts": 1, "content": content,
+            });
+            message_preview(&serde_json::from_value(event).unwrap())
+        };
+        for kind in ["m.text", "m.notice", "m.emote"] {
+            let content = serde_json::json!({
+                "msgtype": kind, "body": "it is ||Dave||",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "it is <span data-mx-spoiler>Dave</span>",
+            });
+            assert_eq!(
+                preview(content).as_deref(),
+                Some("it is [Spoiler]"),
+                "{kind}"
+            );
+        }
+        let reply = serde_json::json!({
+            "msgtype": "m.text", "body": "> <@bob:example.org> where?\n\nhere",
+        });
+        assert_eq!(preview(reply).as_deref(), Some("here"));
+        let file = serde_json::json!({
+            "msgtype": "m.file", "body": "plan.pdf", "url": "mxc://example.org/a",
+        });
+        assert_eq!(preview(file).as_deref(), Some("plan.pdf"));
     }
 
     #[test]

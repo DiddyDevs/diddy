@@ -289,6 +289,16 @@ pub fn quote_text(body: &str, formatted_html: Option<&str>) -> String {
         .unwrap_or_else(|| strip_reply_fallback(body).to_owned())
 }
 
+/// [`quote_text`] for the raw fields of a message's content.
+pub(crate) fn raw_quote_text(
+    body: &str,
+    format: Option<&str>,
+    formatted_body: Option<&str>,
+) -> String {
+    let html = formatted_body.filter(|_| format == Some("org.matrix.custom.html"));
+    quote_text(body, html)
+}
+
 /// Tags that end a line of text.
 const LINE_TAGS: [&str; 17] = [
     "br",
