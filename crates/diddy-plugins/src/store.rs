@@ -412,18 +412,24 @@ fn put_in_place(
         return Err(err).context("could not move the old version out of the way");
     }
     let (old_data, new_data) = (old.join(DATA_DIR), staging.join(DATA_DIR));
+    // The new version may bring a `data` folder of its own: only what was moved goes back.
+    let mut moved = false;
     let placed = (|| {
         if old_data.is_dir() {
             fs::rename(&old_data, &new_data).context("could not keep the plugin's data")?;
+            moved = true;
         }
         fs::rename(staging, target).context("could not move the plugin into place")?;
         finish()
     })();
     if placed.is_err() {
-        for data in [new_data, target.join(DATA_DIR)] {
-            if updating && data.is_dir() {
-                fs::rename(data, &old_data).context("could not give back the plugin's data")?;
-            }
+        if moved {
+            let data = if new_data.is_dir() {
+                new_data
+            } else {
+                target.join(DATA_DIR)
+            };
+            fs::rename(data, &old_data).context("could not give back the plugin's data")?;
         }
         if target.exists() {
             fs::remove_dir_all(target).context("could not remove the new version")?;
@@ -972,6 +978,15 @@ mod tests {
         let missing = root.join("missing");
         put_in_place(root, &missing, &target, || Ok(())).expect_err("nothing to move");
         assert_eq!((read("version"), read(&votes)), ("old".into(), "12".into()));
+        assert_eq!(left_behind(), 0);
+
+        // The new version brings a folder where the data belongs.
+        let staging = new_version();
+        fs::create_dir(staging.join(DATA_DIR)).expect("mkdir");
+        fs::write(staging.join(DATA_DIR).join("plugin.wasm"), "").expect("entry");
+        put_in_place(root, &staging, &target, || Ok(())).expect_err("two data folders");
+        assert_eq!((read("version"), read(&votes)), ("old".into(), "12".into()));
+        fs::remove_dir_all(&staging).expect("as install does");
         assert_eq!(left_behind(), 0);
 
         let staging = new_version();
