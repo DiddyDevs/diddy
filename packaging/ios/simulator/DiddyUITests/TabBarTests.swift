@@ -16,7 +16,8 @@ final class TabBarTests: DiddyTest {
         // Other letters and pictures under its edges.
         drag(from: 600, to: 555)
         shot("2-scrolled")
-        try Control.send("change_settings", ["values": ["theme_mode": "light"]])
+        // The simulator is light.
+        try Control.send("change_settings", ["values": ["theme_mode": "system"]])
         pause(3)
         shot("3-light")
         try Control.send("change_settings", ["values": ["theme_mode": "dark"]])
