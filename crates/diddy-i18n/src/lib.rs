@@ -133,8 +133,11 @@ pub fn languages() -> Vec<Language> {
     if let Some(list) = &languages_read().list {
         return list.clone();
     }
-    let list = list_languages(&languages_read().own);
-    languages_write().list = Some(list.clone());
+    // Under one lock: the list would never get a file that is added while it
+    // is made.
+    let mut languages = languages_write();
+    let list = list_languages(&languages.own);
+    languages.list = Some(list.clone());
     list
 }
 
@@ -405,5 +408,37 @@ mod tests {
         assert!(remove_language("de"));
         assert_eq!(select("de"), "de");
         assert_eq!(t!("Language"), "Sprache");
+    }
+
+    /// The files are loaded in the background while the settings ask for the
+    /// list. A list made at that moment lacked the new file and was kept.
+    #[test]
+    fn a_file_added_while_the_list_is_made_is_in_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let file = file::parse(&GERMAN.replace("\"de\"", "\"qlr\"")).unwrap();
+        let done = AtomicBool::new(false);
+        let missing = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        languages();
+                    }
+                });
+            }
+            let missing = (0..100).find(|_| {
+                remove_language("qlr");
+                std::thread::sleep(Duration::from_micros(200));
+                add_language(file.clone());
+                // The other threads finish the lists they had begun.
+                std::thread::sleep(Duration::from_millis(5));
+                !languages().iter().any(|language| language.code == "qlr")
+            });
+            done.store(true, Ordering::Relaxed);
+            missing
+        });
+        remove_language("qlr");
+        assert_eq!(missing, None);
     }
 }
