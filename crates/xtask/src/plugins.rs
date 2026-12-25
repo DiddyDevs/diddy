@@ -5,14 +5,18 @@
 //! The build is reproducible: the same toolchain (`rust-toolchain.toml`) and the same sources
 //! give the same bytes, wherever the checkout and the Cargo home are, because their paths are
 //! remapped and the profile strips everything else that could differ.
+//!
+//! Cargo builds them in `plugins` below `CARGO_TARGET_DIR`, or else below `target`.
 
 use std::{
-    fs,
+    fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+
+use crate::target_dir;
 
 /// A plugin that ships with Diddy: its crate, and the name of the files in `assets/plugins`.
 struct Builtin {
@@ -39,8 +43,14 @@ const TARGET: &str = "wasm32-wasip2";
 const PROFILE: &str = "plugin";
 
 pub fn run(root: &Path, check: bool) -> Result<()> {
-    let target_dir = root.join("target").join("plugins");
-    build(root, &target_dir)?;
+    let target = target_dir::find(root)?;
+    let shared = !target_dir::is_own(&target, root);
+    let target_dir = target.join("plugins");
+    // Other checkouts that build here write the same files: held until ours are read.
+    fs::create_dir_all(&target_dir)?;
+    let lock = File::create(target_dir.join("xtask.lock"))?;
+    lock.lock().context("cannot lock the plugins' directory")?;
+    build(root, &target_dir, shared)?;
     let assets = root.join("assets").join("plugins");
     let mut stale = Vec::new();
     for builtin in BUILTINS {
@@ -80,7 +90,7 @@ pub fn run(root: &Path, check: bool) -> Result<()> {
     Ok(())
 }
 
-fn build(root: &Path, target_dir: &Path) -> Result<()> {
+fn build(root: &Path, target_dir: &Path, shared: bool) -> Result<()> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let cargo_home = cargo_home()?;
     let (sysroot, commit) = toolchain(root)?;
@@ -88,15 +98,23 @@ fn build(root: &Path, target_dir: &Path) -> Result<()> {
     // the `rust-src` component installed, rustc names the standard library's sources by their
     // place in the sysroot instead of `/rustc/<commit>`, as it does without (panic messages of
     // inlined code carry them): mapped back here.
-    let flags = [
+    let mut flags = vec![
         format!("--remap-path-prefix={}=/diddy", root.display()),
         format!("--remap-path-prefix={}=/cargo", cargo_home.display()),
         format!(
             "--remap-path-prefix={}=/rustc/{commit}",
             sysroot.join("lib/rustlib/src/rust").display()
         ),
-    ]
-    .join("\u{1f}");
+    ];
+    // What build scripts generate lies in the target directory, which is then not below `root`.
+    // Last, as the last prefix that matches wins.
+    if shared {
+        flags.push(format!(
+            "--remap-path-prefix={}=/diddy/target/plugins",
+            target_dir.display()
+        ));
+    }
+    let flags = flags.join("\u{1f}");
     let mut command = Command::new(cargo);
     command
         .current_dir(root)
