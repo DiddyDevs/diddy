@@ -1,5 +1,13 @@
 """What the Rust caches of checks.yml hold beyond the dependencies that rust-cache keeps.
 
+`rust_cache.py key` (before the cache is restored)
+    Makes the vendored crates part of the cache's key. rust-cache hashes Cargo.lock, the manifests
+    and every .cargo/config.toml, not the sources of vendor/: after a change there without one of
+    Cargo.lock main found "its" cache and saved no new one, and every run compiled the vendored
+    crate and all that depends on it, up to the whole Matrix SDK, until Cargo.lock changed. This
+    writes their hash into a .cargo/config.toml that only rust-cache reads. It is in the last part
+    of the key: a pull request that changes a vendored crate still restores main's cache.
+
 `rust_cache.py restored` (after the cache is restored)
     Lets Cargo reuse the vendored crates (vendor/) of the cache. Cargo compares modification
     times, and a checkout makes every source newer than any cached build, so these crates, which
@@ -14,7 +22,8 @@
       made restoring the cache slow. Only the build script of webrtc-sys reads them (the library
       itself is part of its rlib), and downloads them again should it have to run again.
 
-Run it in the workspace. $SOURCES names the list of vendored files, which the cache keeps.
+Run it in the workspace. $SOURCES names the list of vendored files, which the cache keeps (not
+needed for `key`).
 """
 
 import hashlib
@@ -25,18 +34,37 @@ from pathlib import Path
 
 OLD = 946_684_800  # 2000-01-01, older than any build
 
+# rust-cache hashes every `**/.cargo/config.toml`. Cargo reads only those above the directory it
+# runs in, so not this one.
+KEY_FILE = ".github/vendored-sources/.cargo/config.toml"
+
 
 def contents(workspace):
     """The SHA-256 of every file the vendored crates are built from, by its path in the workspace.
 
-    Clippy names its configuration as a source of every crate it checks.
+    Clippy names its configuration and the workspace's Cargo.toml as sources of every crate it
+    checks.
     """
-    paths = [workspace / "clippy.toml", *sorted((workspace / "vendor").rglob("*"))]
+    paths = [
+        workspace / "Cargo.toml",
+        workspace / "clippy.toml",
+        *sorted((workspace / "vendor").rglob("*")),
+    ]
     return {
         path.relative_to(workspace).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in paths
         if path.is_file()
     }
+
+
+def key(workspace):
+    """Writes the file that makes the vendored files part of the cache's key; returns their hash."""
+    lines = "".join(f"{digest} {name}\n" for name, digest in contents(workspace).items())
+    digest = hashlib.sha256(lines.encode()).hexdigest()
+    file = workspace / KEY_FILE
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f"# The vendored sources: {digest}\n", "utf-8", newline="\n")
+    return digest
 
 
 def restored(workspace, sources):
@@ -71,12 +99,14 @@ def save(workspace, sources):
 
 
 if __name__ == "__main__":
-    sources = Path(os.environ["SOURCES"]).expanduser()
-    if sys.argv[1:] == ["restored"]:
-        same, all_files = restored(Path.cwd(), sources)
+    command = sys.argv[1:]
+    if command == ["key"]:
+        print(f"The vendored sources: {key(Path.cwd())}")
+    elif command == ["restored"]:
+        same, all_files = restored(Path.cwd(), Path(os.environ["SOURCES"]).expanduser())
         print(f"{same} of {all_files} sources of the vendored crates are the ones in the cache.")
-    elif sys.argv[1:] == ["save"]:
-        for path in save(Path.cwd(), sources):
+    elif command == ["save"]:
+        for path in save(Path.cwd(), Path(os.environ["SOURCES"]).expanduser()):
             print(f"Removed {path}.")
     else:
-        sys.exit("Usage: rust_cache.py restored | save")
+        sys.exit("Usage: rust_cache.py key | restored | save")

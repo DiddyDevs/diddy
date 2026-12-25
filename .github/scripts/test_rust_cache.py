@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rust_cache import OLD, restored, save
+from rust_cache import KEY_FILE, OLD, key, restored, save
 
 
 class RustCache(unittest.TestCase):
@@ -49,6 +49,19 @@ class RustCache(unittest.TestCase):
         self.write("clippy.toml", "too-many-lines-threshold = 2")
         restored(self.workspace, self.sources)
         self.assertNotIn("clippy.toml", self.aged())
+
+    def test_the_key_changes_with_the_vendored_files_and_nothing_else(self):
+        first = key(self.workspace)
+        file = self.workspace / KEY_FILE
+        # The names rust-cache looks for.
+        self.assertEqual(file.parts[-2:], (".cargo", "config.toml"))
+        text = file.read_text("utf-8")
+        self.write("crates/diddy-ui/src/lib.rs", "fn ours() {}")
+        self.assertEqual(key(self.workspace), first)
+        self.assertEqual(file.read_text("utf-8"), text)
+        self.write("vendor/sdk/src/lib.rs", "pub fn b() {}")
+        self.assertNotEqual(key(self.workspace), first)
+        self.assertNotEqual(file.read_text("utf-8"), text)
 
     def test_a_cache_without_the_list_changes_nothing(self):
         self.assertEqual(restored(self.workspace, self.sources), (0, 2))
