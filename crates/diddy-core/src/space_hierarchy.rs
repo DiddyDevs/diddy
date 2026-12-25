@@ -15,6 +15,7 @@ use matrix_sdk_ui::spaces::{SpaceRoom, SpaceRoomList};
 use tracing::warn;
 
 use crate::directory::one_line;
+use crate::profile::is_options_room;
 use crate::room_address::{RoomAddress, route_to};
 use crate::service::{Core, CoreFuture};
 
@@ -79,6 +80,13 @@ impl SpaceListings {
         self.lock().insert(space_id, listing.clone());
         listing
     }
+}
+
+/// The room list leaves out rooms that only carry profile data; so does the lobby.
+fn is_shown(room: &SpaceRoom, show_options_rooms: bool) -> bool {
+    show_options_rooms
+        || room.room_type == Some(RoomType::Space)
+        || !is_options_room(room.name.as_deref(), room.topic.as_deref())
 }
 
 fn space_child(room: &SpaceRoom) -> SpaceChild {
@@ -205,7 +213,13 @@ impl Core {
                 attempt += 1;
             }
             let rooms = listing.list.rooms().await;
-            let children = rooms.iter().skip(*delivered).map(space_child).collect();
+            let show_options_rooms = core.show_options_rooms();
+            let children = rooms
+                .iter()
+                .skip(*delivered)
+                .filter(|room| is_shown(room, show_options_rooms))
+                .map(space_child)
+                .collect();
             *delivered = rooms.len();
             Ok(SpaceChildren {
                 children,
@@ -266,6 +280,23 @@ mod tests {
         assert_eq!(child.address.target, "!abc:origin.org");
         // The servers of the `m.space.child` event come first.
         assert_eq!(child.address.via, ["via.org", "origin.org"]);
+    }
+
+    #[test]
+    fn options_rooms_are_not_listed() {
+        let mut by_name = room();
+        by_name.name = Some("Diddy Options".into());
+        let mut by_topic = room();
+        by_topic.name = Some("Profiles".into());
+        by_topic.topic = Some("Please do not delete. [diddy-options]".into());
+        for options in [&by_name, &by_topic] {
+            assert!(!is_shown(options, false));
+            assert!(is_shown(options, true));
+        }
+        assert!(is_shown(&room(), false));
+        // The room list never leaves out a space.
+        by_name.room_type = Some(RoomType::Space);
+        assert!(is_shown(&by_name, false));
     }
 
     #[test]

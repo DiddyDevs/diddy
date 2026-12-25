@@ -546,6 +546,10 @@ impl Core {
         }
     }
 
+    pub(crate) fn show_options_rooms(&self) -> bool {
+        self.inner.show_options_rooms.load(Ordering::Relaxed)
+    }
+
     /// Where per-profile files such as emoji recents belong.
     pub fn data_dir(&self) -> std::path::PathBuf {
         self.inner.paths.data_dir().to_path_buf()
@@ -1354,7 +1358,7 @@ impl Core {
     /// [`Self::emit_room_state`], reading again only what `reads` does not
     /// hold.
     async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
-        let show_options_rooms = self.inner.show_options_rooms.load(Ordering::Relaxed);
+        let show_options_rooms = self.show_options_rooms();
         let mut state =
             room_state::load(client, show_options_rooms, &self.inner.stale_counts, reads).await;
         let closed = self.closed_dms(client).await;
