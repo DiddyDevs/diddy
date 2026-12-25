@@ -150,12 +150,11 @@ impl Avatar {
 impl RenderOnce for Avatar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view = Some(window.current_view());
-        let phone = on_phone(cx);
-        let place = self.place.or(self.phone_place.filter(|_| phone));
+        let place = self.place.or(self.phone_place.filter(|_| on_phone(cx)));
         let animate = place.is_some_and(|place| {
             let settings = crate::settings::store(cx).read(cx).settings();
             let user_id = self.seed.as_ref().unwrap_or(&self.name);
-            let waits = waits_for_voice(place, settings.avatars_only_while_speaking, phone);
+            let waits = waits_for_voice(place, settings.avatars_only_while_speaking);
             let speaking = waits
                 && is_speaking(
                     AppState::global(cx).read(cx).calls.session.as_ref(),

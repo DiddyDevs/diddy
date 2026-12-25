@@ -22,16 +22,18 @@ use crate::theme::img;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
-    FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, RenderImage,
-    ScrollHandle, SharedString, Task, Window, anchored, deferred, div, linear_color_stop,
-    linear_gradient, point, px,
+    AnyElement, App, ClipboardItem, Corners, ElementId, Entity, EntityId, EventEmitter,
+    FocusHandle, FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point,
+    RenderImage, ScrollHandle, SharedString, Task, Window, anchored, deferred, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
+use super::positioned_image::positioned_image;
 use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
+use crate::avatar_motion_model::{AvatarPlace, animates};
 use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
@@ -154,7 +156,7 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
                 .or_else(|| data.fallback_avatar.map(str::to_owned));
             let mut avatar = Avatar::new(name.clone())
                 .seed(data.user_id.to_owned())
-                .place(crate::avatar_motion_model::AvatarPlace::ProfileCard)
+                .place(AvatarPlace::ProfileCard)
                 .image(url)
                 .size(px(avatar_size));
             if let Some(presence) = data.presence {
@@ -295,6 +297,18 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
         .into_any_element()
 }
 
+/// Whether the pictures of a profile card move: its banner and badges go with
+/// the profile picture.
+fn pictures_move(cx: &App) -> bool {
+    let settings = crate::settings::get(cx);
+    animates(
+        AvatarPlace::ProfileCard,
+        &settings.animated_avatars,
+        false,
+        false,
+    )
+}
+
 /// The banner picture, else the card colours of the profile, else the name
 /// colour.
 fn banner(
@@ -307,18 +321,33 @@ fn banner(
     cx: &mut App,
 ) -> AnyElement {
     let diddy = profile.and_then(|p| p.diddy.as_ref());
+    let picked = preview.is_some();
     let picture = preview.or_else(|| {
-        diddy
-            .and_then(|d| d.banner_mxc())
-            .and_then(|uri| images::banner(uri, Some(view), cx))
+        diddy.and_then(|d| d.banner_mxc()).and_then(|uri| {
+            if pictures_move(cx) {
+                images::moving_banner(uri, Some(view), cx)
+            } else {
+                images::banner(uri, Some(view), cx)
+            }
+        })
     });
     if let Some(picture) = picture {
-        return img(ImageSource::from(picture))
+        // A picture that is only picked has no position yet.
+        let pos = diddy
+            .and_then(|d| d.card.as_ref())
+            .and_then(|card| card.banner_pos)
+            .filter(|_| !picked);
+        let top = Corners {
+            top_left: corner,
+            top_right: corner,
+            ..Corners::default()
+        };
+        return div()
+            .relative()
             .w_full()
             .h(px(height))
             .flex_none()
-            .rounded_t(corner)
-            .object_fit(ObjectFit::Cover)
+            .child(positioned_image(picture, pos, top))
             .into_any_element();
     }
     let card = diddy.and_then(|d| d.card.as_ref());
@@ -355,10 +384,13 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, view: EntityId, cx: &mut 
         .as_deref()
         .and_then(parse_color)
         .unwrap_or(theme.border);
-    let picture = badge
-        .image_mxc
-        .as_deref()
-        .and_then(|uri| images::thumbnail(uri, 16, Some(view), cx));
+    let picture = badge.image_mxc.as_deref().and_then(|uri| {
+        if pictures_move(cx) {
+            images::animated_thumbnail(uri, 16, Some(view), cx)
+        } else {
+            images::thumbnail(uri, 16, Some(view), cx)
+        }
+    });
     let emoji = badge.emoji.clone().filter(|_| picture.is_none());
     let tooltip: SharedString = match &badge.given_by {
         Some(giver) => diddy_i18n::t!(
