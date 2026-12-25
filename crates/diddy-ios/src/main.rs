@@ -8,6 +8,8 @@ mod background;
 mod form;
 #[cfg(target_os = "ios")]
 mod form_fields;
+#[cfg(target_os = "ios")]
+mod glass;
 #[cfg(any(target_os = "ios", test))]
 mod keep_alive;
 #[cfg(target_os = "ios")]

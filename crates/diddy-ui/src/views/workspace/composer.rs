@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Div, Focusable as _, MouseButton, MouseDownEvent, Window, div, point, px,
-    relative,
+    AnyElement, ClickEvent, Context, Div, Focusable as _, MouseButton, MouseDownEvent, NativeView,
+    Window, div, point, px, relative,
 };
 
 use super::header::record_bounds;
@@ -51,6 +51,25 @@ pub(super) fn placeholder(name: &str, most: usize) -> String {
     diddy_i18n::t!("Message {{name}}", name = name)
 }
 
+/// The glass under the parts of the composer, where the system has some.
+pub(super) struct ComposerGlass {
+    pub field: NativeView,
+    /// Under "Replying to".
+    pub mode: NativeView,
+}
+
+/// A bar in the width of the composer, on `glass`.
+pub(super) fn on_glass(glass: NativeView, bar: AnyElement) -> AnyElement {
+    div()
+        .relative()
+        .mx(px(PHONE_MARGIN))
+        .mb(px(6.))
+        .occlude()
+        .child(div().absolute().inset_0().child(glass))
+        .child(div().relative().child(bar))
+        .into_any_element()
+}
+
 impl Workspace {
     /// Names the selected room in the message field.
     pub(super) fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
@@ -63,9 +82,10 @@ impl Workspace {
 
     pub(super) fn render_composer(
         &self,
+        glass: Option<ComposerGlass>,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let has_text = !self.composer.read(cx).value().trim().is_empty()
             || self.attachments.read(cx).has_staged();
@@ -160,7 +180,8 @@ impl Workspace {
                 )
             });
         let row = if phone {
-            self.phone_composer_row(has_text, recording, cx)
+            let field = glass.as_ref().map(|glass| glass.field.clone());
+            self.phone_composer_row(field, has_text, recording, cx)
         } else {
             row
         };
@@ -221,7 +242,10 @@ impl Workspace {
             .flex_none()
             .when(phone, |el| {
                 el.child(self.render_seen_by(cx))
-                    .children(self.render_mode_bar(cx))
+                    .children(self.render_mode_bar(cx).map(|bar| match glass {
+                        Some(glass) => on_glass(glass.mode, bar),
+                        None => bar,
+                    }))
             })
             .child(
                 v_flex()
@@ -263,7 +287,13 @@ impl Workspace {
     /// The row of a phone: one round field that holds everything, the ways to add something, the
     /// text, the emoji, and at its end the microphone or, once there is something to send, the
     /// arrow.
-    fn phone_composer_row(&self, has_text: bool, recording: bool, cx: &mut Context<Self>) -> Div {
+    fn phone_composer_row(
+        &self,
+        glass: Option<NativeView>,
+        has_text: bool,
+        recording: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         const HEIGHT: f32 = TOUCH_TARGET;
         let theme = cx.theme().clone();
         let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
@@ -310,8 +340,12 @@ impl Workspace {
             .w_full()
             .items_end()
             .min_h(px(HEIGHT))
+            .relative()
             .rounded(px(HEIGHT / 2.))
-            .bg(theme.input_background)
+            .map(|row| match glass {
+                Some(glass) => row.occlude().child(div().absolute().inset_0().child(glass)),
+                None => row.bg(theme.input_background),
+            })
             .when(!recording, |row| {
                 row.child(add)
                     .child(

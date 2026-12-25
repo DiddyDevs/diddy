@@ -19,8 +19,8 @@ use objc2_foundation::{
     NSBundle, NSDateFormatter, NSError, NSLocale, NSObjectProtocol, NSRunLoop, NSString,
 };
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIButton, UIControlEvents, UIView,
-    UIWindow, UIWindowScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIButton, UIColor, UIControlEvents,
+    UIView, UIWindow, UIWindowScene,
 };
 
 // The bindings leave its view for the dialog out.
@@ -49,7 +49,13 @@ pub fn native() -> Native {
         open_notification_settings: ios::open_notification_settings,
         set_app_icon,
         tab_bar: crate::tab_bar::show,
+        glass: crate::glass::show,
     }
+}
+
+pub fn color(color: gpui::Hsla) -> Retained<UIColor> {
+    let gpui::Rgba { r, g, b, a } = color.to_rgb();
+    UIColor::colorWithRed_green_blue_alpha(r.into(), g.into(), b.into(), a.into())
 }
 
 fn notify(notice: &Notice) {

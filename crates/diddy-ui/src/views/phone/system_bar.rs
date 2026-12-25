@@ -92,7 +92,7 @@ pub fn system_bar(window: &mut Window, cx: &mut App) -> Option<NativeView> {
     show(&bar, window, cx)
 }
 
-fn glyph(path: &'static str, scale: f32, cx: &mut App) -> Option<Arc<Vec<u8>>> {
+pub(super) fn glyph(path: &'static str, scale: f32, cx: &mut App) -> Option<Arc<Vec<u8>>> {
     if let Some(made) = cx.default_global::<Pictures>().glyphs.get(path) {
         return Some(made.clone());
     }
@@ -124,7 +124,7 @@ fn own_photo(image: &RenderImage, scale: f32, cx: &mut App) -> Option<Arc<Vec<u8
 fn pixels(image: &RenderImage) -> Option<RgbaImage> {
     let side = image.size(0);
     let mut bytes = image.as_bytes(0)?.to_vec();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     RgbaImage::from_raw(side.width.0 as u32, side.height.0 as u32, bytes)

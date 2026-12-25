@@ -5,7 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, canvas, div, point, px};
+use gpui::{
+    AnyElement, Bounds, Context, FontWeight, MouseButton, Pixels, Window, canvas, div, point, px,
+};
 
 use super::membership::Menu;
 use super::{HEADER_HEIGHT, Sidebar};
@@ -20,9 +22,9 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 const MENU_GAP: Pixels = px(6.);
 
 impl Sidebar {
-    pub(super) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.state.read(cx).phone {
-            return self.render_phone_list_header(cx);
+            return self.render_phone_list_header(window, cx);
         }
         let theme = cx.theme().clone();
         let state = self.state.read(cx);

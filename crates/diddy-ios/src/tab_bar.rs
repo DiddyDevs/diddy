@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use diddy_ui::native::{self, SystemTab, TabBar, TabPicture};
-use gpui::{App, AsyncApp, Hsla, NativeView, Rgba, Window};
+use gpui::{App, AsyncApp, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{
@@ -21,6 +21,8 @@ use objc2_ui_kit::{
     UIImage, UIImageRenderingMode, UITabBar, UITabBarDelegate, UITabBarItem,
     UITabBarItemPositioning, UIUserInterfaceStyle, UIView,
 };
+
+use crate::system::color;
 
 struct Shown {
     place: Retained<Place>,
@@ -238,9 +240,4 @@ fn letters(
         UIGraphicsImageRenderer::initWithSize(UIGraphicsImageRenderer::alloc(), square.size);
     // SAFETY: the block takes the context the renderer hands it, and is only run before it returns.
     unsafe { renderer.imageWithActions(RcBlock::as_ptr(&draw)) }
-}
-
-fn color(color: Hsla) -> Retained<UIColor> {
-    let Rgba { r, g, b, a } = color.to_rgb();
-    UIColor::colorWithRed_green_blue_alpha(r.into(), g.into(), b.into(), a.into())
 }

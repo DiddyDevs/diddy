@@ -2,6 +2,7 @@
 //! of the notch, a way back, and a long press for what the right mouse button does. The look is
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
+pub(crate) mod glass;
 mod swipe;
 mod system_bar;
 mod tabs;

@@ -146,6 +146,9 @@ pub struct Native {
     /// drawn, and answers a finger with [`choose_tab`]. `None` where the system has no bar of
     /// glass.
     pub tab_bar: fn(&TabBar, &mut Window, &mut App) -> Option<NativeView>,
+    /// The system's glass with a name of its own, asked for whenever it is drawn. As a button it
+    /// answers a finger with [`press_glass`]. `None` where the system has no glass.
+    pub glass: fn(&'static str, &Glass, &mut Window, &mut App) -> Option<NativeView>,
 }
 
 impl Global for Native {}
@@ -191,6 +194,33 @@ pub struct TabBar {
     /// system's bar expects to have all of it and places itself in there.
     pub side: f32,
     pub under: f32,
+}
+
+/// Glass of the system.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glass {
+    /// Of its corners in points, `None` for as round as it is high.
+    pub radius: Option<f32>,
+    pub dark: bool,
+    /// What makes it a button. One name is a button always or never.
+    pub button: Option<GlassButton>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlassButton {
+    /// Only read out.
+    pub label: SharedString,
+    /// A PNG, of which the shape counts.
+    pub picture: Arc<Vec<u8>>,
+    /// Pixels of the picture to a point.
+    pub scale: f32,
+    pub tint: Hsla,
+    pub enabled: bool,
+}
+
+/// A finger pressed the button of glass with this name.
+pub fn press_glass(id: &'static str, cx: &mut App) {
+    crate::views::phone::glass::pressed(id, cx);
 }
 
 /// A finger chose the tab at `index` in the system's bar.
