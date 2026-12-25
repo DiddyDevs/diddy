@@ -2411,6 +2411,8 @@ impl SettingsView {
                     el.mx(px(-cells::MARGIN))
                         .px(px(cells::MARGIN))
                         .overflow_x_scroll()
+                        // A swipe up the page is not one along the tabs.
+                        .restrict_scroll_to_axis()
                 } else {
                     el.w_full().flex_wrap()
                 }

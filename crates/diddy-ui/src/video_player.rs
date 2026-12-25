@@ -279,6 +279,24 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
     start(media, position, cx);
 }
 
+/// Stops `source` where it is, playing or still opening: what showed it is
+/// gone.
+pub fn pause(source: &MediaSourceRef, cx: &mut App) {
+    let ui = cx.default_global::<VideoUi>();
+    ui.loading.retain(|loading| loading != source);
+    let Some(current) = ui
+        .current
+        .as_mut()
+        .filter(|c| &c.source == source && !c.paused)
+    else {
+        return;
+    };
+    current.paused = true;
+    current.apply_halt(Instant::now());
+    put_away_later(cx);
+    cx.refresh_windows();
+}
+
 /// How long a paused video that no view shows keeps its decoder, some 30 MB.
 const KEEP_PAUSED: Duration = Duration::from_secs(60);
 
@@ -457,6 +475,10 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
         };
         cx.update(|cx| {
             let ui = cx.default_global::<VideoUi>();
+            // Paused while it was opening, see `pause`.
+            if !ui.loading.contains(&source) {
+                return;
+            }
             ui.loading.retain(|loading| *loading != source);
             match opened {
                 Ok(opened) => play(source, download, opened, start, size, requested, cx),
