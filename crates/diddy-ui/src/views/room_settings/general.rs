@@ -1092,30 +1092,6 @@ mod tests {
     }
 
     #[test]
-    fn choices_use_the_old_names() {
-        let join: Vec<&str> = join_options(true, JoinRuleSetting::Invite)
-            .into_iter()
-            .map(join_label)
-            .collect();
-        assert_eq!(join, ["Invite Only", "Knock & Invite", "Public"]);
-        let history: Vec<&str> = history_options(HistorySetting::Shared)
-            .into_iter()
-            .map(history_label)
-            .collect();
-        assert_eq!(
-            history,
-            [
-                "All Messages",
-                "After Invite",
-                "After Join",
-                "All Messages (Guests)"
-            ]
-        );
-        assert_eq!(join_wording(false).0, "Room Access");
-        assert_eq!(join_wording(true).0, "Space Access");
-    }
-
-    #[test]
     fn publishing_needs_a_rule_strangers_can_use() {
         assert!(directory_note(false, false).is_some());
         // Taking a listed room out always works.

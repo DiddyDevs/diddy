@@ -311,6 +311,7 @@ mod tests {
         let sender = FrameSender::new(track.clone(), crate::share_quality::share_interval(false));
         let watchers = Watchers::follow(track.clone());
         let (sound, blocks) = async_channel::bounded(64);
+        let taken = track.clone();
         let receiver = std::thread::spawn(move || {
             run(
                 listener,
@@ -343,7 +344,12 @@ mod tests {
             stream
                 .write_all(&encode(Kind::Audio, &sound::tests::tone(4410)))
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(300));
+            // Says bye once the picture is with the call.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while taken.0.lock().unwrap().is_empty() {
+                assert!(Instant::now() < deadline, "no picture reached the call");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             stream.write_all(&encode(Kind::Bye, b"")).unwrap();
         });
         let stopped_here = tokio::task::spawn_blocking(|| receiver.join().unwrap())
@@ -380,7 +386,7 @@ mod tests {
             run(listener, &share)
         });
         let sent_all = tokio::task::spawn_blocking(move || {
-            let picture = encode(Kind::Frame, &jpeg(886, 1920));
+            let picture = encode(Kind::Frame, &jpeg(295, 640));
             let tone = encode(Kind::Audio, &sound::tests::tone(441));
             let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
             stream.write_all(&encode(Kind::Hello, b"{}")).unwrap();

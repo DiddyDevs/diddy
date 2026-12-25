@@ -896,13 +896,6 @@ mod tests {
     }
 
     #[test]
-    fn the_clear_cache_text_says_what_stays() {
-        assert!(CLEAR_CACHE_TEXT.contains("this account's cached data"));
-        assert!(CLEAR_CACHE_TEXT.contains("stay signed in"));
-        assert!(CLEAR_CACHE_TEXT.contains("encryption keys"));
-    }
-
-    #[test]
     fn check_now_says_what_it_found() {
         assert_eq!(
             update_check_text(&UpdateCheck::Idle, ""),

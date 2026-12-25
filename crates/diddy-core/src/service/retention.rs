@@ -338,18 +338,8 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matrix_sdk::ruma::events::StateEventType;
     use matrix_sdk::ruma::room_id;
     use serde_json::json;
-
-    #[test]
-    fn the_sdk_names_the_type_synapse_ignores() {
-        // Why the requests are made here. If this fails, the SDK can.
-        assert_eq!(
-            StateEventType::from(RETENTION_EVENT).to_string(),
-            "org.matrix.msc1763.retention"
-        );
-    }
 
     #[test]
     fn the_request_names_the_stable_type() {

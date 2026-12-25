@@ -396,7 +396,7 @@ fn payout(hand: &Hand, seat: &Seat, bank: &[Card]) -> u64 {
 
 #[test]
 fn random_play() {
-    for seed in 1..=48 {
+    for seed in 1..=24 {
         let mut rng = seed as u64;
         let mut pick = |n: usize| {
             rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);

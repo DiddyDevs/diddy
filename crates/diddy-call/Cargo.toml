@@ -84,6 +84,8 @@ pkg-config = "0.3"
 # To fake a published track in the microphone tests.
 async-trait = "0.1"
 diddy-spec.workspace = true
+# A paused clock for what waits.
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.

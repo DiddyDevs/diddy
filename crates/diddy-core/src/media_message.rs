@@ -1688,9 +1688,9 @@ mod tests {
 
     #[test]
     fn planning_a_big_picture_makes_a_thumbnail_and_blurhash() {
-        let bytes = png(2000, 1000);
+        let bytes = png(1000, 500);
         let plan = plan_image(&bytes).expect("decodable");
-        assert_eq!((plan.width, plan.height), (2000, 1000));
+        assert_eq!((plan.width, plan.height), (1000, 500));
         assert!(!plan.animated);
         assert!(plan.blurhash.is_some_and(|h| h.len() > 6));
         let thumbnail = plan.thumbnail.expect("thumbnail");

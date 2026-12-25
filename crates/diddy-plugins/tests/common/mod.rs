@@ -9,10 +9,12 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-use diddy_plugins::{HostConfig, Permission, RateLimiter};
+use diddy_plugins::manager::PluginManager;
+use diddy_plugins::{Builtin, CallInfo, HostConfig, Limits, Permission, RateLimiter};
+use tempfile::TempDir;
 
 /// A plugin with no commands.
 pub const INIT_EMPTY: &str = r#"
@@ -294,6 +296,27 @@ pub fn component(init: &str, on_message: &str, on_command: &str) -> Vec<u8> {
     wat::parse_str(&text).unwrap_or_else(|err| panic!("test component does not assemble: {err}"))
 }
 
+/// A folder for the manager of a plugin that ships with Diddy. Compiled plugins are kept
+/// beside it, for all tests alike: the first test compiles the plugin while the others of its
+/// program wait, instead of each compiling it for itself.
+pub fn builtin_dir(builtin: &Builtin) -> TempDir {
+    static COMPILED: Once = Once::new();
+    let dir = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+    COMPILED.call_once(|| {
+        let dir = dir();
+        let manager =
+            PluginManager::with_builtins(dir.path(), Limits::default(), vec![builtin.clone()]);
+        let started = manager.set_call(Some(CallInfo {
+            room_id: "!r:x".into(),
+            own_user_id: "@me:x".into(),
+            own_device_id: "ME".into(),
+            devices: Vec::new(),
+        }));
+        assert!(started.replies.iter().all(|(_, reply)| reply.is_ok()));
+    });
+    dir()
+}
+
 pub fn host_config(
     permissions: &[Permission],
     storage_path: PathBuf,
@@ -315,6 +338,7 @@ pub fn host_config(
         http_limit: Arc::new(Mutex::new(RateLimiter::new(100, Duration::from_secs(10)))),
         next_request: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         settings: Arc::new(Mutex::new(Vec::new())),
+        clock: Default::default(),
     }
 }
 

@@ -18,7 +18,7 @@ mod spec;
 
 /// How long the sync has to keep running after it was offline before the UI
 /// hears that it runs again.
-const RUNNING_HOLD: Duration = Duration::from_secs(2);
+pub(crate) const RUNNING_HOLD: Duration = Duration::from_secs(2);
 
 /// A sync that ran this long before it failed worked: its failure is retried at
 /// once.
@@ -219,8 +219,9 @@ impl SyncControl {
 
 /// Runs `service` as `requests` say, paced by [`Pacer`], and reports its state
 /// to `emit`: each at once, except that a `Running` after `Offline` is reported
-/// only when it has lasted [`RUNNING_HOLD`], and no state twice in a row. While
-/// the service is stopped for a pause, the UI goes on seeing it as offline.
+/// only when it has lasted `running_hold` ([`RUNNING_HOLD`] in the app), and no
+/// state twice in a row. While the service is stopped for a pause, the UI goes
+/// on seeing it as offline.
 ///
 /// `updates` must have been subscribed before this is called. Such a
 /// subscriber only yields *changes* made after it was created. The service
@@ -232,6 +233,7 @@ pub(crate) async fn drive(
     service: impl Syncs,
     mut updates: impl Stream<Item = State> + Unpin,
     mut requests: mpsc::UnboundedReceiver<Request>,
+    running_hold: Duration,
     emit: impl Fn(SyncState),
 ) {
     let mut pacer = Pacer::default();
@@ -249,7 +251,7 @@ pub(crate) async fn drive(
             }
             let entered = steady.entered(state);
             if entered.start_hold {
-                held_until = Instant::now() + RUNNING_HOLD;
+                held_until = Instant::now() + running_hold;
             }
             if let Some(state) = entered.report {
                 emit(state);
@@ -369,7 +371,7 @@ mod tests {
         emit: impl Fn(SyncState),
     ) {
         let (_control, requests) = SyncControl::new();
-        drive(Fake::new(current), updates, requests, emit).await;
+        drive(Fake::new(current), updates, requests, RUNNING_HOLD, emit).await;
     }
 
     fn collect(current: State, updates: Vec<State>) -> Vec<SyncState> {
@@ -547,7 +549,7 @@ mod tests {
             (5000, State::Idle),
         ]);
         let seen = RefCell::new(Vec::new());
-        let driver = drive(service, updates, requests, |state| {
+        let driver = drive(service, updates, requests, RUNNING_HOLD, |state| {
             seen.borrow_mut().push(state)
         });
         tokio::join!(driver, control.start());
@@ -575,7 +577,10 @@ mod tests {
             control.stop().await;
             control.woke().await;
         };
-        tokio::join!(drive(service, updates, requests, |_| {}), commands);
+        tokio::join!(
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            commands
+        );
         assert_eq!(
             *calls.lock().unwrap(),
             [(0, "start"), (100, "stop"), (100, "start"), (100, "stop")]
@@ -598,7 +603,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(500)).await;
             control.stop().await;
         };
-        tokio::join!(drive(service, updates, requests, |_| {}), stop);
+        tokio::join!(
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            stop
+        );
         assert_eq!(
             *calls.lock().unwrap(),
             [(0, "start"), (120, "stop"), (500, "stop")]

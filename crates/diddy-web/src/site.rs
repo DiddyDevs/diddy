@@ -80,7 +80,8 @@ fn smaller(compressed: Vec<u8>, original: usize) -> Option<Bytes> {
 fn brotli(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let params = brotli::enc::BrotliEncoderParams {
-        quality: 11,
+        // The tests only need a smaller body, and the highest quality takes seconds.
+        quality: if cfg!(test) { 4 } else { 11 },
         ..Default::default()
     };
     // Reading from a slice and writing to a Vec cannot fail.
@@ -360,16 +361,18 @@ fn serve(entry: &Entry, accept: Option<&str>, status: StatusCode) -> Response<Fu
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
-    fn site() -> Site {
-        Site::new(Arc::new(Releases::new().expect("client")))
-    }
+    /// Compresses every file, so it is built once for all tests.
+    static SITE: LazyLock<Site> =
+        LazyLock::new(|| Site::new(Arc::new(Releases::new().expect("client"))));
 
     /// Every `/assets/` link of the pages and the styles leads to a file.
     #[test]
     fn asset_links_lead_somewhere() {
-        let site = site();
+        let site = &*SITE;
         let text = |body: &Bytes| String::from_utf8(body.to_vec()).expect("text");
         let mut documents = vec![text(&site.files[site.assets.url("style.css")].identity)];
         for view in View::ALL {
@@ -394,7 +397,7 @@ mod tests {
 
     #[tokio::test]
     async fn answers_in_the_language_of_the_visitor() {
-        let site = site();
+        let site = &*SITE;
         for (path, accept, status, language, vary) in [
             ("/", "de-DE,en;q=0.5", 200, "de", true),
             ("/", "fr", 200, "en", true),

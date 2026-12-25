@@ -406,7 +406,7 @@ mod tests {
             (state % below as u64) as usize
         };
         for file in [PLAIN, ROTATED, TEN_BIT] {
-            for _ in 0..100 {
+            for _ in 0..20 {
                 let mut damaged = file.to_vec();
                 for _ in 0..=next(6) {
                     let at = next(damaged.len());

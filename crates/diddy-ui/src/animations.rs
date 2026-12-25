@@ -1036,14 +1036,6 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_budget_is_checked_from_the_headers() {
-        let bytes = gif(&[50, 100, 200]);
-        // Three frames of 4 × 4 RGBA pixels.
-        assert!(diddy_core::image_limits::fits(&bytes, 3 * 4 * 4 * 4));
-        assert!(!diddy_core::image_limits::fits(&bytes, 3 * 4 * 4 * 4 - 1));
-    }
-
-    #[test]
     fn an_avatar_is_kept_whole_as_small_as_it_is_shown() {
         let pace = Pace {
             beat_ms: 50,

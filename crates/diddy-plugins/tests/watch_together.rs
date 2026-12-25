@@ -3,6 +3,9 @@
 //! events of a call. Its rules are tested in `diddy-watch-together`; this
 //! checks the WIT glue, the permissions and the routing of the manager.
 
+mod common;
+
+use common::builtin_dir;
 use diddy_plugins::call_view::{ButtonPress, CallView, UiAction, check_call_view};
 use diddy_plugins::manager::{Action, Dispatch, PluginManager};
 use diddy_plugins::{
@@ -31,8 +34,17 @@ fn call() -> CallInfo {
     }
 }
 
+fn builtin() -> Builtin {
+    Builtin::new(MANIFEST, WASM).expect("the manifest is valid")
+}
+
+/// A folder for a manager, with the plugin already compiled beside it.
+fn folder() -> tempfile::TempDir {
+    builtin_dir(&builtin())
+}
+
 fn manager(root: &std::path::Path) -> PluginManager {
-    let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
+    let builtin = builtin();
     PluginManager::with_builtins(root, Limits::default(), vec![builtin])
 }
 
@@ -61,7 +73,7 @@ fn effects(dispatch: &Dispatch) -> Vec<&Effect> {
 
 #[test]
 fn the_plugin_ships_enabled_with_its_permissions() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let manager = manager(tmp.path());
     let summaries = manager.summaries();
     assert_eq!(summaries.len(), 1);
@@ -79,7 +91,7 @@ fn the_plugin_ships_enabled_with_its_permissions() {
 
 #[test]
 fn a_call_with_a_video_runs_through_the_plugin() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let manager = manager(tmp.path());
 
     // The call starts: the page, ticks, and a request for the video of the others.
@@ -180,7 +192,7 @@ fn a_call_with_a_video_runs_through_the_plugin() {
 
 #[test]
 fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let manager = manager(tmp.path());
     manager
         .set_setting("watch-together", "sponsorblock", SettingValue::Toggle(true))
@@ -210,7 +222,7 @@ fn sponsorblock_asks_only_its_host_and_gets_the_answer() {
 
 #[test]
 fn settings_are_checked_kept_and_told() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let manager = manager(tmp.path());
     let summary = &manager.summaries()[0];
     let ids: Vec<&str> = summary
@@ -274,7 +286,7 @@ fn settings_are_checked_kept_and_told() {
 
 #[test]
 fn a_switched_off_plugin_hears_nothing() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let manager = manager(tmp.path());
     manager.set_enabled("watch-together", false).expect("off");
     assert!(manager.set_call(Some(call())).actions.is_empty());
@@ -284,7 +296,7 @@ fn a_switched_off_plugin_hears_nothing() {
 
 #[test]
 fn page_reports_and_identical_actions_only_reach_their_owner() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let watch = Builtin::new(MANIFEST, WASM).unwrap();
     // Two instances of the shipped component, even with the same display name.
     let mut other = watch.clone();
@@ -323,7 +335,7 @@ fn page_reports_and_identical_actions_only_reach_their_owner() {
 
 #[test]
 fn a_broken_page_plugin_does_not_take_another_plugins_button() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = folder();
     let watch = Builtin::new(MANIFEST, WASM).unwrap();
     let mut broken = watch.clone();
     broken.manifest.id = "broken".into();

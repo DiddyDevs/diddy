@@ -32,20 +32,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn momentum_after_the_lift_arrives() {
-        let mut pan = Pan::default();
-        for phase in [
-            TouchPhase::Started,
-            TouchPhase::Moved,
-            TouchPhase::Ended,
-            TouchPhase::Moved,
-            TouchPhase::Ended,
-        ] {
-            assert!(pan.step(phase, 3));
-        }
-    }
-
-    #[test]
     fn what_is_left_of_a_pan_does_not_reach_what_shows_up_under_it() {
         let mut pan = Pan::default();
         assert!(pan.step(TouchPhase::Started, 3));

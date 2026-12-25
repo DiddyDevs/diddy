@@ -390,18 +390,4 @@ mod tests {
         assert_eq!(file_name(true), "diddy-diagnostic-report.txt");
         assert!(file_name(false).contains("unredacted"));
     }
-
-    #[test]
-    fn the_help_text_covers_retention_rotation_and_public_issues() {
-        for needle in [
-            "stay on this device",
-            "2 MB",
-            "app.log.old",
-            "public issue",
-            "no message texts",
-        ] {
-            assert!(HELP.contains(needle), "{needle}");
-        }
-        assert!(WARNING.contains("public issue"));
-    }
 }

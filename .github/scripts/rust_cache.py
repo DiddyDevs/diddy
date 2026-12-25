@@ -17,10 +17,15 @@
 
 `rust_cache.py save` (before the cache is saved)
     Writes down the contents of those files for the above, and removes what a later run cannot use:
-    - our own crates, whose sources are always newer (see above),
+    - our own crates, whose sources are always newer (see above), but those the vendored ones need,
     - libwebrtc, which webrtc-sys unpacks below target: 720 MB and 53,000 of 55,000 files, which
       made restoring the cache slow. Only the build script of webrtc-sys reads them (the library
       itself is part of its rlib), and downloads them again should it have to run again.
+
+A vendored crate may depend on a crate of ours by path (matrix-rtc-matrix-sdk on diddy-to-device).
+Such a crate, and every one of ours it depends on in turn, is treated like a vendored one all the way:
+part of the key, aged and kept. Or its new sources would have the vendored crate above it compiled
+again, and everything above that.
 
 Run it in the workspace. $SOURCES names the list of vendored files, which the cache keeps (not
 needed for `key`).
@@ -30,6 +35,7 @@ import hashlib
 import os
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 OLD = 946_684_800  # 2000-01-01, older than any build
@@ -37,6 +43,48 @@ OLD = 946_684_800  # 2000-01-01, older than any build
 # rust-cache hashes every `**/.cargo/config.toml`. Cargo reads only those above the directory it
 # runs in, so not this one.
 KEY_FILE = ".github/vendored-sources/.cargo/config.toml"
+
+
+def manifest(path):
+    return tomllib.loads(path.read_text("utf-8")) if path.is_file() else {}
+
+
+def dependencies(directory, shared, kinds):
+    """The directories of the path dependencies in the manifest of `directory`, of these kinds,
+    for every platform. `shared` is the workspace's [workspace.dependencies] and its directory."""
+    own = manifest(directory / "Cargo.toml")
+    entries, root = shared
+    for table in [own, *own.get("target", {}).values()]:
+        for kind in kinds:
+            for name, entry in table.get(kind, {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                base = directory
+                if entry.get("workspace"):
+                    entry, base = entries.get(name), root
+                if isinstance(entry, dict) and "path" in entry:
+                    yield Path(os.path.normpath(base / entry["path"]))
+
+
+def needed(workspace):
+    """The directories of our crates (crates/) that the vendored crates are built with."""
+    root = manifest(workspace / "Cargo.toml")
+    shared = (root.get("workspace", {}).get("dependencies", {}), workspace)
+    built = ("dependencies", "build-dependencies")
+    ours = workspace / "crates"
+    found = set()
+    todo = [
+        path
+        for vendored in (workspace / "vendor").glob("*")
+        # Their tests are built too, and ours' are not theirs.
+        for path in dependencies(vendored, shared, (*built, "dev-dependencies"))
+    ]
+    while todo:
+        path = todo.pop()
+        if path.parent == ours and path not in found:
+            found.add(path)
+            todo.extend(dependencies(path, shared, built))
+    return sorted(found)
 
 
 def contents(workspace):
@@ -49,6 +97,7 @@ def contents(workspace):
         workspace / "Cargo.toml",
         workspace / "clippy.toml",
         *sorted((workspace / "vendor").rglob("*")),
+        *(path for crate in needed(workspace) for path in sorted(crate.rglob("*"))),
     ]
     return {
         path.relative_to(workspace).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -86,7 +135,8 @@ def save(workspace, sources):
     it removed."""
     lines = [f"{digest} {name}\n" for name, digest in contents(workspace).items()]
     sources.write_text("".join(lines), "utf-8", newline="\n")
-    crates = sorted((workspace / "crates").iterdir())
+    kept = needed(workspace)
+    crates = [path for path in sorted((workspace / "crates").iterdir()) if path not in kept]
     target = workspace / "target"
     unused = []
     for build in [target / "ci/build", *sorted(target.glob("*/ci/build"))]:
