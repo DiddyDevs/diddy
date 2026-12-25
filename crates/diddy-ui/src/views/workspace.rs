@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use web_time::Instant;
 
+use diddy_core::CoreEvent;
 use gpui::prelude::*;
 use gpui::{
     Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
@@ -85,6 +86,9 @@ pub struct Workspace {
     /// Cached sticker packs for the room they were loaded for, so reopening
     /// the sticker board does not rescan SQLite across every space.
     sticker_packs_cache: Option<(String, Vec<diddy_core::StickerPack>)>,
+    /// Reads the packs for the board; a newer read takes the place of an older
+    /// one, which could have an older answer.
+    sticker_packs_read: Option<Task<()>>,
     /// Where the composer card was drawn last: clicks on it leave the board
     /// open.
     composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -141,7 +145,8 @@ pub struct Workspace {
     members_room: Option<String>,
     /// Custom emoji of the room's packs, for `:`.
     custom_emoji: Vec<custom_emoji::CustomEmoji>,
-    custom_emoji_room: Option<String>,
+    /// The room they were read for and when.
+    custom_emoji_read: Option<(String, Instant)>,
     /// What the user may do in the room, for `@room`.
     room_permissions: Option<(String, diddy_core::RoomPermissions)>,
     /// People and rooms inserted from the menu into the text being written.
@@ -283,6 +288,16 @@ impl Workspace {
             }
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
+
+        // The server's answer about packs comes after the board and the `:`
+        // menu have those that were known.
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            if matches!(event, CoreEvent::StickerPacksChanged) {
+                this.load_board_packs(cx);
+                this.reload_custom_emoji(window, cx);
+            }
+        })
+        .detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -471,6 +486,7 @@ impl Workspace {
             typing_generation: 0,
             board: None,
             sticker_packs_cache: None,
+            sticker_packs_read: None,
             composer_bounds: Rc::default(),
             floating: Rc::default(),
             call_view,
@@ -499,7 +515,7 @@ impl Workspace {
             members: None,
             members_room: None,
             custom_emoji: Vec::new(),
-            custom_emoji_room: None,
+            custom_emoji_read: None,
             room_permissions: None,
             mentions: Vec::new(),
             profile_card: None,
@@ -644,7 +660,7 @@ impl Workspace {
             .core()
             .sticker_packs(Some(room_id.clone()));
         let weak = board.downgrade();
-        cx.spawn(async move |this, cx| match request.await {
+        self.sticker_packs_read = Some(cx.spawn(async move |this, cx| match request.await {
             Ok(packs) if shown.as_ref() == Some(&packs) => {}
             Ok(packs) => {
                 let cached = packs.clone();
@@ -664,8 +680,7 @@ impl Workspace {
                 })
                 .ok();
             }
-        })
-        .detach();
+        }));
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {

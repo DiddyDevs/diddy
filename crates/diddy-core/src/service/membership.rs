@@ -226,6 +226,7 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not forget the room."))?;
+            core.forget_packs(&client, room.room_id()).await;
             core.emit_room_state(&client).await;
             Ok(())
         })

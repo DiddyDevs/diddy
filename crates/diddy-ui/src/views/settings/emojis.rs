@@ -7,7 +7,7 @@ use diddy_core::stickers::PackUsage;
 use diddy_core::user_pack::{PackImage, suggest_shortcode};
 use gpui::Focusable as _;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, ImageSource, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, Entity, ImageSource, SharedString, Task, Window, div, px};
 
 use super::SettingsView;
 use super::cells::{self, Cell, Cells, End};
@@ -30,6 +30,8 @@ pub struct EmojisState {
     /// `None` while loading.
     packs: Option<Result<Vec<StickerPack>, SharedString>>,
     favorites: Option<Result<Vec<GlobalPack>, SharedString>>,
+    /// Reads them; a newer read takes the place of an older one.
+    favorites_read: Option<Task<()>>,
     search: Option<Entity<TextInput>>,
     browsed: Option<(String, RoomPacks)>,
     usage: PackUsage,
@@ -52,16 +54,7 @@ impl EmojisState {
 
     pub fn refresh(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
         self.favorites = None;
-        let request = state.read(cx).core().global_pack_rooms();
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.emojis.favorites = Some(result.map_err(|e| format!("{e:#}").into()));
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.load_favorites(state, cx);
         self.packs = None;
         self.error = None;
         self.confirm_remove = None;
@@ -78,6 +71,23 @@ impl EmojisState {
         if self.editing {
             self.load_images(state, cx);
         }
+    }
+
+    /// Reads the favourite packs. Those on screen stay until the answer comes.
+    pub(super) fn load_favorites(
+        &mut self,
+        state: &Entity<AppState>,
+        cx: &mut Context<SettingsView>,
+    ) {
+        let request = state.read(cx).core().global_pack_rooms();
+        self.favorites_read = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.emojis.favorites = Some(result.map_err(|e| format!("{e:#}").into()));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Reads the user's pack from the server, which knows a change at once.

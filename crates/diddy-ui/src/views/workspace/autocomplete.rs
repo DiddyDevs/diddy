@@ -248,7 +248,7 @@ impl Workspace {
         }
     }
 
-    fn composer_query(&self, cx: &Context<Self>) -> Option<Query> {
+    pub(super) fn composer_query(&self, cx: &Context<Self>) -> Option<Query> {
         let composer = self.composer.read(cx);
         let value = composer.value();
         value.get(..composer.cursor()).and_then(detect)
