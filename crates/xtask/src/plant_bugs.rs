@@ -97,8 +97,7 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
     let total = jobs.len() - beds.len();
     let jobs = Mutex::new(jobs.into_iter());
     let results = Mutex::new(Vec::new());
-    // Every run has threads of its own, one for each test.
-    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -131,6 +130,13 @@ pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
 
 /// Runs the specs of `bed`, with `bug` if there is one.
 fn try_out(bed: &Bed, binary: &Path, bug: Option<&Bug>) -> Result<String> {
+    if let Some(bug) = bug
+        && breaks_its_rule(bed, binary, bug)?
+    {
+        return Ok(format!("✓ {}: {}", bug.name, bug.rule));
+    }
+    // Without a bug every spec has to pass. A bug that got here broke other rules or none, and
+    // this names them.
     let output = Command::new(binary)
         .arg(&bed.tests)
         .env(VARIABLE, bug.map_or("", |bug| &bug.name))
@@ -163,6 +169,29 @@ fn try_out(bed: &Bed, binary: &Path, bug: Option<&Bug>) -> Result<String> {
             Ok(format!("✓ {}: {}", bug.name, broken.join("; ")))
         }
     }
+}
+
+/// Whether the specs of `bed` break the rule of `bug`. The first time they do is enough: the other
+/// specs next to it, which may still have a hundred thousand steps to go, are stopped.
+fn breaks_its_rule(bed: &Bed, binary: &Path, bug: &Bug) -> Result<bool> {
+    let mut specs = Command::new(binary)
+        // Or the rules come when every spec has ended.
+        .args([&bed.tests, "--nocapture"])
+        .env(VARIABLE, &bug.name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {}", binary.display()))?;
+    let output = BufReader::new(specs.stderr.take().context("the specs have no output")?);
+    let broken = output
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| broken_rules(&line).contains(&bug.rule.as_str()));
+    // Fails when they have ended by themselves.
+    let _ = specs.kill();
+    specs.wait()?;
+    Ok(broken)
 }
 
 /// The rules a failed spec names (`Violation`'s `Display` in crates/diddy-spec).
