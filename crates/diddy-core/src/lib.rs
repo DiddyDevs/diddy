@@ -206,7 +206,7 @@ pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
     OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,
     RegistrationForm, RegistrationPolicy, RegistrationProgress, RegistrationRequest,
-    RegistrationStep, RegistrationVerification, RoomAvatar, RoutePreview, ScheduleOutcome,
+    RegistrationStep, RegistrationVerification, RoomAvatar, RoomPerson, RoutePreview, ScheduleOutcome,
     ScheduleRequest, SsoAuthorization, SsoLoginRequest, SwitchedAccount, UsernameAvailability,
     email_problem, normalize_registration_username,
 };
