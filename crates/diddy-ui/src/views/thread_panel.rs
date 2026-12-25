@@ -147,19 +147,25 @@ impl ThreadPanel {
     ) -> Self {
         let state = AppState::global(cx);
         let core = state.read(cx).core().clone();
-        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
-            if let CoreEvent::Thread {
-                room_id,
-                root_event_id,
-                update,
-            } = event
-                && *room_id == this.room_id
-                && *root_event_id == this.root_event_id
-            {
-                this.apply_update(update, cx);
-                this.mark_read(window.is_window_active(), cx);
-            }
-        })
+        cx.subscribe_in(
+            &state,
+            window,
+            |this, _, event: &CoreEvent, window, cx| match event {
+                CoreEvent::Thread {
+                    room_id,
+                    root_event_id,
+                    update,
+                } if *room_id == this.room_id && *root_event_id == this.root_event_id => {
+                    this.apply_update(update, cx);
+                    this.mark_read(window.is_window_active(), cx);
+                }
+                CoreEvent::RoomSenders { room_id, senders } if *room_id == this.room_id => {
+                    this.senders = senders.clone();
+                    cx.notify();
+                }
+                _ => {}
+            },
+        )
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             // The computer may have slept.
