@@ -285,11 +285,11 @@ pub struct About {
 impl About {
     pub fn facts(&self) -> Vec<(&'static str, &str)> {
         [
-            ("Pronouns", &self.pronouns),
-            ("Location", &self.location),
-            ("Age", &self.age),
-            ("Education", &self.education),
-            ("Work", &self.work),
+            (diddy_i18n::t_mark!("Pronouns"), &self.pronouns),
+            (diddy_i18n::t_mark!("Location"), &self.location),
+            (diddy_i18n::t_mark!("Age"), &self.age),
+            (diddy_i18n::t_mark!("Education"), &self.education),
+            (diddy_i18n::t_mark!("Work"), &self.work),
         ]
         .into_iter()
         .filter_map(|(label, value)| value.as_deref().map(|v| (label, v)))

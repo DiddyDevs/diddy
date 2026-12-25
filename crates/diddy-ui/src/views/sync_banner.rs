@@ -1,6 +1,6 @@
 use diddy_core::SyncState;
 use gpui::prelude::*;
-use gpui::{Action as _, AnyElement, App, Div, FontWeight, div, px};
+use gpui::{Action as _, AnyElement, App, Div, FontWeight, div, px, relative};
 
 use super::connections::OpenConnectionsMenu;
 use crate::components::press::press_mark;
@@ -120,10 +120,14 @@ pub(super) fn on_phone(sync: &SyncState, expired: bool, cx: &App) -> Option<AnyE
         .id("sync-notice")
         .relative()
         .flex_none()
-        .justify_center()
+        .mx_auto()
+        .mb(px(8.))
+        .max_w(relative(0.9))
         .gap(px(8.))
-        .px(px(16.))
-        .py(px(10.))
+        .px(px(14.))
+        .py(px(8.))
+        .rounded(px(18.))
+        .bg(theme.cell.unwrap_or(theme.surface_variant))
         .text_size(px(13.))
         .line_height(px(18.))
         .text_color(theme.muted_foreground)

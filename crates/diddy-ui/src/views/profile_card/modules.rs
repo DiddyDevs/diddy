@@ -28,7 +28,7 @@ fn about_icon(label: &str) -> Icon {
     }
 }
 
-fn link_icon(kind: &str) -> Icon {
+pub(super) fn link_icon(kind: &str) -> Icon {
     match kind {
         "github" => Icon::Code,
         "gitlab" => Icon::BlockCode,
@@ -39,7 +39,7 @@ fn link_icon(kind: &str) -> Icon {
     }
 }
 
-fn activity_icon(kind: &str) -> Icon {
+pub(super) fn activity_icon(kind: &str) -> Icon {
     match kind {
         "music" => Icon::Headphone,
         "game" => Icon::Ball,

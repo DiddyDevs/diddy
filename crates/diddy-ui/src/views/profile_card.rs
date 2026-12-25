@@ -12,6 +12,7 @@
 mod chips;
 mod dialogs;
 mod modules;
+mod phone;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,15 +24,14 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
     FontWeight, Hsla, ImageSource, KeyDownEvent, ObjectFit, Pixels, Point, RenderImage,
-    SharedString, Task, Window, anchored, deferred, div, linear_color_stop, linear_gradient, point,
-    px,
+    ScrollHandle, SharedString, Task, Window, anchored, deferred, div, linear_color_stop,
+    linear_gradient, point, px,
 };
 
 use self::dialogs::CardDialog;
 use self::modules::{ModuleData, TabHandler, card_modules};
 use super::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
 use super::styled_name::{name_style_of, styled_name};
-use crate::components::sheet::{self, Pulled, SheetHandle, SheetParts};
 use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_icon, v_flex};
 use crate::icons::Icon;
 use crate::images;
@@ -174,7 +174,7 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
         data.profile,
         data.banner_preview,
         color,
-        banner_height,
+        (banner_height, PLAIN_BANNER),
         corner,
         view,
         cx,
@@ -301,7 +301,7 @@ fn banner(
     profile: Option<&UserProfile>,
     preview: Option<Arc<RenderImage>>,
     name: Hsla,
-    height: f32,
+    (height, plain): (f32, f32),
     corner: Pixels,
     view: EntityId,
     cx: &mut App,
@@ -329,7 +329,7 @@ fn banner(
     // Without a picture or colours of their own the header stays low and
     // quiet: a tint of the name colour.
     let height = if from.or(accent).is_none() {
-        height.min(PLAIN_BANNER)
+        height.min(plain)
     } else {
         height
     };
@@ -475,6 +475,8 @@ pub struct ProfileCard {
     opened_at: Instant,
     /// Redraws the card when an effect layer comes or goes.
     effect_tick: Option<Task<()>>,
+    /// What scrolls on a phone.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ProfileCardEvent> for ProfileCard {}
@@ -540,6 +542,7 @@ impl ProfileCard {
             tab: None,
             opened_at: Instant::now(),
             effect_tick: None,
+            scroll: ScrollHandle::new(),
         };
         this.load_moderation(cx);
         if !own {
@@ -547,6 +550,26 @@ impl ProfileCard {
             this.load_ignored(cx);
         }
         this
+    }
+
+    /// Whether it is the own card, and whether the person is there with what they say about it.
+    fn standing(&self, cx: &App) -> (bool, Option<Presence>, Option<String>) {
+        let state = self.state.read(cx);
+        let id = &self.user.id;
+        if state.own_user_id() == Some(id.as_str()) {
+            let own = &state.own_presence;
+            return (true, Some(own.presence), own.status_message.clone());
+        }
+        let known = state.presences.get(id);
+        let status = state
+            .profile(id)
+            .and_then(|p| p.diddy.as_ref())
+            .and_then(|d| d.status);
+        (
+            false,
+            shown_presence(known.map(|p| p.state), status),
+            known.and_then(|p| p.status_msg.clone()),
+        )
     }
 
     /// The name the card speaks of the user by.
@@ -992,27 +1015,29 @@ fn round(
 impl Render for ProfileCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
-        let state = self.state.read(cx);
-        let phone = state.phone && !self.large;
+        if self.state.read(cx).phone {
+            let viewport = window.viewport_size();
+            let sheet = self.render_on_phone(window, cx);
+            let card = deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .relative()
+                        .w(viewport.width)
+                        .h(viewport.height)
+                        .child(sheet),
+                ),
+            )
+            .with_priority(1);
+            return div()
+                .absolute()
+                .size_0()
+                .child(card)
+                .children(self.render_menu(cx))
+                .children(self.render_dialog(viewport, cx));
+        }
         let id = self.user.id.clone();
-        let own = state.own_user_id() == Some(id.as_str());
-        let profile: Option<Arc<UserProfile>> = state.profiles.get(&id).cloned();
-        let (presence, status_message) = if own {
-            (
-                Some(state.own_presence.presence),
-                state.own_presence.status_message.clone(),
-            )
-        } else {
-            let known = state.presences.get(&id);
-            let status = profile
-                .as_ref()
-                .and_then(|p| p.diddy.as_ref())
-                .and_then(|d| d.status);
-            (
-                shown_presence(known.map(|p| p.state), status),
-                known.and_then(|p| p.status_msg.clone()),
-            )
-        };
+        let (own, presence, status_message) = self.standing(cx);
+        let profile: Option<Arc<UserProfile>> = self.state.read(cx).profiles.get(&id).cloned();
         let card_theme = card_theme(profile.as_deref(), cx);
         let surface = card_surface(&card_theme);
         let settings = card_layout(profile.as_deref().and_then(|p| p.diddy.as_ref()));
@@ -1042,12 +1067,8 @@ impl Render for ProfileCard {
             tab: self.tab,
             on_tab: Some(on_tab),
             on_avatar: (!self.large).then_some(on_avatar),
-            // Inside the card's border, or at the round corners of the sheet.
-            corner: Some(if phone {
-                px(sheet::CORNER)
-            } else {
-                radius::PANEL - px(2.)
-            }),
+            // Inside the card's border.
+            corner: Some(radius::PANEL - px(2.)),
         };
         let body = card_body(
             CardData {
@@ -1070,15 +1091,12 @@ impl Render for ProfileCard {
         let prefs = decor_prefs(cx);
         let frame = profile_frame(diddy).filter(|_| prefs.frames);
         let available = f32::from(viewport.width) - 2. * WINDOW_MARGIN;
-        let preferred = if phone {
-            f32::from(viewport.width)
-        } else if self.large {
+        let preferred = if self.large {
             LARGE_CARD_WIDTH
         } else {
             CARD_WIDTH
         };
         let width = match &frame {
-            None if phone => preferred,
             Some(frame) => fit_card_width(preferred, available, frame.geometry()),
             None => preferred.min(available),
         };
@@ -1100,19 +1118,13 @@ impl Render for ProfileCard {
             .overflow_y_scroll()
             .text_color(card_theme.foreground)
             .bg(surface)
-            .map(|el| {
-                if phone && frame.is_none() {
-                    return el;
-                }
-                el.rounded(radius::PANEL).map(|el| match accent {
-                    Some(accent) => el.border_2().border_color(accent),
-                    None => el.border_1().border_color(card_theme.border),
-                })
+            .rounded(radius::PANEL)
+            .map(|el| match accent {
+                Some(accent) => el.border_2().border_color(accent),
+                None => el.border_1().border_color(card_theme.border),
             })
-            .when(!phone, |el| {
-                el.shadow_lg()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
-            })
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.click_outside(cx)))
             .child(body);
         let effect = profile_effect(diddy).map(|effect| {
             let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
@@ -1130,50 +1142,7 @@ impl Render for ProfileCard {
             None => surface,
         };
 
-        let card = if phone {
-            let id = gpui::ElementId::from("profile-sheet");
-            let handle = SheetHandle::new(&id, window, cx);
-            let this = cx.weak_entity();
-            let close: sheet::Close = Rc::new(move |_, cx| {
-                this.update(cx, |_, cx| cx.emit(ProfileCardEvent::Close))
-                    .ok();
-            });
-            let framed = frame.is_some();
-            let content = v_flex()
-                .flex_shrink(1.)
-                .min_h_0()
-                .items_center()
-                .when(framed, |el| {
-                    el.pt(px(room.top + 8.)).pb(px(room.bottom + 8.))
-                })
-                .child(surface);
-            let sheet = sheet::sheet(
-                div().id(id),
-                SheetParts {
-                    handle,
-                    pulled: Pulled::Anywhere,
-                    close: Some(close),
-                    outside: true,
-                    full: false,
-                    above: None,
-                    background: card_surface(&card_theme),
-                    grabber_on_top: !framed,
-                    children: vec![content.into_any_element()],
-                },
-                window,
-                cx,
-            );
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .relative()
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .child(sheet),
-                ),
-            )
-            .with_priority(1)
-        } else if self.large {
+        let card = if self.large {
             // Centred over a dimmed window; a click on the dim closes it.
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(

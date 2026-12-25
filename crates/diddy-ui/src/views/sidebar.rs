@@ -446,7 +446,7 @@ impl Sidebar {
                 .map(|rows| {
                     if phone {
                         // Room to scroll the last row out from under the tab bar.
-                        rows.pb(crate::views::phone::tab_bar_room())
+                        rows.pb(crate::views::phone::tab_bar_room(cx))
                     } else {
                         rows.p(px(8.))
                     }

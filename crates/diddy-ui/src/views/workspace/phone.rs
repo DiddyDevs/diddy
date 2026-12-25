@@ -137,18 +137,18 @@ impl Workspace {
         } else {
             sidebar::cached(&self.sidebar).into_any_element()
         };
+        let above = [
+            sync_banner::on_phone(&state.sync, state.session_expired, cx)
+                .map(IntoElement::into_any_element),
+            crate::views::phone_call_bar(&self.state, cx),
+        ];
+        let above = above.into_iter().flatten().collect();
         v_flex()
             .relative()
             .size_full()
             .bg(theme.window)
             .child(div().relative().flex().flex_1().min_h_0().child(tab))
-            .children(sync_banner::on_phone(
-                &state.sync,
-                state.session_expired,
-                cx,
-            ))
-            .children(crate::views::phone_call_bar(&self.state, cx))
-            .child(phone::tab_bar(cx))
+            .child(phone::floating(above, cx))
     }
 
     fn phone_screen(
