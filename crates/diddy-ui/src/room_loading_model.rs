@@ -63,6 +63,13 @@ pub enum Body {
     Failed,
 }
 
+/// A message that was to be shown and did not come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissedJump {
+    pub event_id: String,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Loading {
     visit: Visit,
@@ -72,6 +79,8 @@ pub struct Loading {
     /// What the core goes on sending until it has the messages around an event, and after it
     /// could not get them: those around another event (`true`), the live ones, or nothing.
     before: Option<bool>,
+    /// The last jump, if it failed: told until the user goes on.
+    missed: Option<MissedJump>,
     older: Page,
     newer: Page,
     reached_start: bool,
@@ -87,7 +96,11 @@ impl Loading {
 
     /// The live timeline is asked for. `kept`: messages from an earlier visit show meanwhile.
     pub fn open(&mut self, kept: bool) -> Visit {
-        self.begin(Stage::Opening { kept }, false)
+        // That is also what comes after a jump that failed.
+        let missed = self.missed.take();
+        let visit = self.begin(Stage::Opening { kept }, false);
+        self.missed = missed;
+        visit
     }
 
     /// The messages around an event are asked for instead.
@@ -137,16 +150,27 @@ impl Loading {
 
     /// The messages around an event could not be loaded: the core goes on sending what the room
     /// showed before. Where that was nothing, the live timeline has to be opened.
-    pub fn around_failed(&mut self, visit: Visit) -> Again {
+    pub fn around_failed(&mut self, visit: Visit, jump: MissedJump) -> Again {
         if !self.answers(visit) || !matches!(self.stage, Stage::Opening { .. }) {
             return Again::Nothing;
         }
+        self.missed = Some(jump);
         if self.before.is_none() {
             return Again::Open;
         }
         self.around = self.before == Some(true);
         self.stage = Stage::Open;
         Again::Nothing
+    }
+
+    /// The message that did not come when the user jumped to it.
+    pub fn missed(&self) -> Option<&MissedJump> {
+        self.missed.as_ref()
+    }
+
+    /// The user has seen that, or went elsewhere.
+    pub fn dismiss_missed(&mut self) {
+        self.missed = None;
     }
 
     /// Asks for older messages, unless there is nothing to ask for now.
@@ -306,6 +330,13 @@ mod spec;
 mod tests {
     use super::*;
 
+    fn missed(event_id: &str) -> MissedJump {
+        MissedJump {
+            event_id: event_id.into(),
+            why: "offline".into(),
+        }
+    }
+
     fn opened() -> Loading {
         let mut loading = Loading::default();
         loading.open(false);
@@ -357,13 +388,47 @@ mod tests {
     fn a_failed_jump_goes_back_to_what_was_shown_or_opens_the_room() {
         let mut loading = opened();
         let visit = loading.open_around();
-        assert_eq!(loading.around_failed(visit), Again::Nothing);
+        assert_eq!(loading.around_failed(visit, missed("$a")), Again::Nothing);
         assert!(loading.is_open() && !loading.is_around());
 
         // Straight from a notification there is nothing to go back to.
         let mut loading = Loading::default();
         let visit = loading.open_around();
-        assert_eq!(loading.around_failed(visit), Again::Open);
+        assert_eq!(loading.around_failed(visit, missed("$a")), Again::Open);
+    }
+
+    #[test]
+    fn a_failed_jump_is_told_until_the_user_goes_on() {
+        // In a room that was open.
+        let mut loading = opened();
+        let visit = loading.open_around();
+        assert_eq!(loading.missed(), None);
+        loading.around_failed(visit, missed("$a"));
+        assert_eq!(loading.missed(), Some(&missed("$a")));
+        // The connection is back: the user reads something else by now.
+        assert_eq!(loading.again(), Again::Nothing);
+        assert!(loading.missed().is_some());
+        // The next jump takes its place, also one that fails for the first one's sake.
+        let next = loading.open_around();
+        assert_eq!(loading.missed(), None);
+        loading.around_failed(visit, missed("$a"));
+        assert_eq!(loading.missed(), None);
+        loading.around_failed(next, missed("$b"));
+        loading.dismiss_missed();
+        assert_eq!(loading.missed(), None);
+
+        // In one that opens its newest messages instead.
+        let mut loading = Loading::default();
+        let visit = loading.open_around();
+        loading.around_failed(visit, missed("$a"));
+        loading.open(false);
+        assert_eq!(loading.missed(), Some(&missed("$a")));
+        // It does not stand in for the messages.
+        assert_eq!(loading.body(false), Body::Placeholders);
+        loading.snapshot();
+        assert_eq!(loading.missed(), Some(&missed("$a")));
+        loading.close();
+        assert_eq!(loading.missed(), None);
     }
 
     #[test]

@@ -1287,6 +1287,7 @@ impl Render for ThreadPanel {
                 move |_, cx| {
                     view.update(cx, |this, cx| this.retry_load(cx)).ok();
                 },
+                None,
                 cx,
             )
         });

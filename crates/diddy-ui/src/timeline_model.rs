@@ -1097,6 +1097,8 @@ pub enum LoadFailure {
     Open,
     /// Older messages did not come.
     History,
+    /// The message one jumped to, or those around it, did not come.
+    Message,
 }
 
 /// The line shown, with a Retry button, where loading failed instead of a
@@ -1107,6 +1109,7 @@ pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
         (LoadFailure::Open, true) => diddy_i18n::t!("Could not load this thread."),
         (LoadFailure::History, false) => diddy_i18n::t!("Could not load older messages."),
         (LoadFailure::History, true) => diddy_i18n::t!("Could not load older replies."),
+        (LoadFailure::Message, _) => diddy_i18n::t!("Could not load the message."),
     }
 }
 
@@ -2129,6 +2132,10 @@ mod tests {
         assert_eq!(
             load_failure_text(LoadFailure::History, true),
             "Could not load older replies."
+        );
+        assert_eq!(
+            load_failure_text(LoadFailure::Message, false),
+            "Could not load the message."
         );
         assert_ne!(
             load_failure_text(LoadFailure::Open, true),
