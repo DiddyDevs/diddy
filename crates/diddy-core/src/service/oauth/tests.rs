@@ -144,8 +144,13 @@ fn sign_up_restore_with_rotated_tokens_and_log_out() {
     wait(core.logout()).unwrap_err();
     assert!(server.refreshes() > third);
     assert!(paths.session_file().exists());
+    // The next user of this account must not find what this one has written.
+    std::fs::write(paths.drafts_file(), "{}").unwrap();
+    std::fs::write(paths.presence_file(), "{}").unwrap();
     wait(core.logout_locally()).unwrap();
     assert!(!paths.session_file().exists());
+    assert!(!paths.drafts_file().exists());
+    assert!(!paths.presence_file().exists());
 }
 
 #[test]

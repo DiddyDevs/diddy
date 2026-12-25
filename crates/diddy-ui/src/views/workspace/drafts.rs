@@ -149,7 +149,7 @@ const WRITE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 impl Workspace {
     /// Where the drafts of the account on screen are kept.
     fn drafts_path(&self, cx: &Context<Self>) -> PathBuf {
-        self.state.read(cx).core().data_dir().join("drafts.json")
+        self.state.read(cx).core().drafts_file()
     }
 
     pub(super) fn load_drafts(path: &Path) -> Drafts {

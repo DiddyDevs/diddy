@@ -117,12 +117,18 @@ impl DiddyRoot {
         .detach();
         cx.observe_in(&state, window, move |this, state, window, cx| {
             let logged_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
+            let signed_out = state.read(cx).session == SessionState::LoggedOut;
             if this.core_generation != state.read(cx).core_generation() {
                 this.core_generation = state.read(cx).core_generation();
                 this.reset_for_account(window, cx);
                 this.restart_recovery(window, cx);
             } else if logged_in && !this.was_logged_in {
                 this.restart_recovery(window, cx);
+            } else if signed_out && this.was_logged_in {
+                // Both still hold what the user who has left was doing, the drafts for one.
+                this.close_settings(cx);
+                this.settings = None;
+                this.workspace = cx.new(|cx| Workspace::new(window, cx));
             }
             this.was_logged_in = logged_in;
             if logged_in {

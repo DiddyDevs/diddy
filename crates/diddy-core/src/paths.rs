@@ -96,6 +96,17 @@ impl AppPaths {
         self.data.join("presence.json")
     }
 
+    /// What the user has written into message fields and not sent.
+    pub fn drafts_file(&self) -> PathBuf {
+        self.data.join("drafts.json")
+    }
+
+    /// Belong to who is signed in, not to the account's place in the app:
+    /// whoever signs in here next has to start without them.
+    pub(crate) fn personal_files(&self) -> [PathBuf; 2] {
+        [self.drafts_file(), self.presence_file()]
+    }
+
     /// User preferences, see [`crate::settings`]. App-wide: the same for
     /// every account.
     pub fn settings_file(&self) -> PathBuf {
