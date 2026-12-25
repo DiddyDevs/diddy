@@ -247,6 +247,7 @@ impl SettingsView {
             .data_dir()
             .join("emoji-recents.json");
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
+        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
         cx.subscribe(&picker, move |this, _, event: &EmojiPickerEvent, cx| {
             match event {
                 EmojiPickerEvent::Picked(emoji) => {
