@@ -268,7 +268,11 @@ impl Workspace {
         if self.state.read(cx).selected_room.is_none() {
             return;
         }
-        let composer = self.composer.focus_handle(cx);
+        let thread = self
+            .thread_panel()
+            .and_then(|panel| panel.read(cx).composer_with_keyboard(window, cx));
+        let input = thread.unwrap_or_else(|| self.composer.clone());
+        let composer = input.focus_handle(cx);
         let within = |name: &str| {
             let contexts = window.context_stack();
             contexts.iter().any(|context| context.contains(name))
@@ -287,7 +291,7 @@ impl Workspace {
             return;
         }
         composer.focus(window, cx);
-        self.composer.update(cx, |input, cx| match &key {
+        input.update(cx, |input, cx| match &key {
             RoomKey::Paste => input.paste_clipboard(window, cx),
             RoomKey::Type(text) => input.insert(text, window, cx),
             RoomKey::MarkRead => {}
@@ -323,8 +327,9 @@ struct Keyboard {
     covered: bool,
     /// On a button or another control that Tab stops at.
     on_control: bool,
-    /// The message field is on the screen: a room one may not write in has
-    /// none, and neither has a call without its chat.
+    /// The message field, of the thread one is in or else of the room, is on
+    /// the screen: a room one may not write in has none, and neither has a
+    /// call without its chat.
     composer_shown: bool,
 }
 
