@@ -144,9 +144,9 @@ pub fn checks_dependencies(files: &[String]) -> bool {
 }
 
 /// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches, which check everything)
-/// and writes `scope`, `rust` (fmt, plugins), `dependencies` (release inputs, cargo-deny), `runners` (the
-/// matrix of the OS checks), `ios` (the lints of the iOS code) and `workflows` (actionlint) to
-/// `$GITHUB_OUTPUT`.
+/// and writes `scope`, `rust` (format, plugins, the OS checks), `dependencies` (release inputs,
+/// cargo-deny), `runners` (the matrix of the OS checks), `ios` (the lints of the iOS code) and
+/// `workflows` (actionlint) to `$GITHUB_OUTPUT`.
 pub fn run() -> Result<()> {
     let number = env::var("PR_NUMBER").unwrap_or_default();
     let (scope, ios, dependencies) = if number.trim().is_empty() {
