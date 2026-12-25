@@ -13,17 +13,18 @@ use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, TimelineEvent};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::membership::invite_user::{self, v3::InviteUserId};
 use matrix_sdk::ruma::api::error::ErrorKind;
-use matrix_sdk::ruma::events::direct::DirectEventContent;
 use matrix_sdk::ruma::events::room::member::{MembershipState, RoomMemberEventContent};
 use matrix_sdk::ruma::events::room::server_acl::RoomServerAclEventContent;
-use matrix_sdk::ruma::events::{StateEventType, SyncStateEvent};
+use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, StateEventType, SyncStateEvent};
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use tracing::warn;
 
 use super::{Core, CoreFuture};
+use crate::account_lists;
 use crate::bot_commands::{BotCommandList, COMMANDS_EVENT, parse_bot_commands};
-use crate::direct::{self, DirectMap, MemberFacts};
+use crate::direct::{self, DIRECT_EVENT, DirectMap, MemberFacts};
 use crate::moderation::{
     MAX_REDACT_PAGES, ModerationAction, ModerationReport, PastEvent, REDACT_PAGE_SIZE,
     RedactFilter, redaction_summary, select_for_redaction,
@@ -500,39 +501,25 @@ async fn read_acl(room: &Room) -> Result<Option<ServerAcl>> {
     server_acl::from_content(&content)
 }
 
+/// Asked from the server: the whole list is written back, so a direct chat
+/// that sync has not brought yet would be lost. One that cannot be read is an
+/// error for the same reason.
+///
+/// Not a [`Core::change_account_list`]: its IDs would be a person with rooms
+/// here, and other clients would no longer read the list.
 async fn direct_map(client: &Client) -> Result<DirectMap> {
-    let content = client
-        .account()
-        .account_data::<DirectEventContent>()
+    let content = account_lists::fetch(client, DIRECT_EVENT)
         .await
-        .map_err(crate::tasks::error)?
-        .map(|raw| raw.deserialize())
-        .transpose()?
-        .unwrap_or_default();
-    Ok(content
-        .0
-        .into_iter()
-        .map(|(user, rooms)| {
-            (
-                user.as_str().to_owned(),
-                rooms.into_iter().map(|room| room.to_string()).collect(),
-            )
-        })
-        .collect())
+        .and_then(|content| direct::from_content(&content))
+        .context(diddy_i18n::t!("Could not load the list of direct chats."))?;
+    Ok(content)
 }
 
 async fn save_direct_map(client: &Client, map: &DirectMap) -> Result<()> {
-    let mut content = DirectEventContent::default();
-    for (user, rooms) in map {
-        let rooms = rooms
-            .iter()
-            .filter_map(|room| RoomId::parse(room).ok())
-            .collect();
-        content.0.insert(user.as_str().into(), rooms);
-    }
+    let content = Raw::new(map)?.cast_unchecked::<AnyGlobalAccountDataEventContent>();
     client
         .account()
-        .set_account_data(content)
+        .set_account_data_raw(DIRECT_EVENT.into(), content)
         .await
         .map_err(crate::tasks::error)
         .context(diddy_i18n::t!("Could not save the list of direct chats."))?;
@@ -655,5 +642,40 @@ mod tests {
             .mount_as_scoped()
             .await;
         assert!(read_acl(&room).await.is_err());
+    }
+
+    /// A direct chat started on the phone a moment ago is not in the store.
+    /// `/converttodm` then wrote the list back without it.
+    #[tokio::test]
+    async fn direct_chats_that_have_not_synced_yet_are_kept() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let list = json!({ "@bob:example.org": ["!new:example.org"] });
+        {
+            let _list = server
+                .mock_get_global_account_data(client.user_id().unwrap(), &DIRECT_EVENT.into())
+                .ok_json(list.clone())
+                .mount_as_scoped()
+                .await;
+            let current = direct_map(&client).await.unwrap();
+            assert_eq!(serde_json::to_value(&current).unwrap(), list);
+        }
+        {
+            let _none = server
+                .mock_get_global_account_data(client.user_id().unwrap(), &DIRECT_EVENT.into())
+                .respond_with_code_and_json(
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "Not found" }),
+                )
+                .mount_as_scoped()
+                .await;
+            assert_eq!(direct_map(&client).await.unwrap(), DirectMap::new());
+        }
+        let _down = server
+            .mock_get_global_account_data(client.user_id().unwrap(), &DIRECT_EVENT.into())
+            .error500()
+            .mount_as_scoped()
+            .await;
+        assert!(direct_map(&client).await.is_err());
     }
 }
