@@ -8,6 +8,9 @@ No code signing or notarisation for macOS and Windows for the foreseeable future
 
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.
 The workspace commands compile neither the iOS nor the browser code. After a change to what they share, also run the clippy command of .github/workflows/browser.yml; the one for iOS in checks.yml needs a Mac, so leave it to CI if you have none.
+`cargo xtask plant-bugs` before pushing is only needed after a change to a `spec.rs`, a `bugs.toml` or a file one of them names; CI always runs it.
+Select crates with `--workspace`, also to try one thing (`cargo test --workspace --locked --profile ci -- <filter>`). `-p diddy-ui` or `-p diddy-core` gives the dependencies other features, and Cargo builds and keeps about 150 of them once more for each such selection: minutes, and about 2 GB. Crates without the Matrix SDK and GPUI, such as `-p xtask` or `-p diddy-games`, are cheap on their own.
+Where several checkouts share a machine, share one target directory (`CARGO_TARGET_DIR`) and build one at a time (`flock /tmp/diddy-build.lock cargo …`), with no more jobs than the machine has GB of memory (`CARGO_BUILD_JOBS`).
 Every feature ships on Linux, macOS, Windows, and iPhone and iPad. If one platform is missing, say which and why in the commit.
 The browser client is a prototype without calls, sound and plugins (crates/diddy-browser/README.md lists its limits). A feature may be missing there, but it must keep compiling; say in the commit what does not work.
 Put rules (wording, ordering, filtering, clamping) in pure functions with unit tests next to them and keep the GPUI and SDK glue thin: there is no test homeserver.
