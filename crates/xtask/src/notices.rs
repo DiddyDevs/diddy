@@ -13,9 +13,16 @@
 //! - the `NOTICE` files of dependencies (Apache-2.0, section 4(d)).
 //!
 //! A part that cannot be found fails the command, so a release never ships without it.
+//!
+//! cargo-about takes minutes to scan the sources for license texts. With `CRATES_NOTICES` set to
+//! a file it wrote earlier (relative to the workspace root), that file is taken instead and
+//! cargo-about does not run; a missing or empty one fails the command. The caller answers for
+//! the file matching the dependencies and the configuration: release-inputs.yml sets it on an
+//! exact cache hit, never for a release.
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -172,7 +179,10 @@ pub fn run(root: &Path, output: &Path) -> Result<()> {
     let vendored = vendored_section(&metadata)?;
     let rust = rust_notices()?;
     let notices = notice_files(&metadata)?;
-    let crates = cargo_about(&root, &work.join("crates.md"))?;
+    let crates = match reused_crates(std::env::var_os("CRATES_NOTICES").as_deref()) {
+        Some(file) => read_reused(&root.join(file))?,
+        None => cargo_about(&root, &work.join("crates.md"))?,
+    };
 
     let document = [
         header(&version, &commit, &tag),
@@ -710,6 +720,23 @@ fn cargo_about(root: &Path, scratch: &Path) -> Result<String> {
     fs::read_to_string(scratch).context("cargo about wrote no output")
 }
 
+/// The earlier output of cargo-about to take, named by `CRATES_NOTICES`. Unset or empty: none.
+fn reused_crates(variable: Option<&OsStr>) -> Option<&Path> {
+    variable.filter(|value| !value.is_empty()).map(Path::new)
+}
+
+fn read_reused(file: &Path) -> Result<String> {
+    let text = fs::read_to_string(file)
+        .with_context(|| format!("Cannot read CRATES_NOTICES {}", file.display()))?;
+    ensure!(
+        !text.trim().is_empty(),
+        "CRATES_NOTICES {} is empty",
+        file.display()
+    );
+    println!("reused the crate notices of {}", file.display());
+    Ok(text)
+}
+
 /// A Markdown code block that `text` cannot break out of.
 fn fenced(text: &str) -> String {
     let longest = text
@@ -865,6 +892,16 @@ mod tests {
         for name in ["notice.rs", "NOTICEBOARD", "LICENSE", "notices.json"] {
             assert!(!is_notice_file(name), "{name}");
         }
+    }
+
+    #[test]
+    fn takes_earlier_crate_notices_only_when_a_file_is_named() {
+        assert_eq!(reused_crates(None), None);
+        assert_eq!(reused_crates(Some(OsStr::new(""))), None);
+        assert_eq!(
+            reused_crates(Some(OsStr::new("target/notices/crates.md"))),
+            Some(Path::new("target/notices/crates.md"))
+        );
     }
 
     #[test]

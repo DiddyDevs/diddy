@@ -36,6 +36,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
+  # Here because the cache key of the crate notices holds it too.
+  CARGO_ABOUT_VERSION: 0.9.3
 
 jobs:
   inputs:
@@ -54,13 +56,29 @@ jobs:
           shared-key: xtask
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The part of the notices that cargo-about writes takes minutes of every core and only
+      # changes with what the key holds: main saves it, later runs reuse it on an exact hit. A
+      # release (with a version) never does, so what ships is always scanned afresh. After
+      # rust-cache, so that no file it restores in target/ can pass for a hit.
+      - name: Restore the crate notices
+        id: crates
+        if: inputs.version == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/notices/crates.md
+          # notices.rs holds the arguments cargo-about is run with.
+          key: >-
+            crate-notices-${{ env.CARGO_ABOUT_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml',
+            'crates/**/Cargo.toml', 'vendor/**', 'about.toml', 'about.hbs', 'crates/**/LICENSE*',
+            'crates/**/license*', 'rust-toolchain.toml', 'crates/xtask/src/notices.rs',
+            '!**/target/**') }}
+
       # cargo-about from its GitHub release. The SHA-256 is the release's asset digest. Signed in
       # (gh with the job's token) and retried on any error: anonymous release downloads from the
       # runners sometimes get a 403, which curl's --retry does not retry.
       - name: Install cargo-about and librsvg
         env:
           GH_TOKEN: ${{ github.token }}
-          CARGO_ABOUT_VERSION: 0.9.3
           CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
         run: |
           set -euo pipefail
@@ -92,6 +110,17 @@ jobs:
       # the sources of every dependency. Compiles nothing but xtask.
       - name: Write the notices
         run: cargo run --locked --quiet --profile ci --package xtask -- notices THIRD_PARTY_NOTICES.md
+        env:
+          CRATES_NOTICES: ${{ steps.crates.outputs.cache-hit == 'true' && 'target/notices/crates.md' || '' }}
+
+      - name: Save the crate notices
+        if: >-
+          inputs.version == '' && github.ref == 'refs/heads/main' &&
+          steps.crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/notices/crates.md
+          key: ${{ steps.crates.outputs.cache-primary-key }}
 
       - name: Make the Windows icon
         run: packaging/windows/make-icon.sh
