@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 
+/// The folder of the stores in the data directory of an account.
+pub(crate) const STORES: &str = "stores";
+
 /// Where Diddy keeps its files. The data directory of the first account is
 /// the profile root itself (that is where a single-account Diddy kept
 /// everything); every further account lives in `accounts/<id>/` below it.
@@ -126,7 +129,7 @@ impl AppPaths {
 
     /// One encrypted SQLite store per login lives below this directory.
     pub fn stores_dir(&self) -> PathBuf {
-        self.data.join("stores")
+        self.data.join(STORES)
     }
 }
 
