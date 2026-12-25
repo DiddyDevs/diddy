@@ -72,6 +72,9 @@ pub struct Part {
 pub struct BoxSpan {
     pub range: Range<usize>,
     pub kind: BoxKind,
+    /// A spoiler that has not been revealed: drawn over everything in it and
+    /// not behind. An emoji has its own colours, so it cannot be made invisible.
+    pub covers: bool,
 }
 
 /// What clicking a [`Target`] does.
@@ -367,19 +370,25 @@ impl Builder<'_> {
         for run in &mut stripped {
             run.style.spoiler = false;
         }
+        let (boxes, targets) = (self.flow.boxes.len(), self.flow.targets.len());
         self.runs(&stripped, &inner);
         self.pad(BoxKind::Spoiler, hidden);
         let range = start..self.flow.text.len();
-        self.flow.boxes.push(BoxSpan {
-            range: range.clone(),
-            kind: BoxKind::Spoiler,
-        });
         if hidden {
+            // A chip or a pill would tell something about what is hidden, and
+            // the click that reveals it must not follow a link in it.
+            self.flow.boxes.truncate(boxes);
+            self.flow.targets.truncate(targets);
             self.flow.targets.push(Target {
-                range,
+                range: range.clone(),
                 action: Action::Reveal(ordinal),
             });
         }
+        self.flow.boxes.push(BoxSpan {
+            range,
+            kind: BoxKind::Spoiler,
+            covers: hidden,
+        });
         count
     }
 
@@ -418,6 +427,7 @@ impl Builder<'_> {
         self.flow.boxes.push(BoxSpan {
             range: range.clone(),
             kind,
+            covers: false,
         });
         self.flow.targets.push(Target {
             range,
@@ -443,6 +453,7 @@ impl Builder<'_> {
         self.flow.boxes.push(BoxSpan {
             range: range.clone(),
             kind: BoxKind::Code,
+            covers: false,
         });
         // `<a><code>…</code></a>`: the whole chip is the link.
         if let Some(LinkTarget::Url(url)) = &runs[0].link {
@@ -947,15 +958,40 @@ mod tests {
         let runs = runs_of(
             "<p><span data-mx-spoiler>see <a href=\"https://example.org\">here</a></span></p>",
         );
-        let flow = flow_with(&runs, &MentionContext::default(), &[]);
+        let flow = flow_with(&runs, &MentionContext::default(), &[0]);
         assert_eq!(flow.boxes.len(), 1);
         assert_eq!(flow.text, format!("{PAD}see here{PAD}"));
-        assert!(flow.targets.iter().any(|t| t.action == Action::Reveal(0)));
         assert!(
             flow.targets
                 .iter()
                 .any(|t| matches!(t.action, Action::Url(_)))
         );
+    }
+
+    #[test]
+    fn a_hidden_spoiler_shows_and_does_nothing_but_the_reveal() {
+        let runs = runs_of(
+            "<p><span data-mx-spoiler>see <a href=\"https://example.org\">here</a>, \
+             <code>code</code> or <a href=\"https://matrix.to/#/@ava:example.org\">Ava</a></span></p>",
+        );
+        let spoiler = |flow: &Flow, covers| BoxSpan {
+            range: 0..flow.text.len(),
+            kind: BoxKind::Spoiler,
+            covers,
+        };
+        let hidden = flow_with(&runs, &MentionContext::default(), &[]);
+        assert_eq!(hidden.boxes, [spoiler(&hidden, true)]);
+        let reveal = Target {
+            range: 0..hidden.text.len(),
+            action: Action::Reveal(0),
+        };
+        assert_eq!(hidden.targets, [reveal]);
+
+        let shown = flow_with(&runs, &MentionContext::default(), &[0]);
+        assert_eq!(shown.text, hidden.text, "nothing moves");
+        assert_eq!(shown.boxes.len(), 3);
+        assert!(shown.boxes.contains(&spoiler(&shown, false)));
+        assert_eq!(shown.targets.len(), 2);
     }
 
     #[test]
