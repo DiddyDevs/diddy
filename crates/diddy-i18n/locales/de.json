@@ -1715,6 +1715,8 @@
     "Switched off after repeated failures: {{reason}}": "Nach wiederholten Fehlschlägen abgeschaltet: {{reason}}",
     "Last run failed: {{reason}}": "Letzter Lauf fehlgeschlagen: {{reason}}",
     "This plugin cannot run: {{reason}}": "Dieses Plugin kann nicht laufen: {{reason}}",
+    "Diddy does not know what you allowed this plugin. Switching it on allows it this:": "Diddy weiß nicht, was du diesem Plugin erlaubt hast. Beim Einschalten erlaubst du ihm das hier:",
+    "Diddy cannot tell which plugins were on, so those you installed are off. They can be switched on again once this is solved: {{reason}}": "Diddy weiß nicht, welche Plugins eingeschaltet waren. Die von dir installierten sind deshalb aus und lassen sich wieder einschalten, sobald das behoben ist: {{reason}}",
     "Remove the plugin and its data?": "Plugin und seine Daten entfernen?",
     "Uninstall": "Entfernen",
     "Ships with Diddy": "Liefert Diddy mit",
