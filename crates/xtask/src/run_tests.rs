@@ -2,9 +2,8 @@
 //! --profile ci` does, but several test programs at a time.
 //!
 //! Cargo runs them one after the other. Each has threads for its own tests, but most end with one
-//! long test that keeps a single core busy while the next program waits. Here half as many
-//! programs as there are cores run at once. The programs, their working directories and the
-//! documentation tests are Cargo's.
+//! long test that keeps a single core busy while the next program waits. Here a few programs run
+//! at once. The programs, their working directories and the documentation tests are Cargo's.
 
 use std::{
     env,
@@ -22,6 +21,9 @@ use serde_json::Value;
 /// ignores the `doctest = false` of their manifests, so they have to be left out.
 const NO_DOCUMENTATION_TESTS: [&str; 2] = ["matrix-sdk", "matrix-sdk-ui"];
 
+/// Takes longer than any other, so it goes first. It plays on the real clock and mostly sleeps.
+const LONGEST: &str = "diddy-plugins test games";
+
 /// A test program that Cargo built.
 #[derive(Debug, PartialEq, Eq)]
 struct Program {
@@ -33,7 +35,9 @@ struct Program {
 
 pub fn run(root: &Path) -> Result<()> {
     let mut jobs = vec![("documentation tests".to_owned(), documentation_tests(root))];
-    for program in build(root)? {
+    let mut programs = build(root)?;
+    programs.sort_by_key(|program| program.name != LONGEST);
+    for program in programs {
         let mut command = Command::new(&program.executable);
         command
             .current_dir(&program.directory)
@@ -43,7 +47,8 @@ pub fn run(root: &Path) -> Result<()> {
     }
     let total = jobs.len();
     ensure!(total > 1, "The workspace has no tests.");
-    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
+    // Each program has a thread per core for its tests. One more for the one that sleeps.
+    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get() / 2 + 1);
     let jobs = Mutex::new(jobs.into_iter());
     let failed = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
