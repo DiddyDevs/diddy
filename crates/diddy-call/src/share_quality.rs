@@ -6,6 +6,8 @@
 //! The rules live here as plain functions so they are testable
 //! without the media stack.
 
+use std::time::{Duration, Instant};
+
 use matrix_rtc_transport::{PublishOptions, VideoEncodingLimits, VideoSourceConfig};
 
 /// The largest picture a screen share publishes: 1440p on the long edge
@@ -18,11 +20,34 @@ const SHARE_MAX_SHORT_EDGE: u32 = 1440;
 /// Frames per second of a screen share: text stays readable and the encoder
 /// load stays low.
 pub const SHARE_FPS: u32 = 15;
+/// The same when the user chose "Smooth motion", for videos and games. It costs
+/// the encoder about twice the work.
+const SMOOTH_SHARE_FPS: u32 = 30;
 
 /// The most a share's top layer may use. The congestion controller still
 /// goes lower on a weak link; this only keeps the ceiling above what text and
 /// scrolling need at 1440p.
 const SHARE_MAX_BITRATE_BPS: u64 = 7_000_000;
+/// With twice the frames, which are more alike.
+const SMOOTH_SHARE_MAX_BITRATE_BPS: u64 = 10_000_000;
+
+/// Frames per second of a share, `smooth` or not.
+pub fn share_fps(smooth: bool) -> u32 {
+    if smooth { SMOOTH_SHARE_FPS } else { SHARE_FPS }
+}
+
+/// The time between two frames of it.
+pub fn share_interval(smooth: bool) -> Duration {
+    Duration::from_secs(1) / share_fps(smooth)
+}
+
+/// How long to wait for the next capture when the last one was `due` and it is
+/// `now`, and when that next one is due. Capturing takes part of the interval;
+/// where it takes all of it, a quarter is left for the rest of the computer.
+pub fn next_capture(due: Instant, now: Instant, interval: Duration) -> (Duration, Instant) {
+    let next = (due + interval).max(now + interval / 4);
+    (next - now, next)
+}
 
 /// The size a screen share is published as. Frames larger than
 /// [`share_frame_size`] allows are scaled to fit; the track itself always
@@ -36,10 +61,14 @@ pub fn share_source() -> VideoSourceConfig {
 }
 
 /// The encoder caps of a screen share's top layer.
-pub fn share_encoding() -> VideoEncodingLimits {
+pub fn share_encoding(smooth: bool) -> VideoEncodingLimits {
     VideoEncodingLimits {
-        max_bitrate_bps: Some(SHARE_MAX_BITRATE_BPS),
-        max_framerate: Some(SHARE_FPS),
+        max_bitrate_bps: Some(if smooth {
+            SMOOTH_SHARE_MAX_BITRATE_BPS
+        } else {
+            SHARE_MAX_BITRATE_BPS
+        }),
+        max_framerate: Some(share_fps(smooth)),
     }
 }
 
@@ -51,9 +80,9 @@ pub fn share_encoding() -> VideoEncodingLimits {
 /// pictures nobody here asks for: a watcher pins the full-size layer (see
 /// `share_watch::share_constraints`), because text is unreadable on the smaller
 /// ones.
-pub fn share_publish_options() -> PublishOptions {
+pub fn share_publish_options(smooth: bool) -> PublishOptions {
     let mut options =
-        PublishOptions::screen_share(share_source()).with_video_encoding(share_encoding());
+        PublishOptions::screen_share(share_source()).with_video_encoding(share_encoding(smooth));
     options.simulcast = false;
     options
 }
@@ -118,6 +147,23 @@ mod tests {
     }
 
     #[test]
+    fn captures_keep_their_pace_whatever_they_take() {
+        let start = Instant::now();
+        let interval = share_interval(true);
+        let took = Duration::from_millis(10);
+        assert_eq!(
+            next_capture(start, start + took, interval),
+            (interval - took, start + interval)
+        );
+        // One that took too long: a short rest, and the pace starts anew.
+        let late = start + interval * 3;
+        assert_eq!(
+            next_capture(start, late, interval),
+            (interval / 4, late + interval / 4)
+        );
+    }
+
+    #[test]
     fn an_empty_frame_has_no_size() {
         assert_eq!(share_frame_size(0, 1080), None);
         assert_eq!(share_frame_size(1920, 0), None);
@@ -134,13 +180,13 @@ mod tests {
 
     #[test]
     fn a_share_is_published_as_a_single_layer() {
-        let options = share_publish_options();
+        let options = share_publish_options(false);
         assert!(!options.simulcast);
         assert_eq!(
             options.kind,
             matrix_rtc_transport::MediaStreamKind::ScreenShare
         );
-        assert_eq!(options.video_encoding, share_encoding());
+        assert_eq!(options.video_encoding, share_encoding(false));
         let source = share_source();
         let video = options.video.expect("a video source");
         assert_eq!((video.width, video.height), (source.width, source.height));
@@ -148,8 +194,11 @@ mod tests {
 
     #[test]
     fn a_share_sets_bitrate_and_frame_rate_explicitly() {
-        let limits = share_encoding();
+        let limits = share_encoding(false);
         assert_eq!(limits.max_framerate, Some(SHARE_FPS));
+        let smooth = share_encoding(true);
+        assert_eq!(smooth.max_framerate, Some(30));
+        assert!(smooth.max_bitrate_bps > limits.max_bitrate_bps);
         // Above what the SDK picks for 1080p15 (1.5 Mbit/s): text in motion
         // needs room.
         assert!(limits.max_bitrate_bps.unwrap() >= 3_000_000);

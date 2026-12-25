@@ -123,6 +123,7 @@ fn global_visual_changed(before: &Settings, after: &Settings) -> bool {
         || before.developer_tools != after.developer_tools
         || before.agent_voice_show_others != after.agent_voice_show_others
         || before.share_system_sound != after.share_system_sound
+        || before.share_smooth != after.share_smooth
 }
 
 fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {

@@ -437,6 +437,9 @@ pub struct Settings {
     /// sound. Off on a new installation; the last choice made with the switch in
     /// the call's Share menu stays on this device and is not synced.
     pub share_system_sound: bool,
+    /// A screen share sends 30 frames a second instead of 15: smooth videos and
+    /// games for more work. Like the sound it stays on this device.
+    pub share_smooth: bool,
     /// Exchange call media keys only with devices their owner verified, and
     /// only while this one is verified (MSC4153). Off by default: keys go to
     /// and are taken from every device of the people in the call, as in
@@ -575,6 +578,7 @@ impl Default for Settings {
             voice_processing: false,
             automatic_mic_volume: true,
             share_system_sound: false,
+            share_smooth: false,
             call_verified_devices_only: false,
             message_verified_devices_only: false,
             input_mode: InputMode::default(),

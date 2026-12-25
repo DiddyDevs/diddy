@@ -22,12 +22,10 @@ use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
 use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
 
 use crate::encoder_demand::{self, Watchers};
-use crate::share_quality::{SHARE_FPS, share_frame_size};
+use crate::share_quality::share_frame_size;
+#[cfg(any(target_os = "ios", feature = "test-control"))]
+use crate::share_quality::share_interval;
 use crate::view::{FrameSlot, ShareSource};
-
-/// The time between two captures: [`SHARE_FPS`] frames per second keep text
-/// readable and the encoder load low.
-const CAPTURE_INTERVAL: Duration = Duration::from_millis(1000 / SHARE_FPS as u64);
 
 /// Memory measurement against a real server (Linux only: reads `/proc`).
 #[cfg(all(test, target_os = "linux"))]
@@ -156,11 +154,12 @@ pub struct ScreenCapture {
 impl ScreenCapture {
     /// Starts capturing `source` (the default screen, or the portal's choice
     /// on Wayland, when `None`) into `track`. Resolves once the capturer is up
-    /// or failed to start.
+    /// or failed to start. `interval` is the time between two captures.
     #[cfg(not(target_os = "ios"))]
     pub async fn start(
         track: Arc<dyn LocalTrackHandle>,
         source: Option<ShareSource>,
+        interval: Duration,
     ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
@@ -169,11 +168,12 @@ impl ScreenCapture {
         let slot = preview.clone();
         let thread_stop = stop.clone();
         let watchers = Watchers::follow(track.clone());
+        let sender = FrameSender::new(track, interval);
         let thread = std::thread::Builder::new()
             .name("diddy-screen-capture".into())
             .spawn(move || {
                 desktop::capture_loop(
-                    track,
+                    sender,
                     source,
                     slot,
                     thread_stop,
@@ -215,7 +215,7 @@ impl ScreenCapture {
             .name("diddy-screen-of-phone".into())
             .spawn(move || {
                 let share = crate::broadcast::Share {
-                    sender: &FrameSender::new(track),
+                    sender: &FrameSender::new(track, share_interval(false)),
                     preview: &slot,
                     watchers: &watchers,
                     sound: sound_tx,
@@ -262,6 +262,8 @@ impl Drop for ScreenCapture {
 pub(crate) struct FrameSender {
     track: Arc<dyn LocalTrackHandle>,
     started: Instant,
+    /// The time between two frames.
+    interval: Duration,
     /// The last full frame sent, in small, and when it was handed to libwebrtc.
     last: Mutex<Option<(VideoFrame, Instant)>>,
 }
@@ -274,9 +276,10 @@ fn miniature_wait(elapsed_since_last: Duration, frame_interval: Duration) -> Dur
 }
 
 impl FrameSender {
-    pub(crate) fn new(track: Arc<dyn LocalTrackHandle>) -> Self {
+    pub(crate) fn new(track: Arc<dyn LocalTrackHandle>, interval: Duration) -> Self {
         Self {
             track,
+            interval,
             started: Instant::now(),
             last: Mutex::new(None),
         }
@@ -303,7 +306,7 @@ impl FrameSender {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some((mut video, sent_at)) = last {
-            let wait = miniature_wait(sent_at.elapsed(), CAPTURE_INTERVAL);
+            let wait = miniature_wait(sent_at.elapsed(), self.interval);
             if !wait.is_zero() {
                 std::thread::sleep(wait);
             }

@@ -117,6 +117,7 @@ pub(crate) struct Calls {
     voice: StdMutex<VoiceSettings>,
     /// The switch "Share system sound" of the share menu.
     share_system_sound: AtomicBool,
+    share_smooth: AtomicBool,
     /// Settings → Calls → "Only verified devices": media keys are exchanged
     /// only with cross-signed devices (MSC4153).
     verified_devices_only: AtomicBool,
@@ -352,6 +353,11 @@ impl Core {
         {
             tracing::debug!("changing the system sound failed: {err:#}");
         }
+    }
+
+    /// Whether the next screen shares send twice the frames, for videos and games.
+    pub fn set_call_share_smooth(&self, on: bool) {
+        self.calls().share_smooth.store(on, Ordering::Relaxed);
     }
 
     /// Whether calls exchange media keys only with verified devices
@@ -1140,7 +1146,8 @@ impl Core {
 
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
         let call = self.calls().current().context(CallFailure::NotInCall)?;
-        call.start_screen_share(source).await
+        let smooth = self.calls().share_smooth.load(Ordering::Relaxed);
+        call.start_screen_share(source, smooth).await
     }
 
     async fn set_camera_inner(&self, on: bool) -> Result<()> {
