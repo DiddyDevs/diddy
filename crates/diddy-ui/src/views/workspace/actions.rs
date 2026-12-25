@@ -86,6 +86,9 @@ impl Workspace {
         self.custom_emoji_room = None;
         self.sticker_packs_cache = None;
         self.board = None;
+        // What a command did or why a message failed is about the old room.
+        self.notice = None;
+        self.voice_failure = None;
         self.message_ui = MessageUi {
             room: selected.clone(),
             ..MessageUi::default()
