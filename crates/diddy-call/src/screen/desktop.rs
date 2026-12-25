@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use livekit::webrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
 };
-use matrix_rtc_transport::LocalTrackHandle;
 use tracing::warn;
 
 use super::{FrameSender, to_i420};
@@ -57,9 +56,8 @@ pub fn list_sources() -> Vec<ShareSource> {
 }
 
 pub(super) fn capture_loop(
-    track: Arc<dyn LocalTrackHandle>,
+    sender: FrameSender,
     requested: Option<ShareSource>,
-    interval: Duration,
     preview: FrameSlot,
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
@@ -86,7 +84,7 @@ pub(super) fn capture_loop(
 
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in_callback = failed.clone();
-    let sender = Arc::new(FrameSender::new(track, interval));
+    let sender = Arc::new(sender);
     // Off while nobody watches and frames are only captured for the preview.
     let sending = Arc::new(AtomicBool::new(false));
     let (callback_sender, callback_preview) = (sender.clone(), preview.clone());
@@ -127,7 +125,7 @@ pub(super) fn capture_loop(
         } else if send == Send::Picture || preview.requested() {
             capturer.capture_frame();
         }
-        let (wait, next) = next_capture(due, Instant::now(), interval);
+        let (wait, next) = next_capture(due, Instant::now(), sender.interval);
         due = next;
         std::thread::sleep(wait);
     }
