@@ -231,7 +231,7 @@ impl TimelineView {
         cx.observe_in(&state, window, |this, state, window, cx| {
             this.sync_room(cx);
             this.follow_event_target(cx);
-            this.follow_core(cx);
+            this.follow_core(window.is_window_active(), cx);
             // Messages that arrived behind a page count as read once it closes.
             let covered = state.read(cx).page.is_some();
             if std::mem::replace(&mut this.covered, covered) && !covered {
@@ -1238,8 +1238,9 @@ impl TimelineView {
     }
 
     /// Follows the room list, and the connection: once it is back, what did
-    /// not come is asked for again without a click.
-    fn follow_core(&mut self, cx: &mut Context<Self>) {
+    /// not come is asked for again without a click, and what the user has seen
+    /// meanwhile is read.
+    fn follow_core(&mut self, window_active: bool, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let rooms = state.rooms_spaces_revision;
         let online = state.sync == diddy_core::SyncState::Running;
@@ -1248,6 +1249,7 @@ impl TimelineView {
         }
         if online && !std::mem::replace(&mut self.online, online) && self.room_id.is_some() {
             self.retry_load(cx);
+            self.mark_read(window_active, cx);
         }
         self.online = online;
     }
