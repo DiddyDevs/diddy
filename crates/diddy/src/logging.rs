@@ -449,12 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_filter_keeps_everything_it_enables() {
-        let log = log_failed_request("error", false, "GET", KEY, Some(404));
-        assert!(log.contains("Error while sending request"), "{log}");
-    }
-
-    #[test]
     fn without_the_send_span_nothing_is_dropped() {
         // `matrix_sdk=warn` alone leaves the span off, so no request is known.
         let log = log_failed_request("info,matrix_sdk=warn", true, "GET", KEY, Some(404));

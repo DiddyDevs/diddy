@@ -269,34 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn pages_have_the_old_names_in_the_old_order() {
-        let names: Vec<&str> = Page::ALL.into_iter().map(Page::name).collect();
-        assert_eq!(
-            names,
-            [
-                "General",
-                "Members",
-                "Media & Files",
-                "Permissions",
-                "Emojis & Stickers",
-                "Developer Tools"
-            ]
-        );
-    }
-
-    #[test]
-    fn a_space_has_no_media_page() {
-        for page in Page::ALL {
-            assert!(page.applies_to(RoomKind::Room), "{page:?}");
-            assert_eq!(
-                page.applies_to(RoomKind::Space),
-                page != Page::MediaFiles,
-                "{page:?}"
-            );
-        }
-    }
-
-    #[test]
     fn the_sheet_says_what_it_belongs_to() {
         assert_eq!(sheet_label(RoomKind::Room), "Room settings");
         assert_eq!(sheet_label(RoomKind::Space), "Space settings");

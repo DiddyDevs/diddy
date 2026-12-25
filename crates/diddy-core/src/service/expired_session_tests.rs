@@ -8,6 +8,9 @@ use super::oauth::tests::{MockServer, query_of, quit, redirect, wait};
 use super::*;
 use crate::events::SyncState;
 
+/// Instead of the app's, so that the silence after it can be short.
+const RUNNING_HOLD: Duration = Duration::from_millis(200);
+
 #[test]
 fn a_rejected_matrix_refresh_token_stops_the_sync_and_lets_the_user_sign_out() {
     let server = MockServer::start();
@@ -49,6 +52,7 @@ fn a_rejected_oauth_refresh_token_stops_the_sync_and_lets_the_user_sign_out() {
 fn restore_expired_and_sign_out(server: &MockServer, paths: &AppPaths) {
     server.revoke();
     let (core, events) = Core::new(paths.clone()).unwrap();
+    *core.inner.running_hold.lock().unwrap() = RUNNING_HOLD;
     assert!(wait(core.restore()).unwrap());
 
     let mut seen = Vec::new();
@@ -107,8 +111,9 @@ fn assert_settles(
         seen.extend(drain());
     }
     let attempts = server.refresh_attempts();
-    // Longer than a `Running` is held back.
-    std::thread::sleep(Duration::from_secs(4));
+    // Longer than a `Running` is held back, and than the first pause before a
+    // failed sync is tried again (a second).
+    std::thread::sleep(RUNNING_HOLD + Duration::from_secs(2));
     let later = drain();
     let states: Vec<_> = later.iter().filter_map(sync_of).collect();
     assert_eq!(states, Vec::<&SyncState>::new(), "the sync goes on");

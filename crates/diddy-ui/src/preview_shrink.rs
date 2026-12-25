@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn large_photos_fit_the_box_and_small_ones_keep_their_size() {
-        for (size, expected) in [((2000, 1500), (800, 600)), ((640, 480), (640, 480))] {
+        for (size, expected) in [((1000, 750), (800, 600)), ((640, 480), (640, 480))] {
             let frame = decode(&jpeg(size.0, size.1), 800).expect("photo");
             assert_eq!(frame.buffer().dimensions(), expected);
         }

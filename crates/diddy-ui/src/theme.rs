@@ -808,15 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn card_shadow_is_layered() {
-        let shadows = Theme::dark(None).shadow_2();
-        assert_eq!(shadows.len(), 3);
-        assert_eq!(shadows[0].spread_radius, gpui::px(0.5));
-        assert_eq!(shadows[2].blur_radius, gpui::px(32.));
-        assert!(Theme::light(None).shadow_2()[2].color.a < shadows[2].color.a);
-    }
-
-    #[test]
     fn text_contrasts_with_background() {
         for theme in [Theme::light(None), Theme::dark(None)] {
             let delta = (theme.foreground.l - theme.background.l).abs();

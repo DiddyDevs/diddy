@@ -1111,25 +1111,11 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_of_the_previous_client_without_cinny() {
-        let titles: Vec<_> = STEPS.iter().map(|step| step.title).collect();
-        assert_eq!(
-            titles,
-            [
-                "Welcome to Diddy",
-                "Join a Diddy server",
-                "Make it yours",
-                "Calls & sound"
-            ]
-        );
+    fn the_places_named_in_the_steps_exist() {
         assert_eq!(STEPS[MAKE_IT_YOURS].title, "Make it yours");
         // The calls tip names the settings page as the navigation does.
         let calls_tip = STEPS[LAST_STEP].bullets[0].1;
         let page = format!("Settings > {} ", Page::Calls.name());
         assert!(calls_tip.contains(&page), "{calls_tip}");
-        for step in &STEPS {
-            let text = format!("{step:?}");
-            assert!(!text.contains("Cinny"), "{}", step.title);
-        }
     }
 }

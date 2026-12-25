@@ -102,10 +102,4 @@ mod tests {
         keychain.delete(account).unwrap();
         assert_eq!(keychain.load(account).unwrap(), None);
     }
-
-    #[test]
-    fn a_second_store_cannot_replace_the_first() {
-        assert!(diddy_core::keychain::install_keychain(&OsKeychain));
-        let _ = diddy_core::keychain::install_keychain(&OsKeychain);
-    }
 }

@@ -4,7 +4,7 @@
 //! request's run already checked. [`reusable_run`] is the rule; [`push_facts`] asks GitHub for
 //! what it needs. Any doubt checks everything.
 
-use std::env;
+use std::{env, path::Path};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -14,6 +14,7 @@ use crate::{
         PULL_REQUEST_FILE_LIMIT, Scope, checks_ios, pull_request_files, pull_request_scope,
     },
     plan::gh,
+    plant_bugs::SHARED,
 };
 
 /// The branch whose pushes `ci.yml` checks.
@@ -83,6 +84,10 @@ fn changes_the_checks(path: &str) -> bool {
     [".github/", ".cargo/", "vendor/", "crates/xtask/"]
         .iter()
         .any(|start| path.starts_with(start))
+        // Main's caches keep these of our crates, as the vendored ones need them.
+        || SHARED
+            .iter()
+            .any(|name| Path::new(path).starts_with(Path::new("crates").join(name)))
         || matches!(
             path.rsplit('/').next(),
             Some(
@@ -328,6 +333,7 @@ mod tests {
             ".github/scripts/rust_cache.py",
             ".cargo/config.toml",
             "vendor/ruma-html/src/lib.rs",
+            "crates/diddy-to-device/src/lib.rs",
             "crates/xtask/src/ci_scope.rs",
             "Cargo.lock",
             "Cargo.toml",

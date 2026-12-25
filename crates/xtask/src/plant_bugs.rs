@@ -38,6 +38,10 @@ use crate::{files, target_dir};
 
 const VARIABLE: &str = "DIDDY_PLANTED_BUG";
 const LIST: &str = "bugs.toml";
+/// Our crates that vendored crates are built with. The copy leaves them their version and their
+/// age, so that Cargo takes what the workspace's build made of them: it would compile them again
+/// otherwise, and with them every vendored crate above, up to the whole Matrix SDK.
+pub const SHARED: &[&str] = &["diddy-to-device"];
 /// Of our crates in the copy.
 const VERSION: &str = "0.0.0-planted";
 /// In the target directory: names the checkout that planted there last, and is locked by the one
@@ -157,7 +161,7 @@ fn take_turn(root: &Path, copy: &Path, target: &Path) -> Result<File> {
     let root = root.as_os_str().as_encoded_bytes();
     if last != root {
         // Before the name is written: should this be interrupted, the next run does it again.
-        renew(copy, SystemTime::now())?;
+        renew(copy, Path::new(""), SystemTime::now())?;
         turn.set_len(0)?;
         turn.rewind()?;
         turn.write_all(root)?;
@@ -165,13 +169,18 @@ fn take_turn(root: &Path, copy: &Path, target: &Path) -> Result<File> {
     Ok(turn)
 }
 
-/// Gives the files of the copy the time `now`, except for the vendored crates (see [`same_age`]).
-fn renew(copy: &Path, now: SystemTime) -> Result<()> {
-    for entry in fs::read_dir(copy)? {
+/// Gives the files of the copy in `directory` (relative) and below the time `now`, except for those
+/// that keep the original's (see [`same_age`]).
+fn renew(copy: &Path, directory: &Path, now: SystemTime) -> Result<()> {
+    for entry in fs::read_dir(copy.join(directory))? {
         let entry = entry?;
         let (path, kind) = (entry.path(), entry.file_type()?);
-        if kind.is_dir() && entry.file_name() != "vendor" {
-            renew(&path, now)?;
+        let relative = directory.join(entry.file_name());
+        if is_shared(&relative) {
+            continue;
+        }
+        if kind.is_dir() {
+            renew(copy, &relative, now)?;
         } else if kind.is_file() {
             File::options()
                 .write(true)
@@ -395,12 +404,20 @@ fn copy_sources(root: &Path, copy: &Path) -> Result<()> {
         }
     }
     let planted: Vec<_> = by_file(&beds(root)?).into_keys().collect();
+    let version = files::workspace_version(&fs::read_to_string(root.join("Cargo.toml"))?)?;
     for file in sources(root)? {
         // Those get their bugs, and are written once with them.
         if !planted.contains(&file) {
-            write_if_changed(&copy.join(&file), &fs::read(root.join(&file))?)?;
+            let mut content = fs::read(root.join(&file))?;
+            if is_shared(&file) && file.starts_with("crates") && file.ends_with("Cargo.toml") {
+                let manifest = String::from_utf8(content)?;
+                content = files::with_own_version(&manifest, &version)
+                    .with_context(|| file.display().to_string())?
+                    .into_bytes();
+            }
+            write_if_changed(&copy.join(&file), &content)?;
         }
-        if file.starts_with("vendor") {
+        if is_shared(&file) {
             same_age(&root.join(&file), &copy.join(&file))?;
         }
     }
@@ -410,7 +427,8 @@ fn copy_sources(root: &Path, copy: &Path) -> Result<()> {
 /// Gives the copy of a file the modification time of the original. Cargo takes the vendored crates
 /// of the copy for those of the workspace, which are built already, unless a file of theirs is
 /// newer than that build: then it compiles them again, and everything above them, such as the whole
-/// Matrix SDK. Our own crates have another version in the copy and are built in any case.
+/// Matrix SDK. The same goes for those of ours in [`SHARED`]; the others have another version in the
+/// copy and are built in any case.
 fn same_age(original: &Path, copy: &Path) -> Result<()> {
     let modified = fs::metadata(original)?.modified()?;
     if fs::metadata(copy)?.modified()? != modified {
@@ -421,6 +439,15 @@ fn same_age(original: &Path, copy: &Path) -> Result<()> {
             .with_context(|| format!("cannot set the time of {}", copy.display()))?;
     }
     Ok(())
+}
+
+/// Whether the workspace's build and the copy's share what Cargo makes of `file`: a file of a
+/// vendored crate, or of one in [`SHARED`].
+fn is_shared(file: &Path) -> bool {
+    file.starts_with("vendor")
+        || SHARED
+            .iter()
+            .any(|name| file.starts_with(Path::new("crates").join(name)))
 }
 
 fn remove_stale(original: &Path, copy: &Path) -> Result<()> {
@@ -577,20 +604,22 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("diddy-turns-{}", std::process::id()));
         let (copy, target) = (directory.join("copy"), directory.join("target"));
         let (ours, vendored) = (copy.join("crates/a/lib.rs"), copy.join("vendor/b/lib.rs"));
-        for file in [&ours, &vendored] {
+        let shared = copy.join("crates").join(SHARED[0]).join("lib.rs");
+        for file in [&ours, &vendored, &shared] {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "").unwrap();
         }
         let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        // Whether the turn of `root` makes our crates look new. The vendored ones never do.
+        // Whether the turn of `root` makes our crates look new. The vendored ones never do, nor
+        // what they need of ours.
         let renews = |root: &str| {
-            for file in [&ours, &vendored] {
+            for file in [&ours, &vendored, &shared] {
                 let file = File::options().write(true).open(file).unwrap();
                 file.set_modified(old).unwrap();
             }
             take_turn(Path::new(root), &copy, &target).unwrap();
             let modified = |file: &Path| fs::metadata(file).unwrap().modified().unwrap();
-            assert_eq!(modified(&vendored), old);
+            assert_eq!([modified(&vendored), modified(&shared)], [old; 2]);
             modified(&ours) != old
         };
         assert!(renews("/first"));
@@ -604,6 +633,53 @@ mod tests {
     fn reads_the_broken_rules() {
         let output = "ok\n✗ b\n    □ b\n✗ a\n    1. x\n✗ b\n";
         assert_eq!(broken_rules(output), ["a", "b"]);
+    }
+
+    /// The dependency tables of a manifest, for every platform.
+    fn dependencies(manifest: &Path, kinds: &[&str]) -> Vec<(String, toml::Value)> {
+        let text = fs::read_to_string(manifest).unwrap();
+        let manifest: toml::Table = toml::from_str(&text).unwrap();
+        let targets = manifest.get("target").and_then(toml::Value::as_table);
+        let targets = targets.into_iter().flat_map(toml::Table::values);
+        std::iter::once(&manifest)
+            .chain(targets.filter_map(toml::Value::as_table))
+            .flat_map(|table| kinds.iter().filter_map(|kind| table.get(*kind)?.as_table()))
+            .flatten()
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect()
+    }
+
+    /// Keeps [`SHARED`] honest.
+    #[test]
+    fn shared_names_what_the_vendored_crates_need_of_ours() {
+        let built = ["dependencies", "build-dependencies"];
+        for vendored in fs::read_dir(root().join("vendor")).unwrap() {
+            let manifest = vendored.unwrap().path().join("Cargo.toml");
+            if !manifest.is_file() {
+                continue;
+            }
+            for (_, entry) in dependencies(&manifest, &[built[0], built[1], "dev-dependencies"]) {
+                let path = entry.get("path").and_then(toml::Value::as_str);
+                if let Some(name) = path.and_then(|path| path.strip_prefix("../../crates/")) {
+                    assert!(SHARED.contains(&name), "{name} is missing in SHARED");
+                }
+            }
+        }
+        for shared in SHARED {
+            let manifest = root().join("crates").join(shared).join("Cargo.toml");
+            for (name, _) in dependencies(&manifest, &built) {
+                assert!(
+                    !root().join("crates").join(&name).is_dir() || SHARED.contains(&name.as_str()),
+                    "{shared} needs {name}, which is missing in SHARED"
+                );
+            }
+        }
+        for file in by_file(&beds(root()).unwrap()).keys() {
+            assert!(!is_shared(file), "a bug is planted into {}", file.display());
+        }
+        assert!(is_shared(Path::new("crates/diddy-to-device/src/lib.rs")));
+        assert!(is_shared(Path::new("vendor/ruma-html/src/lib.rs")));
+        assert!(!is_shared(Path::new("crates/diddy-ui/src/lib.rs")));
     }
 
     /// Or Cargo builds the vendored crates again, and everything that depends on them.

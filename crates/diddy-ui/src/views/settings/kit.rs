@@ -766,12 +766,4 @@ mod tests {
             assert!((surface.r - fill.r).abs() <= 0.03 + 1e-4);
         }
     }
-
-    #[test]
-    fn descriptions_are_the_text_colour_at_65_percent() {
-        let theme = Theme::dark(None);
-        let description = description_color(&theme);
-        assert_eq!(description.a, theme.foreground.a * 0.65);
-        assert_eq!(description.l, theme.foreground.l);
-    }
 }

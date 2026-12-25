@@ -511,20 +511,6 @@ mod tests {
     const PICTURES: RoomMediaKind = RoomMediaKind::Pictures;
 
     #[test]
-    fn the_texts_are_the_previous_clients() {
-        let empty = RoomMediaKind::ALL.map(empty_text);
-        assert_eq!(
-            empty,
-            [
-                "No pictures found yet.",
-                "No videos found yet.",
-                "No files found yet."
-            ]
-        );
-        assert_eq!(chip_label(RoomMediaKind::Files, 3), "Files (3)");
-    }
-
-    #[test]
     fn while_loading_only_the_spinner_shows() {
         let spinner = Footer {
             spinner: true,

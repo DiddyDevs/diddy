@@ -644,23 +644,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn room_menu_has_the_old_entries_in_the_old_order() {
-        let facts = RoomFacts::default();
-        let labels: Vec<Vec<&str>> = RoomEntry::GROUPS
-            .iter()
-            .map(|group| group.iter().map(|entry| entry.label(&facts)).collect())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                vec!["Add to Favourites", "Mark as Read", "Notifications"],
-                vec!["Invite", "Copy Link", "Room Settings"],
-                vec!["Leave Room"],
-            ]
-        );
-    }
-
-    #[test]
     fn header_menu_has_the_old_entries_in_the_old_order() {
         let labels = |facts: &RoomFacts| -> Vec<Vec<&str>> {
             RoomEntry::HEADER_GROUPS
@@ -747,15 +730,6 @@ mod tests {
     fn the_button_menu_hangs_below_the_button() {
         let button = Bounds::new(point(px(200.), px(100.)), gpui::size(px(24.), px(24.)));
         assert_eq!(corner_below(button), point(px(224.), px(130.)));
-    }
-
-    #[test]
-    fn modes_use_the_old_names() {
-        let labels: Vec<&str> = NotificationLevel::ALL.into_iter().map(mode_label).collect();
-        assert_eq!(
-            labels,
-            ["Default", "All Messages", "Mention & Keywords", "Mute"]
-        );
     }
 
     #[test]

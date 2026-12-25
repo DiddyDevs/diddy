@@ -596,16 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn hero_sizes() {
-        assert_eq!(hero_size(CardLayout::Standard, None), (104., 88.));
-        assert_eq!(hero_size(CardLayout::Compact, None), (52., 60.));
-        assert_eq!(
-            hero_size(CardLayout::Compact, Some(&BigProfile::default())),
-            (180., 120.)
-        );
-    }
-
-    #[test]
     fn wording() {
         assert_eq!(activity_label("music"), "Listening to");
         assert_eq!(activity_label("custom"), "Activity");

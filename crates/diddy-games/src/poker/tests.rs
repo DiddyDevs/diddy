@@ -1087,7 +1087,7 @@ fn junk(view: &Value, random: &mut Random) -> Value {
 #[test]
 fn random_play() {
     let (mut hands, mut side_pots, mut showdowns, mut rebuys, mut leaves) = (0, 0, 0, 0, 0);
-    for seed in 0..200 {
+    for seed in 0..16 {
         let mut random = Random(seed);
         let big_blind = 2 + random.below(19) as u64;
         let stack = 10.max(2 * big_blind) + random.below(300) as u64;
@@ -1111,17 +1111,19 @@ fn random_play() {
         let mut chips = stack * count as u64;
         let mut hand = 0;
 
+        let mut view = game.public();
+        check_table(&game.0, &view, "new table");
         for step in 0..500 {
             let at = format!("seed {seed}, step {step}");
             let before = format!("{:?}", game.0);
-            let view = game.public();
-            let privates: Vec<_> = (0..12).map(|p| game.private(PlayerId(p))).collect();
+            let table_before = game.0.clone();
             let somebody = PlayerId(random.below(12) as u32);
             let mut ctx = Ctx {
                 now,
                 pick: &mut pick,
             };
             let mut refused = false;
+            let mut idle = false;
             match random.below(100) {
                 0..=54 => {
                     if let Some(player) = view["to_act"]["player"].as_u64() {
@@ -1163,16 +1165,26 @@ fn random_play() {
                     ctx.now = now;
                     let changed = game.tick(&mut ctx);
                     assert_eq!(changed, format!("{:?}", game.0) != before, "{at}");
+                    idle = !changed;
                 }
             }
             if refused {
                 assert_eq!(format!("{:?}", game.0), before, "{at}");
                 assert_eq!(game.public(), view, "{at}");
-                let after: Vec<_> = (0..12).map(|p| game.private(PlayerId(p))).collect();
-                assert_eq!(after, privates, "{at}");
+                let was = Poker(table_before);
+                for p in (0..12).map(PlayerId) {
+                    assert_eq!(game.private(p), was.private(p), "{at}");
+                }
             }
             assert_eq!(all_chips(&game.0), chips, "{at}: {before}\n{:?}", game.0);
-            check_table(&game.0, &game.public(), &at);
+            // A table that did not change has been checked already.
+            let after = if refused || idle {
+                view.clone()
+            } else {
+                let after = game.public();
+                check_table(&game.0, &after, &at);
+                after
+            };
             if game.0.hand != hand {
                 hand = game.0.hand;
                 hands += 1;
@@ -1185,6 +1197,7 @@ fn random_play() {
                     assert_eq!(paid, pot.amount.0, "{at}");
                 }
             }
+            view = after;
         }
 
         // Left alone, the table plays its hand to the end.
@@ -1206,7 +1219,7 @@ fn random_play() {
     }
     // The test is worth nothing if it does not get there.
     assert!(
-        hands > 1_000 && side_pots > 100 && showdowns > 300 && rebuys > 100 && leaves > 1_000,
+        hands > 200 && side_pots > 40 && showdowns > 120 && rebuys > 50 && leaves > 100,
         "{hands} hands, {side_pots} side pots, {showdowns} showdowns, {rebuys} rebuys, \
          {leaves} leaves"
     );

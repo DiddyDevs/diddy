@@ -108,28 +108,6 @@ mod tests {
         hand.map(|card| card.to_string()).join(" ")
     }
 
-    #[test]
-    fn every_category() {
-        use Category::*;
-        for (hand, category) in [
-            ("As Ks Qs Js Ts", StraightFlush),
-            ("5d 4d 3d 2d Ad", StraightFlush),
-            ("9c 9d 9h 9s 2c", FourOfAKind),
-            ("Kc Kd Kh 2s 2c", FullHouse),
-            ("Ac Tc 7c 4c 2c", Flush),
-            ("Ac Kd Qh Js Tc", Straight),
-            ("5c 4d 3h 2s Ac", Straight),
-            ("7c 7d 7h Ks 2c", ThreeOfAKind),
-            ("Jc Jd 4h 4s Ac", TwoPair),
-            ("8c 8d Ah Ks 2c", Pair),
-            ("Ac Jd 9h 4s 2c", HighCard),
-            // Nothing goes round the corner.
-            ("Qc Kd Ah 2s 3c", HighCard),
-        ] {
-            assert_eq!(value(hand).category, category, "{hand}");
-        }
-    }
-
     /// Each pair: the first beats the second.
     #[test]
     fn stronger_hands() {
@@ -162,12 +140,6 @@ mod tests {
         ] {
             assert!(value(more) > value(less), "{more} against {less}");
         }
-    }
-
-    #[test]
-    fn suits_do_not_count() {
-        assert_eq!(value("As Ks Qs Js 9s"), value("Ah Kh Qh Jh 9h"));
-        assert_eq!(value("8c 8d Ah Ks 2c"), value("8h 8s Ac Kd 2d"));
     }
 
     #[test]

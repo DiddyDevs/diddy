@@ -463,7 +463,12 @@ fn answer(
     if path.ends_with("/keys/upload") {
         return ok(json!({"one_time_key_counts": {}}));
     }
-    if path.ends_with("/keys/query") || path.ends_with("/keys/claim") {
+    // Naming the users, with no devices: the SDK waits five seconds for one
+    // whose keys an answer leaves out.
+    if path.ends_with("/keys/query") {
+        return ok(json!({"device_keys": {(ME): {}, (ALICE): {}}}));
+    }
+    if path.ends_with("/keys/claim") {
         return ok(json!({}));
     }
     if let Some((_, rest)) = path.split_once(&format!("/rooms/{ROOM}/")) {

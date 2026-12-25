@@ -155,13 +155,25 @@ jobs:
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # --locked: a pull request that changes the dependencies must commit the Cargo.lock that goes
       # with them, or the release builds (which are --locked) fail later.
-      - run: cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+      # Every step that runs Cargo unsets GITHUB_SHA first (`env:` cannot override GITHUB_*
+      # variables): the crate `whereat` reads it at compile time, so with it, `whereat` and the
+      # heic crates above it were compiled again for every commit. In all of them, or the next
+      # step would build them anew.
+      - name: Run cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
+        shell: bash
+        run: |
+          unset GITHUB_SHA
+          cargo clippy --workspace --all-targets --locked --profile ci -- -D warnings
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # Builds the tests and the app itself: test binaries never reach every native library the
       # app links (libwebrtc's screen capture needs GIO on Linux, for one). With --all-targets the
       # features match `cargo test`, so the test run below compiles nothing again; a separate
       # `cargo build -p diddy` resolved other features and took 2 to 3 minutes more.
-      - run: cargo build --workspace --all-targets --locked --profile ci
+      - name: Run cargo build --workspace --all-targets --locked --profile ci
+        shell: bash
+        run: |
+          unset GITHUB_SHA
+          cargo build --workspace --all-targets --locked --profile ci
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # What `cargo test --workspace --locked --profile ci` runs, several programs at a time
       # (crates/xtask/src/run_tests.rs). From a copy: Cargo writes xtask anew for its own tests,
@@ -169,6 +181,7 @@ jobs:
       - name: Tests
         shell: bash
         run: |
+          unset GITHUB_SHA
           cp "target/ci/xtask$EXE" "$RUNNER_TEMP/run-tests$EXE"
           "$RUNNER_TEMP/run-tests$EXE" test
         env:
@@ -178,7 +191,9 @@ jobs:
       # release. In this job, as a second one would need a second macOS runner.
       - name: Clippy for iOS (macOS)
         if: runner.os == 'macOS' && inputs.ios
+        shell: bash
         run: |
+          unset GITHUB_SHA
           rustup target add aarch64-apple-ios
           cargo clippy -p diddy-ios --target aarch64-apple-ios --locked --profile ci -- -D warnings
         env:
@@ -187,7 +202,10 @@ jobs:
       # enough. Compiles our crates once more, from a copy with the bugs in it (target/planted).
       - name: Planted bugs (Linux)
         if: runner.os == 'Linux'
-        run: cargo run --locked --profile ci --package xtask -- plant-bugs
+        shell: bash
+        run: |
+          unset GITHUB_SHA
+          cargo run --locked --profile ci --package xtask -- plant-bugs
       - name: Leave out of the cache what no later run can use
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' # it saves
         shell: bash

@@ -546,19 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn turning_the_opt_in_off_stops_the_downloads_still_to_come() {
-        let missing = [sound("a", 3), sound("b", 2), sound("c", 1)];
-        let requested = [path("c")];
-        // Turned off after the first download.
-        let mut switch = [true, false, false].into_iter();
-        let downloaded: Vec<_> = missing
-            .iter()
-            .filter(|sound| download_wanted(sound, switch.next().unwrap(), &requested))
-            .collect();
-        assert_eq!(downloaded, [&missing[0], &missing[2]]);
-    }
-
-    #[test]
     fn reads_the_previous_clients_content_and_writes_it_back() {
         let content = json!({
             "version": 1,

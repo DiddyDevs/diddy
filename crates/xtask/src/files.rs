@@ -55,12 +55,46 @@ pub fn with_lock_version(lock: &str, ours: &[String], version: &str) -> String {
     lines.join("\n")
 }
 
+/// A crate's manifest with `version` in place of the one it takes from the workspace.
+pub fn with_own_version(manifest: &str, version: &str) -> Result<String> {
+    let inherited =
+        |line: &str| line.split_whitespace().collect::<String>() == "version.workspace=true";
+    let mut lines: Vec<String> = manifest.split('\n').map(str::to_owned).collect();
+    let line = lines
+        .iter_mut()
+        .find(|line| inherited(line))
+        .context("The manifest does not say version.workspace = true.")?;
+    let end = if line.ends_with('\r') { "\r" } else { "" };
+    *line = format!("version = \"{version}\"{end}");
+    Ok(lines.join("\n"))
+}
+
+/// Whether the manifest names a version of its own in `[package]`.
+fn has_own_version(manifest: &str) -> bool {
+    let package = manifest
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[package]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['));
+    package
+        .filter_map(|line| line.strip_prefix("version"))
+        .any(|rest| rest.trim_start().starts_with("= \""))
+}
+
 /// The packages that take their version from the workspace: those in crates/, each named like its
-/// directory.
+/// directory, but one with a version of its own (the copy of `cargo xtask plant-bugs` has such).
 fn our_packages(root: &Path) -> Result<Vec<String>> {
     let crates = fs::read_dir(root.join("crates")).context("Cannot read crates/")?;
-    let names = crates.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
-    names.collect()
+    let mut names = Vec::new();
+    for entry in crates {
+        let entry = entry?;
+        let manifest = fs::read_to_string(entry.path().join("Cargo.toml"));
+        if !manifest.is_ok_and(|manifest| has_own_version(&manifest)) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
 }
 
 /// Writes `version` into `Cargo.toml` and `Cargo.lock` of the workspace at `root`; with
@@ -223,6 +257,24 @@ version = "0.1.0"
         // Idempotent, and it round-trips.
         assert_eq!(with_lock_version(&updated, &ours(), "0.2.0-rc.1"), updated);
         assert_eq!(with_lock_version(&updated, &ours(), "0.1.0"), LOCK);
+    }
+
+    #[test]
+    fn a_crate_with_a_version_of_its_own_keeps_it() {
+        let inherited = "[package]\r\nname = \"xtask\"\r\nversion.workspace = true\r\n";
+        let own = with_own_version(inherited, "0.1.0").unwrap();
+        assert_eq!(
+            own,
+            "[package]\r\nname = \"xtask\"\r\nversion = \"0.1.0\"\r\n"
+        );
+        assert!(with_own_version(&own, "0.1.0").is_err());
+        let dir = workspace("diddy-xtask-own", "\n");
+        fs::write(dir.join("crates/xtask/Cargo.toml"), own).unwrap();
+        assert!(set_version(&dir, "0.2.0", false).unwrap());
+        let lock = fs::read_to_string(dir.join("Cargo.lock")).unwrap();
+        assert!(lock.contains("name = \"diddy\"\nversion = \"0.2.0\""));
+        assert!(lock.contains("name = \"xtask\"\nversion = \"0.1.0\""));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

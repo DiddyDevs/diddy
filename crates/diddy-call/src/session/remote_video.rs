@@ -80,7 +80,8 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
             } => {}
         }
         let request = slot.request_waiting();
-        let step = demand.step(request, Instant::now());
+        // Tokio's clock, which the timer below runs on: a test can move it.
+        let step = demand.step(request, tokio::time::Instant::now().into_std());
         if let (Some(size), Some(request)) = (step.convert, request)
             && let Some(picture) = newest.as_ref().and_then(|frame| convert(frame, size))
         {
@@ -222,8 +223,9 @@ mod tests {
         task.abort();
     }
 
-    /// Takes the 5 seconds after which a video nobody looks at is paused.
-    #[tokio::test]
+    /// The clock is paused: the 5 seconds after which a video nobody looks at
+    /// is paused pass at once.
+    #[tokio::test(start_paused = true)]
     async fn nobody_listens_to_a_track_that_is_paused() {
         let (mut video, wanted) = RemoteVideo::new("@mia:x".into());
         let changed = Arc::new(Notify::new());
