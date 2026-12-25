@@ -21,6 +21,8 @@ use crate::media_budget::{self, Key, Source};
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
+use crate::picture_retry;
+use crate::picture_retry_model::Outcome;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -33,7 +35,8 @@ const LAYER_SIDE: u32 = 800;
 enum Entry {
     Loading,
     Ready(Arc<RenderImage>),
-    /// Not retried this session.
+    /// No picture we can read. One that did not come is asked for again
+    /// ([`picture_retry`]).
     Failed,
 }
 
@@ -131,29 +134,39 @@ fn still(
         }
         None => {}
     }
+    if !picture_retry::may_load(&Key::Preview(key.clone()), view, cx) {
+        return None;
+    }
+    let ui = cx.default_global::<MediaUi>();
     ui.previews_waiting.wait(key.clone(), view);
     ui.previews.insert(key.clone(), Entry::Loading);
     let request = fetch(AppState::global(cx).read(cx).core());
     cx.spawn(async move |cx| {
         let result = request.await;
         let decoder = crate::media_decoder::Decoder::acquire().await;
-        if cx.update(|cx| {
-            if !media_budget::scrolled_past(&Key::Preview(key.clone()), view, cx) {
-                return false;
-            }
-            let cache = cx.default_global::<MediaUi>();
-            cache.previews.remove(&key);
-            cache.previews_waiting.arrived(&key);
-            true
-        }) {
+        // One that did not come is remembered also off screen, or scrolling
+        // would ask for it each time.
+        if result.is_ok()
+            && cx.update(|cx| {
+                let picture = Key::Preview(key.clone());
+                if !media_budget::scrolled_past(&picture, view, cx) {
+                    return false;
+                }
+                picture_retry::unloaded(&picture, cx);
+                let cache = cx.default_global::<MediaUi>();
+                cache.previews.remove(&key);
+                cache.previews_waiting.arrived(&key);
+                true
+            })
+        {
             return;
         }
-        let frame = match (result, decoder) {
-            (Ok(bytes), Some(worker)) => {
+        let decoded = match (result, decoder) {
+            (Ok(bytes), Some(worker)) => Some(
                 worker
                     .run(move || crate::preview_shrink::decode(&bytes, side))
-                    .await
-            }
+                    .await,
+            ),
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading preview failed: {err:#}");
@@ -161,14 +174,22 @@ fn still(
             }
         };
         cx.update(|cx| {
+            let outcome = Outcome::of(decoded);
+            picture_retry::loaded(&Key::Preview(key.clone()), &outcome, cx);
             let ui = cx.default_global::<MediaUi>();
             let redraw = ui.previews_waiting.arrived(&key);
-            if let Some(frame) = frame {
-                let image = Arc::new(RenderImage::new(vec![frame]));
-                ui.previews.insert(key.clone(), Entry::Ready(image.clone()));
-                media_budget::ready(Key::Preview(key), vec![image], 0, cx);
-            } else {
-                ui.previews.insert(key, Entry::Failed);
+            match outcome {
+                Outcome::Ready(frame) => {
+                    let image = Arc::new(RenderImage::new(vec![frame]));
+                    ui.previews.insert(key.clone(), Entry::Ready(image.clone()));
+                    media_budget::ready(Key::Preview(key), vec![image], 0, cx);
+                }
+                Outcome::Broken => {
+                    ui.previews.insert(key, Entry::Failed);
+                }
+                Outcome::Missing => {
+                    ui.previews.remove(&key);
+                }
             }
             waiting::redraw(redraw, cx);
         });
@@ -199,6 +220,10 @@ pub fn layer(
         }
         None => {}
     }
+    if !picture_retry::may_load(&Key::Layer(source.clone()), view, cx) {
+        return None;
+    }
+    let ui = cx.default_global::<MediaUi>();
     ui.layers.insert(source.clone(), Entry::Loading);
     ui.layers_waiting.wait(source.clone(), view);
     let request = AppState::global(cx)
@@ -207,26 +232,34 @@ pub fn layer(
         .fetch_media_source(source.clone(), FetchFormat::File);
     let source = source.clone();
     cx.spawn(async move |cx| {
-        let frames = match request.await {
-            Ok(bytes) => {
+        let decoded = match request.await {
+            Ok(bytes) => Some(
                 cx.background_spawn(async move { decode_layer(&bytes) })
-                    .await
-            }
+                    .await,
+            ),
             Err(err) => {
                 tracing::debug!("loading {} failed: {err:#}", source.uri());
                 None
             }
         };
         cx.update(|cx| {
+            let outcome = Outcome::of(decoded);
+            picture_retry::loaded(&Key::Layer(source.clone()), &outcome, cx);
             let ui = cx.default_global::<MediaUi>();
             let redraw = ui.layers_waiting.arrived(&source);
-            if let Some(frames) = frames {
-                let image = Arc::new(RenderImage::new(frames));
-                ui.layers
-                    .insert(source.clone(), Entry::Ready(image.clone()));
-                media_budget::ready(Key::Layer(source), vec![image], 0, cx);
-            } else {
-                ui.layers.insert(source, Entry::Failed);
+            match outcome {
+                Outcome::Ready(frames) => {
+                    let image = Arc::new(RenderImage::new(frames));
+                    ui.layers
+                        .insert(source.clone(), Entry::Ready(image.clone()));
+                    media_budget::ready(Key::Layer(source), vec![image], 0, cx);
+                }
+                Outcome::Broken => {
+                    ui.layers.insert(source, Entry::Failed);
+                }
+                Outcome::Missing => {
+                    ui.layers.remove(&source);
+                }
             }
             waiting::redraw(redraw, cx);
         });
@@ -246,13 +279,15 @@ fn decode_layer(bytes: &[u8]) -> Option<Vec<Frame>> {
         .or_else(|| crate::preview_shrink::decode(bytes, LAYER_SIDE).map(|frame| vec![frame]))
 }
 
-/// Whether loading the picture failed for good, e.g. because it is an SVG.
+/// Whether there is no picture to show: it cannot be read, e.g. because it is
+/// an SVG, or it did not come. One that did not may still arrive.
 pub fn failed(source: &MediaSourceRef, format: FetchFormat, cx: &mut App) -> bool {
     let key = (source.clone(), format);
     matches!(
         cx.default_global::<MediaUi>().previews.get(&key),
         Some(Entry::Failed)
-    ) || crate::animations::failed(&Reel::Media(key), cx)
+    ) || picture_retry::is_missing(&Key::Preview(key.clone()), cx)
+        || crate::animations::failed(&Reel::Media(key), cx)
 }
 
 /// A blurred stand-in for a picture, decoded once per hash and box size.

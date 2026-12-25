@@ -94,6 +94,8 @@ pub mod profile_editor_model;
 pub mod profile_model;
 pub use agent_voice::agent_voice_launch;
 mod people_search_model;
+mod picture_retry;
+mod picture_retry_model;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
@@ -235,6 +237,7 @@ pub fn init(
     idle::init(cx);
     unwatched::init(cx);
     wake::init(cx);
+    picture_retry::init(cx);
     memory_report::init(cx);
     system_hotkeys::init(system_key, cx);
     push_to_talk::init(cx);

@@ -241,7 +241,13 @@ impl Element for InlineFlow {
                 .filter(|image| image.emoticon)
                 .filter(|image| {
                     let (source, format) = emoticon_source(image);
-                    media_cache::failed(&source, format, cx)
+                    let failed = media_cache::failed(&source, format, cx);
+                    if failed {
+                        // Its name stands there, so nothing else asks for
+                        // the picture again.
+                        media_cache::text_picture(source, format, Some(window.current_view()), cx);
+                    }
+                    failed
                 })
                 .map(|image| image.mxc.as_str())
                 .collect()
