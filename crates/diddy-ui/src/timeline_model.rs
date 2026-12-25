@@ -1096,6 +1096,8 @@ pub enum LoadFailure {
     Open,
     /// Older messages did not come.
     History,
+    /// Newer messages did not come, in a room that shows those around an event.
+    Newer,
     /// The message one jumped to, or those around it, did not come.
     Message,
 }
@@ -1108,6 +1110,7 @@ pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
         (LoadFailure::Open, true) => diddy_i18n::t!("Could not load this thread."),
         (LoadFailure::History, false) => diddy_i18n::t!("Could not load older messages."),
         (LoadFailure::History, true) => diddy_i18n::t!("Could not load older replies."),
+        (LoadFailure::Newer, _) => diddy_i18n::t!("Could not load newer messages."),
         (LoadFailure::Message, _) => diddy_i18n::t!("Could not load the message."),
     }
 }
