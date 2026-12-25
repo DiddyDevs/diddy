@@ -6,12 +6,13 @@
 
 A Matrix client in pure Rust, built with [GPUI](https://www.gpui.rs).
 
-Linux · macOS · Windows
+Linux · macOS · Windows · iPhone and iPad · Browser
 
 </div>
 
 A rewrite of [the previous Diddy client](https://github.com/Lndr2501/diddy), without Cinny, web views or Electron/Tauri.
 The UI is plain [GPUI](https://github.com/zed-industries/gpui) with our own components, the protocol is [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
+Every platform runs the same app; narrow windows and phones get a layout of their own.
 
 ## Build
 
@@ -33,11 +34,36 @@ System packages:
 
 `diddy --debug-line` (with cargo: `cargo run --release -- --debug-line`) shows the startup time and memory in the bottom-right corner for this run, without changing the settings.
 
+The app for iPhone and iPad builds on macOS with Xcode: `packaging/ios/build-ipa.sh` writes an unsigned `.ipa` to `dist/`.
+The browser client builds with Docker, see [In the browser](#in-the-browser).
+
 ## Installers
 
-Every release on GitHub has `.deb`, `.rpm`, AppImage and Flatpak (Linux x86_64), a `.dmg` (macOS on Apple silicon; Intel Macs are not supported), a `-setup.exe` (Windows) and an `.ipa` (iPhone and iPad, iOS 16 or newer; a nightly has it only when that app changed); [`release.yml`](.github/workflows/release.yml) explains the channels.
+Every [release](https://github.com/DiddyDevs/diddy/releases) has installers for:
+
+| System | Files |
+|---|---|
+| Linux, x86_64 and ARM64 | `.deb`, `.rpm`, AppImage, Flatpak |
+| macOS on Apple silicon (Intel Macs are not supported) | `.dmg` |
+| Windows, x64 and ARM64 | `-setup.exe` |
+| iPhone and iPad, iOS 16 or newer | `.ipa`; a nightly has it only when that app changed |
+
+[`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
 The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
+
+## In the browser
+
+The browser client is the same app compiled to WebAssembly. You host it yourself: a container serves the files, and the browser talks to the homeserver directly.
+
+```sh
+docker build -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
+docker run --rm -p 8080:8080 -e DIDDY_HOMESERVER=example.org --read-only diddy-browser
+```
+
+Then open <http://localhost:8080>. Anywhere but on localhost it needs HTTPS and an origin of its own; the [server's README](crates/diddy-browser-server/README.md) says how.
+
+It is still a prototype: it signs in with a password only and has no calls, sound or plugins. The [client's README](crates/diddy-browser/README.md) lists the limits and what the browser stores.
 
 ## Nix and NixOS
 

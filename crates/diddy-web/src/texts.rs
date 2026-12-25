@@ -43,7 +43,7 @@ pub struct Texts {
 
     pub faq_title: &'static str,
     /// In the order of `pages::QUESTION_FACES`.
-    pub questions: [Entry; 4],
+    pub questions: [Entry; 5],
 
     pub finale: &'static str,
     pub crew_alt: &'static str,
@@ -59,6 +59,12 @@ pub struct Texts {
     pub rpm: &'static str,
     pub flatpak: &'static str,
     pub no_release: &'static str,
+    pub ios_name: &'static str,
+    pub ios_version: &'static str,
+    pub ios_warning: &'static str,
+    pub browser_title: &'static str,
+    pub browser_text: &'static str,
+    pub browser_link: &'static str,
     pub nix_title: &'static str,
     pub nix_link: &'static str,
     pub checksums: &'static str,
@@ -75,12 +81,12 @@ impl Language {
 }
 
 static ENGLISH: Texts = Texts {
-    share_text: "A free Matrix chat app for Linux, macOS and Windows, with calls, card games and themes.",
+    share_text: "A free Matrix chat app for Linux, macOS, Windows, iPhone and iPad, with calls, card games and themes.",
     share_image_alt: "The Diddy logo as a glossy pink balloon letter wearing headphones, standing on the app’s window.",
-    home_title: "Diddy, a Matrix chat app for Linux, macOS and Windows",
-    home_description: "A free, open-source Matrix chat app for Linux, macOS and Windows with encrypted rooms, calls, card games and fifteen themes.",
-    download_title: "Download Diddy for Windows, macOS and Linux",
-    download_description: "Get the official Diddy desktop installers and SHA-256 checksums for Windows, macOS and Linux.",
+    home_title: "Diddy, a Matrix chat app for Linux, macOS, Windows and iPhone",
+    home_description: "A free, open-source Matrix chat app for Linux, macOS, Windows, iPhone and iPad with encrypted rooms, calls, card games and fifteen themes.",
+    download_title: "Download Diddy for Windows, macOS, Linux and iPhone",
+    download_description: "Get the official Diddy installers and SHA-256 checksums for Windows, macOS, Linux, iPhone and iPad.",
 
     nav_label: "Main",
     nav_calls: "Calls",
@@ -92,7 +98,7 @@ static ENGLISH: Texts = Texts {
     licenses: "Licenses",
 
     headline: "Matrix chat with calls, card games and fifteen themes",
-    intro: "Diddy is a free desktop app for Linux, macOS and Windows. Sign in with any Matrix account.",
+    intro: "Diddy is a free app for Linux, macOS, Windows, iPhone and iPad. Sign in with any Matrix account.",
     download: "Download",
     theme_legend: "Try a theme on this page",
     themes: [
@@ -147,6 +153,10 @@ static ENGLISH: Texts = Texts {
             "The installer for your operating system on the download page. Nightly builds let you try new features early and may have bugs.",
         ),
         (
+            "Is there an app for my phone?",
+            "For iPhone and iPad, yes. It is not in the App Store: you install it with a tool such as AltStore, which signs it with your own Apple ID. There is no Android app.",
+        ),
+        (
             "Is Diddy free?",
             "Yes. It is free and open source under the AGPL-3.0 license. You can read the code, report issues and contribute on GitHub.",
         ),
@@ -166,6 +176,12 @@ static ENGLISH: Texts = Texts {
     rpm: "Fedora and openSUSE",
     flatpak: "Flatpak bundle",
     no_release: "We couldn’t load the installers. You can still download Diddy from GitHub Releases.",
+    ios_name: "iPhone and iPad",
+    ios_version: "iOS 16 or newer",
+    ios_warning: "The app is not signed. AltStore, SideStore or Sideloadly sign it with your Apple ID and install it. With a free Apple ID it has to be signed again every 7 days.",
+    browser_title: "In your browser",
+    browser_text: "Diddy also runs in a browser, from a server you host yourself. This version is a prototype: it signs in with a password only and has no calls, sound or plugins.",
+    browser_link: "How to host it",
     nix_title: "Nix and NixOS",
     nix_link: "How to add it to your system flake",
     checksums: "SHA-256 checksums",
@@ -173,12 +189,12 @@ static ENGLISH: Texts = Texts {
 };
 
 static GERMAN: Texts = Texts {
-    share_text: "Eine kostenlose Matrix-Chat-App für Linux, macOS und Windows, mit Anrufen, Kartenspielen und Themes.",
+    share_text: "Eine kostenlose Matrix-Chat-App für Linux, macOS, Windows, iPhone und iPad, mit Anrufen, Kartenspielen und Themes.",
     share_image_alt: "Das Diddy-Logo als glänzender rosa Ballonbuchstabe mit Kopfhörern, der auf dem Fenster der App steht.",
-    home_title: "Diddy, eine Matrix-Chat-App für Linux, macOS und Windows",
-    home_description: "Eine kostenlose Open-Source-App für Matrix unter Linux, macOS und Windows, mit verschlüsselten Räumen, Anrufen, Kartenspielen und fünfzehn Themes.",
-    download_title: "Diddy für Windows, macOS und Linux herunterladen",
-    download_description: "Die offiziellen Installationsprogramme von Diddy und ihre SHA-256-Prüfsummen für Windows, macOS und Linux.",
+    home_title: "Diddy, eine Matrix-Chat-App für Linux, macOS, Windows und iPhone",
+    home_description: "Eine kostenlose Open-Source-App für Matrix unter Linux, macOS, Windows, iPhone und iPad, mit verschlüsselten Räumen, Anrufen, Kartenspielen und fünfzehn Themes.",
+    download_title: "Diddy für Windows, macOS, Linux und iPhone herunterladen",
+    download_description: "Die offiziellen Installationsdateien von Diddy und ihre SHA-256-Prüfsummen für Windows, macOS, Linux, iPhone und iPad.",
 
     nav_label: "Hauptmenü",
     nav_calls: "Anrufe",
@@ -190,7 +206,7 @@ static GERMAN: Texts = Texts {
     licenses: "Lizenzen",
 
     headline: "Matrix-Chat mit Anrufen, Kartenspielen und fünfzehn Themes",
-    intro: "Diddy ist eine kostenlose Desktop-App für Linux, macOS und Windows. Melde dich mit jedem Matrix-Konto an.",
+    intro: "Diddy ist eine kostenlose App für Linux, macOS, Windows, iPhone und iPad. Melde dich mit jedem Matrix-Konto an.",
     download: "Herunterladen",
     theme_legend: "Probier ein Theme auf dieser Seite aus",
     themes: [
@@ -251,6 +267,10 @@ static GERMAN: Texts = Texts {
             "Das Installationsprogramm für dein Betriebssystem auf der Download-Seite. Mit Nightly-Versionen probierst du neue Funktionen früher aus, sie können aber Fehler haben.",
         ),
         (
+            "Gibt es eine App fürs Handy?",
+            "Für iPhone und iPad, ja. Sie ist nicht im App Store: Du installierst sie mit einem Programm wie AltStore, das sie mit deiner eigenen Apple-ID signiert. Eine Android-App gibt es nicht.",
+        ),
+        (
             "Kostet Diddy etwas?",
             "Nein. Diddy ist kostenlos und Open Source unter der AGPL-3.0. Auf GitHub kannst du den Code lesen, Fehler melden und mitmachen.",
         ),
@@ -270,6 +290,12 @@ static GERMAN: Texts = Texts {
     rpm: "Fedora und openSUSE",
     flatpak: "Flatpak-Paket",
     no_release: "Die Installationsprogramme ließen sich nicht laden. Auf GitHub Releases kannst du Diddy trotzdem herunterladen.",
+    ios_name: "iPhone und iPad",
+    ios_version: "ab iOS 16",
+    ios_warning: "Die App ist nicht signiert. AltStore, SideStore oder Sideloadly signieren sie mit deiner Apple-ID und installieren sie. Mit einer kostenlosen Apple-ID muss sie alle 7 Tage neu signiert werden.",
+    browser_title: "Im Browser",
+    browser_text: "Diddy läuft auch im Browser, auf einem Server, den du selbst betreibst. Diese Version ist ein Prototyp: Die Anmeldung geht nur mit Passwort, und Anrufe, Ton und Plugins fehlen.",
+    browser_link: "So richtest du ihn ein",
     nix_title: "Nix und NixOS",
     nix_link: "So kommt es in deinen System-Flake",
     checksums: "SHA-256-Prüfsummen",

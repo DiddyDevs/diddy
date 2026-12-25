@@ -60,6 +60,16 @@ pub fn apple() -> Markup {
     }
 }
 
+/// A phone for iPhone and iPad, so that they do not look like the Mac.
+pub fn phone() -> Markup {
+    html! {
+        svg.os-icon width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+            (PreEscaped(SMARTPHONE.0))
+        }
+    }
+}
+
 /// Tux (Simple Icons, CC0).
 pub fn linux() -> Markup {
     html! {

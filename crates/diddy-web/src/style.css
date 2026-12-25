@@ -573,6 +573,14 @@ a {
   grid-template-columns: repeat(3, 1fr);
   gap: 40px clamp(24px, 4vw, 56px);
 }
+/* Two by two with the iPhone app. `:where` adds no weight, so narrow screens still get one column. */
+.sheet ul:where(:has(> :nth-child(4))) {
+  grid-template-columns: repeat(2, 1fr);
+}
+.sheet li {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
 .sheet h2 {
   margin-top: 16px;
   font-size: 2rem;
@@ -603,18 +611,24 @@ a {
   display: inline-block;
   min-width: 4.6em;
 }
-.nix {
+.panel {
   margin-top: clamp(32px, 4vw, 52px);
   padding: clamp(20px, 2.6vw, 32px);
   border-radius: 20px;
   background: var(--tint);
 }
-.nix h2 {
+.panel h2 {
   margin: 0 0 14px;
   font: 750 1.25rem/1.25 "Figtree", system-ui, sans-serif;
   letter-spacing: 0;
 }
-.nix pre {
+.panel p {
+  margin-bottom: 12px;
+}
+.panel + .panel {
+  margin-top: 16px;
+}
+.panel pre {
   margin-bottom: 12px;
   overflow-x: auto;
   font: 500 0.97rem/1.6 ui-monospace, "Cascadia Mono", Menlo, monospace;
