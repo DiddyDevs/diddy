@@ -123,6 +123,9 @@ pub struct TimelineView {
     /// changes so typing and cursor blinks in the workspace never rescan.
     readers_cache: RefCell<Option<CachedReaders>>,
     list: ListState,
+    /// How much of the top and of the bottom lies under something that floats over it, as the bars
+    /// of glass on a phone. What is there shows through, but the ends of the messages keep clear.
+    under: (Pixels, Pixels),
     /// How far the messages of the room have come.
     load: Loading,
     /// The rooms left last, to show at once when they are opened again.
@@ -323,6 +326,7 @@ impl TimelineView {
             revealed: false,
             last_read_event: None,
             typing: cx.new(|_| TypingPill::default()),
+            under: Default::default(),
             first_visible: 0,
             hover: MessageHover::default(),
             swipe: Swipe::default(),
@@ -361,6 +365,18 @@ impl TimelineView {
     }
 
     /// "Ava is typing…", to draw over the messages.
+    /// Sets what floats over the `top` and the `bottom` of the messages.
+    pub fn lie_under(&mut self, top: Pixels, bottom: Pixels, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.under, (top, bottom));
+        if before.0 != top && !self.items.is_empty() {
+            // The first row keeps clear of it.
+            self.list.remeasure_items(0..1);
+        }
+        if before != self.under {
+            cx.notify();
+        }
+    }
+
     pub fn typing_pill(&self) -> Entity<TypingPill> {
         self.typing.clone()
     }
@@ -2288,7 +2304,8 @@ impl Render for TimelineView {
             self.list.clone(),
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
         )
-        .size_full();
+        .size_full()
+        .pb(self.under.1);
 
         // The last row is nearly always one that shows.
         let visible = self.rows_up_to(1) > 0;
@@ -2451,83 +2468,91 @@ impl Render for TimelineView {
                             // After the rows, to know which one the finger is on.
                             .child(phone::hear_swipes(cx.weak_entity())),
                     )
-                    .children(opening)
-                    .children(not_opened)
-                    .when(busy, |el| {
-                        el.child(
-                            h_flex()
-                                .absolute()
-                                .top_2()
-                                .left_0()
-                                .right_0()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .p_1p5()
-                                        .rounded_full()
-                                        .bg(theme.popover)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .child(Spinner::new().size(px(16.))),
-                                ),
-                        )
-                    })
-                    .children(failure)
-                    .when(unread_chips, |el| {
-                        el.child(
-                            h_flex()
-                                .absolute()
-                                .top(px(16.))
-                                .left_0()
-                                .right_0()
-                                .justify_center()
-                                .gap(px(8.))
-                                .child(floats::float_chip(
-                                    "jump-to-unread",
-                                    Icon::MessageUnread,
-                                    diddy_i18n::t!("Jump to Unread"),
-                                    true,
-                                    cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
-                                    &theme,
+                    .child(
+                        div()
+                            .absolute()
+                            .top(self.under.0)
+                            .bottom(self.under.1)
+                            .left_0()
+                            .right_0()
+                            .children(opening)
+                            .children(not_opened)
+                            .when(busy, |el| {
+                                el.child(
+                                    h_flex()
+                                        .absolute()
+                                        .top_2()
+                                        .left_0()
+                                        .right_0()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .p_1p5()
+                                                .rounded_full()
+                                                .bg(theme.popover)
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .child(Spinner::new().size(px(16.))),
+                                        ),
+                                )
+                            })
+                            .children(failure)
+                            .when(unread_chips, |el| {
+                                el.child(
+                                    h_flex()
+                                        .absolute()
+                                        .top(px(16.))
+                                        .left_0()
+                                        .right_0()
+                                        .justify_center()
+                                        .gap(px(8.))
+                                        .child(floats::float_chip(
+                                            "jump-to-unread",
+                                            Icon::MessageUnread,
+                                            diddy_i18n::t!("Jump to Unread"),
+                                            true,
+                                            cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
+                                            &theme,
+                                        ))
+                                        .child(floats::float_chip(
+                                            "mark-as-read",
+                                            Icon::CheckTwice,
+                                            diddy_i18n::t!("Mark as Read"),
+                                            false,
+                                            cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
+                                            &theme,
+                                        )),
+                                )
+                            })
+                            .when(latest_chip && phone, |el| {
+                                el.child(div().absolute().bottom(px(12.)).right(px(12.)).child(
+                                    floats::latest_button(
+                                        new_below,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.jump_to_latest(cx);
+                                            this.mark_read(true, cx);
+                                        }),
+                                        &theme,
+                                    ),
                                 ))
-                                .child(floats::float_chip(
-                                    "mark-as-read",
-                                    Icon::CheckTwice,
-                                    diddy_i18n::t!("Mark as Read"),
-                                    false,
-                                    cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
-                                    &theme,
-                                )),
-                        )
-                    })
-                    .when(latest_chip && phone, |el| {
-                        el.child(div().absolute().bottom(px(12.)).right(px(12.)).child(
-                            floats::latest_button(
-                                new_below,
-                                cx.listener(|this, _, _, cx| {
-                                    this.jump_to_latest(cx);
-                                    this.mark_read(true, cx);
-                                }),
-                                &theme,
-                            ),
-                        ))
-                    })
-                    .when(latest_chip && !phone, |el| {
-                        el.child(h_flex().absolute().bottom(px(12.)).right(px(24.)).child(
-                            floats::float_chip(
-                                "jump-to-latest",
-                                Icon::ArrowBottom,
-                                latest_label(new_below),
-                                new_below > 0,
-                                cx.listener(|this, _, _, cx| {
-                                    this.jump_to_latest(cx);
-                                    // Changing follow mode does not emit a scroll event.
-                                    this.mark_read(true, cx);
-                                }),
-                                &theme,
-                            ),
-                        ))
-                    }),
+                            })
+                            .when(latest_chip && !phone, |el| {
+                                el.child(h_flex().absolute().bottom(px(12.)).right(px(24.)).child(
+                                    floats::float_chip(
+                                        "jump-to-latest",
+                                        Icon::ArrowBottom,
+                                        latest_label(new_below),
+                                        new_below > 0,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.jump_to_latest(cx);
+                                            // Changing follow mode does not emit a scroll event.
+                                            this.mark_read(true, cx);
+                                        }),
+                                        &theme,
+                                    ),
+                                ))
+                            }),
+                    ),
             )
             .children(menu)
             .children(picker)

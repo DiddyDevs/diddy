@@ -156,6 +156,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                 img(ImageSource::from(blur))
                     .absolute()
                     .size_full()
+                    .rounded(px(PICTURE_RADIUS))
                     .object_fit(ObjectFit::Fill),
             )
         })
@@ -164,6 +165,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                 img(ImageSource::from(poster))
                     .absolute()
                     .size_full()
+                    .rounded(px(PICTURE_RADIUS))
                     .object_fit(ObjectFit::Contain),
             )
         })
@@ -172,6 +174,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                 img(ImageSource::Render(frame))
                     .absolute()
                     .size_full()
+                    .rounded(px(PICTURE_RADIUS))
                     .object_fit(ObjectFit::Contain),
             )
         })

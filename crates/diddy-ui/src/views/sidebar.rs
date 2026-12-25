@@ -403,7 +403,11 @@ impl Sidebar {
         self.list_rows = rows;
     }
 
-    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         if std::mem::take(&mut self.list_stale) {
             self.build_list(cx);
         }
@@ -462,7 +466,7 @@ impl Sidebar {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .children(self.render_notice(cx))
             .child(body)
     }
@@ -538,7 +542,7 @@ impl Sidebar {
 
 impl Render for Sidebar {
     /// The room list column of the card: header, rooms, account panel.
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
@@ -554,7 +558,7 @@ impl Render for Sidebar {
             .child(if self.state.read(cx).page == Some(Page::Explore) {
                 self.explore_nav.clone().into_any_element()
             } else {
-                self.render_list(cx).into_any_element()
+                self.render_list(window, cx).into_any_element()
             })
             // A phone has the "You" tab for it, and a bar of its own for a call.
             .when(!phone, |el| el.child(self.render_account_panel(cx)))

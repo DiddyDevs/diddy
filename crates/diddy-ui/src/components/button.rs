@@ -197,6 +197,7 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let inert = self.loading || self.disabled;
+        let phone_sheet = self.sheet && theme.cell.is_some();
         let (bg, hover, active, fg) = match self.variant {
             ButtonVariant::Primary => (
                 theme.primary,
@@ -245,13 +246,16 @@ impl RenderOnce for Button {
         h_flex()
             .id(self.id)
             .flex_none()
-            .h(if self.pill || self.tall {
+            .h(if phone_sheet {
+                fs(46.)
+            } else if self.pill || self.tall {
                 fs(40.)
             } else if self.large {
                 fs(48.)
             } else {
                 fs(32.)
             })
+            .when(phone_sheet, |el| el.min_h(px(44.)))
             .px(if self.large || self.sheet {
                 px(16.)
             } else {
@@ -272,7 +276,7 @@ impl RenderOnce for Button {
             })
             .text_color(fg)
             .map(|el| {
-                if self.large {
+                if self.large || phone_sheet {
                     el.text_size(fs(16.))
                 } else {
                     el.text_sm()

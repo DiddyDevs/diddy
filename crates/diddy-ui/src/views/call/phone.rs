@@ -51,6 +51,7 @@ impl CallView {
     pub(super) fn phone_bar(
         &mut self,
         on_stage: bool,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !on_phone(cx) {
@@ -85,20 +86,31 @@ impl CallView {
                     theme.ghost_active,
                 ))
         };
-        let down = round(
-            "call-minimise",
-            Icon::ChevronBottom,
-            diddy_i18n::t!("Minimise call"),
-        )
-        .on_click(|_, window, cx| phone::go_back(window, cx));
-        let chat = round("call-to-chat", Icon::Message, diddy_i18n::t!("Open Chat")).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.state
-                    .update(cx, |state, cx| state.show_chat_of_call(cx))
-            }),
-        );
+        let minimise = diddy_i18n::t!("Minimise call");
+        let down = phone::glass::Button::new("call-minimise", Icon::ChevronBottom, minimise)
+            .render(window, cx, phone::go_back)
+            .unwrap_or_else(|| {
+                round("call-minimise", Icon::ChevronBottom, minimise)
+                    .on_click(|_, window, cx| phone::go_back(window, cx))
+                    .into_any_element()
+            });
+        let this = cx.weak_entity();
+        let show = |this: &mut Self, cx: &mut Context<Self>| {
+            this.state
+                .update(cx, |state, cx| state.show_chat_of_call(cx))
+        };
+        let open = diddy_i18n::t!("Open Chat");
+        let chat = phone::glass::Button::new("call-to-chat", Icon::Message, open)
+            .render(window, cx, move |_, cx| {
+                this.update(cx, show).ok();
+            })
+            .unwrap_or_else(|| {
+                round("call-to-chat", Icon::Message, open)
+                    .on_click(cx.listener(move |this, _, _, cx| show(this, cx)))
+                    .into_any_element()
+            });
         let bar = phone::bar(theme.background, &theme)
-            .border_b_0()
+            .px(px(12.))
             .child(down)
             .child(div().flex_1().min_w_0().children(middle))
             .child(chat);

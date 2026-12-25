@@ -81,8 +81,22 @@ impl CallHeaderButton {
     }
 }
 
+impl CallHeaderButton {
+    /// Back to the call in the room, or how to start one.
+    fn pressed(&mut self, here: bool, room_id: &str, cx: &mut Context<Self>) {
+        if here {
+            let room_id = room_id.to_owned();
+            self.state
+                .update(cx, |state, cx| state.show_call(room_id, cx));
+            return;
+        }
+        self.open = true;
+        cx.notify();
+    }
+}
+
 impl Render for CallHeaderButton {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let calls = &state.calls;
         let room_id = state.selected_room.clone().unwrap_or_default();
@@ -107,6 +121,25 @@ impl Render for CallHeaderButton {
             Icon::VideoCamera
         };
         let place = self.place.clone();
+        let glass = phone.then(|| {
+            let mut button =
+                crate::views::phone::glass::Button::new("room-call", glyph, tip.clone());
+            button.tint = here.then_some(success);
+            button.enabled = enabled;
+            let (this, room_id) = (cx.weak_entity(), room_id.clone());
+            button.render(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| this.pressed(here, &room_id, cx))
+                    .ok();
+            })
+        });
+        let button = glass.flatten().unwrap_or_else(|| {
+            IconButton::new("room-call", glyph, tip)
+                .active(self.open)
+                .tint((phone && here).then_some(success))
+                .disabled(!enabled)
+                .on_click(cx.listener(move |this, _, _, cx| this.pressed(here, &room_id, cx)))
+                .into_any_element()
+        });
         div()
             .relative()
             .flex_none()
@@ -117,21 +150,7 @@ impl Render for CallHeaderButton {
                     .left_0()
                     .size_full(),
             )
-            .child(
-                IconButton::new("room-call", glyph, tip)
-                    .active(self.open)
-                    .tint((phone && here).then_some(success))
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if here {
-                            this.state
-                                .update(cx, |state, cx| state.show_call(room_id.clone(), cx));
-                            return;
-                        }
-                        this.open = true;
-                        cx.notify();
-                    })),
-            )
+            .child(button)
             // A right-click opens the same menu: ringing everybody takes a
             // deliberate choice.
             .when(enabled && !here, |el| {

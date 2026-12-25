@@ -181,6 +181,11 @@ impl RenderOnce for Avatar {
         let color = theme.user_color(seed);
         let (fill, text) = if self.tinted {
             (color.opacity(0.18), color)
+        } else if theme.cell.is_some() {
+            (
+                crate::phone_theme::initials_disc(theme, seed),
+                theme.foreground,
+            )
         } else {
             (color, theme.background)
         };
@@ -257,7 +262,7 @@ const TWO_LETTERS_FROM: f32 = 32.;
 /// The first letter of `name`, and that of its last word when there is room
 /// for `two`: with many people of the same first name, "AL" and "AK" tell
 /// them apart.
-fn initials(name: &str, two: bool) -> String {
+pub(crate) fn initials(name: &str, two: bool) -> String {
     let (name, is_id) = match name.strip_prefix(['@', '#', '!', '+']) {
         Some(id) => (id.split(':').next().unwrap_or(id), true),
         None => (name, false),

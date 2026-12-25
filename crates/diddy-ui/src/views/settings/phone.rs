@@ -18,7 +18,7 @@ use super::stack::Stack;
 use crate::avatar_motion_model::AvatarPlace;
 use crate::components::bounce::bounce;
 use crate::components::{
-    Avatar, ContextMenu, EmptyState, IconButton, IconButtonSize, h_flex, icon, v_flex,
+    Avatar, ContextMenu, EmptyState, IconButton, IconButtonSize, h_flex, v_flex,
 };
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
@@ -372,6 +372,17 @@ impl SettingsView {
         )
         .size(IconButtonSize::Large)
         .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)));
+        let this = cx.weak_entity();
+        let id = if below == 0 {
+            "settings-back"
+        } else {
+            "settings-back-under"
+        };
+        let back = phone::glass::Button::new(id, Icon::Back, diddy_i18n::t!("Back"))
+            .render(window, cx, move |window, cx| {
+                this.update(cx, |this, cx| this.go_back(window, cx)).ok();
+            })
+            .unwrap_or_else(|| back.into_any_element());
         let bar = cells::bar(back, (!root || scrolled).then(|| title.clone()), &theme);
         // What is typed stays above the keyboard.
         let insets = phone::insets();
@@ -426,13 +437,7 @@ impl SettingsView {
             )
             .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
         });
-        let search = h_flex()
-            .h(px(38.))
-            .pl(px(12.))
-            .gap(px(8.))
-            .rounded_full()
-            .bg(theme.foreground.opacity(0.08))
-            .child(icon(Icon::Search, px(18.)).color(theme.muted_foreground))
+        let search = phone::search_field(&theme)
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .children(clear);
         let head = v_flex()

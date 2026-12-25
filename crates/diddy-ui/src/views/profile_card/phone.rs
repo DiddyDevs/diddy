@@ -1,11 +1,10 @@
-//! The profile on a phone: a card that floats at the bottom of the screen, with the person in its
-//! middle, tiles for what one does with them and groups of rows for what they tell about
-//! themselves. A profile frame lies around the card itself.
+//! The phone profile is a single scrollable sheet. Keep decoration in the cover and put
+//! the actions immediately below the person's name, even on a profile with many badges.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
-use diddy_core::profile_decor::{fit_card_width, profile_effect, profile_frame};
+use diddy_core::profile_decor::profile_effect;
 use diddy_core::profile_layout::{
     CardLayout, CardModule, activity_label, card_layout, link_display_name, visible_modules,
 };
@@ -30,33 +29,15 @@ use crate::phone_theme::{faint, on_phone};
 use crate::profile_card_model::{mutual_rooms_label, server_of};
 use crate::profile_model::{name_color, presence_label};
 use crate::theme::{Theme, fs};
-use crate::views::phone::insets;
-use crate::views::profile_decor::{decor_prefs, effect_overlay, frame_room, framed};
+use crate::views::profile_decor::effect_overlay;
 use crate::views::styled_name::{name_style_of, styled_name};
 
-/// Between the card and the edges of the screen.
-const MARGIN: f32 = 8.;
-/// The corners of the card. A frame is drawn for the smaller ones of the card on a computer.
-const CORNER: f32 = 32.;
-const FRAMED_CORNER: f32 = 18.;
-const BANNER: f32 = 124.;
-/// Without a picture or colours of its own.
-const PLAIN_BANNER: f32 = 92.;
-const PICTURE: f32 = 96.;
+const BANNER: f32 = 120.;
+const PLAIN_BANNER: f32 = 80.;
+const PICTURE: f32 = 88.;
 /// What the content keeps clear of the card's edge.
 const EDGE: f32 = 16.;
 const GROUP_CORNER: f32 = 16.;
-
-/// How wide the card is on a screen of `screen`.
-fn room_inside(screen: f32) -> f32 {
-    (screen - 2. * MARGIN).max(0.)
-}
-
-/// How much of the screen the card may take, between the notch and the edge at the bottom.
-fn height_inside(screen: f32, notch: f32, frame: f32) -> f32 {
-    // What is behind it stays in view, as with every sheet.
-    (screen - notch - 10. - MARGIN - frame).max(0.)
-}
 
 /// What a person tells about themselves, in the order they chose.
 struct Told<'a> {
@@ -77,26 +58,13 @@ impl ProfileCard {
         let diddy = profile.and_then(|p| p.diddy.as_ref());
         let theme = on_phone(card_theme(profile, cx));
         let accent = accent_of(profile).map(|(accent, _)| accent);
-        let viewport = window.viewport_size();
-
-        let prefs = decor_prefs(cx);
-        let frame = profile_frame(diddy).filter(|_| prefs.frames);
-        let most = room_inside(viewport.width.into());
-        let width = match &frame {
-            Some(frame) => fit_card_width(most, viewport.width.into(), frame.geometry()),
-            None => most,
-        };
-        let room = frame_room(frame.as_ref(), width);
-        let corner = px(if frame.is_some() {
-            FRAMED_CORNER
-        } else {
-            CORNER
+        let width = f32::from(window.viewport_size().width);
+        let corner = px(sheet::CORNER);
+        let effect = profile_effect(diddy).map(|effect| {
+            let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
+            effect_overlay(&effect, width, elapsed, cx.entity_id(), cx)
         });
-        let most_high = height_inside(
-            viewport.height.into(),
-            insets().top.into(),
-            room.top + room.bottom,
-        );
+        self.schedule_effect(effect.as_ref().and_then(|e| e.next_change_in), cx);
 
         let color = name_color(&id, profile, &theme);
         let top = div()
@@ -111,18 +79,10 @@ impl ProfileCard {
                 cx.entity_id(),
                 cx,
             ))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(sheet::grabber(&theme)),
-            );
+            .overflow_hidden()
+            .children(effect.map(|effect| effect.element));
         let person = self.person(profile, presence, status, &theme, cx);
-        let tiles = self.tiles(own, profile, &theme, cx);
+        let tiles = self.tiles(own, &theme, cx);
         let told = diddy
             .map(|diddy| Told { diddy, accent }.groups(&theme))
             .unwrap_or_default();
@@ -135,53 +95,45 @@ impl ProfileCard {
                 .text_color(faint(&theme))
                 .child(diddy_i18n::t!("Diddy {{version}}", version = version))
         });
-        let rest = v_flex()
-            .id("profile-more-about")
-            .flex_shrink(1.)
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .mt(px(12.))
+        let badges = profile.filter(|p| !p.badges.is_empty()).map(|profile| {
+            h_flex()
+                .flex_none()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(6.))
+                .children(
+                    profile
+                        .badges
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, badge)| badge_chip(ix, badge, &theme, cx.entity_id(), cx)),
+                )
+        });
+        let details = v_flex()
+            .flex_none()
             .px(px(EDGE))
-            .pt(px(4.))
-            .pb(insets().bottom.max(px(EDGE)))
-            .gap(px(12.))
+            .py(px(16.))
+            .gap(px(16.))
             .children(self.notices(cx))
+            .children(badges)
             .children(told)
             .children(facts)
             .children(version);
 
+        // A separate scroller for the facts would leave no room for them on a short screen.
         let card = v_flex()
             .id("profile-card")
             .track_focus(&self.focus)
-            .w(px(width))
-            .max_h(px(most_high))
-            .rounded(corner)
-            .bg(card_surface(&theme))
+            .w_full()
+            .min_h_0()
+            .flex_shrink(1.)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .text_color(theme.foreground)
-            .map(|el| match accent {
-                Some(accent) => el.border_2().border_color(accent),
-                None => el.border_1().border_color(theme.rim),
-            })
             .child(top)
             .child(person)
             .child(tiles)
-            .child(rest);
-        let effect = profile_effect(diddy).map(|effect| {
-            let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;
-            effect_overlay(&effect, width, elapsed, cx.entity_id(), cx)
-        });
-        self.schedule_effect(effect.as_ref().and_then(|e| e.next_change_in), cx);
-        let card = div()
-            .relative()
-            .flex_none()
-            .child(card)
-            .children(effect.map(|effect| effect.element))
-            .into_any_element();
-        let card = match &frame {
-            Some(frame) => framed(card, frame, width, cx.entity_id(), cx),
-            None => card,
-        };
+            .child(details);
 
         let id = ElementId::from("profile-sheet");
         let handle = SheetHandle::new(&id, window, cx);
@@ -199,17 +151,10 @@ impl ProfileCard {
                 outside: true,
                 full: false,
                 above: None,
-                background: gpui::transparent_black(),
-                grabber_on_top: false,
-                floating: true,
-                children: vec![
-                    v_flex()
-                        .w_full()
-                        .items_center()
-                        .pb(px(MARGIN))
-                        .child(card)
-                        .into_any_element(),
-                ],
+                background: card_surface(&theme),
+                grabber_on_top: true,
+                floating: false,
+                children: vec![card.into_any_element()],
             },
             window,
             cx,
@@ -242,12 +187,6 @@ impl ProfileCard {
         if let Some(presence) = presence {
             avatar = avatar.presence(presence).presence_ring(surface);
         }
-        let badges: Vec<_> = profile
-            .iter()
-            .flat_map(|p| &p.badges)
-            .enumerate()
-            .map(|(ix, badge)| badge_chip(ix, badge, theme, cx.entity_id(), cx))
-            .collect();
         let copied = self.copied == Some(Copied::User);
         let address = h_flex()
             .id("profile-copy-id")
@@ -256,7 +195,7 @@ impl ProfileCard {
             .min_h(px(28.))
             .px(px(8.))
             .gap(px(6.))
-            .text_size(fs(15.))
+            .text_size(fs(14.))
             .text_color(theme.muted_foreground)
             .child(rounded_press_mark(px(8.), theme.ghost_active))
             .child(div().min_w_0().truncate().child(id.clone()))
@@ -299,39 +238,22 @@ impl ProfileCard {
                 div()
                     .max_w_full()
                     .text_center()
-                    .text_size(fs(15.))
-                    .line_height(fs(20.))
+                    .text_size(fs(14.))
+                    .line_height(fs(19.))
                     .line_clamp(2)
                     .child(line)
             }))
-            .when(!badges.is_empty(), |el| {
-                el.child(
-                    h_flex()
-                        .pt(px(8.))
-                        .flex_wrap()
-                        .justify_center()
-                        .gap(px(6.))
-                        .children(badges),
-                )
-            })
     }
 
     /// What one does with the person, side by side.
-    fn tiles(
-        &self,
-        own: bool,
-        profile: Option<&UserProfile>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let main = accent_of(profile).unwrap_or((theme.primary, theme.primary_foreground));
+    fn tiles(&self, own: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let first = if own {
             tile(
                 "profile-edit",
                 Icon::Pencil,
                 diddy_i18n::t!("Edit"),
                 false,
-                Some(main),
+                true,
                 theme,
             )
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileCardEvent::Edit)))
@@ -341,7 +263,7 @@ impl ProfileCard {
                 Icon::Message,
                 diddy_i18n::t!("Message"),
                 self.opening_chat,
-                Some(main),
+                true,
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| this.message(cx)))
@@ -352,7 +274,7 @@ impl ProfileCard {
                 Icon::Phone,
                 diddy_i18n::t!("Call"),
                 self.calling,
-                None,
+                false,
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| this.call(cx)))
@@ -362,7 +284,7 @@ impl ProfileCard {
             Icon::HorizontalDots,
             diddy_i18n::t!("More"),
             self.blocking,
-            None,
+            false,
             theme,
         )
         .on_click(cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Options, event, cx)));
@@ -435,12 +357,11 @@ fn status_line(presence: Option<Presence>, status: Option<String>) -> Option<Sha
     let status = status
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let presence = presence.map(presence_label);
-    match (presence, status) {
-        (Some(presence), Some(status)) => Some(format!("{presence} · {status}").into()),
-        (Some(presence), None) => Some(presence.to_owned().into()),
-        (None, status) => status.map(Into::into),
-    }
+    // The presence is already on the avatar. A custom message may even be the same
+    // presence in the sender's language.
+    status
+        .map(Into::into)
+        .or_else(|| presence.map(|p| presence_label(p).into()))
 }
 
 impl Told<'_> {
@@ -639,29 +560,28 @@ fn opens(row: Stateful<Div>, theme: &Theme) -> Stateful<Div> {
         .child(press_mark(theme))
 }
 
-/// An icon over its label. `solid` fills the one that is the main thing to do.
+/// Equal actions, with a filled glyph for the primary one.
 fn tile(
     id: &'static str,
     glyph: Icon,
     label: &'static str,
     busy: bool,
-    solid: Option<(Hsla, Hsla)>,
+    primary: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let (fill, text) = solid.unwrap_or((theme.foreground.opacity(0.08), theme.foreground));
     v_flex()
         .id(id)
         .relative()
         .flex_1()
         .min_w_0()
-        .min_h(px(60.))
+        .min_h(px(64.))
         .items_center()
         .justify_center()
         .gap(px(4.))
         .px(px(4.))
         .rounded(px(GROUP_CORNER))
-        .bg(fill)
-        .text_color(text)
+        .bg(theme.foreground.opacity(0.075))
+        .text_color(theme.foreground)
         .child(rounded_press_mark(
             px(GROUP_CORNER),
             theme.foreground.opacity(0.14),
@@ -669,9 +589,7 @@ fn tile(
         .child(div().h(px(24.)).flex().items_center().child(if busy {
             Spinner::new().size(px(18.)).into_any_element()
         } else {
-            icon(glyph, px(22.))
-                .filled(solid.is_some())
-                .into_any_element()
+            icon(glyph, px(22.)).filled(primary).into_any_element()
         }))
         .child(
             div()
@@ -689,16 +607,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_card_keeps_clear_of_the_edges_and_the_notch() {
-        assert_eq!(room_inside(393.), 377.);
-        assert_eq!(room_inside(10.), 0.);
-        assert_eq!(height_inside(852., 59., 0.), 775.);
-        // A frame is as much of the screen as the card.
-        assert_eq!(height_inside(852., 59., 80.), 695.);
-        assert_eq!(height_inside(50., 59., 0.), 0.);
-    }
-
-    #[test]
     fn the_line_under_the_name_says_only_what_is_known() {
         let line = |presence, status: Option<&str>| {
             status_line(presence, status.map(str::to_owned)).map(|line| line.to_string())
@@ -709,8 +617,16 @@ mod tests {
         assert_eq!(line(Some(Presence::Online), None).as_deref(), Some(online));
         assert_eq!(line(None, Some("lunch")).as_deref(), Some("lunch"));
         assert_eq!(
+            line(Some(Presence::Online), Some(" ")).as_deref(),
+            Some(online)
+        );
+        assert_eq!(
+            line(Some(Presence::DoNotDisturb), Some("Do not disturb")).as_deref(),
+            Some("Do not disturb")
+        );
+        assert_eq!(
             line(Some(Presence::Online), Some(" lunch ")),
-            Some(format!("{online} · lunch"))
+            Some("lunch".to_owned())
         );
     }
 }

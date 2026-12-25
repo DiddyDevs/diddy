@@ -565,21 +565,19 @@ impl Modal {
         });
         let header = h_flex()
             .flex_none()
-            .items_start()
-            .pt(px(12.))
-            .pb(px(10.))
-            .pl(px(20.))
-            .pr(px(14.))
-            .gap(px(12.))
+            .px(px(12.))
+            .pb(px(12.))
+            .gap(px(4.))
+            .when(close.is_some(), |el| el.child(div().flex_none().w(px(44.))))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pt(px(2.))
+                    .text_center()
                     .line_clamp(3)
-                    .text_size(fs(20.))
-                    .line_height(fs(25.))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(fs(16.))
+                    .line_height(fs(21.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title),
             )
             .children(close.clone().map(|close| {
@@ -824,15 +822,20 @@ fn backdrop(id: ElementId, theme: &Theme) -> Stateful<Div> {
         )))
 }
 
-/// The rounded card of a sheet or alert. Opaque like the menus: the previous
-/// client's translucent material needs a blur behind it.
+/// The rounded card of a sheet or alert.
 fn surface(theme: &Theme) -> Div {
     v_flex()
         .max_w_full()
         .max_h_full()
-        .rounded(radius::SHEET)
-        .border_1()
-        .border_color(theme.border)
+        .map(|el| {
+            if theme.cell.is_some() {
+                el.rounded(px(sheet::CORNER))
+            } else {
+                el.rounded(radius::SHEET)
+                    .border_1()
+                    .border_color(theme.border)
+            }
+        })
         .bg(theme.menu)
         .text_color(theme.foreground)
         .shadow(theme.shadow_3())
@@ -843,13 +846,19 @@ fn close_button(theme: &Theme, on_close: ClickHandler) -> impl IntoElement + use
     let button = div()
         .id("sheet-close")
         .flex_none()
-        .size(px(32.))
+        .size(px(if theme.cell.is_some() { 44. } else { 32. }))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(theme.list_hover)
-        .child(icon(Icon::Cross, px(14.)));
+        .child(
+            h_flex()
+                .size(px(32.))
+                .rounded_full()
+                .justify_center()
+                .bg(theme.list_hover)
+                .child(icon(Icon::Cross, px(14.))),
+        );
     focus::control(button, theme)
         .cursor_pointer()
         .hover(move |el| el.bg(hover))

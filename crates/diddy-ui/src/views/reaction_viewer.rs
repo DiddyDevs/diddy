@@ -63,6 +63,7 @@ pub fn render(
     };
     let viewport = window.viewport_size();
 
+    let phone = theme.cell.is_some();
     let sidebar = v_flex()
         .flex_none()
         .gap(px(8.))
@@ -91,8 +92,8 @@ pub fn render(
                 .pr(px(10.))
                 .py(px(2.))
                 .rounded_full()
-                .border_1()
-                .border_color(border)
+                .when(!phone, |el| el.border_1().border_color(border))
+                .when(phone, |el| el.min_h(px(44.)).flex_none())
                 .bg(fill)
                 .cursor_pointer()
                 .text_size(fs(14.))
@@ -114,12 +115,13 @@ pub fn render(
                 .seed(user.id.clone())
                 .place(AvatarPlace::MemberList)
                 .image(user.avatar_url.clone())
-                .size(px(24.));
+                .size(px(if phone { 36. } else { 24. }));
             let name = user.name.clone();
             let hover = theme.list_hover;
             h_flex()
                 .id(ElementId::NamedInteger("viewer-person".into(), ix as u64))
                 .h(fs(36.))
+                .when(phone, |el| el.h(fs(48.)).min_h(px(44.)))
                 .flex_none()
                 .gap(px(8.))
                 .px(px(8.))
@@ -145,9 +147,10 @@ pub fn render(
             .child(
                 v_flex()
                     .id("reaction-viewer-people")
-                    .h(px(320.))
+                    .max_h(px(360.).min(viewport.height * 0.55))
                     .overflow_y_scroll()
                     .px(px(12.))
+                    .pb(px(10.))
                     .children(people),
             );
         return PopoverSheet::new("reaction-viewer-sheet", content, move |window, cx| {

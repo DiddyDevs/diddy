@@ -1,12 +1,18 @@
 //! The workspace of a phone: the lists with the tab bar, and the screens that slide over them
 //! and over each other.
 
+use diddy_core::RoomSummary;
 use gpui::prelude::*;
-use gpui::{AnyElement, BackGestureEvent, BackGesturePhase, Div, Window, div};
+use gpui::{
+    AnyElement, BackGestureEvent, BackGesturePhase, Div, Pixels, StyleRefinement, Window, canvas,
+    div, px,
+};
 use web_time::Instant;
 
 use super::Workspace;
+use super::composer::{ComposerGlass, on_glass};
 use crate::components::v_flex;
+use crate::phone_model::TOUCH_TARGET;
 use crate::phone_model::{Back, Open, Screen, back, screens, slide};
 use crate::rail::RailSelection;
 use crate::state::Page;
@@ -92,7 +98,7 @@ impl Workspace {
         }
         if lists_shown {
             let left = if open.is_empty() { 0. } else { under_left };
-            let lists = self.phone_lists(cx);
+            let lists = self.phone_lists(window, cx);
             layers.push(phone::layer(left).child(lists));
         }
         if let [.., under, _] = open[..]
@@ -141,7 +147,8 @@ impl Workspace {
     }
 
     /// The first screens of the tabs, with the bar under them.
-    fn phone_lists(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn phone_lists(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let system_bar = phone::system_bar(window, cx);
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let no_space = matches!(state.rail, RailSelection::Space(_)) && state.spaces.is_empty();
@@ -163,7 +170,7 @@ impl Workspace {
             .size_full()
             .bg(theme.window)
             .child(div().relative().flex().flex_1().min_h_0().child(tab))
-            .child(phone::floating(above, cx))
+            .child(phone::floating(above, system_bar, cx))
     }
 
     fn phone_screen(
@@ -205,6 +212,9 @@ impl Workspace {
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
             return div().into_any_element();
         };
+        if let Some(room) = self.phone_room_on_glass(&room, window, cx) {
+            return room;
+        }
         let bar = self.render_header(&room, false, true, false, cx);
         v_flex()
             .size_full()
@@ -212,6 +222,98 @@ impl Workspace {
             .children(crate::views::chat_call_strip(&self.state, &room, cx))
             .child(self.render_messages(window, cx))
             .into_any_element()
+    }
+
+    /// The messages over the whole screen, and what is around them elsewhere floating over them in
+    /// the glass of the system. `None` where it has none.
+    fn phone_room_on_glass(
+        &self,
+        room: &RoomSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let glass = ComposerGlass {
+            field: phone::glass::pane("composer", Some(TOUCH_TARGET / 2.), window, cx)?,
+            mode: phone::glass::pane("composer-mode", None, window, cx)?,
+        };
+        let header = self.render_glass_header(room, window, cx)?;
+        let strip = crate::views::chat_call_strip(&self.state, room, cx);
+        let composer = match self.render_room_bar(cx) {
+            Some(bar) => on_glass(glass.field, bar),
+            None => self
+                .render_composer(Some(glass), window, cx)
+                .into_any_element(),
+        };
+        // As high as they were drawn last. The keyboard moves in every frame, and is known already.
+        let home = phone::insets().bottom;
+        let (top, bottom) = self.floating.get();
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.lie_under(top, bottom + home, cx)
+        });
+        let measure = |part: fn(&mut (Pixels, Pixels)) -> &mut Pixels, without: Pixels| {
+            let floating = self.floating.clone();
+            canvas(
+                move |bounds, window, _| {
+                    let mut now = floating.get();
+                    *part(&mut now) = bounds.size.height - without;
+                    if floating.replace(now) != now {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+        let theme = cx.theme().clone();
+        let veil = |angle| {
+            gpui::linear_gradient(
+                angle,
+                gpui::linear_color_stop(theme.background.opacity(0.), 0.),
+                gpui::linear_color_stop(theme.background.opacity(0.9), 1.),
+            )
+        };
+        Some(
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    div().size_full().flex().child(
+                        self.timeline
+                            .clone()
+                            .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                    ),
+                )
+                .child(
+                    v_flex()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .bg(veil(0.))
+                        .child(measure(|floating| &mut floating.0, px(0.)))
+                        .child(header)
+                        .children(strip),
+                )
+                .child(
+                    v_flex()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .bg(veil(180.))
+                        .child(measure(|floating| &mut floating.1, home))
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .h(px(0.))
+                                .child(self.timeline.read(cx).typing_pill()),
+                        )
+                        .child(composer),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A screen follows the finger, a viewer or profile just closes. Whether the swipe is ours.

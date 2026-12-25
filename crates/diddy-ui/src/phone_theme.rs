@@ -109,6 +109,16 @@ fn in_roles(theme: Theme) -> Theme {
     }
 }
 
+/// Initials keep the owner's hue without competing with unread marks and real photos.
+pub fn initials_disc(theme: &Theme, seed: &str) -> Hsla {
+    let color = theme.user_color(seed);
+    Hsla {
+        s: color.s * 0.48,
+        l: if theme.dark { 0.30 } else { 0.86 },
+        ..color
+    }
+}
+
 /// Times, hints and whatever else is only read when looked for.
 pub fn faint(theme: &Theme) -> Hsla {
     theme.foreground.opacity(0.45)
@@ -129,6 +139,16 @@ mod tests {
         // Cells stand out from what they lie on in both.
         assert_ne!(Some(dark.window), dark.cell);
         assert_ne!(Some(light.window), light.cell);
+    }
+
+    #[test]
+    fn initials_keep_their_hue_and_stand_out_on_either_surface() {
+        for theme in [on_phone(Theme::dark(None)), on_phone(Theme::light(None))] {
+            let disc = initials_disc(&theme, "Ava");
+            assert_eq!(disc.h, theme.user_color("Ava").h);
+            assert!(disc.s < theme.user_color("Ava").s);
+            assert!((disc.l - theme.foreground.l).abs() > 0.5);
+        }
     }
 
     #[test]
