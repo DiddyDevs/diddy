@@ -12,10 +12,9 @@ import sys
 # The output of `changes` that starts each job, as in the job's `if:`. A job that is missing here
 # has to succeed.
 NEEDED_BY = {
-    "checks": "rust",
+    "checks": "workflows",
     "release-inputs": "dependencies",
     "deny": "dependencies",
-    "workflows": "workflows",
 }
 
 
@@ -26,7 +25,12 @@ def problems(needs):
         # Without its decision every other job is skipped, which says nothing about the commit.
         return [f"changes: {changes.get('result')}, it has to succeed"]
     outputs = changes.get("outputs", {})
-    found = []
+    # `rust` starts no job here: checks.yml runs only its first one without it, and passes.
+    found = [
+        f"changes: no decision about {flag}"
+        for flag in sorted({"rust", *NEEDED_BY.values()})
+        if outputs.get(flag) not in ("true", "false")
+    ]
     for job, need in needs.items():
         result = need.get("result")
         flag = NEEDED_BY.get(job)

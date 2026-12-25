@@ -10,7 +10,7 @@ def needs(rust="true", lint="true", dependencies="true", changes="success", **re
             "outputs": {"rust": rust, "workflows": lint, "dependencies": dependencies},
         }
     }
-    for job in ("checks", "workflows", "release-inputs", "deny"):
+    for job in ("checks", "release-inputs", "deny"):
         result = results.get(job.replace("-", "_"), "success")
         jobs[job] = {"result": result, "outputs": {}}
     return jobs
@@ -33,15 +33,15 @@ class CiPassed(unittest.TestCase):
         self.assertEqual(problems(needs(dependencies="false", **same)), [])
         self.assertEqual(len(problems(needs(**same))), 2)
         skipped = {"checks": "skipped", "dependencies": "false", **same}
-        self.assertEqual(problems(needs(rust="false", **skipped)), [])
-        documentation = needs(rust="false", lint="false", workflows="skipped", **skipped)
-        self.assertEqual(problems(documentation), [])
+        self.assertEqual(problems(needs(rust="false", lint="false", **skipped)), [])
+        # Workflows alone: checks.yml runs, without its Rust jobs.
+        self.assertEqual(len(problems(needs(rust="false", **skipped))), 1)
 
     def test_a_job_that_ran_unneeded_still_has_to_succeed(self):
-        self.assertEqual(len(problems(needs(rust="false", checks="abandoned"))), 1)
+        self.assertEqual(len(problems(needs(rust="false", lint="false", checks="abandoned"))), 1)
 
     def test_a_missing_decision_lets_nothing_through(self):
-        jobs = ("checks", "workflows", "release_inputs", "deny")
+        jobs = ("checks", "release_inputs", "deny")
         skipped = dict.fromkeys(jobs, "skipped")
         for result in ("skipped", "failure", "cancelled", "abandoned"):
             with self.subTest(result=result):
@@ -50,7 +50,9 @@ class CiPassed(unittest.TestCase):
                     [f"changes: {result}, it has to succeed"],
                 )
         # It ran but said nothing.
-        self.assertEqual(len(problems(needs(rust="", checks="skipped"))), 1)
+        for flag in ("rust", "lint", "dependencies"):
+            with self.subTest(flag=flag):
+                self.assertEqual(len(problems(needs(**{flag: ""}))), 1)
         self.assertEqual(problems({}), ["changes: None, it has to succeed"])
 
     def test_a_job_the_rule_does_not_know_has_to_succeed(self):
