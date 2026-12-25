@@ -1,4 +1,5 @@
-//! The card that says when the settings on screen are not the ones on disk.
+//! The card that says when the settings on screen are not the ones on disk, or when Diddy goes on
+//! without something else it had stored ([`lost_stores`]).
 
 use diddy_core::settings_file::SettingsProblem;
 use gpui::prelude::*;
@@ -6,8 +7,8 @@ use gpui::{App, Div, div, px};
 
 use crate::components::{Button, h_flex, icon};
 use crate::icons::Icon;
-use crate::settings;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::{lost_stores, settings};
 
 /// What the card says and whether trying again can help.
 #[derive(Debug, PartialEq, Eq)]
@@ -46,7 +47,13 @@ pub fn notice(problem: &SettingsProblem) -> Notice {
 /// Lies over everything, the settings included: that is where the choices are
 /// made which it is about.
 pub(super) fn render(cx: &App) -> Option<Div> {
-    let notice = notice(&settings::problem(cx)?);
+    let (notice, dismiss): (_, fn(&mut App)) = match settings::problem(cx) {
+        Some(problem) => (notice(&problem), settings::dismiss_problem),
+        None => {
+            let text = lost_stores::notice(cx)?;
+            (Notice { text, retry: false }, lost_stores::dismiss)
+        }
+    };
     let theme = cx.theme();
     let card = h_flex()
         .occlude()
@@ -72,7 +79,7 @@ pub(super) fn render(cx: &App) -> Option<Div> {
         .child(
             Button::new("settings-dismiss", diddy_i18n::t!("Dismiss"))
                 .ghost()
-                .on_click(|_, _, cx| settings::dismiss_problem(cx)),
+                .on_click(move |_, _, cx| dismiss(cx)),
         );
     Some(
         div()
