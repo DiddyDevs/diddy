@@ -1155,6 +1155,19 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_of_an_h265_video_decodes() {
+        // Its picture track is one the reader of the sound does not know.
+        let video = include_bytes!("../../diddy-video/src/fixtures/hevc.mp4");
+        let track = decode_track(Arc::new(video.to_vec()), "mp4").expect("decodes");
+        assert_eq!((track.sample_rate, track.channels), (44_100, 1));
+        let length = track.duration();
+        assert!(
+            length >= Duration::from_millis(2300) && length <= Duration::from_millis(2500),
+            "{length:?}"
+        );
+    }
+
+    #[test]
     fn audio_reader_and_pcm_clones_share_their_buffers() {
         let bytes = Arc::new(vec![1, 2, 3]);
         let reader = SharedBytes(bytes.clone());

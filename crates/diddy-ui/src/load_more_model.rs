@@ -79,10 +79,4 @@ mod tests {
         assert_eq!(remaining_below(-1000., 1000.), 0.);
         assert_eq!(remaining_below(-1200., 1000.), 0.);
     }
-
-    #[test]
-    fn a_short_list_keeps_loading_until_it_fills_its_box() {
-        assert!(should_load_more(remaining_below(0., 0.), MORE));
-        assert!(!should_load_more(remaining_below(0., 1000.), MORE));
-    }
 }

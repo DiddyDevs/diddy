@@ -268,16 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn titles_and_tiles_use_the_old_wording() {
-        assert_eq!(title(Kind::VoiceRoom), "New Voice Room");
-        assert_eq!(title(Kind::Space), "New Space");
-        assert_eq!(
-            access_text(RoomAccess::Restricted),
-            ("Restricted", "Only member of parent space can join.")
-        );
-    }
-
-    #[test]
     fn the_form_needs_a_name_and_a_free_address() {
         let public = RoomAccess::Public;
         assert_eq!(

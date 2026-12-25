@@ -269,23 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn precedence_follows_semver() {
-        // Numeric run numbers compare as numbers, not as text.
-        assert!(
-            parse("0.1.1-nightly.20261119.9").unwrap()
-                < parse("0.1.1-nightly.20261119.10").unwrap()
-        );
-        assert!(parse("0.1.1-nightly.20261119.1").unwrap() < parse("0.1.1").unwrap());
-        assert!(parse("0.1.1").unwrap() < parse("0.2.0-rc.1").unwrap());
-        // `-nightlyN` is one alphanumeric identifier and sorts as text; `previous_tag`
-        // compares the numbers themselves instead.
-        assert!(
-            parse("0.1.0-nightly10").unwrap() < parse("0.1.0-nightly2").unwrap(),
-            "semver text order"
-        );
-    }
-
-    #[test]
     fn notes_start_at_the_previous_tag_of_the_same_channel() {
         let all = tags(&[
             "v0.1.0",

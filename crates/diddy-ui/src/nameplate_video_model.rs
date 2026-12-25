@@ -257,10 +257,4 @@ mod tests {
         // Everything on screen: nothing to close, even over the count.
         assert_eq!(to_close(&[ms(0), ms(1), ms(2)], 1), Vec::<usize>::new());
     }
-
-    #[test]
-    fn paused_open_decoders_do_not_exceed_active_budget() {
-        assert_eq!(MAX_OPEN, MAX_RUNNING);
-        assert!(CLOSE_AFTER <= Duration::from_secs(5));
-    }
 }

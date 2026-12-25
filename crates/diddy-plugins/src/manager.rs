@@ -23,7 +23,7 @@ use crate::api::{
     CallInfo, CallPeople, CommandInvocation, CommandReply, CommandSpec, Effect, MessageEvent,
     PluginEvent,
 };
-use crate::host::{HostConfig, RateLimiter};
+use crate::host::{Clock, HostConfig, RateLimiter};
 use crate::life::Life;
 use crate::manifest::Permission;
 use crate::runtime::{Limits, LoadedPlugin, Runtime};
@@ -310,6 +310,7 @@ struct Inner {
     /// without a running plugin needs.
     runtime: Mutex<Weak<Runtime>>,
     user_id: Arc<Mutex<Option<String>>>,
+    clock: Clock,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
     /// See [`PluginStore::state_problem`], as of the last refresh.
     state_problem: Mutex<Option<String>>,
@@ -340,6 +341,7 @@ impl PluginManager {
                 limits,
                 runtime: Mutex::new(Weak::new()),
                 user_id: Arc::new(Mutex::new(None)),
+                clock: Clock::default(),
                 entries: Mutex::new(BTreeMap::new()),
                 state_problem: Mutex::new(None),
                 call: Arc::new(Mutex::new(None)),
@@ -369,6 +371,12 @@ impl PluginManager {
     /// code that runs outside the sandbox.
     fn compiled_folder(&self) -> PathBuf {
         self.inner.store.root().with_file_name("plugins-compiled")
+    }
+
+    /// Puts the time the plugins see forward, for tests of what they do on a timer.
+    #[doc(hidden)]
+    pub fn advance_clock(&self, by: Duration) {
+        self.inner.clock.advance(by);
     }
 
     /// Whether the WebAssembly engine runs, i.e. a plugin is loaded.
@@ -1020,6 +1028,7 @@ impl PluginManager {
             http_limit: entry.http_limit.clone(),
             next_request: entry.next_request.clone(),
             settings: entry.settings.clone(),
+            clock: self.inner.clock.clone(),
         };
         let engine = self.runtime()?;
         let loaded = engine.load(&wasm, config)?;

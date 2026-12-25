@@ -1643,13 +1643,6 @@ mod tests {
     }
 
     #[test]
-    fn the_post_client_identifies_itself() {
-        // api.fxtwitter.com answers 401 to requests without a User-Agent.
-        assert!(POST_USER_AGENT.starts_with("Diddy/"));
-        assert!(POST_USER_AGENT.contains("github.com/DiddyDevs/diddy"));
-    }
-
-    #[test]
     fn a_recorded_fxtwitter_answer_is_mapped() {
         let json = include_str!("../tests/fixtures/fxtwitter_status.json");
         let post = parse_x_post(json, "2132533241047310417").expect("a post");

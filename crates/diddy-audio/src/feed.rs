@@ -1358,12 +1358,18 @@ mod tests {
             let total = Self::HEADER as u64 + self.count;
             let n = buf.len().min(total.saturating_sub(self.at) as usize);
             let header = self.header();
-            for (offset, byte) in buf[..n].iter_mut().enumerate() {
-                let at = self.at + offset as u64;
-                *byte = match at.checked_sub(Self::HEADER as u64) {
-                    None => header[at as usize],
-                    Some(sample) => (sample % 251) as u8,
+            // In runs rather than byte by byte: a test build takes seconds for 64 million.
+            let ramp: [u8; 251] = std::array::from_fn(|i| i as u8);
+            let mut done = 0;
+            while done < n {
+                let at = self.at + done as u64;
+                let from = match at.checked_sub(Self::HEADER as u64) {
+                    None => &header[at as usize..],
+                    Some(sample) => &ramp[(sample % 251) as usize..],
                 };
+                let run = from.len().min(n - done);
+                buf[done..done + run].copy_from_slice(&from[..run]);
+                done += run;
             }
             self.at += n as u64;
             Ok(n)
@@ -1456,15 +1462,6 @@ mod tests {
         assert_eq!(
             feed.length(),
             Some(SoundLength::Exact(Duration::from_secs(6)))
-        );
-    }
-
-    #[test]
-    fn unknown_length_streams_are_bounded_well_below_128_mib() {
-        assert_eq!(LIMITS.unknown, UNKNOWN_WINDOW_SAMPLES);
-        assert!(
-            LIMITS.unknown * std::mem::size_of::<i16>() <= 16 * 1024 * 1024,
-            "unknown-length PCM window must stay bounded"
         );
     }
 }

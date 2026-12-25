@@ -1,23 +1,27 @@
 //! Whether a push to main can rely on the checks of its pull request (`cargo xtask ci-scope`).
 //!
 //! After a squash merge of a branch that had all of main, main has the very tree the pull
-//! request's run already checked. [`reusable_run`] is the rule; [`push_facts`] asks GitHub for
+//! request's run already checked, though maybe not on macOS ([`crate::ci_scope::needs_macos`]):
+//! then main checks that part. [`reusable_run`] is the rule; [`push_facts`] asks GitHub for
 //! what it needs. Any doubt checks everything.
 
-use std::env;
+use std::{env, path::Path};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    ci_scope::{
-        PULL_REQUEST_FILE_LIMIT, Scope, checks_ios, pull_request_files, pull_request_scope,
-    },
+    ci_scope::{PULL_REQUEST_FILE_LIMIT, Scope, pull_request_files, pull_request_scope},
     plan::gh,
+    plant_bugs::SHARED,
 };
 
 /// The branch whose pushes `ci.yml` checks.
 const MAIN: &str = "main";
+
+/// The job of `checks.yml` on macOS, as a run of `ci.yml` names it, and its step for iOS.
+const MACOS_JOB: &str = "Checks / macos-26";
+const IOS_STEP: &str = "Clippy for iOS (macOS)";
 
 /// A pull request GitHub lists for a commit.
 #[derive(Clone, Deserialize)]
@@ -38,6 +42,38 @@ pub struct PullRun {
     pub id: u64,
     pub status: String,
     pub conclusion: Option<String>,
+}
+
+/// A job of a run, or one of its steps.
+#[derive(Deserialize)]
+pub struct Job {
+    pub name: String,
+    pub conclusion: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<Job>,
+}
+
+/// Whether these jobs checked everything that only macOS can: its own job and, in it, the lints
+/// of the code for iOS. Asked of the run itself, not of the rule that picked its jobs.
+fn checked_macos(jobs: &[Job]) -> bool {
+    let passed = |job: &Job| job.conclusion.as_deref() == Some("success");
+    jobs.iter().any(|job| {
+        job.name == MACOS_JOB
+            && passed(job)
+            && job
+                .steps
+                .iter()
+                .any(|step| step.name == IOS_STEP && passed(step))
+    })
+}
+
+/// A pull request's run that need not be repeated.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reused {
+    pub number: u64,
+    pub run: u64,
+    /// The run also did what only macOS can; otherwise main still has to.
+    pub macos_checked: bool,
 }
 
 /// What the rule looks at. Every default rejects, so a fact nobody fetched reuses nothing.
@@ -61,6 +97,12 @@ pub struct Facts {
     pub files: Vec<String>,
     /// The `pull_request` runs of `ci.yml` for the head.
     pub runs: Vec<PullRun>,
+    /// The newest of them passed [`checked_macos`].
+    pub macos_checked: bool,
+}
+
+fn newest(runs: &[PullRun]) -> Option<&PullRun> {
+    runs.iter().max_by_key(|run| run.id)
 }
 
 /// The pull request that was merged into main as `sha`.
@@ -79,10 +121,14 @@ fn moves_base(event: &str) -> bool {
 /// Whether a change to this file can change what a run checks, or the caches that only runs on
 /// main save. A pull request runs its own workflows and xtask, so its green run says nothing
 /// about a change to them.
-fn changes_the_checks(path: &str) -> bool {
+pub fn changes_the_checks(path: &str) -> bool {
     [".github/", ".cargo/", "vendor/", "crates/xtask/"]
         .iter()
         .any(|start| path.starts_with(start))
+        // Main's caches keep these of our crates, as the vendored ones need them.
+        || SHARED
+            .iter()
+            .any(|name| Path::new(path).starts_with(Path::new("crates").join(name)))
         || matches!(
             path.rsplit('/').next(),
             Some(
@@ -96,8 +142,8 @@ fn changes_the_checks(path: &str) -> bool {
 }
 
 /// The pull request and its run that already checked the pushed tree with everything main would
-/// check, or why there is none.
-pub fn reusable_run(facts: &Facts) -> Result<(u64, u64), String> {
+/// check, but for macOS where it says so, or why there is none.
+pub fn reusable_run(facts: &Facts) -> Result<Reused, String> {
     if facts.event != "push" {
         return Err(format!("this run is a {}, not a push", facts.event));
     }
@@ -125,12 +171,16 @@ pub fn reusable_run(facts: &Facts) -> Result<(u64, u64), String> {
             "#{number} changes {file}, which the checks or their caches depend on"
         ));
     }
-    if pull_request_scope(&facts.files) != Scope::All || !checks_ios(&facts.files) {
+    if pull_request_scope(&facts.files) != Scope::All {
         return Err(format!("#{number} did not run every check main runs"));
     }
-    match facts.runs.iter().max_by_key(|run| run.id) {
+    match newest(&facts.runs) {
         Some(run) if run.status == "completed" && run.conclusion.as_deref() == Some("success") => {
-            Ok((number, run.id))
+            Ok(Reused {
+                number,
+                run: run.id,
+                macos_checked: facts.macos_checked,
+            })
         }
         Some(run) => Err(format!(
             "the newest run of #{number} ({}) has not passed",
@@ -205,6 +255,13 @@ pub fn push_facts(event: String) -> Result<Facts> {
         ),
         "[.workflow_runs[] | {id, status, conclusion}]",
     )?;
+    if let Some(run) = newest(&facts.runs) {
+        let jobs: Vec<Job> = api(
+            &format!("repos/{repo}/actions/runs/{}/jobs?per_page=100", run.id),
+            "[.jobs[] | {name, conclusion, steps: [.steps[]? | {name, conclusion}]}]",
+        )?;
+        facts.macos_checked = checked_macos(&jobs);
+    }
     Ok(facts)
 }
 
@@ -239,7 +296,16 @@ mod tests {
             base_kept: true,
             files: vec!["crates/diddy-ui/src/lib.rs".to_owned()],
             runs: vec![run(42, "completed", Some("success"))],
+            macos_checked: true,
         }
+    }
+
+    fn reused(macos_checked: bool) -> Result<Reused, String> {
+        Ok(Reused {
+            number: 7,
+            run: 42,
+            macos_checked,
+        })
     }
 
     /// Why the good push is checked again after `change`.
@@ -251,11 +317,53 @@ mod tests {
 
     #[test]
     fn a_passed_run_of_the_same_tree_is_reused() {
-        assert_eq!(reusable_run(&good()), Ok((7, 42)));
+        assert_eq!(reusable_run(&good()), reused(true));
         // A merge commit whose first parent is the old main.
         let mut merge = good();
         merge.parents.push("head".to_owned());
-        assert_eq!(reusable_run(&merge), Ok((7, 42)));
+        assert_eq!(reusable_run(&merge), reused(true));
+    }
+
+    #[test]
+    fn what_the_run_left_out_on_macos_is_left_to_main() {
+        let mut facts = good();
+        facts.macos_checked = false;
+        assert_eq!(reusable_run(&facts), reused(false));
+        // Nobody asked: not checked.
+        assert!(!Facts::default().macos_checked);
+    }
+
+    #[test]
+    fn macos_is_checked_by_its_job_with_the_lints_for_ios() {
+        let job = |name: &str, conclusion: &str, steps| Job {
+            name: name.to_owned(),
+            conclusion: Some(conclusion.to_owned()),
+            steps,
+        };
+        let macos = |conclusion: &str, ios: &str| {
+            let steps = vec![job(IOS_STEP, ios, Vec::new())];
+            checked_macos(&[job(MACOS_JOB, conclusion, steps)])
+        };
+        assert!(macos("success", "success"));
+        assert!(!macos("success", "skipped"));
+        assert!(!macos("failure", "success"));
+        assert!(!checked_macos(&[job(MACOS_JOB, "success", Vec::new())]));
+        assert!(!checked_macos(&[job(
+            "Checks / ubuntu-latest",
+            "success",
+            Vec::new()
+        )]));
+        assert!(!checked_macos(&[]));
+    }
+
+    #[test]
+    fn the_names_of_the_job_and_step_are_those_of_the_workflow() {
+        let checks = include_str!("../../../.github/workflows/checks.yml");
+        assert!(checks.contains(&format!("- name: {IOS_STEP}\n")));
+        let runner = MACOS_JOB.strip_prefix("Checks / ").unwrap();
+        assert!(Scope::All.runners(true).contains(runner));
+        let ci = include_str!("../../../.github/workflows/ci.yml");
+        assert!(ci.contains("name: Checks\n"));
     }
 
     #[test]
@@ -310,12 +418,8 @@ mod tests {
         assert!(refusal(|f| f.files.clear()).contains("not complete"));
         let many = vec!["crates/diddy-ui/src/lib.rs".to_owned(); PULL_REQUEST_FILE_LIMIT];
         assert!(refusal(|f| f.files = many).contains("not complete"));
-        // Documentation, Linux alone, and the desktop app without the one for iOS.
-        for file in [
-            "README.md",
-            "packaging/linux/build-deb.sh",
-            "crates/diddy/src/main.rs",
-        ] {
+        // Documentation and Linux alone.
+        for file in ["README.md", "packaging/linux/build-deb.sh"] {
             let reason = refusal(|f| f.files = vec![file.to_owned()]);
             assert!(reason.contains("every check"), "{file}: {reason}");
         }
@@ -328,6 +432,7 @@ mod tests {
             ".github/scripts/rust_cache.py",
             ".cargo/config.toml",
             "vendor/ruma-html/src/lib.rs",
+            "crates/diddy-to-device/src/lib.rs",
             "crates/xtask/src/ci_scope.rs",
             "Cargo.lock",
             "Cargo.toml",

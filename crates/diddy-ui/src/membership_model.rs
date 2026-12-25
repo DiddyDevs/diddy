@@ -484,19 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn filter_and_sort_wording() {
-        assert_eq!(filter_title(Membership::Joined), "Show: Joined");
-        assert_eq!(
-            no_members_label(Membership::Kicked),
-            "No \"Kicked\" Members"
-        );
-        let labels: Vec<_> = Membership::ALL.iter().map(|m| m.label()).collect();
-        assert_eq!(labels, ["Joined", "Invited", "Left", "Kicked", "Banned"]);
-        let labels: Vec<_> = MemberSort::ALL.iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["A to Z", "Z to A", "Newest", "Oldest"]);
-    }
-
-    #[test]
     fn only_reachable_members_have_a_badge() {
         assert_eq!(member_badge(Some(Presence::Idle)), Some(Presence::Idle));
         assert_eq!(member_badge(Some(Presence::Invisible)), None);

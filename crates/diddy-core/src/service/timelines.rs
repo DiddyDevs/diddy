@@ -56,6 +56,7 @@ const RESTORE_WAIT: Duration = Duration::from_millis(300);
 /// many: together with what is open they fit [`MIN_CACHED_TIMELINES`].
 const PREPARE_AFTER: Duration = Duration::from_secs(2);
 const PREPARED_ROOMS: usize = 2;
+const _: () = assert!(PREPARED_ROOMS < MIN_CACHED_TIMELINES);
 
 /// The log target of what opening a room takes, step by step (`DIDDY_LOG=diddy::opening=debug`).
 const OPENING: &str = "diddy::opening";
@@ -1323,11 +1324,6 @@ mod tests {
         assert!(cache.is_latest_view(&room, reopened));
         cache.clear();
         assert!(!cache.is_latest_view(&room, reopened));
-    }
-
-    #[test]
-    fn prepared_rooms_fit_next_to_the_open_one() {
-        const { assert!(PREPARED_ROOMS < MIN_CACHED_TIMELINES) };
     }
 
     #[test]

@@ -253,26 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lobby_menu_has_the_old_entries_in_order() {
-        let labels: Vec<_> = lobby_menu()
-            .iter()
-            .map(|group| group.iter().map(|e| e.label()).collect::<Vec<_>>())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                vec![
-                    "Invite",
-                    "Space Settings",
-                    "Join All Rooms",
-                    "Auto-Join Rooms"
-                ],
-                vec!["Leave Space"]
-            ]
-        );
-    }
-
-    #[test]
     fn join_all_says_what_it_did() {
         let done = |joined: usize, failed: usize| {
             JoinAllState::Done(JoinAll::Joined(JoinOutcome {

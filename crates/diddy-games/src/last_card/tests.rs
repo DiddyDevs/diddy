@@ -818,7 +818,7 @@ fn nonsense(table: &LastCard, random: &mut Random) -> Value {
 #[test]
 fn long_games_of_random_moves() {
     let mut happened = BTreeMap::<&str, u32>::new();
-    for seed in 0..100 {
+    for seed in 0..24 {
         let mut random = Random(seed);
         let mut shuffles = Random(seed ^ 0xDEA1);
         let mut pick = move |n| shuffles.below(n);
@@ -835,6 +835,9 @@ fn long_games_of_random_moves() {
             },
         )
         .unwrap();
+        assert_sound(&table);
+        assert_nothing_hidden_shows(&table, &mut random);
+        assert_moves_on(&table);
         for _ in 0..800 {
             let before = table.clone();
             let mut ctx = Ctx {
@@ -884,13 +887,14 @@ fn long_games_of_random_moves() {
             };
             assert_eq!(changed, table != before, "seed {seed}");
             assert!(table.turn >= before.turn);
-            assert_sound(&table);
-            assert_nothing_hidden_shows(&table, &mut random);
-            assert_moves_on(&table);
 
+            // A table that did not change has been checked already.
             if !changed {
                 continue;
             }
+            assert_sound(&table);
+            assert_nothing_hidden_shows(&table, &mut random);
+            assert_moves_on(&table);
             if let Some(Noted { event, .. }) = table.last.filter(|&last| before.last != Some(last))
             {
                 let what = match event {

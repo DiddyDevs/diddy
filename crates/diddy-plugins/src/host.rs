@@ -9,13 +9,15 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use web_time::{Duration, Instant};
+#[cfg(not(target_family = "wasm"))]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(not(target_family = "wasm"))]
 use wasmtime::StoreLimits;
 #[cfg(not(target_family = "wasm"))]
 use wasmtime::component::ResourceTable;
 #[cfg(not(target_family = "wasm"))]
-use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi::{HostWallClock, WasiCtx, WasiCtxView, WasiView};
 
 use crate::api::{CallDevice, CallInfo, CallPeople, Effect};
 #[cfg(not(target_family = "wasm"))]
@@ -87,6 +89,40 @@ impl RateLimiter {
     }
 }
 
+/// The time as plugins and their rate limits see it: the machine's, plus what a test has
+/// put forward, so that it need not wait for a plugin's timers.
+#[derive(Clone, Debug, Default)]
+pub struct Clock {
+    ahead_ms: Arc<AtomicU64>,
+}
+
+impl Clock {
+    pub(crate) fn advance(&self, by: Duration) {
+        let by = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
+        self.ahead_ms.fetch_add(by, Ordering::Relaxed);
+    }
+
+    fn ahead(&self) -> Duration {
+        Duration::from_millis(self.ahead_ms.load(Ordering::Relaxed))
+    }
+
+    fn instant(&self) -> Instant {
+        Instant::now() + self.ahead()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl HostWallClock for Clock {
+    fn resolution(&self) -> Duration {
+        Duration::from_micros(1)
+    }
+
+    fn now(&self) -> Duration {
+        let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+        since_epoch.unwrap_or_default() + self.ahead()
+    }
+}
+
 /// What a plugin instance needs from the outside. Cloned per instance; the
 /// parts that outlive a crash (rate limits, the user id) are shared.
 #[derive(Clone)]
@@ -114,14 +150,15 @@ pub struct HostConfig {
     pub next_request: Arc<AtomicU64>,
     /// The plugin's settings with their values, kept current by the manager.
     pub settings: Arc<Mutex<Vec<(String, SettingValue)>>>,
+    pub clock: Clock,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn allowed(limit: &Mutex<RateLimiter>) -> bool {
-    lock(limit).allow(Instant::now())
+fn allowed(limit: &Mutex<RateLimiter>, clock: &Clock) -> bool {
+    lock(limit).allow(clock.instant())
 }
 
 /// Whether `content` is a JSON object that fits in a call message.
@@ -337,6 +374,7 @@ impl HostState {
             .permissions
             .contains(&Permission::Storage)
             .then(|| Storage::open(&config.storage_path));
+        let wasi = WasiCtx::builder().wall_clock(config.clock.clone()).build();
         Self {
             config,
             storage,
@@ -346,7 +384,7 @@ impl HostState {
             // Nothing is granted: no preopened folders, environment, arguments
             // or sockets. Only clocks and randomness, which Rust's standard
             // library needs and which expose nothing about the machine.
-            wasi: WasiCtx::builder().build(),
+            wasi,
             table: ResourceTable::new(),
         }
     }
@@ -409,7 +447,7 @@ impl HostState {
 
     /// Takes one call message out of the budget both ways of sending share.
     fn take_call_budget(&self) -> Result<(), String> {
-        if allowed(&self.config.call_limit) {
+        if allowed(&self.config.call_limit, &self.config.clock) {
             Ok(())
         } else {
             Err("rate limited: the plugin sends too many call messages".into())
@@ -508,7 +546,7 @@ impl Host for HostState {
             .send_limit
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .allow(Instant::now());
+            .allow(self.config.clock.instant());
         if !allowed {
             return Err("rate limited: the plugin sends too many messages".into());
         }
@@ -525,7 +563,7 @@ impl Host for HostState {
             .notify_limit
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .allow(Instant::now());
+            .allow(self.config.clock.instant());
         if !allowed {
             return Err("rate limited: the plugin shows too many notifications".into());
         }
@@ -622,7 +660,7 @@ impl Host for HostState {
     fn http_get(&mut self, url: String) -> Result<u64, String> {
         self.require(Permission::Network)?;
         check_url(&url, &self.config.hosts)?;
-        if !allowed(&self.config.http_limit) {
+        if !allowed(&self.config.http_limit, &self.config.clock) {
             return Err("rate limited: the plugin fetches too often".into());
         }
         let id = self.config.next_request.fetch_add(1, Ordering::Relaxed);

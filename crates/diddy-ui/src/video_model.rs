@@ -1,6 +1,6 @@
 //! Rules of the inline video player that need no GPUI: the frame size to
-//! decode, when the sound was taken over, when to wait for the download, and
-//! the player's labels.
+//! decode, when the sound was taken over, when to wait for the download, what
+//! helps when a video does not play, and the player's labels.
 
 use std::time::Duration;
 
@@ -84,6 +84,79 @@ pub fn waits(waiting: bool, position: Duration, ready: Option<Duration>, length:
     } else {
         ahead < STALL_AHEAD
     }
+}
+
+/// Why a video does not play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VideoFailure {
+    /// Diddy has no decoder for it, whatever happens.
+    Format,
+    /// The download or the decoder failed, with the reason.
+    Other(String),
+}
+
+/// What a click on a video that does not play does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    OtherPlayer,
+    TryAgain,
+}
+
+impl VideoFailure {
+    /// From what opening the video said, and the reason the download has for
+    /// it: that one says more than what the parser made of half a file.
+    pub fn new(error: &anyhow::Error, download: Option<String>) -> Self {
+        match download {
+            Some(reason) => Self::Other(reason),
+            None if error.is::<diddy_video::Unsupported>() => Self::Format,
+            None => Self::Other(format!("{error:#}")),
+        }
+    }
+
+    /// `other_apps` is whether this system lets Diddy open a file in another
+    /// app. Without that, nothing on the video helps with its format.
+    pub fn remedy(&self, other_apps: bool) -> Option<Remedy> {
+        match self {
+            Self::Format => other_apps.then_some(Remedy::OtherPlayer),
+            Self::Other(_) => Some(Remedy::TryAgain),
+        }
+    }
+
+    /// What is wrong, and what to do where no button does it.
+    pub fn title(&self, other_apps: bool) -> &'static str {
+        match self {
+            Self::Format if other_apps => diddy_i18n::t!("Diddy can’t play this format"),
+            Self::Format => diddy_i18n::t!(
+                "Diddy can’t play this format. Save the video to watch it in another app."
+            ),
+            Self::Other(_) => diddy_i18n::t!("The video did not load"),
+        }
+    }
+
+    /// The sentence behind the title, for a tooltip.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Format => {
+                diddy_i18n::t!("Diddy plays H.264 and H.265 videos in MP4 and MOV files.").into()
+            }
+            Self::Other(reason) => reason.clone(),
+        }
+    }
+}
+
+impl Remedy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OtherPlayer => diddy_i18n::t!("Open in video player"),
+            Self::TryAgain => diddy_i18n::t!("Try again"),
+        }
+    }
+}
+
+/// Whether a video painted at `size` has room for words over it, and not only
+/// for a round button.
+pub fn fits_words(size: (f32, f32)) -> bool {
+    size.0 >= 190. && size.1 >= 100.
 }
 
 /// "Play" or "Pause" for the play button's tooltip.
@@ -170,6 +243,36 @@ mod tests {
         // Everything there, or the end within reach: no waiting.
         assert!(!waits(true, ms(0), None, length));
         assert!(!waits(true, ms(59_800), Some(length), length));
+    }
+
+    #[test]
+    fn a_video_that_does_not_play_offers_what_helps() {
+        let format = VideoFailure::new(&diddy_video::Unsupported.into(), None);
+        assert_eq!(format, VideoFailure::Format);
+        assert_eq!(format.remedy(true), Some(Remedy::OtherPlayer));
+        // On a phone the button would do nothing.
+        assert_eq!(format.remedy(false), None);
+        assert!(!format.title(true).contains("Save"));
+        assert!(format.title(false).contains("Save"));
+
+        let broken = anyhow::anyhow!("cut off").context("could not read the video");
+        let failure = VideoFailure::new(&broken, None);
+        assert_eq!(failure.detail(), "could not read the video: cut off");
+        assert_eq!(failure.remedy(true), Some(Remedy::TryAgain));
+        assert_eq!(failure.remedy(false), Some(Remedy::TryAgain));
+
+        // Half a file looks like an unknown format; the network was at fault.
+        let offline = VideoFailure::new(&diddy_video::Unsupported.into(), Some("offline".into()));
+        assert_eq!(offline, VideoFailure::Other("offline".into()));
+    }
+
+    #[test]
+    fn words_go_only_on_videos_with_room_for_them() {
+        assert!(fits_words((400., 225.)));
+        // A phone's portrait video.
+        assert!(fits_words((202., 360.)));
+        assert!(!fits_words((120., 360.)));
+        assert!(!fits_words((400., 60.)));
     }
 
     #[test]

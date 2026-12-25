@@ -152,6 +152,79 @@ pub(crate) fn check(reader: &mut (impl Read + Seek), size: u64) -> io::Result<bo
     Ok(true)
 }
 
+/// Largest sample entry kept: a few parameter sets and a colour profile.
+const MAX_ENTRY: u64 = 1024 * 1024;
+
+/// The first box called `name` between `at` and `end`.
+fn find(
+    reader: &mut (impl Read + Seek),
+    name: &[u8; 4],
+    mut at: u64,
+    end: u64,
+) -> io::Result<Option<Header>> {
+    while at < end {
+        let Some(found) = child(reader, at, end)? else {
+            break;
+        };
+        if &found.name == name {
+            return Ok(Some(found));
+        }
+        at = found.end();
+    }
+    Ok(None)
+}
+
+/// The number of a track, and the type and contents of its sample entry.
+pub(crate) type SampleEntry = (u32, [u8; 4], Vec<u8>);
+
+/// The first sample entry of every track that has one of type `names`: for
+/// codecs the crate does not know, in a file of `size` bytes that [`check`]
+/// accepted.
+pub(crate) fn sample_entries(
+    reader: &mut (impl Read + Seek),
+    size: u64,
+    names: &[&[u8; 4]],
+) -> io::Result<Vec<SampleEntry>> {
+    let mut entries = Vec::new();
+    let Some(moov) = find(reader, b"moov", 0, size)? else {
+        return Ok(entries);
+    };
+    let mut at = moov.start + 8;
+    'tracks: while let Some(trak) = find(reader, b"trak", at, moov.end())? {
+        at = trak.end();
+        let Some(tkhd) = find(reader, b"tkhd", trak.start + 8, trak.end())? else {
+            continue;
+        };
+        // The track's number follows two times, which version 1 has in 64 bits.
+        let [version] = read_array(reader, tkhd.start + 8)?;
+        let times = if version == 1 { 16 } else { 8 };
+        let track = u32::from_be_bytes(read_array(reader, tkhd.start + 12 + times)?);
+        let mut inner = trak;
+        for name in [b"mdia", b"minf", b"stbl", b"stsd"] {
+            match find(reader, name, inner.start + 8, inner.end())? {
+                Some(found) => inner = found,
+                None => continue 'tracks,
+            }
+        }
+        // After version, flags and the number of entries.
+        let first = inner.start + 16;
+        if first >= inner.end() {
+            continue;
+        }
+        let Some(entry) = child(reader, first, inner.end())? else {
+            continue;
+        };
+        if entry.size > MAX_ENTRY || !names.contains(&&entry.name) {
+            continue;
+        }
+        reader.seek(SeekFrom::Start(entry.start + 8))?;
+        let mut body = vec![0; entry.size as usize - 8];
+        reader.read_exact(&mut body)?;
+        entries.push((track, entry.name, body));
+    }
+    Ok(entries)
+}
+
 /// The header of a box that has to lie between `at` and `end`, `None` if it
 /// does not.
 fn child(reader: &mut (impl Read + Seek), at: u64, end: u64) -> io::Result<Option<Header>> {
@@ -386,6 +459,39 @@ pub(crate) mod tests {
         let mut padded = file(&[]);
         padded.extend_from_slice(&[0; 16]);
         assert!(accepted(&padded));
+    }
+
+    #[test]
+    fn sample_entries_are_found_by_their_type() {
+        let entries = |bytes: &[u8]| -> Vec<(u32, [u8; 4])> {
+            let names = [b"avc1", b"mp4a"];
+            sample_entries(&mut Cursor::new(bytes), bytes.len() as u64, &names)
+                .unwrap()
+                .into_iter()
+                .map(|(track, name, _)| (track, name))
+                .collect()
+        };
+        let clip = include_bytes!("fixtures/clip.mp4");
+        assert_eq!(entries(clip), [(1, *b"avc1"), (2, *b"mp4a")]);
+        assert_eq!(entries(&file(&[])), []);
+        // A track with nothing in it, one whose table has no entry, one with
+        // another codec, then one that counts.
+        let track = |number: u8, rest: Vec<u8>| {
+            let mut tkhd = vec![0; 84];
+            tkhd[15] = number;
+            boxed(b"trak", &[boxed(b"tkhd", &tkhd), rest].concat())
+        };
+        let table = |entry: Vec<u8>| {
+            let stsd = boxed(b"stsd", &[vec![0; 8], entry].concat());
+            boxed(b"mdia", &boxed(b"minf", &boxed(b"stbl", &stsd)))
+        };
+        let bytes = file(&[
+            track(1, Vec::new()),
+            track(2, table(Vec::new())),
+            track(3, table(boxed(b"vp09", &[1]))),
+            track(4, table(boxed(b"avc1", &[1]))),
+        ]);
+        assert_eq!(entries(&bytes), [(4, *b"avc1")]);
     }
 
     #[test]

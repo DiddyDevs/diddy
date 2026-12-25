@@ -31,7 +31,7 @@ pub use api::{
     CallDevice, CallInfo, CallMessage, CallPeople, CommandInvocation, CommandReply, CommandSpec,
     Effect, HttpResponse, MessageEvent, PageReport, PluginEvent,
 };
-pub use host::{HostConfig, RateLimiter};
+pub use host::{Clock, HostConfig, RateLimiter};
 pub use manifest::{Manifest, ManifestError, Permission};
 pub use runtime::{CallError, Limits, LoadedPlugin, Runtime};
 pub use settings::{SettingKind, SettingSpec, SettingValue};

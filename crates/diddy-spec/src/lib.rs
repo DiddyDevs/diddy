@@ -202,17 +202,38 @@ struct Node<A> {
     depth: usize,
 }
 
-/// 128 bits of a state's `Debug` output, which stand for the state: with a million states two of
-/// them share one with a probability below 10⁻²⁶. `text` is only there to be used again.
-fn fingerprint(state: &impl Debug, text: &mut String) -> [u64; 2] {
-    text.clear();
-    let _ = write!(text, "{state:?}");
-    [0, 1].map(|salt| {
-        let mut hasher = DefaultHasher::new();
-        hasher.write_u8(salt);
-        hasher.write(text.as_bytes());
-        hasher.finish()
-    })
+/// The states found so far, each with its number.
+///
+/// Nothing in it depends on the model, on purpose: the specs spend most of their time here, and a
+/// generic would be compiled without optimisation in every crate that has a spec, while this is
+/// compiled once, optimised (see `profile.ci` in the workspace's manifest).
+#[derive(Default)]
+struct Seen {
+    numbers: HashMap<[u64; 2], usize>,
+    /// Only there to be used again.
+    text: String,
+}
+
+impl Seen {
+    /// The number of `state`, if it is known.
+    ///
+    /// 128 bits of a state's `Debug` output stand for the state: with a million states two of
+    /// them share one with a probability below 10⁻²⁶.
+    fn look_up(&mut self, state: &dyn Debug) -> ([u64; 2], Option<usize>) {
+        self.text.clear();
+        let _ = write!(self.text, "{state:?}");
+        let print = [0, 1].map(|salt| {
+            let mut hasher = DefaultHasher::new();
+            hasher.write_u8(salt);
+            hasher.write(self.text.as_bytes());
+            hasher.finish()
+        });
+        (print, self.numbers.get(&print).copied())
+    }
+
+    fn insert(&mut self, print: [u64; 2], number: usize) {
+        self.numbers.insert(print, number);
+    }
 }
 
 /// Goes through every order and fails with the shortest one that breaks a rule.
@@ -246,10 +267,12 @@ pub fn explore<M: Model>(model: &M) -> Report {
     let mut found: Vec<Option<Violation>> = rules.iter().map(|_| None).collect();
     let mut possible: Vec<bool> = rules.iter().map(|_| false).collect();
     let mut panicked = None;
+    let planted = std::env::var_os("DIDDY_PLANTED_BUG").is_some_and(|bug| !bug.is_empty());
 
     let start = model.start();
-    let mut text = String::new();
-    let mut seen = HashMap::from([(fingerprint(&start, &mut text), 0_usize)]);
+    let mut seen = Seen::default();
+    let (print, _) = seen.look_up(&start);
+    seen.insert(print, 0);
     let mut nodes = vec![Node {
         from: None,
         depth: 0,
@@ -278,7 +301,8 @@ pub fn explore<M: Model>(model: &M) -> Report {
                 Kind::Settled(_) | Kind::Step(_) => continue,
             };
             if !holds && found[index].is_none() {
-                found[index] = Some(violation(model, rule, why, &nodes, current, None));
+                let violation = violation(model, rule, why, &nodes, current, None);
+                found[index] = Some(announced(violation, planted));
             }
         }
 
@@ -304,12 +328,12 @@ pub fn explore<M: Model>(model: &M) -> Report {
                     && !holds(model, &state, &action, &after)
                 {
                     let why = "the last of these breaks it:";
-                    found[index] =
-                        Some(violation(model, rule, why, &nodes, current, Some(&action)));
+                    let violation = violation(model, rule, why, &nodes, current, Some(&action));
+                    found[index] = Some(announced(violation, planted));
                 }
             }
-            let print = fingerprint(&after, &mut text);
-            let target = if let Some(&known) = seen.get(&print) {
+            let (print, known) = seen.look_up(&after);
+            let target = if let Some(known) = known {
                 known
             } else if nodes.len() >= M::MAX_STATES {
                 cut_off = true;
@@ -369,6 +393,15 @@ pub fn explore<M: Model>(model: &M) -> Report {
         closed_gaps,
         cut_off,
     }
+}
+
+/// With a bug planted, says at once that a rule is broken: `cargo xtask plant-bugs` waits for that,
+/// and the rest of the search may take a minute, as a bug can make many more states possible.
+fn announced(violation: Violation, planted: bool) -> Violation {
+    if planted && violation.known_gap.is_none() {
+        eprintln!("{violation}");
+    }
+    violation
 }
 
 fn violation<M: Model>(

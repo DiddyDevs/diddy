@@ -7,6 +7,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
+use web_time::Instant;
+
 use diddy_core::{
     CoreEvent, EventContent, EventItem, ItemKind, PAGINATION_BATCH, RoomPermissions, RoomSenders,
     SendState, TimelineFilter, TimelineItem, TimelineUpdate, is_pinned,
@@ -42,6 +44,7 @@ use crate::message_model::{
     last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::native::FieldKind;
+use crate::phone_model::swipe::Swipe;
 
 use crate::unseen_model::{Unseen, latest_label};
 
@@ -152,6 +155,10 @@ pub struct TimelineView {
     first_visible: usize,
     /// The message whose action bar shows.
     hover: MessageHover,
+    /// The message a finger drags aside to reply.
+    swipe: Swipe,
+    /// The room whose composer is replaced by a bar: nothing is answered there.
+    read_only: Option<String>,
     /// The messages that came in below what is on screen.
     unseen: Unseen,
     /// The columns of the rows at the current text size.
@@ -318,6 +325,8 @@ impl TimelineView {
             typing: cx.new(|_| TypingPill::default()),
             first_visible: 0,
             hover: MessageHover::default(),
+            swipe: Swipe::default(),
+            read_only: None,
             unseen: Unseen::default(),
             columns: model::columns(1., false),
             jumping_to_unread: false,
@@ -454,6 +463,25 @@ impl TimelineView {
             Err(err) => tracing::warn!("changing the pinned messages failed: {err:#}"),
         })
         .detach();
+    }
+
+    /// Whether the composer of `room_id` is there to answer in.
+    pub fn set_writable(&mut self, room_id: &str, writable: bool, cx: &mut Context<Self>) {
+        let read_only = (!writable).then(|| room_id.to_owned());
+        if self.is_current(room_id) && self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
+    /// Whether swiping `event` answers it: as its menu offers, where there is a composer.
+    fn can_swipe(&self, event: &EventItem) -> bool {
+        let edited = self
+            .editing
+            .as_ref()
+            .is_some_and(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()));
+        let read_only = self.read_only.is_some() && self.read_only == self.room_id;
+        !edited && !read_only && self.available(event).reply
     }
 
     /// What the hover bar and the menu offer for `event`.
@@ -1951,6 +1979,13 @@ impl TimelineView {
             })
             .child(inner)
             .children(bar);
+        let row = match event.event_id.clone().filter(|_| self.can_swipe(&event)) {
+            Some(id) => {
+                let pose = self.swipe.pose(&id, cx.reduce_motion());
+                phone::swipeable(id, pose, &theme, row).into_any_element()
+            }
+            None => row.into_any_element(),
+        };
         div()
             .w_full()
             // A phone's rows go from edge to edge.
@@ -1965,6 +2000,30 @@ impl TimelineView {
             })
             .child(row)
             .into_any_element()
+    }
+}
+
+impl phone::Swipes for TimelineView {
+    fn swipe(&mut self) -> &mut Swipe {
+        &mut self.swipe
+    }
+
+    fn may_swipe(&self, id: &str) -> bool {
+        self.index
+            .event_at(id)
+            .and_then(|ix| match &self.items.get(ix)?.kind {
+                ItemKind::Event(event) => Some(self.can_swipe(event)),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
+    fn swiped_reply(&mut self, id: String, _: &mut Window, cx: &mut Context<Self>) {
+        // With less motion the row did not move; it says so this way.
+        if cx.reduce_motion() {
+            self.highlight(id.clone(), cx);
+        }
+        self.reply_to(&id, cx);
     }
 }
 
@@ -2210,6 +2269,9 @@ impl Render for TimelineView {
                 .drawn(room_id, &self.items, self.load.is_kept(), window);
         }
         self.time_labels.sync(TimeContext::now());
+        if self.swipe.frame(Instant::now(), cx.reduce_motion()) {
+            window.request_animation_frame();
+        }
         let phone = self.state.read(cx).phone;
         let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)), phone);
         if columns != self.columns {
@@ -2385,7 +2447,9 @@ impl Render for TimelineView {
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
                             )
-                            .child(bounce("timeline-ends", self.list.clone(), rows)),
+                            .child(bounce("timeline-ends", self.list.clone(), rows))
+                            // After the rows, to know which one the finger is on.
+                            .child(phone::hear_swipes(cx.weak_entity())),
                     )
                     .children(opening)
                     .children(not_opened)

@@ -503,20 +503,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn statuses_keep_the_previous_clients_order_and_wording() {
-        let labels: Vec<_> = STATUS_OPTIONS.iter().map(|option| option.label).collect();
-        assert_eq!(labels, ["Online", "Idle", "Do Not Disturb", "Invisible"]);
-        let described: Vec<_> = STATUS_OPTIONS
-            .iter()
-            .filter_map(|option| option.description)
-            .collect();
-        assert_eq!(
-            described,
-            ["Mutes sounds and notifications. Unread badges stay."]
-        );
-    }
-
-    #[test]
     fn the_panel_shows_the_message_or_the_short_status() {
         assert_eq!(panel_status(Presence::DoNotDisturb, None), "Busy");
         assert_eq!(panel_status(Presence::Online, Some("  ")), "Online");

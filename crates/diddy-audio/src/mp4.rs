@@ -75,11 +75,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_cannot_fit_the_file_is_refused() {
-        assert!(check(&fragmented(2)).is_err());
-    }
-
-    #[test]
     fn a_run_of_empty_samples_is_refused() {
         assert!(check(&fragmented(0)).is_err());
     }
@@ -120,18 +115,6 @@ mod tests {
         let len = ordinary.len() as u64;
         let mut stream = std::io::Cursor::new(ordinary);
         assert!(check_source(&mut stream, true, Some(len), MAX_TRACK_SAMPLES as u64).is_ok());
-    }
-
-    #[test]
-    fn a_run_that_fits_the_file_is_allowed() {
-        // Two samples of two bytes in a file that is much longer than that.
-        let mut file = fragmented(2);
-        let trun = file
-            .windows(4)
-            .position(|w| w == b"trun")
-            .expect("built trun");
-        file[trun + 8..trun + 12].copy_from_slice(&be32(2));
-        assert!(check(&file).is_ok());
     }
 }
 

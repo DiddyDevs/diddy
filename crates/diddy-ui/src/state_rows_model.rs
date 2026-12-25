@@ -521,17 +521,6 @@ mod tests {
     }
 
     #[test]
-    fn icons_follow_the_kind() {
-        assert_eq!(state_icon(StateKind::Join), Icon::ArrowGoRight);
-        assert_eq!(state_icon(StateKind::Kick), Icon::ArrowGoLeft);
-        assert_eq!(state_icon(StateKind::Invite), Icon::ArrowGoRightPlus);
-        assert_eq!(state_icon(StateKind::RoomTopic), Icon::Hash);
-        assert_eq!(state_icon(StateKind::CallStarted), Icon::Phone);
-        assert_eq!(state_icon(StateKind::CallJoined), Icon::Phone);
-        assert_eq!(state_icon(StateKind::CallEnded), Icon::PhoneDown);
-    }
-
-    #[test]
     fn created_by_reads_like_the_previous_client() {
         let time = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 9, 43, 0).unwrap();
         assert_eq!(

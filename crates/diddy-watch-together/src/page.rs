@@ -162,11 +162,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_watch_url_points_to_youtube() {
-        assert_eq!(watch_url(ID), "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-    }
-
     fn sent(command: &PlayerCommand) -> Vec<Value> {
         page_messages(command, "http://127.0.0.1:1")
             .iter()

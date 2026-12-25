@@ -127,9 +127,18 @@ hybrid-array.opt-level = 3
 matrix-sdk-store-encryption.opt-level = 3
 cranelift-codegen.opt-level = 1
 regalloc2.opt-level = 1
+# The search every spec spends its time in.
+diddy-spec.opt-level = 3
+# Parsing HTML: the tests with huge and deeply nested messages took a quarter of a minute each.
+html5ever.opt-level = 2
+ruma-html.opt-level = 2
+# Keys and signatures: diddy-core's tests of trust and verification.
+curve25519-dalek.opt-level = 3
 # Their specs go through a hundred thousand steps.
 diddy-games.opt-level = 2
 diddy-watch-together.opt-level = 2
+# Decoding H.265 in the tests of videos.
+rust_h265.opt-level = 2
 # On macOS, where plugins are interpreted.
 pulley-interpreter.opt-level = 3
 

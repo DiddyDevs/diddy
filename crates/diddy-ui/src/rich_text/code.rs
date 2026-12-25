@@ -281,6 +281,8 @@ mod tests {
 
     #[test]
     fn common_languages_are_highlighted() {
+        // Held, or every text reads them anew.
+        let _grammars = grammars();
         for (language, text) in [
             ("js", "const x = 1; // one\n"),
             ("typescript", "let n: number = 2;\n"),

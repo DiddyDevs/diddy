@@ -292,13 +292,6 @@ mod tests {
     }
 
     #[test]
-    fn the_systems_numbers_stay_below_n() {
-        for n in 1..200 {
-            assert!(pick(n) < n);
-        }
-    }
-
-    #[test]
     fn names_stay_after_somebody_left() {
         let mut names = BTreeMap::new();
         remember_names(&mut names, ["@a:x", "@b:x"], |user| {

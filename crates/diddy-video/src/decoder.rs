@@ -1,5 +1,5 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
-//! Reading the H.264 track of an MP4 or QuickTime file and decoding it into
+//! Reading the H.264 or H.265 track of an MP4 or QuickTime file and decoding it into
 //! frames, from any point.
 
 use std::cmp::Reverse;
@@ -15,15 +15,27 @@ use mp4::{MediaType, Mp4Reader, TrackType};
 use openh264::OpenH264API;
 #[cfg(not(target_family = "wasm"))]
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
+#[cfg(not(target_family = "wasm"))]
+use rust_h265::{Decoder as HevcDecoder, Frame as HevcFrame, PixelData, parse_hvcc, parse_nal};
 
 use crate::boxes;
 use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
+use crate::hevc::{HevcEntry, Leading, slice_kind};
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
 use crate::ready::{Readiness, media_end, sample_ends};
 use crate::table::SampleTable;
+use crate::turn::Turn;
 
-/// What the player needs to know before the first frame.
+/// How the pictures of a video are coded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    H265,
+}
+
+/// What the player needs to know before the first frame: the size is the one
+/// the video is shown at, after turning it the way it was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoInfo {
     pub width: u32,
@@ -44,20 +56,51 @@ impl AsRef<[u8]> for Bytes {
 trait VideoSource: Read + Seek + Send {}
 impl<T: Read + Seek + Send> VideoSource for T {}
 
-/// An opened video: its H.264 track, ready to decode.
+/// How a track's samples are given to its decoder.
+enum Samples {
+    /// SPS and PPS as Annex B, fed before the first sample after a reset.
+    H264 {
+        headers: Vec<u8>,
+        length_size: usize,
+    },
+    H265(HevcEntry),
+}
+
+/// An opened video: its picture track, ready to decode.
 pub struct VideoFile {
     reader: Mp4Reader<Box<dyn VideoSource>>,
     track_id: u32,
     table: SampleTable,
-    length_size: usize,
-    /// SPS and PPS as Annex B, fed before the first sample after a reset.
-    headers: Vec<u8>,
+    samples: Samples,
+    turn: Turn,
     info: VideoInfo,
     readiness: Readiness,
 }
 
-/// The message for anything that is not H.264 in MP4 or QuickTime.
-const UNSUPPORTED: &str = "Diddy can only play H.264 videos in MP4 or MOV files itself";
+/// The error for a codec or a container Diddy cannot play itself: another
+/// player may, while trying again does not help.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unsupported;
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Diddy can only play H.264 and H.265 videos in MP4 or MOV files itself")
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// The H.265 track to play, with its number. Files with several have the
+/// main one first.
+fn hevc_track(
+    source: &mut (impl Read + Seek),
+    size: u64,
+) -> std::io::Result<Option<(u32, HevcEntry)>> {
+    let entries = boxes::sample_entries(source, size, &[b"hvc1", b"hev1"])?;
+    Ok(entries
+        .into_iter()
+        .find_map(|(track, name, body)| Some((track, HevcEntry::parse(&name, &body)?))))
+}
 
 impl VideoFile {
     /// Reads the file's header and sample tables. Fails with a short reason
@@ -126,15 +169,16 @@ impl VideoFile {
     fn read(mut source: Box<dyn VideoSource>, size: u64, compute_readiness: bool) -> Result<Self> {
         // The MP4 reader allocates what the file says; see `boxes`.
         if !boxes::check(&mut source, size).context("could not read the video")? {
-            bail!(UNSUPPORTED);
+            bail!(Unsupported);
         }
+        let hevc = hevc_track(&mut source, size).context("could not read the video")?;
         source
             .seek(SeekFrom::Start(0))
             .context("could not read the video")?;
         let reader = Mp4Reader::read_header(source, size).map_err(|error| match error {
             // The download failed or stopped, which says nothing about the file.
             mp4::Error::IoError(error) => anyhow!(error).context("could not read the video"),
-            _ => anyhow!(UNSUPPORTED),
+            _ => anyhow!(Unsupported),
         })?;
         let mut videos = reader
             .tracks()
@@ -142,16 +186,34 @@ impl VideoFile {
             .filter(|track| matches!(track.track_type(), Ok(TrackType::Video)))
             .collect::<Vec<_>>();
         videos.sort_by_key(|track| track.track_id());
-        let Some(track) = videos
+        let h264 = videos
             .iter()
-            .find(|track| matches!(track.media_type(), Ok(MediaType::H264)))
-        else {
-            bail!(UNSUPPORTED);
+            .find(|track| matches!(track.media_type(), Ok(MediaType::H264)));
+        let (track, coded, samples) = if let Some(track) = h264
+            && let Some(avc1) = &track.trak.mdia.minf.stbl.stsd.avc1
+        {
+            let avcc = &avc1.avcc;
+            let sets: Vec<&[u8]> = avcc
+                .sequence_parameter_sets
+                .iter()
+                .chain(&avcc.picture_parameter_sets)
+                .map(|set| set.bytes.as_slice())
+                .collect();
+            let samples = Samples::H264 {
+                headers: parameter_sets(&sets),
+                length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
+            };
+            (track, (track.width(), track.height()), samples)
+        } else if let Some((id, entry)) = hevc
+            && let Some(track) = videos.iter().find(|track| track.track_id() == id)
+        {
+            #[cfg(not(target_family = "wasm"))]
+            new_hevc_decoder(&entry, 1)?;
+            (track, (entry.width, entry.height), Samples::H265(entry))
+        } else {
+            bail!(Unsupported);
         };
         let stbl = &track.trak.mdia.minf.stbl;
-        let Some(avc1) = stbl.stsd.avc1.as_ref() else {
-            bail!(UNSUPPORTED);
-        };
         // From the tables, or from the fragments where there are any.
         let sample_sizes = std::iter::once(stbl.stsz.sample_size)
             .chain(stbl.stsz.sample_sizes.iter().copied())
@@ -163,7 +225,7 @@ impl VideoFile {
                     .flat_map(|trun| trun.sample_sizes.iter().copied()),
             );
         if !boxes::sample_sizes_fit(sample_sizes, size) {
-            bail!(UNSUPPORTED);
+            bail!(Unsupported);
         }
         let stts: Vec<_> = stbl
             .stts
@@ -186,24 +248,14 @@ impl VideoFile {
         );
         if table.len() == 0 {
             // Fragmented files keep their samples outside the tables.
-            bail!(UNSUPPORTED);
+            bail!(Unsupported);
         }
-        let avcc = &avc1.avcc;
-        let mut sets: Vec<&[u8]> = Vec::new();
-        sets.extend(
-            avcc.sequence_parameter_sets
-                .iter()
-                .map(|s| s.bytes.as_slice()),
-        );
-        sets.extend(
-            avcc.picture_parameter_sets
-                .iter()
-                .map(|s| s.bytes.as_slice()),
-        );
-        let headers = parameter_sets(&sets);
+        let matrix = &track.trak.tkhd.matrix;
+        let turn = Turn::from_matrix(matrix.a, matrix.b, matrix.c, matrix.d);
+        let (width, height) = turn.size(coded);
         let info = VideoInfo {
-            width: u32::from(track.width()),
-            height: u32::from(track.height()),
+            width: u32::from(width),
+            height: u32::from(height),
             duration: table.duration(track.duration()),
         };
         let track_id = track.track_id();
@@ -215,8 +267,8 @@ impl VideoFile {
         Ok(Self {
             readiness,
             track_id,
-            length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
-            headers,
+            samples,
+            turn,
             table,
             info,
             reader,
@@ -225,6 +277,13 @@ impl VideoFile {
 
     pub fn info(&self) -> VideoInfo {
         self.info
+    }
+
+    pub fn codec(&self) -> Codec {
+        match self.samples {
+            Samples::H264 { .. } => Codec::H264,
+            Samples::H265(_) => Codec::H265,
+        }
     }
 }
 
@@ -289,20 +348,26 @@ fn readiness<R: Read + Seek>(
     readiness
 }
 
-/// Most pictures the decoder holds back to reorder B-frames; beyond this the
-/// oldest presentation time is taken for lost.
-const MAX_PENDING: usize = 16;
+/// Most pictures the decoder holds back to reorder B-frames, or because they
+/// are still being decoded ([`HEVC_THREADS`]); beyond this the oldest
+/// presentation time is taken for lost.
+const MAX_PENDING: usize = 16 + HEVC_THREADS;
+/// Most pictures of an H.265 video decoded at the same time: with two, a slow
+/// computer keeps up with 1080p, and each one more holds another picture.
+const HEVC_THREADS: usize = 4;
 
 #[cfg(target_family = "wasm")]
 pub struct VideoDecoder {
     never: std::convert::Infallible,
-    pub(crate) min_interval: Duration,
 }
 
 #[cfg(target_family = "wasm")]
 impl VideoDecoder {
     pub fn new(_: VideoFile, _: Duration, _: (u32, u32)) -> Result<Self> {
-        bail!("H.264 decoding is unavailable in this browser build")
+        bail!("Video decoding is unavailable in this browser build")
+    }
+    pub(crate) fn set_min_interval(&mut self, _: Duration) {
+        match self.never {}
     }
     pub fn recycle(&mut self, _: Vec<u8>) {
         match self.never {}
@@ -329,9 +394,59 @@ impl VideoDecoder {
 #[cfg(not(target_family = "wasm"))]
 pub struct VideoDecoder {
     file: VideoFile,
-    decoder: Decoder,
+    engine: Engine,
     /// Next sample to feed, in decode order.
     next: usize,
+    schedule: Schedule,
+    painter: Painter,
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum Engine {
+    H264(H264),
+    H265(Box<H265>),
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct H264 {
+    decoder: Decoder,
+    needs_headers: bool,
+    /// Pictures left in the decoder at the end of the stream.
+    flushed: Option<VecDeque<VideoFrame>>,
+    /// The sample as the decoder reads it.
+    scratch: Vec<u8>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct H265 {
+    decoder: HevcDecoder,
+    leading: Leading,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Engine {
+    fn new(samples: &Samples) -> Result<Self> {
+        Ok(match samples {
+            Samples::H264 { .. } => Self::H264(H264 {
+                decoder: new_decoder()?,
+                needs_headers: true,
+                flushed: None,
+                scratch: Vec::new(),
+            }),
+            Samples::H265(entry) => {
+                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+                Self::H265(Box::new(H265 {
+                    decoder: new_hevc_decoder(entry, threads.min(HEVC_THREADS))?,
+                    leading: Leading::default(),
+                }))
+            }
+        })
+    }
+}
+
+/// Which of the pictures that come out of the decoder are shown, and when.
+#[derive(Default)]
+struct Schedule {
     /// Presentation times of samples fed whose picture has not come out yet.
     /// Pictures come out in display order, so each takes the earliest.
     pending: BinaryHeap<Reverse<i64>>,
@@ -340,18 +455,32 @@ pub struct VideoDecoder {
     skip_before: i64,
     /// Optional sampling for ambient video. Decode references normally,
     /// but avoid scaling and converting frames we will never display.
-    pub(crate) min_interval: Duration,
+    min_interval: Duration,
     next_picture: Duration,
     /// The position that plays, for a decoder that cannot keep up.
     playing: Duration,
-    needs_headers: bool,
-    /// Pictures left in the decoder at the end of the stream.
-    flushed: Option<VecDeque<VideoFrame>>,
-    max_size: (u32, u32),
-    scratch: Vec<u8>,
-    converter: Converter,
-    /// Returned BGRA buffers waiting to be reused for subsequent frames.
-    recycled: Vec<Vec<u8>>,
+}
+
+impl Schedule {
+    /// Notes that a picture shown at `pts` is in the decoder.
+    fn fed(&mut self, pts: i64) {
+        self.pending.push(Reverse(pts));
+        while self.pending.len() > MAX_PENDING {
+            self.pending.pop();
+        }
+    }
+
+    /// When the picture that came out is shown; `None` if it is left out.
+    fn due(&mut self, table: &SampleTable) -> Option<Duration> {
+        let Reverse(pts) = self.pending.pop()?;
+        let time = table.time(pts);
+        if pts < self.skip_before || time < self.next_picture {
+            return None;
+        }
+        self.next_picture =
+            time.saturating_add(interval_after(time, self.playing, self.min_interval));
+        Some(time)
+    }
 }
 
 /// Pictures this far behind what plays are late: from here on only some of
@@ -372,6 +501,47 @@ fn interval_after(time: Duration, playing: Duration, min_interval: Duration) -> 
     }
 }
 
+/// Makes the frames to show: scaled to fit, as BGRA and the right way up.
+#[derive(Default)]
+struct Painter {
+    turn: Turn,
+    max_size: (u32, u32),
+    converter: Converter,
+    /// A picture before it is turned.
+    unturned: Vec<u8>,
+    /// Returned BGRA buffers waiting to be reused for subsequent frames.
+    recycled: Vec<Vec<u8>>,
+}
+
+impl Painter {
+    fn paint(&mut self, planes: &YuvPlanes<'_>, pts: Duration) -> VideoFrame {
+        let (width, height) = planes.size;
+        let coded = (
+            u32::try_from(width).unwrap_or(u32::MAX),
+            u32::try_from(height).unwrap_or(u32::MAX),
+        );
+        let target = fit_size(coded, self.turn.size(self.max_size));
+        // The lines of the standard, not of a picture held upright.
+        let matrix = Matrix::for_height(height);
+        let mut bgra = self.recycled.pop().unwrap_or_default();
+        if self.turn == Turn::None {
+            self.converter
+                .convert_into(planes, target, matrix, &mut bgra);
+        } else {
+            self.converter
+                .convert_into(planes, target, matrix, &mut self.unturned);
+            self.turn.apply(&self.unturned, target, &mut bgra);
+        }
+        let (width, height) = self.turn.size(target);
+        VideoFrame {
+            pts,
+            width,
+            height,
+            bgra,
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn new_decoder() -> Result<Decoder> {
     // No flush after each sample: that would push out B-frame pictures
@@ -381,36 +551,86 @@ fn new_decoder() -> Result<Decoder> {
         .map_err(|error| anyhow!("the video decoder could not start: {error}"))
 }
 
+/// A decoder that knows the track's parameter sets. Fails for pictures it
+/// cannot decode (too big, or a rare format).
+#[cfg(not(target_family = "wasm"))]
+fn new_hevc_decoder(entry: &HevcEntry, threads: usize) -> Result<HevcDecoder> {
+    let mut decoder = HevcDecoder::new()
+        .with_threads(threads)
+        .with_display_order();
+    for set in entry.sets.iter().filter_map(|set| parse_nal(set)) {
+        decoder.decode_nal(&set).map_err(|error| {
+            tracing::debug!(%error, "an H.265 video that cannot be decoded");
+            Unsupported
+        })?;
+    }
+    Ok(decoder)
+}
+
+/// The planes of an OpenH264 picture.
+#[cfg(not(target_family = "wasm"))]
+fn h264_planes(picture: &impl openh264::formats::YUVSource) -> YuvPlanes<'_> {
+    YuvPlanes {
+        y: picture.y(),
+        u: picture.u(),
+        v: picture.v(),
+        strides: picture.strides(),
+        size: picture.dimensions(),
+    }
+}
+
+/// Makes a frame of an H.265 picture, whose samples may have more than 8 bits.
+#[cfg(not(target_family = "wasm"))]
+fn paint_h265(painter: &mut Painter, picture: HevcFrame, time: Duration) -> VideoFrame {
+    let shift = picture.bit_depth.saturating_sub(8);
+    let bytes = |plane: PixelData| match plane {
+        PixelData::U8(samples) => samples,
+        PixelData::U16(samples) => samples.iter().map(|s| (s >> shift) as u8).collect(),
+    };
+    let size = (picture.width as usize, picture.height as usize);
+    let chroma = size.0.div_ceil(2);
+    let (y, u, v) = (bytes(picture.y), bytes(picture.u), bytes(picture.v));
+    let planes = YuvPlanes {
+        y: &y,
+        u: &u,
+        v: &v,
+        strides: (size.0, chroma, chroma),
+        size,
+    };
+    painter.paint(&planes, time)
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl VideoDecoder {
     /// Starts decoding `file` so that the first frame is the one on screen
     /// at `start`.
     pub fn new(file: VideoFile, start: Duration, max_size: (u32, u32)) -> Result<Self> {
-        let next = file.table.start_for(start);
-        let skip_before = file.table.shown_at(start);
         Ok(Self {
+            engine: Engine::new(&file.samples)?,
+            next: file.table.start_for(start),
+            schedule: Schedule {
+                skip_before: file.table.shown_at(start),
+                ..Schedule::default()
+            },
+            painter: Painter {
+                turn: file.turn,
+                max_size,
+                ..Painter::default()
+            },
             file,
-            decoder: new_decoder()?,
-            next,
-            pending: BinaryHeap::new(),
-            skip_before,
-            min_interval: Duration::ZERO,
-            next_picture: Duration::ZERO,
-            playing: Duration::ZERO,
-            needs_headers: true,
-            flushed: None,
-            max_size,
-            scratch: Vec::new(),
-            converter: Converter::default(),
-            recycled: Vec::new(),
         })
+    }
+
+    /// Leaves out pictures closer together than this.
+    pub(crate) fn set_min_interval(&mut self, interval: Duration) {
+        self.schedule.min_interval = interval;
     }
 
     /// Returns a no-longer-needed BGRA buffer to the decoder so the next frame
     /// can reuse its allocation.
     pub fn recycle(&mut self, buf: Vec<u8>) {
-        if self.recycled.len() < 4 && buf.capacity() > 0 {
-            self.recycled.push(buf);
+        if self.painter.recycled.len() < 4 && buf.capacity() > 0 {
+            self.painter.recycled.push(buf);
         }
     }
 
@@ -420,13 +640,13 @@ impl VideoDecoder {
 
     /// Frames from now on fit within `max` pixels.
     pub fn set_max_size(&mut self, max: (u32, u32)) {
-        self.max_size = max;
+        self.painter.max_size = max;
     }
 
     /// Says which position plays now. A decoder that is behind it leaves out
     /// pictures, so that the video keeps up with its sound.
     pub fn set_playing(&mut self, position: Duration) {
-        self.playing = position;
+        self.schedule.playing = position;
     }
 
     /// Jumps to a later key frame when the next picture is long overdue.
@@ -434,13 +654,13 @@ impl VideoDecoder {
         let Some(&pts) = self.file.table.pts.get(self.next) else {
             return Ok(());
         };
-        if self.file.table.time(pts) + LOST < self.playing
-            && let Some(key) = self.file.table.catch_up(self.next, self.playing)
+        let playing = self.schedule.playing;
+        if self.file.table.time(pts) + LOST < playing
+            && let Some(key) = self.file.table.catch_up(self.next, playing)
         {
-            tracing::debug!(playing = ?self.playing, ?key, "video behind, skipping ahead");
-            let playing = self.playing;
+            tracing::debug!(?playing, ?key, "video behind, skipping ahead");
             self.seek(key)?;
-            self.playing = playing;
+            self.schedule.playing = playing;
         }
         Ok(())
     }
@@ -449,150 +669,150 @@ impl VideoDecoder {
     /// the one on screen at `to`. Flushes the existing OpenH264 decoder
     /// instead of tearing down and recreating it on every loop or seek.
     pub fn seek(&mut self, to: Duration) -> Result<()> {
-        if let Some(rest) = self.flushed.take() {
-            for frame in rest {
-                self.recycle(frame.bgra);
+        match &mut self.engine {
+            Engine::H264(engine) => {
+                let rest = engine.flushed.take();
+                if engine.decoder.flush_remaining().is_err() {
+                    engine.decoder = new_decoder()?;
+                }
+                engine.needs_headers = true;
+                for frame in rest.into_iter().flatten() {
+                    self.recycle(frame.bgra);
+                }
             }
-        }
-        if self.decoder.flush_remaining().is_err() {
-            self.decoder = new_decoder()?;
+            // All it holds are pictures that have to go.
+            Engine::H265(_) => self.engine = Engine::new(&self.file.samples)?,
         }
         self.next = self.file.table.start_for(to);
-        self.skip_before = self.file.table.shown_at(to);
-        self.pending.clear();
-        self.next_picture = Duration::ZERO;
-        self.playing = to;
-        self.needs_headers = true;
+        self.schedule = Schedule {
+            skip_before: self.file.table.shown_at(to),
+            playing: to,
+            min_interval: self.schedule.min_interval,
+            ..Schedule::default()
+        };
         Ok(())
     }
 
     /// The next frame in display order, `None` at the end of the video.
     pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
+        // The reader and the H.265 decoder work on whatever a sender put in
+        // the file; a panic in them ends this video, not its thread.
+        catch_unwind(AssertUnwindSafe(|| self.decode_next()))
+            .unwrap_or_else(|_| Err(anyhow!("this video file is damaged")))
+    }
+
+    fn decode_next(&mut self) -> Result<Option<VideoFrame>> {
         self.catch_up()?;
         loop {
-            if let Some(rest) = &mut self.flushed {
-                return Ok(rest.pop_front());
+            // What the decoder has ready goes first.
+            match &mut self.engine {
+                Engine::H264(engine) => {
+                    if let Some(rest) = &mut engine.flushed {
+                        return Ok(rest.pop_front());
+                    }
+                }
+                Engine::H265(engine) => {
+                    let ended = self.next >= self.file.table.len();
+                    let picture = match engine.decoder.next_output() {
+                        None if ended => match engine.decoder.flush() {
+                            None => return Ok(None),
+                            last => last,
+                        },
+                        picture => picture,
+                    };
+                    if let Some(picture) = picture {
+                        let Some(time) = self.schedule.due(&self.file.table) else {
+                            continue;
+                        };
+                        return Ok(Some(paint_h265(&mut self.painter, picture, time)));
+                    }
+                }
             }
             if self.next >= self.file.table.len() {
-                self.flush()?;
+                self.flush_h264();
                 continue;
             }
             let index = self.next;
             self.next += 1;
-            let sample = catch_unwind(AssertUnwindSafe(|| {
-                self.file
-                    .reader
-                    .read_sample(self.file.track_id, index as u32 + 1)
-            }))
-            .map_err(|_| anyhow!("this video file is damaged"))?
-            .context("could not read the video")?;
+            let sample = self
+                .file
+                .reader
+                .read_sample(self.file.track_id, index as u32 + 1)
+                .context("could not read the video")?;
             let Some(sample) = sample else {
                 continue;
             };
-            self.scratch.clear();
-            if std::mem::take(&mut self.needs_headers) {
-                self.scratch.extend_from_slice(&self.file.headers);
-            }
-            if let Err(error) =
-                avcc_to_annexb(&sample.bytes, self.file.length_size, &mut self.scratch)
-            {
-                tracing::debug!(%error, index, "skipping a damaged video sample");
-                continue;
-            }
-            self.pending.push(Reverse(self.file.table.pts[index]));
-            while self.pending.len() > MAX_PENDING {
-                self.pending.pop();
-            }
-            let picture = match self.decoder.decode(&self.scratch) {
-                Ok(picture) => picture,
-                Err(error) => {
-                    // Damaged pictures are skipped, as players do.
-                    tracing::debug!(%error, index, "skipping a picture that did not decode");
-                    continue;
+            let pts = self.file.table.pts[index];
+            match (&mut self.engine, &self.file.samples) {
+                (
+                    Engine::H264(engine),
+                    Samples::H264 {
+                        headers,
+                        length_size,
+                    },
+                ) => {
+                    engine.scratch.clear();
+                    if std::mem::take(&mut engine.needs_headers) {
+                        engine.scratch.extend_from_slice(headers);
+                    }
+                    if let Err(error) =
+                        avcc_to_annexb(&sample.bytes, *length_size, &mut engine.scratch)
+                    {
+                        tracing::debug!(%error, index, "skipping a damaged video sample");
+                        continue;
+                    }
+                    self.schedule.fed(pts);
+                    let picture = match engine.decoder.decode(&engine.scratch) {
+                        Ok(Some(picture)) => picture,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            // Damaged pictures are skipped, as players do.
+                            tracing::debug!(%error, index, "skipping a picture that did not decode");
+                            continue;
+                        }
+                    };
+                    if let Some(time) = self.schedule.due(&self.file.table) {
+                        return Ok(Some(self.painter.paint(&h264_planes(&picture), time)));
+                    }
                 }
-            };
-            let Some(picture) = picture else {
-                continue;
-            };
-            let Some(Reverse(pts)) = self.pending.pop() else {
-                continue;
-            };
-            if pts < self.skip_before {
-                continue;
+                (Engine::H265(engine), Samples::H265(entry)) => {
+                    let Some(kind) = slice_kind(&sample.bytes, entry.length_size) else {
+                        tracing::debug!(index, "skipping a video sample without a picture");
+                        continue;
+                    };
+                    if !engine.leading.wants(kind) {
+                        continue;
+                    }
+                    self.schedule.fed(pts);
+                    for unit in parse_hvcc(&sample.bytes, entry.length_size) {
+                        // What is missing of a damaged picture is grey.
+                        if let Err(error) = engine.decoder.decode_nal(&unit) {
+                            tracing::debug!(%error, index, "damaged video data");
+                        }
+                    }
+                }
+                // The decoder is made for the samples.
+                _ => return Ok(None),
             }
-            let time = self.file.table.time(pts);
-            if time < self.next_picture {
-                continue;
-            }
-            self.next_picture =
-                time.saturating_add(interval_after(time, self.playing, self.min_interval));
-            let bgra = self.recycled.pop().unwrap_or_default();
-            return Ok(Some(to_frame(
-                &mut self.converter,
-                &picture,
-                time,
-                self.max_size,
-                bgra,
-            )));
         }
     }
 
-    fn flush(&mut self) -> Result<()> {
-        let mut rest = VecDeque::new();
-        let pictures = self.decoder.flush_remaining().unwrap_or_else(|error| {
+    /// Takes the pictures OpenH264 still holds at the end of the video.
+    fn flush_h264(&mut self) {
+        let Engine::H264(engine) = &mut self.engine else {
+            return;
+        };
+        let pictures = engine.decoder.flush_remaining().unwrap_or_else(|error| {
             tracing::debug!(%error, "flushing the video decoder failed");
             Vec::new()
         });
+        let mut rest = VecDeque::new();
         for picture in pictures {
-            let Some(Reverse(pts)) = self.pending.pop() else {
-                break;
-            };
-            let time = self.file.table.time(pts);
-            if pts >= self.skip_before && time >= self.next_picture {
-                self.next_picture =
-                    time.saturating_add(interval_after(time, self.playing, self.min_interval));
-                let bgra = self.recycled.pop().unwrap_or_default();
-                rest.push_back(to_frame(
-                    &mut self.converter,
-                    &picture,
-                    time,
-                    self.max_size,
-                    bgra,
-                ));
+            if let Some(time) = self.schedule.due(&self.file.table) {
+                rest.push_back(self.painter.paint(&h264_planes(&picture), time));
             }
         }
-        self.flushed = Some(rest);
-        Ok(())
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn to_frame(
-    converter: &mut Converter,
-    picture: &impl openh264::formats::YUVSource,
-    pts: Duration,
-    max: (u32, u32),
-    mut bgra: Vec<u8>,
-) -> VideoFrame {
-    let (width, height) = picture.dimensions();
-    let (width_u32, height_u32) = (
-        u32::try_from(width).unwrap_or(u32::MAX),
-        u32::try_from(height).unwrap_or(u32::MAX),
-    );
-    let target = fit_size((width_u32, height_u32), max);
-    let planes = YuvPlanes {
-        y: picture.y(),
-        u: picture.u(),
-        v: picture.v(),
-        strides: picture.strides(),
-        size: (width, height),
-    };
-    converter.convert_into(&planes, target, Matrix::for_height(height), &mut bgra);
-    VideoFrame {
-        pts,
-        width: target.0,
-        height: target.1,
-        bgra,
+        engine.flushed = Some(rest);
     }
 }
 
@@ -806,6 +1026,101 @@ pub(crate) mod tests {
         assert_eq!(decoder.next_frame().unwrap(), Some(first));
     }
 
+    /// 24 pictures of 128×64 at 10 fps by x265 with sound: the left half is
+    /// as bright as [`expected_level`] says, the right half white. Every
+    /// eighth picture is a key frame, and the three shown before one follow
+    /// it in the file and refer to pictures before it (an open GOP).
+    const HEVC: &[u8] = include_bytes!("fixtures/hevc.mp4");
+
+    /// The brightness at (`x`, `y`).
+    fn level_at(frame: &VideoFrame, x: u32, y: u32) -> u8 {
+        frame.bgra[((y * frame.width + x) * 4 + 1) as usize]
+    }
+
+    /// Whether `frame` is the picture of [`HEVC`] that belongs to its time.
+    fn assert_hevc_frame(frame: &VideoFrame, index: usize) {
+        assert_eq!(frame.pts, Duration::from_millis(100 * index as u64));
+        assert_eq!((frame.width, frame.height), (128, 64));
+        let left = level_at(frame, 24, 32);
+        assert!(close(left, expected_level(index)), "frame {index}: {left}");
+        assert!(level_at(frame, 104, 32) > 245);
+    }
+
+    #[test]
+    fn an_h265_video_decodes_every_frame_in_order() {
+        let file = VideoFile::open(Arc::new(HEVC.to_vec())).expect("opens");
+        assert_eq!(file.codec(), Codec::H265);
+        assert_eq!((file.info().width, file.info().height), (128, 64));
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (128, 64)).expect("decoder");
+        for index in 0..24 {
+            let frame = decoder.next_frame().expect("decodes").expect("a frame");
+            assert_hevc_frame(&frame, index);
+        }
+        assert_eq!(decoder.next_frame().expect("ends"), None);
+        assert_eq!(decoder.next_frame().expect("stays at the end"), None);
+    }
+
+    #[test]
+    fn seeking_in_an_h265_video_keeps_pictures_and_times_together() {
+        let file = VideoFile::open(Arc::new(HEVC.to_vec())).expect("opens");
+        let start = Duration::from_millis(1000);
+        let mut decoder = VideoDecoder::new(file, start, (128, 64)).expect("decoder");
+        // From the key frame at 0.8 s on, without the three before it.
+        for index in 10..24 {
+            let frame = decoder.next_frame().expect("decodes").expect("a frame");
+            assert_hevc_frame(&frame, index);
+        }
+        assert_eq!(decoder.next_frame().expect("ends"), None);
+        for target in [23, 16, 15, 7, 0] {
+            let to = Duration::from_millis(100 * target as u64);
+            decoder.seek(to).expect("seeks");
+            let frame = decoder.next_frame().expect("decodes").expect("a frame");
+            assert_hevc_frame(&frame, target);
+        }
+    }
+
+    #[test]
+    fn a_portrait_10_bit_video_of_a_phone_is_shown_upright() {
+        // As HEVC, but with 10 bits and turned clockwise: the dark left half
+        // comes to the top.
+        let bytes = include_bytes!("fixtures/hevc-portrait-10bit.mp4").to_vec();
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        assert_eq!((file.info().width, file.info().height), (64, 128));
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (32, 64)).expect("decoder");
+        let frame = decoder.next_frame().expect("decodes").expect("a frame");
+        assert_eq!((frame.width, frame.height), (32, 64));
+        assert_eq!(frame.bgra.len(), 32 * 64 * 4);
+        assert!(close(level_at(&frame, 16, 10), expected_level(0)));
+        assert!(level_at(&frame, 16, 54) > 245);
+    }
+
+    #[test]
+    fn damaged_h265_data_never_panics() {
+        let samples = HEVC.windows(4).position(|name| name == b"mdat").unwrap() + 4;
+        for step in [7, 31, 101] {
+            let mut bytes = HEVC.to_vec();
+            for at in (samples..bytes.len()).step_by(step) {
+                bytes[at] ^= 0x55;
+            }
+            let file = VideoFile::open(Arc::new(bytes)).expect("the header is fine");
+            let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 32)).expect("decoder");
+            let mut frames = 0;
+            while let Ok(Some(_)) = decoder.next_frame() {
+                frames += 1;
+            }
+            assert!(frames <= 24);
+        }
+    }
+
+    #[test]
+    fn a_codec_without_a_decoder_is_told_apart_from_a_broken_file() {
+        let mut bytes = HEVC.to_vec();
+        let at = bytes.windows(4).position(|name| name == b"hvc1").unwrap();
+        bytes[at..at + 4].copy_from_slice(b"av01");
+        let error = VideoFile::open(Arc::new(bytes)).err().expect("refused");
+        assert!(error.is::<Unsupported>());
+    }
+
     /// A file of which only the first `arrived` bytes have downloaded.
     struct Partial {
         bytes: Vec<u8>,
@@ -872,7 +1187,7 @@ pub(crate) mod tests {
         // Without the check each of these aborts the test process.
         for bytes in crate::boxes::tests::hostile_metadata() {
             let error = VideoFile::open(Arc::new(bytes)).err().expect("refused");
-            assert_eq!(error.to_string(), UNSUPPORTED);
+            assert_eq!(error.downcast_ref(), Some(&Unsupported));
         }
     }
 
@@ -893,7 +1208,7 @@ pub(crate) mod tests {
         let error = VideoFile::open(Arc::new(b"not a video at all".to_vec()))
             .err()
             .expect("refused");
-        assert_eq!(error.to_string(), UNSUPPORTED);
+        assert_eq!(error.downcast_ref(), Some(&Unsupported));
         assert!(VideoFile::open(Arc::new(Vec::new())).is_err());
     }
 }

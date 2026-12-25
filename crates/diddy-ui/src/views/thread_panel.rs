@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+use web_time::Instant;
+
 use diddy_core::retention::now_ms;
 use diddy_core::{
     Core, CoreEvent, EventContent, EventItem, ItemKind, Outgoing, RoomPermissions, RoomSenders,
@@ -24,6 +26,7 @@ use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
+use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
@@ -44,6 +47,7 @@ use crate::message_model::{
 };
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
+use crate::phone_model::swipe::Swipe;
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
@@ -105,6 +109,10 @@ pub struct ThreadPanel {
     menu_recents: Vec<String>,
     /// The message under the pointer, which shows its action bar.
     hover: MessageHover,
+    /// The message a finger drags aside to reply.
+    swipe: Swipe,
+    /// The room's composer is replaced by a bar: nothing is answered there.
+    read_only: bool,
     /// The reaction viewer, while open.
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
@@ -269,6 +277,8 @@ impl ThreadPanel {
             menu_selection: None,
             menu_recents: Vec::new(),
             hover: MessageHover::default(),
+            swipe: Swipe::default(),
+            read_only: false,
             viewer: None,
             picker: None,
             rich: Bodies::default(),
@@ -406,6 +416,19 @@ impl ThreadPanel {
 
     pub fn room_id(&self) -> &str {
         &self.room_id
+    }
+
+    /// Whether the composer of the room is there to answer in.
+    pub fn set_writable(&mut self, writable: bool, cx: &mut Context<Self>) {
+        if self.read_only == writable {
+            self.read_only = !writable;
+            cx.notify();
+        }
+    }
+
+    /// Whether swiping `event` answers it: as its menu offers, where the room lets one write.
+    fn can_swipe(&self, event: &EventItem) -> bool {
+        !self.read_only && Available::for_event(event, self.permissions, true).reply
     }
 
     pub fn set_permissions(&mut self, permissions: RoomPermissions, cx: &mut Context<Self>) {
@@ -1250,7 +1273,7 @@ impl ThreadPanel {
                 .child(div().text_xs().text_color(muted).child(time))
         });
 
-        v_flex()
+        let row = v_flex()
             .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
             .relative()
             .w_full()
@@ -1315,8 +1338,34 @@ impl ThreadPanel {
                             &theme,
                         )),
                 )
+            });
+        match event.event_id.clone().filter(|_| self.can_swipe(&event)) {
+            Some(id) => {
+                let pose = self.swipe.pose(&id, cx.reduce_motion());
+                phone::swipeable(id, pose, &theme, row).into_any_element()
+            }
+            None => row.into_any_element(),
+        }
+    }
+}
+
+impl phone::Swipes for ThreadPanel {
+    fn swipe(&mut self) -> &mut Swipe {
+        &mut self.swipe
+    }
+
+    fn may_swipe(&self, id: &str) -> bool {
+        self.index
+            .event_at(id)
+            .and_then(|ix| match &self.items.get(ix)?.kind {
+                ItemKind::Event(event) => Some(self.can_swipe(event)),
+                _ => None,
             })
-            .into_any_element()
+            .unwrap_or(false)
+    }
+
+    fn swiped_reply(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply_to(&id, window, cx);
     }
 }
 
@@ -1334,6 +1383,9 @@ impl Render for ThreadPanel {
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());
+        if self.swipe.frame(Instant::now(), cx.reduce_motion()) {
+            window.request_animation_frame();
+        }
         if std::mem::take(&mut self.revealed) {
             cx.on_next_frame(window, |this, window, cx| {
                 this.after_reveal(window.is_window_active(), cx)
@@ -1524,6 +1576,8 @@ impl Render for ThreadPanel {
                     .flex()
                     .flex_col()
                     .child(bounce("thread-ends", self.list.clone(), rows))
+                    // After the rows, to know which one the finger is on.
+                    .child(phone::hear_swipes(cx.weak_entity()))
                     .when(busy, |el| {
                         el.child(
                             h_flex()

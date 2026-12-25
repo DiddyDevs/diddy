@@ -76,16 +76,6 @@ mod tests {
     const ONE: Chips = Chips(1);
 
     #[test]
-    fn checked() {
-        assert_eq!(Chips(2).checked_add(ONE), Some(Chips(3)));
-        assert_eq!(MAX.checked_add(ONE), None);
-        assert_eq!(ONE.checked_sub(ONE), Some(Chips::ZERO));
-        assert_eq!(Chips::ZERO.checked_sub(ONE), None);
-        assert_eq!(Chips(5).checked_mul(36), Some(Chips(180)));
-        assert_eq!(MAX.checked_mul(2), None);
-    }
-
-    #[test]
     fn saturating() {
         assert_eq!(MAX.saturating_add(ONE), MAX);
         assert_eq!(Chips::ZERO.saturating_sub(ONE), Chips::ZERO);

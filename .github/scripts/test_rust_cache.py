@@ -2,7 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rust_cache import KEY_FILE, OLD, key, restored, save
+from rust_cache import KEY_FILE, OLD, contents, key, needed, restored, save
+
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class RustCache(unittest.TestCase):
@@ -62,6 +64,45 @@ class RustCache(unittest.TestCase):
         self.write("vendor/sdk/src/lib.rs", "pub fn b() {}")
         self.assertNotEqual(key(self.workspace), first)
         self.assertNotEqual(file.read_text("utf-8"), text)
+
+    def ours_below_the_sdk(self):
+        """The vendored sdk on our a, a on b (by the workspace), b's tests on c."""
+        self.write("Cargo.toml", '[workspace.dependencies]\nb = { path = "crates/b" }\n')
+        self.write(
+            "vendor/sdk/Cargo.toml",
+            '[target.\'cfg(unix)\'.dependencies]\na = { path = "../../crates/a" }\n',
+        )
+        self.write("crates/a/Cargo.toml", "[dependencies]\nb.workspace = true\nserde = '1'\n")
+        self.write("crates/b/Cargo.toml", '[dev-dependencies]\nc = { path = "../c" }\n')
+        self.write("crates/c/Cargo.toml", "")
+        self.write("crates/a/src/lib.rs", "")
+
+    def test_the_crates_of_ours_that_a_vendored_one_needs_are_found(self):
+        self.ours_below_the_sdk()
+        crates = self.workspace / "crates"
+        self.assertEqual(needed(self.workspace), [crates / "a", crates / "b"])
+
+    def test_they_are_treated_like_the_vendored_ones(self):
+        self.ours_below_the_sdk()
+        first = key(self.workspace)
+        save(self.workspace, self.sources)
+        restored(self.workspace, self.sources)
+        self.assertIn("crates/a/src/lib.rs", self.aged())
+        self.assertNotIn("crates/diddy-ui/src/lib.rs", self.aged())
+        self.write("crates/a/src/lib.rs", "pub fn a() {}")
+        self.assertNotEqual(key(self.workspace), first)
+        restored(self.workspace, self.sources)
+        self.assertNotIn("crates/a/src/lib.rs", self.aged())
+        build = "target/ci/build"
+        for crate in ("a", "b", "c", "diddy-ui"):
+            self.write(f"{build}/{crate}/1a/out/lib.rlib", "")
+        self.assertEqual(
+            save(self.workspace, self.sources), [f"{build}/c", f"{build}/diddy-ui"]
+        )
+
+    def test_the_repository_has_one_below_the_rtc_sdk(self):
+        self.assertIn(REPOSITORY / "crates/diddy-to-device", needed(REPOSITORY))
+        self.assertIn("crates/diddy-to-device/src/lib.rs", contents(REPOSITORY))
 
     def test_a_cache_without_the_list_changes_nothing(self):
         self.assertEqual(restored(self.workspace, self.sources), (0, 2))

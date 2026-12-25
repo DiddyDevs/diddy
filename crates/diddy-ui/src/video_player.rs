@@ -24,8 +24,8 @@ use crate::audio_model::{at_fraction, decode_hint};
 use crate::media_budget::{self, Key};
 use crate::state::AppState;
 use crate::video_model::{
-    FRAME_TICK, POSITION_REFRESH, decode_size, merged_size, ready_until, sound_lost, sound_until,
-    waits,
+    FRAME_TICK, POSITION_REFRESH, VideoFailure, decode_size, merged_size, ready_until, sound_lost,
+    sound_until, waits,
 };
 use crate::watchers::{self, Watched};
 
@@ -36,7 +36,7 @@ pub enum VideoPlayback {
     Idle,
     /// Downloading and opening.
     Loading,
-    Failed(String),
+    Failed(VideoFailure),
     Active {
         position: Duration,
         duration: Duration,
@@ -84,7 +84,7 @@ struct Current {
 struct VideoUi {
     current: Option<Current>,
     loading: Vec<MediaSourceRef>,
-    failed: HashMap<MediaSourceRef, String>,
+    failed: HashMap<MediaSourceRef, VideoFailure>,
     muted: bool,
     /// A position bar being dragged: which video and where the pointer is.
     scrub: Option<(MediaSourceRef, f32)>,
@@ -130,7 +130,7 @@ impl VideoUi {
 }
 
 /// Drops a paused (or finished) video player when the app is unwatched (tray or
-/// idle), releasing its OpenH264 decoder, audio feed and last frame immediately.
+/// idle), releasing its decoder, audio feed and last frame immediately.
 pub(crate) fn release_paused(cx: &mut App) {
     if !cx.has_global::<VideoUi>() {
         return;
@@ -432,7 +432,7 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
             if ui.failed.len() >= MAX_FAILED {
                 ui.failed.clear();
             }
-            ui.failed.insert(source, format!("{error:#}"));
+            ui.failed.insert(source, VideoFailure::new(&error, None));
             cx.refresh_windows();
             return;
         }
@@ -462,16 +462,11 @@ fn start(media: &MediaContent, start: Duration, cx: &mut App) {
                 Ok(opened) => play(source, download, opened, start, size, requested, cx),
                 Err(error) => {
                     tracing::warn!("playing a video failed: {error:#}");
-                    // Why the download failed says more than what the parser
-                    // made of it.
-                    let error = download
-                        .progress()
-                        .error
-                        .unwrap_or_else(|| format!("{error:#}"));
+                    let failure = VideoFailure::new(&error, download.progress().error);
                     if ui.failed.len() >= MAX_FAILED {
                         ui.failed.clear();
                     }
-                    ui.failed.insert(source, error);
+                    ui.failed.insert(source, failure);
                     cx.refresh_windows();
                 }
             }
@@ -547,7 +542,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         // The network went away or the file was changed on the server.
         let source = current.source.clone();
         ui.stop_current();
-        ui.failed.insert(source, error);
+        ui.failed.insert(source, VideoFailure::Other(error));
         return (true, false);
     }
     // The sound sets the pace while it plays; the clock carries on after it

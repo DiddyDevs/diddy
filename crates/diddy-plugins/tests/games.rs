@@ -2,12 +2,15 @@
 //! run in the real host by several clients that hear each other. Its rules are tested in
 //! `diddy-games`; this checks the WIT glue, what goes to whom and how, and whole hands.
 //!
-//! The clients run on the real clock: the public state goes out at most every 900 ms, so a
-//! hand takes some seconds. No failure here prints a message or a page: they hold cards.
+//! The public state goes out at most every 900 ms. Instead of waiting for that, each step
+//! puts the clients' clocks forward. No failure here prints a message or a page: they hold cards.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+mod common;
+
+use common::builtin_dir;
 use diddy_plugins::call_view::{CallView, UiAction, check_call_view};
 use diddy_plugins::manager::{Dispatch, PluginManager};
 use diddy_plugins::{
@@ -22,6 +25,8 @@ const MANIFEST: &[u8] = include_bytes!("../../../assets/plugins/games.json");
 const ID: &str = "games";
 const EVENT: &str = "app.diddy.games";
 const NAMES: [&str; 3] = ["Alice", "Bob", "Carol"];
+/// How far the clocks go in one step.
+const STEP: Duration = Duration::from_millis(100);
 const ALICE: usize = 0;
 const BOB: usize = 1;
 const CAROL: usize = 2;
@@ -104,8 +109,8 @@ impl Call {
         let clients = present
             .iter()
             .map(|&i| {
-                let dir = tempfile::tempdir().expect("tempdir");
                 let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
+                let dir = builtin_dir(&builtin);
                 let manager =
                     PluginManager::with_builtins(dir.path(), Limits::default(), vec![builtin]);
                 manager.set_call_people(people(i, &present));
@@ -215,7 +220,7 @@ impl Call {
         );
     }
 
-    /// Delivers what is on its way, lets the timers fire and waits a moment.
+    /// Delivers what is on its way, lets the timers fire and a moment pass.
     fn step(&mut self) {
         for _ in 0..self.queue.len() {
             let Some(wire) = self.queue.pop_front() else {
@@ -238,15 +243,19 @@ impl Call {
                 self.event(i, PluginEvent::Tick);
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        for client in &self.clients {
+            client.manager.advance_clock(STEP);
+        }
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        let start = Instant::now();
-        while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(30), "never: {what}");
+        for _ in 0..300 {
+            if done(self) {
+                return;
+            }
             self.step();
         }
+        assert!(done(self), "never: {what}");
     }
 
     fn page(&self, i: usize) -> &Value {
@@ -336,8 +345,8 @@ fn cards(private: &Value) -> Vec<String> {
 
 #[test]
 fn the_plugin_ships_enabled_with_its_permissions() {
-    let dir = tempfile::tempdir().expect("tempdir");
     let builtin = Builtin::new(MANIFEST, WASM).expect("the manifest is valid");
+    let dir = builtin_dir(&builtin);
     let manager = PluginManager::with_builtins(dir.path(), Limits::default(), vec![builtin]);
     let summaries = manager.summaries();
     assert_eq!(summaries.len(), 1);
@@ -380,10 +389,11 @@ fn a_hand_of_poker_then_the_host_leaves_and_the_call_ends() {
 
     // Everybody calls or checks until the hand is over.
     let mut moved = BTreeSet::new();
-    let start = Instant::now();
+    let mut steps = 0;
     let mut before_showdown = 0;
     while c.table(ALICE)["public"]["state"] != "over" {
-        assert!(start.elapsed() < Duration::from_secs(60), "the hand hangs");
+        steps += 1;
+        assert!(steps <= 600, "the hand hangs");
         before_showdown = c.sent.len();
         for i in [ALICE, BOB] {
             let public = &c.table(i)["public"];
@@ -509,12 +519,10 @@ fn a_round_of_last_card() {
     // Bob plays into the host's hand.
     let mut acted = BTreeSet::new();
     let mut moves = [0; 2];
-    let start = Instant::now();
+    let mut steps = 0;
     while c.table(ALICE)["public"]["phase"] != "over" {
-        assert!(
-            start.elapsed() < Duration::from_secs(240),
-            "the round hangs"
-        );
+        steps += 1;
+        assert!(steps <= 2400, "the round hangs");
         for i in [ALICE, BOB] {
             let public = &c.table(i)["public"];
             let private = &c.page(i)["private"];
@@ -580,8 +588,8 @@ fn a_hand_the_host_cannot_encrypt_waits_and_never_goes_in_the_clear() {
         .manager
         .set_call_people(people(ALICE, &[ALICE]));
     c.command(ALICE, json!({"do":"start"}));
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(3) {
+    // Three seconds: the host tries again every second.
+    for _ in 0..30 {
         c.step();
     }
     assert_eq!(c.table(BOB)["phase"], "running");

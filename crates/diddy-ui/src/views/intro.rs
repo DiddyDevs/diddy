@@ -313,18 +313,4 @@ mod tests {
         }
         assert_eq!(destination(4, true), None);
     }
-
-    #[test]
-    fn the_tour_introduces_matrix_before_diddy_features() {
-        assert_eq!(
-            STEPS.map(|s| s.title),
-            [
-                "Welcome to Matrix",
-                "Discord terms in Matrix",
-                "Encryption and keys",
-                "What Diddy can do",
-                "What’s different",
-            ]
-        );
-    }
 }

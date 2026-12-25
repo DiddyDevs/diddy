@@ -87,6 +87,8 @@ pub mod room_permissions;
 pub mod room_settings;
 mod room_state;
 pub mod room_upgrade;
+#[cfg(feature = "livekit")]
+mod running_calls;
 pub mod saved_messages;
 pub mod scheduled;
 pub mod search;

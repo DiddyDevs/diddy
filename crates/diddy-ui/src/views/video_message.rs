@@ -1,29 +1,29 @@
 //! A video in the timeline: its poster with a play button, then the video
 //! itself with play/pause, the position bar, mute and the full-size view.
-//! Videos Diddy cannot play itself (another codec or container) say so and
-//! offer the system's video player instead.
+//! A video that does not play says so in the same place, with what helps: the
+//! system's video player for a format Diddy has no decoder for, or another try.
 
 use std::time::Duration;
 
 use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, ElementId, EntityId, EventEmitter, Hsla, ImageSource,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, SharedString, canvas,
-    div, hsla, px,
+    AnyElement, App, Context, DispatchPhase, ElementId, EntityId, EventEmitter, FontWeight, Hsla,
+    ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    SharedString, canvas, div, hsla, px,
 };
 
 use super::media_message::{
     OpenViewer, file_row, held_back, play_failure, spoiler_cover, upload_overlay, view_cover,
 };
 use crate::audio_model::{at_fraction, audio_time, progress, seek_fraction};
-use crate::components::{Button, Spinner, Tooltip, h_flex, icon, v_flex};
+use crate::components::{Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_budget;
 use crate::media_cache::{self, PlayState};
 use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
 use crate::theme::{ActiveTheme as _, fs, img};
-use crate::video_model::play_label;
+use crate::video_model::{Remedy, VideoFailure, fits_words, play_label};
 use crate::video_player::{self, VideoPlayback};
 use crate::views::image_viewer::thumbnails;
 use crate::watchers::{self, Watched};
@@ -39,7 +39,7 @@ pub(crate) struct Shown {
     pub duration: Duration,
     pub frame: Option<std::sync::Arc<gpui::RenderImage>>,
     pub loading: bool,
-    pub error: Option<String>,
+    pub error: Option<VideoFailure>,
     /// The bar's position, 0..1, the pointer's while it is dragged.
     pub fraction: f32,
 }
@@ -85,7 +85,16 @@ pub(crate) fn shown(media: &MediaContent, view: Option<EntityId>, cx: &mut App) 
     shown
 }
 
-/// The video of a message, its error if it could not play, and the file row.
+/// What a click on the video does: play and pause, or what helps if it failed.
+pub(super) fn press(media: &MediaContent, failure: Option<&VideoFailure>, cx: &mut App) {
+    match failure.map(|failure| failure.remedy(media_cache::OPENS_OTHER_APPS)) {
+        None | Some(Some(Remedy::TryAgain)) => video_player::toggle(media, cx),
+        Some(Some(Remedy::OtherPlayer)) => media_cache::play_externally(media, cx),
+        Some(None) => {}
+    }
+}
+
+/// The video of a message and the file row.
 pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -138,9 +147,9 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
             })
         })
         .when(playable, |el| {
-            let media = owned.clone();
+            let (media, failure) = (owned.clone(), state.error.clone());
             el.cursor_pointer()
-                .on_click(move |_, _, cx| video_player::toggle(&media, cx))
+                .on_click(move |_, _, cx| press(&media, failure.as_ref(), cx))
         })
         .when_some(blur, |el, blur| {
             el.child(
@@ -174,9 +183,12 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         })
         .when(held, |el| el.child(view_cover(&theme)))
         .when(
-            playable && (!state.active || state.paused || state.loading),
+            playable && state.error.is_none() && (!state.active || state.paused || state.loading),
             |el| el.child(big_play_button(state.loading)),
         )
+        .when_some(state.error.as_ref().filter(|_| playable), |el, failure| {
+            el.child(failure_cover(key, media, failure, (width, height), cx))
+        })
         .when(playable && state.active, |el| {
             el.child(controls(key, media, &state, cx))
                 .child(paint_hook(media))
@@ -185,37 +197,105 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
             el.child(upload_overlay(progress, &theme))
         });
     let external = media_cache::play_state(&media.source, cx);
-    let opening = matches!(external, Some(PlayState::Opening));
     v_flex()
         .gap(px(4.))
         .items_start()
         .child(stage)
-        .when_some(state.error.clone(), |el, error| {
-            let media = media.clone();
-            el.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(SharedString::from(diddy_i18n::t!(
-                        "Could not play: {{error}}",
-                        error = error
-                    ))),
-            )
-            .child(
-                Button::new(
-                    ElementId::Name(SharedString::from(format!("play-outside-{key}"))),
-                    if opening {
-                        diddy_i18n::t!("Opening…")
-                    } else {
-                        diddy_i18n::t!("Play in your video player")
-                    },
-                )
-                .disabled(opening)
-                .on_click(move |_, _, cx| media_cache::play_externally(&media, cx)),
-            )
-        })
         .children(play_failure(external.as_ref(), &theme))
         .child(file_row(key, media, width.max(240.).min(max_width), cx))
+        .into_any_element()
+}
+
+/// Covers a video that does not play: what is wrong and what helps, or only a
+/// round button on a small one. Clicks go to the video under it ([`press`]).
+pub(super) fn failure_cover(
+    key: &str,
+    media: &MediaContent,
+    failure: &VideoFailure,
+    size: (f32, f32),
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let opening = matches!(
+        media_cache::play_state(&media.source, cx),
+        Some(PlayState::Opening)
+    );
+    let remedy = failure.remedy(media_cache::OPENS_OTHER_APPS);
+    let words = fits_words(size);
+    let sign = |size: f32, color: Hsla| {
+        if opening {
+            return Spinner::new()
+                .size(px(size))
+                .color(color)
+                .into_any_element();
+        }
+        let glyph = match remedy {
+            Some(Remedy::OtherPlayer) => Icon::External,
+            Some(Remedy::TryAgain) => Icon::Reload,
+            None => Icon::Warning,
+        };
+        icon(glyph, px(size)).color(color).into_any_element()
+    };
+    let (title, detail) = (
+        failure.title(media_cache::OPENS_OTHER_APPS),
+        failure.detail(),
+    );
+    let cover = v_flex()
+        .id(ElementId::Name(SharedString::from(format!(
+            "video-failed-{key}"
+        ))))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .p(px(12.))
+        .gap(px(10.))
+        .items_center()
+        .justify_center()
+        .bg(hsla(0., 0., 0., 0.6))
+        .tooltip(move |_, cx| Tooltip::explained(title, detail.clone(), cx));
+    if !words {
+        return cover
+            .child(
+                h_flex()
+                    .size(px(44.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(hsla(0., 0., 0., 0.55))
+                    .child(sign(20., gpui::white())),
+            )
+            .into_any_element();
+    }
+    cover
+        .child(
+            div()
+                .max_w_full()
+                .text_center()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ON_VIDEO)
+                .child(title),
+        )
+        .children(remedy.map(|remedy| {
+            h_flex()
+                .h(fs(32.))
+                .px(px(12.))
+                .gap(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.secondary_line)
+                .bg(theme.secondary)
+                .text_color(theme.foreground)
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(sign(16., theme.foreground))
+                .child(if opening {
+                    diddy_i18n::t!("Opening…")
+                } else {
+                    remedy.label()
+                })
+        }))
         .into_any_element()
 }
 
@@ -224,6 +304,9 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
 pub(super) fn big_play_button(loading: bool) -> AnyElement {
     div()
         .absolute()
+        // Not where it would come after the picture, which is under the edge.
+        .top_0()
+        .left_0()
         .size_full()
         .flex()
         .items_center()

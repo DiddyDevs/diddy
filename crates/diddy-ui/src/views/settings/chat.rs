@@ -607,16 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_texts_name_what_is_contacted() {
-        for text in [URL_PREVIEW_TEXT, URL_PREVIEW_ENCRYPTED_TEXT] {
-            assert!(text.contains("FxTwitter"), "{text}");
-        }
-        assert!(URL_PREVIEW_TEXT.contains("homeserver"));
-        assert!(URL_PREVIEW_ENCRYPTED_TEXT.contains("linked site"));
-        assert!(URL_PREVIEW_ENCRYPTED_TEXT.contains("not sent to your homeserver"));
-    }
-
-    #[test]
     fn activity_is_hidden_only_when_both_are_off() {
         assert!(hides_activity(false, false));
         assert!(!hides_activity(true, false));

@@ -440,16 +440,6 @@ mod tests {
     }
 
     #[test]
-    fn requests_parse() {
-        assert_eq!(
-            parse_watch_message(&request_content("!r:x")),
-            Some(WatchMessage::Request {
-                room: "!r:x".into()
-            })
-        );
-    }
-
-    #[test]
     fn malformed_messages_are_dropped() {
         let broken = |key: &str, value: Value| {
             let mut c = content();

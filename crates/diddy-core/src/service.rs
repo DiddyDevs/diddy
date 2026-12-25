@@ -69,6 +69,9 @@ mod failing_sync_tests;
 #[cfg(test)]
 mod held_media_tests;
 #[cfg(test)]
+#[cfg(feature = "livekit")]
+mod running_call_tests;
+#[cfg(test)]
 mod trust_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
@@ -302,6 +305,9 @@ struct Inner {
     /// `watch_session` (which subscribes before startup tasks and sync begin).
     #[cfg(test)]
     token_refreshes: tokio::sync::watch::Sender<usize>,
+    /// A test that waits out a held `Running` makes it short.
+    #[cfg(test)]
+    running_hold: std::sync::Mutex<Duration>,
 }
 
 /// See [`Core::cache_sizes`].
@@ -496,6 +502,8 @@ impl Core {
                 clearing_cache: AtomicBool::new(false),
                 #[cfg(test)]
                 token_refreshes: tokio::sync::watch::Sender::new(0),
+                #[cfg(test)]
+                running_hold: std::sync::Mutex::new(crate::sync_state::RUNNING_HOLD),
             }),
         };
         (core, receiver)
@@ -1286,6 +1294,11 @@ impl Core {
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
             self.spawn(crate::send_retry::watch(client.clone())),
+            #[cfg(feature = "livekit")]
+            self.spawn(crate::running_calls::find(
+                client.clone(),
+                self.inner.connected.subscribe(),
+            )),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
@@ -1450,7 +1463,11 @@ impl Core {
     ) {
         // Subscribe first, then read: a change in between is still delivered.
         let states = sync.state();
-        crate::sync_state::drive(sync, states, requests, |state| {
+        #[cfg(not(test))]
+        let hold = crate::sync_state::RUNNING_HOLD;
+        #[cfg(test)]
+        let hold = *self.inner.running_hold.lock().unwrap();
+        crate::sync_state::drive(sync, states, requests, hold, |state| {
             if state == crate::SyncState::Running {
                 self.inner.connected.send_replace(());
             }
