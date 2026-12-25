@@ -23,5 +23,18 @@ not catch it? Where else does the same mistake occur: fixed here, or the issues 
 ## Verification
 
 <!-- What you ran and what you saw. "Tests pass" alone is not enough: name the test that fails
-without the change, or what you checked by hand. UI changes: before and after screenshots,
-a short video for motion. Upload them to the PR, do not commit them. -->
+without the change, or what you checked by hand. -->
+
+## Screenshots
+
+<!-- UI changes: before and after (phone width too if the layout changes there), and a short video
+when the change is about motion or timing. No secrets or personal data. Delete this section
+otherwise.
+
+Do not commit them here. Drag them into this field, or from the command line push them to
+DiddyDevs/diddy-pr-media under <pr-number>/ and embed them by raw URL:
+
+| Before | After |
+| --- | --- |
+| ![Before](https://raw.githubusercontent.com/DiddyDevs/diddy-pr-media/main/<pr-number>/before.png) | ![After](https://raw.githubusercontent.com/DiddyDevs/diddy-pr-media/main/<pr-number>/after.png) |
+-->
