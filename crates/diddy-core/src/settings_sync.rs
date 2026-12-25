@@ -354,6 +354,7 @@ mod tests {
             "check_updates_at_start",
             "background_file",
             "share_system_sound",
+            "share_smooth",
         ] {
             assert!(!shared.contains_key(key), "{key}");
         }

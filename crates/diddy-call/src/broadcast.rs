@@ -308,7 +308,7 @@ mod tests {
         let listener = listen_on(0).unwrap();
         let port = listener.local_addr().unwrap().port();
         let track = Arc::new(Track::default());
-        let sender = FrameSender::new(track.clone());
+        let sender = FrameSender::new(track.clone(), crate::share_quality::share_interval(false));
         let watchers = Watchers::follow(track.clone());
         let (sound, blocks) = async_channel::bounded(64);
         let receiver = std::thread::spawn(move || {
@@ -366,7 +366,7 @@ mod tests {
         let listener = listen_on(0).unwrap();
         let port = listener.local_addr().unwrap().port();
         let track = Arc::new(Track::default());
-        let sender = FrameSender::new(track.clone());
+        let sender = FrameSender::new(track.clone(), crate::share_quality::share_interval(false));
         let watchers = Watchers::follow(track.clone());
         let (sound, blocks) = async_channel::unbounded();
         let receiver = std::thread::spawn(move || {

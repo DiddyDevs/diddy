@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
@@ -9,8 +10,9 @@ use livekit::webrtc::desktop_capturer::{
 use matrix_rtc_transport::LocalTrackHandle;
 use tracing::warn;
 
-use super::{CAPTURE_INTERVAL, FrameSender, to_i420};
+use super::{FrameSender, to_i420};
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
+use crate::share_quality::next_capture;
 use crate::view::{FrameSlot, ShareSource};
 
 fn screen_source_type() -> DesktopCaptureSourceType {
@@ -57,6 +59,7 @@ pub fn list_sources() -> Vec<ShareSource> {
 pub(super) fn capture_loop(
     track: Arc<dyn LocalTrackHandle>,
     requested: Option<ShareSource>,
+    interval: Duration,
     preview: FrameSlot,
     stop: Arc<AtomicBool>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
@@ -83,7 +86,7 @@ pub(super) fn capture_loop(
 
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in_callback = failed.clone();
-    let sender = Arc::new(FrameSender::new(track));
+    let sender = Arc::new(FrameSender::new(track, interval));
     // Off while nobody watches and frames are only captured for the preview.
     let sending = Arc::new(AtomicBool::new(false));
     let (callback_sender, callback_preview) = (sender.clone(), preview.clone());
@@ -110,6 +113,7 @@ pub(super) fn capture_loop(
     let _ = ready.send(Ok(()));
 
     let mut demand = EncoderDemand::default();
+    let mut due = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         if failed.load(Ordering::Relaxed) {
             warn!("screen capture failed permanently (picker cancelled or capture refused)");
@@ -123,7 +127,9 @@ pub(super) fn capture_loop(
         } else if send == Send::Picture || preview.requested() {
             capturer.capture_frame();
         }
-        std::thread::sleep(CAPTURE_INTERVAL);
+        let (wait, next) = next_capture(due, Instant::now(), interval);
+        due = next;
+        std::thread::sleep(wait);
     }
     // Stop sending and tear down the platform capturer BEFORE sending the
     // miniature so an async PipeWire / ScreenCaptureKit callback cannot push
