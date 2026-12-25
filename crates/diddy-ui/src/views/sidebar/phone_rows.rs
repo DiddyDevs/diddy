@@ -252,6 +252,7 @@ impl Sidebar {
             .map(|latest| self.clock.label(latest.at_ms));
         let mut avatar = Avatar::new(room.title().to_owned())
             .seed(partner.cloned().unwrap_or_else(|| room.id.clone()))
+            .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
             .image(picture)
             .presence_ring(theme.window)
             .size(px(PICTURE));

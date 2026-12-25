@@ -445,6 +445,7 @@ impl Workspace {
             let seed = dm_avatar_seed(room).unwrap_or(&room.id).to_owned();
             let mut avatar = Avatar::new(room.title().to_owned())
                 .seed(seed)
+                .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
                 .image(picture)
                 .presence_ring(theme.background)
                 .size(px(PICTURE));

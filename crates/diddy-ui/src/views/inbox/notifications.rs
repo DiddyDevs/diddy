@@ -173,6 +173,7 @@ impl NotificationsView {
         .child(
             Avatar::new(item.sender_name.clone())
                 .seed(item.sender_id.clone())
+                .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
                 .image(avatar)
                 .size(px(32.)),
         )

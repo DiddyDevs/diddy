@@ -17,7 +17,8 @@ The changes, each marked "Diddy patch":
 - `src/ios/window.rs`, `src/ios/events.rs`: a touch has the phase of the message that brought it and
   is not held back at the edge of the screen; what the keyboard covers follows its curve in every
   frame; the back gesture also goes by its speed; two fingers send GPUI's `PinchEvent`.
-- `src/ios/application.rs`: the display link asks for up to 120 frames a second.
+- `src/ios/application.rs`: the display link asks for up to 120 frames a second. `active_window`
+  tells the window while the user is in the app; upstream always answers that there is none.
 - `src/ios/platform.rs`: pictures come from the pasteboard as well.
 - `src/ios/feedback.rs`: `ios::haptic` lets the phone tick, knock or refuse.
 - `src/ios/rules.rs`: the rules of all this as pure functions with their tests. They run on any

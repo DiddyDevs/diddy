@@ -84,7 +84,13 @@ impl Workspace {
         let shade = gpui::black().opacity(phone::SHADE * frame.openness);
         let mut layers = Vec::new();
         let covered = frame.openness >= 1.;
-        if open.len() < 2 && !(covered && open.len() == 1) {
+        let lists_shown = open.len() < 2 && !(covered && open.len() == 1);
+        if std::mem::replace(&mut self.lists_shown, lists_shown) && !lists_shown {
+            // Its pictures may make way for those of a room.
+            self.sidebar
+                .update(cx, |_, cx| crate::media_budget::leave_room(cx));
+        }
+        if lists_shown {
             let left = if open.is_empty() { 0. } else { under_left };
             let lists = self.phone_lists(cx);
             layers.push(phone::layer(left).child(lists));

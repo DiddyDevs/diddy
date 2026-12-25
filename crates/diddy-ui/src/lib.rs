@@ -9,6 +9,7 @@ pub mod app_icon;
 pub mod assets;
 pub mod audio;
 mod audio_model;
+mod avatar_film_model;
 pub mod avatar_motion_model;
 pub mod background_model;
 mod call_people_model;

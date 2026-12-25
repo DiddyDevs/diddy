@@ -24,7 +24,9 @@ use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input}
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
 };
-use crate::components::{ContextMenu, IconButton, InputEvent, TextInput, focus, h_flex, v_flex};
+use crate::components::{
+    ContextMenu, IconButton, InputEvent, TextInput, focus, h_flex, sheet, v_flex,
+};
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
 use crate::native::FieldKind;
@@ -104,6 +106,8 @@ pub struct Workspace {
     command_running: bool,
     /// The text file overlay of "Open File".
     text_viewer: Option<Entity<TextViewer>>,
+    /// A viewer or the search of a phone hides the screens.
+    hidden: bool,
     pdf_viewer: Option<Entity<PdfViewer>>,
     /// The member panel, the room header menu and the room dialogs.
     membership: membership::MembershipUi,
@@ -172,6 +176,8 @@ pub struct Workspace {
     nav_moves: u64,
     /// How many screens lie over the lists of a phone, to notice when one comes or goes.
     nav_depth: usize,
+    /// The lists of a phone are drawn, as nothing hides them.
+    lists_shown: bool,
 }
 
 impl Workspace {
@@ -473,6 +479,7 @@ impl Workspace {
             full_screen: [false; 3],
             command_running: false,
             text_viewer: None,
+            hidden: false,
             pdf_viewer: None,
             membership,
             room_menu,
@@ -508,6 +515,7 @@ impl Workspace {
             phone_role: cx.new(super::phone_role::PhoneRoleSheet::new),
             nav_moves: 0,
             nav_depth: 0,
+            lists_shown: false,
         };
         // A room may be selected already.
         this.sync_message_room(window, cx);
@@ -973,9 +981,11 @@ impl Render for Workspace {
             (notices, Vec::new())
         };
         let body = if phone {
-            self.phone_body(window, cx)
+            let body = self.phone_body(window, cx);
+            let hidden = full_screen.contains(&true) || self.quick_search.is_some();
+            sheet::behind_screen(body, hidden, &mut self.hidden, cx)
         } else {
-            self.columns(beside_rail, window, cx)
+            self.columns(beside_rail, window, cx).into_any_element()
         };
         v_flex()
             .map(|root| {

@@ -15,6 +15,7 @@ use super::cells::{self, Cell, Cells, End, MARGIN, pt};
 use super::layout::{self, Group, Item, Own, Part, Screen, Setting};
 use super::rows::Control;
 use super::stack::Stack;
+use crate::avatar_motion_model::AvatarPlace;
 use crate::components::bounce::bounce;
 use crate::components::{
     Avatar, ContextMenu, EmptyState, IconButton, IconButtonSize, h_flex, icon, v_flex,
@@ -670,6 +671,8 @@ impl SettingsView {
     /// Who one is; a tap opens the own profile.
     fn header_cells(&self, cx: &mut Context<Self>) -> Cells {
         const PICTURE: f32 = 60.;
+        /// Where the row ends, at the largest text as well.
+        const HEADER_END: f32 = 300.;
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let user_id = state.own_user_id().unwrap_or_default().to_owned();
@@ -687,6 +690,11 @@ impl SettingsView {
             .child(
                 Avatar::new(name.clone())
                     .seed(user_id.clone())
+                    .map(|picture| match self.page_scroll() {
+                        // Scrolled away.
+                        Some(scroll) if scroll.offset().y < px(-HEADER_END) => picture,
+                        _ => picture.place_on_phone(AvatarPlace::Account),
+                    })
                     .image(state.own_avatar_url.clone())
                     .size(px(PICTURE)),
             )

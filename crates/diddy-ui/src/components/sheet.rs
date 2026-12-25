@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, ScrollEvent, ScrollHandle, Stateful, Window,
-    anchored, canvas, deferred, div, point, px,
+    AnyElement, App, Bounds, Context, Div, Element, ElementId, Entity, GlobalElementId,
+    InspectorElementId, LayoutId, Pixels, ScrollEvent, ScrollHandle, Stateful, Window, anchored,
+    canvas, deferred, div, point, px,
 };
 use web_time::Instant;
 
@@ -33,6 +34,37 @@ pub(crate) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 thread_local! {
     /// How many sheets are open.
     static OPEN: Cell<usize> = const { Cell::new(0) };
+    /// The one that is being laid out, counted from the bottom; 0 for the screen under them and
+    /// `None` for what is hidden behind a whole screen.
+    static LAID_OUT: Cell<Option<usize>> = const { Cell::new(Some(0)) };
+}
+
+/// Whether something lies over what is being laid out now, with `open` sheets.
+fn is_covered(laid_out: Option<usize>, open: usize) -> bool {
+    laid_out.is_none_or(|level| level < open)
+}
+
+/// Whether a sheet or a whole screen lies over what is being laid out now.
+pub(crate) fn covers_this() -> bool {
+    is_covered(LAID_OUT.get(), OPEN.get())
+}
+
+/// `child` with a whole screen over it if `covered`: it is drawn, but nothing on it moves. `was`
+/// is what it was in the last frame.
+pub(crate) fn behind_screen(
+    child: impl IntoElement,
+    covered: bool,
+    was: &mut bool,
+    cx: &mut App,
+) -> AnyElement {
+    if std::mem::replace(was, covered) && !covered {
+        cx.defer(crate::animations::uncovered);
+    }
+    if covered {
+        Layer::new(None, child).into_any_element()
+    } else {
+        child.into_any_element()
+    }
 }
 
 /// How many sheets wait for an answer.
@@ -42,6 +74,8 @@ pub(crate) fn open() -> usize {
 
 /// Kept as the sheet's element state, so it goes with it.
 struct SheetState {
+    /// Which sheet it is, counted from the bottom.
+    level: usize,
     pull: Pull,
     /// What closing it by a button does, once it has slid out.
     then: Option<Close>,
@@ -53,12 +87,14 @@ impl SheetState {
     fn new(cx: &mut Context<Self>) -> Self {
         OPEN.set(OPEN.get() + 1);
         phone::layers_changed();
-        cx.on_release(|_, _| {
+        cx.on_release(|_, cx| {
             OPEN.set(OPEN.get().saturating_sub(1));
             phone::layers_changed();
+            crate::animations::uncovered(cx);
         })
         .detach();
         Self {
+            level: OPEN.get(),
             pull: Pull::default(),
             then: None,
             on_bar: Rc::default(),
@@ -153,6 +189,7 @@ pub(crate) fn sheet(
         children,
     } = parts;
     let state = handle.0.clone();
+    let level = state.read(cx).level;
     let (down, moving, closed) = state.update(cx, |state, _| {
         let (down, moving) = state.pull.frame(Instant::now(), still);
         let closed = state
@@ -226,7 +263,7 @@ pub(crate) fn sheet(
                 .overflow_hidden()
                 .py(px(12.))
                 .opacity(shown)
-                .child(above)
+                .child(Layer::new(Some(level), above))
         }))
         .child(
             div()
@@ -235,8 +272,82 @@ pub(crate) fn sheet(
                 .when(full, |el| el.h_full())
                 .flex()
                 .flex_col()
-                .child(Shifted::down(card, down)),
+                .child(Layer::new(Some(level), Shifted::down(card, down))),
         )
+}
+
+/// Lets what is on a sheet know that this one does not cover it, and what is behind a screen that
+/// it is.
+struct Layer {
+    level: Option<usize>,
+    child: AnyElement,
+}
+
+impl Layer {
+    fn new(level: Option<usize>, child: impl IntoElement) -> Self {
+        Self {
+            level,
+            child: child.into_any_element(),
+        }
+    }
+
+    fn lay_out<R>(&mut self, step: impl FnOnce(&mut AnyElement) -> R) -> R {
+        let under = LAID_OUT.get();
+        // Behind a screen everything is.
+        LAID_OUT.set(under.and(self.level));
+        let result = step(&mut self.child);
+        LAID_OUT.set(under);
+        result
+    }
+}
+
+impl Element for Layer {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.lay_out(|child| child.request_layout(window, cx)), ())
+    }
+
+    /// The rows of a list are made here.
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.lay_out(|child| child.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 fn dim(theme: &Theme, share: f32) -> gpui::Hsla {
@@ -363,5 +474,23 @@ impl RenderOnce for PopoverSheet {
                 .child(div().w(size.width).h(size.height).relative().child(sheet)),
         )
         .with_priority(3)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_topmost_sheet_is_not_covered() {
+        assert!(!is_covered(Some(0), 0));
+        assert!(is_covered(Some(0), 1));
+        assert!(!is_covered(Some(1), 1));
+        assert!(is_covered(Some(1), 2));
+        assert!(!is_covered(Some(2), 2));
+        // The one below closed first.
+        assert!(!is_covered(Some(2), 1));
+        // Behind a whole screen nothing is seen, with or without sheets.
+        assert!(is_covered(None, 0) && is_covered(None, 1));
     }
 }

@@ -6,8 +6,14 @@
 //! done in place); the view that
 //! shows a picture is asked to render again only when the frame shown is
 //! over. Like GPUI, a picture stands still while no window of the app is
-//! active or the system asks for reduced motion.
+//! active or the system asks for reduced motion, and also under a sheet or
+//! another screen of a phone.
+//!
+//! Profile pictures are small and many. Of those on a phone, and of originals
+//! everywhere, all frames are decoded once, at the size they are shown, and
+//! kept: see [`crate::avatar_film_model`].
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -21,6 +27,8 @@ use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
 use image::codecs::png::PngDecoder;
 use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
+use crate::avatar_film_model::{Ask, Cut, Dwell, Held, Pace, Turns, middle, pace};
+use crate::components::sheet;
 use crate::film_model::{Film, plays};
 use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
@@ -36,6 +44,9 @@ pub enum Reel {
     Viewer(MediaSourceRef),
     /// An avatar of this many pixels, cropped and scaled by the server.
     Avatar(String, u32),
+    /// The file of an avatar, cropped and scaled here, where what the server
+    /// scales stands still.
+    Original(String, u32),
 }
 
 /// What [`moving`] has for a picture.
@@ -52,9 +63,31 @@ enum Entry {
     Ready {
         film: Film<Arc<RenderImage>>,
         /// `None` for a still picture.
-        projector: Option<Projector>,
+        rest: Option<Rest>,
     },
     Failed,
+}
+
+/// Where a film has its next frames from.
+enum Rest {
+    Projector(Projector),
+    Kept(Kept),
+    /// All of them are being decoded. The first one is shown meanwhile.
+    Coming,
+}
+
+/// All frames of a film, and which is next.
+struct Kept {
+    frames: Vec<(Arc<RenderImage>, u32)>,
+    next: usize,
+}
+
+impl Kept {
+    fn next(&mut self) -> (Arc<RenderImage>, u32) {
+        let frame = self.frames[self.next].clone();
+        self.next = (self.next + 1) % self.frames.len();
+        frame
+    }
 }
 
 struct Films {
@@ -63,6 +96,10 @@ struct Films {
     wakes: HashMap<EntityId, Instant>,
     /// The views to redraw once a picture or a late frame is decoded.
     waiting: Waiting<Reel>,
+    /// Avatars that may have a moving original.
+    dwell: Dwell<Reel>,
+    /// The views that lie under a sheet.
+    held: Held<EntityId>,
     started: Instant,
 }
 
@@ -72,6 +109,8 @@ impl Default for Films {
             entries: HashMap::new(),
             wakes: HashMap::new(),
             waiting: Waiting::default(),
+            dwell: Dwell::default(),
+            held: Held::default(),
             started: Instant::now(),
         }
     }
@@ -90,18 +129,37 @@ impl Global for Films {}
 /// there and when the frame is over.
 pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> Moving {
     media_budget::draw(&Key::Film(reel.clone()), view, cx);
-    let playing = plays(cx.reduce_motion(), cx.active_window().is_some());
+    let playing = may_play(reel, view, cx);
     let films = cx.default_global::<Films>();
     let now = films.now_ms();
     match films.entries.get_mut(reel) {
-        Some(Entry::Ready { film, projector }) => {
-            let (Some(projector), true) = (projector, playing) else {
+        Some(Entry::Ready { film, rest }) => {
+            let (Some(rest), true) = (rest, playing) else {
                 return Moving::Ready(film.shown().clone());
             };
-            let turn = film.play(now);
+            if matches!(rest, Rest::Coming) {
+                films.waiting.wait(reel.clone(), view);
+                return Moving::Ready(film.shown().clone());
+            }
+            let mut turn = film.play(now);
+            let mut asked = None;
+            match rest {
+                Rest::Projector(projector) if turn.ask => {
+                    asked = Some((projector.id, projector.next()));
+                }
+                Rest::Kept(kept) if turn.ask => {
+                    let (frame, delay) = kept.next();
+                    if film.arrived(frame, delay, now) {
+                        // The first frame, which was not drawn for longer than it lasts.
+                        turn = film.play(now);
+                        let (frame, delay) = kept.next();
+                        film.arrived(frame, delay, now);
+                    }
+                }
+                _ => {}
+            }
             let shown = film.shown().clone();
-            if turn.ask {
-                let (id, next) = (projector.id, projector.next());
+            if let Some((id, next)) = asked {
                 ask(reel.clone(), id, next, cx);
             }
             if turn.over.is_some() {
@@ -130,6 +188,63 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
     Moving::Loading
 }
 
+/// Whether `reel` moves now where `view` draws it. A view under a sheet is drawn
+/// again once that is gone.
+fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
+    let covered = sheet::covers_this();
+    if covered && let Some(view) = view {
+        cx.default_global::<Films>().held.hold(view);
+    }
+    let avatar = matches!(reel, Reel::Avatar(..) | Reel::Original(..));
+    plays(cx.reduce_motion(), cx.active_window().is_some(), covered)
+        && !(avatar && crate::settings::saves_power(cx))
+}
+
+/// A sheet has closed: what lay under it goes on.
+pub(crate) fn uncovered(cx: &mut App) {
+    let views = cx.default_global::<Films>().held.release();
+    for view in views {
+        cx.notify(view);
+    }
+}
+
+/// The frame of the original of an avatar to show now, if it moves and is there.
+/// `None` for one that stands still, and until it has been on screen for a
+/// moment and is loaded.
+pub fn original(
+    mxc_uri: &str,
+    pixels: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let reel = Reel::Original(mxc_uri.to_owned(), pixels);
+    if !cx.default_global::<Films>().entries.contains_key(&reel) {
+        if !may_play(&reel, view, cx) {
+            return None;
+        }
+        let films = cx.default_global::<Films>();
+        let now = films.now_ms();
+        if let Ask::In(wait) = films.dwell.drawn(&reel, now) {
+            if let Some(view) = view {
+                wake_view(view, Duration::from_millis(wait), cx);
+            }
+            return None;
+        }
+    }
+    match moving(&reel, pixels, view, cx) {
+        Moving::Ready(frame) => Some(frame),
+        Moving::Loading | Moving::Failed => None,
+    }
+}
+
+/// Whether `reel` is loaded and has more than one frame.
+pub fn is_film(reel: &Reel, cx: &mut App) -> bool {
+    matches!(
+        cx.default_global::<Films>().entries.get(reel),
+        Some(Entry::Ready { rest: Some(_), .. })
+    )
+}
+
 /// Whether `reel` cannot be read, without loading it.
 pub fn failed(reel: &Reel, cx: &mut App) -> bool {
     matches!(
@@ -138,16 +253,100 @@ pub fn failed(reel: &Reel, cx: &mut App) -> bool {
     )
 }
 
+/// How the frames of `reel` are kept, if all of them are.
+fn kept_pace(reel: &Reel, side: u32, cx: &App) -> Option<Pace> {
+    // A browser has no thread to decode a whole film on.
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
+    let phone = crate::state::on_phone(cx);
+    match reel {
+        Reel::Original(..) => Some(pace(side, phone)),
+        Reel::Avatar(..) => phone.then(|| pace(side, phone)),
+        Reel::Media(_) | Reel::Viewer(_) => None,
+    }
+}
+
+thread_local! {
+    static TURNS: RefCell<Turns<Sender<()>>> = RefCell::default();
+}
+
+/// The right to decode a film whole, until it is dropped.
+struct Turn;
+
+impl Turn {
+    async fn wait() -> Self {
+        let (ticket, called) = bounded(1);
+        if TURNS.with_borrow_mut(|turns| turns.come(ticket)).is_none() {
+            called.recv().await.ok();
+        }
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(next) = TURNS.with_borrow_mut(Turns::leave) {
+            next.try_send(()).ok();
+        }
+    }
+}
+
+/// Decodes a film whole, and not on the threads that the pictures of messages
+/// wait for.
+async fn decode_whole(
+    _turn: Turn,
+    bytes: Arc<Vec<u8>>,
+    side: u32,
+    pace: Pace,
+    cx: &gpui::AsyncApp,
+) -> Option<First> {
+    cx.background_executor()
+        .spawn_with_priority(gpui::Priority::Low, async move {
+            whole_film(&bytes, side, pace).or_else(|| first_frame(bytes, side))
+        })
+        .await
+}
+
 fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
+    let kept = kept_pace(&reel, side, cx);
     let core = AppState::global(cx).read(cx).core();
     let request = match &reel {
         Reel::Media((source, format)) => core.fetch_media_source(source.clone(), *format),
         Reel::Viewer(source) => core.fetch_media_source(source.clone(), FetchFormat::File),
         Reel::Avatar(uri, pixels) => core.fetch_animated_thumbnail(uri.clone(), *pixels, *pixels),
+        Reel::Original(uri, _) => {
+            let original = core.fetch_moving_original(uri.clone());
+            Box::pin(async move { Ok(original.await?.unwrap_or_default()) })
+        }
     };
     cx.spawn(async move |cx| {
         let result = request.await;
-        let decoder = crate::media_decoder::Decoder::acquire().await;
+        if let Err(err) = &result
+            && matches!(reel, Reel::Original(..))
+        {
+            tracing::debug!("{err:#}");
+            // Perhaps there was no connection: asked again after a while.
+            cx.update(|cx| {
+                let films = cx.default_global::<Films>();
+                films.entries.remove(&reel);
+                let redraw = films.waiting.arrived(&reel);
+                let now = films.now_ms();
+                films.dwell.failed(reel, now);
+                waiting::redraw(redraw, cx);
+            });
+            return;
+        }
+        // Where nothing is shown yet, the first frame does not wait for the others.
+        let (at_once, later) = match reel {
+            Reel::Original(..) => (kept, None),
+            _ => (None, kept),
+        };
+        let file = result.as_ref().ok().cloned();
+        let (turn, decoder) = match at_once {
+            Some(_) => (Some(Turn::wait().await), None),
+            None => (None, crate::media_decoder::Decoder::acquire().await),
+        };
         let key = Key::Film(reel.clone());
         if cx.update(|cx| {
             if !media_budget::scrolled_past(&key, view, cx) {
@@ -161,6 +360,11 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
             return;
         }
         let first = match (result, decoder) {
+            // The original stands still.
+            (Ok(bytes), _) if bytes.is_empty() => None,
+            (Ok(bytes), _) if let (Some(pace), Some(turn)) = (at_once, turn) => {
+                decode_whole(turn, bytes, side, pace, cx).await
+            }
             (Ok(bytes), Some(worker)) => worker.run(move || first_frame(bytes, side)).await,
             (Ok(_), None) => None,
             (Err(err), _) => {
@@ -168,33 +372,79 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
                 None
             }
         };
-        cx.update(|cx| {
-            let films = cx.default_global::<Films>();
-            let redraw = films.waiting.arrived(&reel);
-            let now = films.now_ms();
-            match first {
-                Some(First {
-                    frame,
-                    moves,
-                    extra,
-                }) => {
-                    let delay = delay_ms(&frame);
-                    let image = Arc::new(RenderImage::new(vec![frame]));
-                    let entry = Entry::Ready {
-                        film: Film::new(image.clone(), delay, now),
-                        projector: moves.map(Projector::load),
-                    };
-                    films.entries.insert(reel, entry);
-                    media_budget::ready(key, vec![image], extra, cx);
-                }
-                None => {
-                    films.entries.insert(reel, Entry::Failed);
-                }
+        let whole = later.filter(|_| first.as_ref().is_some_and(|first| first.moves.is_some()));
+        let first = first.map(|mut first| {
+            if whole.is_some() {
+                (first.moves, first.extra) = (Some(Moves::Later), 0);
             }
-            waiting::redraw(redraw, cx);
+            first
         });
+        cx.update(|cx| arrived(&reel, first, cx));
+        if let (Some(pace), Some(bytes)) = (whole, file) {
+            let turn = Turn::wait().await;
+            if cx.update(|cx| is_coming(&reel, cx)) {
+                let film = decode_whole(turn, bytes, side, pace, cx).await;
+                cx.update(|cx| {
+                    if is_coming(&reel, cx) {
+                        arrived(&reel, film, cx);
+                    }
+                });
+            }
+        }
     })
     .detach();
+}
+
+/// Whether `reel` waits for all of its frames and was not evicted meanwhile.
+fn is_coming(reel: &Reel, cx: &mut App) -> bool {
+    let entry = cx.default_global::<Films>().entries.get(reel);
+    let Some(Entry::Ready { rest, .. }) = entry else {
+        return false;
+    };
+    matches!(rest, Some(Rest::Coming))
+}
+
+/// Shows `reel` from its first frame on.
+fn arrived(reel: &Reel, first: Option<First>, cx: &mut App) {
+    if let Some(First {
+        frame,
+        moves,
+        extra,
+    }) = first
+    {
+        let (image, delay) = ready_frame(frame);
+        if let (Reel::Avatar(uri, pixels), Some(Moves::Later)) = (reel, &moves) {
+            crate::images::keep_still(uri, *pixels, image.clone(), cx);
+        }
+        let rest = moves.map(|moves| match moves {
+            Moves::Decoded(frames) => {
+                let others = frames.into_iter().map(ready_frame);
+                let all = std::iter::once((image.clone(), delay)).chain(others);
+                Rest::Kept(Kept {
+                    frames: all.collect(),
+                    next: 1,
+                })
+            }
+            Moves::Playable(film) => Rest::Projector(Projector::load(film)),
+            Moves::Later => Rest::Coming,
+        });
+        let films = cx.default_global::<Films>();
+        let film = Film::new(image.clone(), delay, films.now_ms());
+        let entry = Entry::Ready { film, rest };
+        films.entries.insert(reel.clone(), entry);
+        media_budget::ready(Key::Film(reel.clone()), vec![image], extra, cx);
+    } else {
+        let films = cx.default_global::<Films>();
+        films.entries.insert(reel.clone(), Entry::Failed);
+    }
+    let redraw = cx.default_global::<Films>().waiting.arrived(reel);
+    waiting::redraw(redraw, cx);
+}
+
+/// A decoded frame for the window, and how long it is shown.
+fn ready_frame(frame: Frame) -> (Arc<RenderImage>, u32) {
+    let delay = delay_ms(&frame);
+    (Arc::new(RenderImage::new(vec![frame])), delay)
 }
 
 /// Takes the next frame of `reel` when the projector has it, for the film `id`.
@@ -204,19 +454,15 @@ fn ask(reel: Reel, id: u64, next: async_channel::Receiver<Frame>, cx: &mut App) 
             // Evicted meanwhile, or nothing more can be read: it stands still.
             return;
         };
-        let delay = delay_ms(&frame);
-        let image = Arc::new(RenderImage::new(vec![frame]));
+        let (image, delay) = ready_frame(frame);
         cx.update(|cx| {
             let films = cx.default_global::<Films>();
             let now = films.now_ms();
-            let Some(Entry::Ready { film, projector }) = films.entries.get_mut(&reel) else {
+            let Some(Entry::Ready { film, rest }) = films.entries.get_mut(&reel) else {
                 return;
             };
             // Loaded again since: that film has asked for its own.
-            if projector
-                .as_ref()
-                .is_none_or(|projector| projector.id != id)
-            {
+            if !matches!(rest, Some(Rest::Projector(projector)) if projector.id == id) {
                 return;
             }
             if film.arrived(image, delay, now) {
@@ -279,9 +525,17 @@ impl AsRef<[u8]> for File {
 struct First {
     frame: Frame,
     /// What to play if it moves.
-    moves: Option<Playable>,
+    moves: Option<Moves>,
     /// The bytes kept besides the frame.
     extra: usize,
+}
+
+enum Moves {
+    Playable(Playable),
+    /// The other frames.
+    Decoded(Vec<Frame>),
+    /// They follow.
+    Later,
 }
 
 struct Playable {
@@ -323,7 +577,7 @@ fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
             let extra = file.0.len() + if kept { all } else { canvas as usize + shown };
             return Some(First {
                 frame,
-                moves: Some(Playable { file, fitted, kept }),
+                moves: Some(Moves::Playable(Playable { file, fitted, kept })),
                 extra,
             });
         }
@@ -332,6 +586,35 @@ fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
         frame,
         moves: None,
         extra: 0,
+    })
+}
+
+/// The middle of all frames that are shown at `pace`, at most `side` pixels long.
+/// `None` for a still picture and for one that breaks off.
+fn whole_film(bytes: &[u8], side: u32, pace: Pace) -> Option<First> {
+    let measure = image_limits::measure(bytes).filter(playable)?;
+    let (left, top, square) = middle(measure.width, measure.height);
+    let to = square.min(side);
+    let mut cut = Cut::new(pace);
+    for frame in frames_of(bytes)? {
+        let frame = frame.ok()?;
+        cut.push(delay_ms(&frame), || {
+            let picture = frame.into_buffer();
+            let part = image::imageops::crop_imm(&picture, left, top, square, square);
+            painted(Frame::new(part.to_image()), Some((to, to)))
+        });
+    }
+    let mut frames = cut.done().into_iter().map(|(frame, shown_ms)| {
+        let delay = image::Delay::from_numer_denom_ms(shown_ms, 1);
+        Frame::from_parts(frame.into_buffer(), 0, 0, delay)
+    });
+    let frame = frames.next()?;
+    let others: Vec<_> = frames.collect();
+    let extra = others.iter().map(|frame| frame.buffer().len()).sum();
+    (!others.is_empty()).then_some(First {
+        frame,
+        moves: Some(Moves::Decoded(others)),
+        extra,
     })
 }
 
@@ -709,6 +992,33 @@ mod tests {
     }
 
     #[test]
+    fn an_avatar_is_kept_whole_as_small_as_it_is_shown() {
+        let pace = Pace {
+            beat_ms: 50,
+            most: 48,
+        };
+        let film = whole_film(&gif(&[50, 100, 30]), 2, pace).expect("a film");
+        let Some(Moves::Decoded(others)) = film.moves else {
+            panic!("all frames");
+        };
+        assert_eq!(film.extra, others.len() * 2 * 2 * 4);
+        let shown: Vec<_> = std::iter::once(&film.frame).chain(&others).collect();
+        assert!(
+            shown
+                .iter()
+                .all(|frame| frame.buffer().dimensions() == (2, 2))
+        );
+        let delays: Vec<_> = shown.iter().map(|frame| delay_ms(frame)).collect();
+        assert_eq!(delays, [50, 100, 50]);
+        // BGRA.
+        let [blue, _, red, _] = shown[1].buffer().get_pixel(0, 0).0;
+        assert!(red > 50 && blue < 20, "{red} {blue}");
+        assert!(whole_film(&gif(&[50]), 2, pace).is_none());
+        // Shorter than a beat: nothing would be seen to move.
+        assert!(whole_film(&gif(&[20, 20]), 2, pace).is_none());
+    }
+
+    #[test]
     fn a_single_frame_or_unknown_bytes_stand_still() {
         let first = |bytes: Vec<u8>| first_frame(Arc::new(bytes), 800);
         let still = first(gif(&[50])).expect("a picture");
@@ -719,10 +1029,10 @@ mod tests {
         let film = first(bytes).expect("a film");
         assert!(film.moves.is_some());
         assert_eq!(film.extra, size + 2 * 4 * 4 * 4);
-        assert!(
-            film.moves
-                .is_some_and(|film| film.kept && film.fitted.is_none())
-        );
+        assert!(matches!(
+            film.moves,
+            Some(Moves::Playable(film)) if film.kept && film.fitted.is_none()
+        ));
         assert!(first(b"not a picture".to_vec()).is_none());
     }
 }

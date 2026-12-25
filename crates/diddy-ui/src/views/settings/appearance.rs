@@ -180,6 +180,18 @@ const PLACES: [(&str, &str); 5] = [
 const PLACES_TEXT: &str =
     diddy_i18n::t_mark!("Where animated profile pictures play. Elsewhere they stand still.");
 
+const PLACES_TEXT_PHONE: &str = diddy_i18n::t_mark!(
+    "Where animated profile pictures play. Elsewhere, in Low Power Mode and with Reduce Motion they stand still."
+);
+
+/// The name of a place on a phone, where the list of chats and the bar over one belong to them.
+fn place_on_phone(id: &str, label: &'static str) -> &'static str {
+    match id {
+        "chat" => diddy_i18n::t_mark!("Chats and messages"),
+        _ => label,
+    }
+}
+
 /// Lets animated pictures play in `place`, or no more.
 fn toggle_place(settings: &mut Settings, place: &str) {
     let places = &mut settings.animated_avatars;
@@ -263,9 +275,13 @@ impl SettingsView {
                     prefs::edit(cx, |s| s.dynamic_page_title = value)
                 }),
             Setting::OnlySpeaking => row
-                .note(diddy_i18n::t!(
-                    "Pictures stand still and move only while the person speaks in your call."
-                ))
+                .note(if crate::state::on_phone(cx) {
+                    diddy_i18n::t!("In a call, pictures move only while the person speaks.")
+                } else {
+                    diddy_i18n::t!(
+                        "Pictures stand still and move only while the person speaks in your call."
+                    )
+                })
                 .switch(
                     "avatars-speaking",
                     s.avatars_only_while_speaking,
@@ -1501,7 +1517,7 @@ impl SettingsView {
         let rows = PLACES.map(|(id, label)| {
             Cell::new(
                 SharedString::from(format!("place-{id}")),
-                diddy_i18n::text(label),
+                diddy_i18n::text(place_on_phone(id, label)),
             )
             .end(End::Check(places.iter().any(|place| place == id)))
             .on_press(move |_, _, cx| {
@@ -1511,7 +1527,7 @@ impl SettingsView {
         });
         Cells::titled(diddy_i18n::t!("Pictures move in"))
             .cells(rows)
-            .note(diddy_i18n::text(PLACES_TEXT))
+            .note(diddy_i18n::text(PLACES_TEXT_PHONE))
     }
 
     /// The languages, the one on screen with a check mark.

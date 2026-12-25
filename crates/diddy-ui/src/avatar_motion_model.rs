@@ -5,11 +5,13 @@ use diddy_core::{CallSessionView, CallStatus};
 pub enum AvatarPlace {
     /// The big picture on a profile card.
     ProfileCard,
-    /// Senders in the timeline, threads and search.
+    /// Senders in the timeline, threads and search. On a phone also the list of
+    /// chats and the bar over one.
     Chat,
     /// The member list and "seen by".
     MemberList,
-    /// Your own picture at the bottom of the room list.
+    /// Your own picture at the bottom of the room list, on a phone in the bar of
+    /// the tabs, on the tab "You" and in the settings.
     Account,
     /// People in a call: the call's tiles and the rows under its room.
     Calls,
@@ -29,15 +31,22 @@ impl AvatarPlace {
     }
 }
 
-/// Whether a picture in `place` moves: the place is switched on, and with
-/// "Only while speaking" its owner is speaking.
+/// Whether pictures in `place` wait for their owner to speak. On a phone, as in
+/// the first Diddy for iPhone, only those of a call do: that is where one sees
+/// who speaks, and the setting is on from the start.
+pub fn waits_for_voice(place: AvatarPlace, only_while_speaking: bool, phone: bool) -> bool {
+    only_while_speaking && (!phone || place == AvatarPlace::Calls)
+}
+
+/// Whether a picture in `place` moves: the place is switched on, and if it
+/// [`waits_for_voice`] its owner is speaking.
 pub fn animates(
     place: AvatarPlace,
     places: &[String],
-    only_while_speaking: bool,
+    waits_for_voice: bool,
     speaking: bool,
 ) -> bool {
-    places.iter().any(|id| id == place.id()) && (!only_while_speaking || speaking)
+    places.iter().any(|id| id == place.id()) && (!waits_for_voice || speaking)
 }
 
 /// Whether `user_id` speaks in the call we are in, on any of their devices.
@@ -80,6 +89,21 @@ mod tests {
         assert!(!animates(AvatarPlace::Chat, &places, true, false));
         assert!(animates(AvatarPlace::Calls, &places, true, true));
         assert!(!animates(AvatarPlace::Calls, &[], false, true));
+    }
+
+    #[test]
+    fn on_a_phone_only_the_pictures_of_a_call_wait_for_a_voice() {
+        let places = ANIMATED_AVATAR_PLACES.map(str::to_owned);
+        for place in ALL {
+            // As it is after the installation, with nobody speaking.
+            let moves = |phone| {
+                let waits = waits_for_voice(place, true, phone);
+                animates(place, &places, waits, false)
+            };
+            assert!(!moves(false), "{place:?}");
+            assert_eq!(moves(true), place != AvatarPlace::Calls, "{place:?}");
+            assert!(!waits_for_voice(place, false, true));
+        }
     }
 
     fn participant(user_id: &str, speaking: bool) -> CallParticipant {
