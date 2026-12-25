@@ -6,13 +6,15 @@ name: CI
 # Documentation-only pushes to main skip CI. Keep the list in step with `is_documentation` in
 # crates/xtask/src/gate.rs, which keeps them from starting a nightly as well.
 #
-# Pull requests always start it, but run only the checks their files need (`changes`, the rule
-# is crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
-# everything but macOS and Windows. A push to main checks everything, unless the pull request's
-# run already passed with all of it for the very same tree (crates/xtask/src/ci_reuse.rs): then
-# the Rust checks are skipped. A dispatched run always checks everything. The "Protect main"
-# ruleset requires one check, `CI passed`, which passes only when every job the change needs
-# succeeded (.github/scripts/ci_passed.py): keep its name.
+# Pull requests always start it, but run only the checks their files need (`changes`, the rule is
+# crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
+# everything but macOS and Windows. macOS, whose runners are scarce, only for code of macOS and iOS,
+# the dependencies and the checks; everything else is checked there after the merge. A push to main
+# checks everything, unless the pull request's run already passed for the very same tree
+# (crates/xtask/src/ci_reuse.rs): then the Rust checks are skipped, or run on macOS alone if the run
+# left that out. A nightly or release needs main green. A dispatched run always checks everything.
+# The "Protect main" ruleset requires one check, `CI passed`, which passes only when every job the
+# change needs succeeded (.github/scripts/ci_passed.py): keep its name.
 
 on:
   push:
