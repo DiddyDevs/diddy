@@ -1,5 +1,6 @@
 //! The user's own background picture, decoded for the screen it is on: a photo
-//! at its own size takes 50 MB, and as much again on the GPU.
+//! at its own size takes 50 MB, and as much again on the GPU. One that moves is
+//! decoded while it plays, see [`crate::animations`].
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use gpui::{Context, RenderImage, Task, Window};
 use image::imageops::FilterType;
 
 use super::BackdropView;
+use crate::animations::{self, Moving, Reel};
 
 /// Larger files are not read.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -16,7 +18,9 @@ pub(super) struct Wallpaper {
     path: String,
     /// The screen it is decoded for, in physical pixels.
     screen: (u32, u32),
+    /// The picture, or of one that moves the first frame until it plays.
     image: Option<Arc<RenderImage>>,
+    moves: bool,
     _load: Task<()>,
 }
 
@@ -56,6 +60,11 @@ fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
     Ok(RenderImage::new(vec![frame]))
 }
 
+/// Whether the picture at `path` is a GIF, WebP or APNG that moves.
+fn moves(path: &str) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| animations::moves(&bytes))
+}
+
 /// The pixels of the screen `window` is on, or of the window if it is larger.
 fn screen_of(window: &Window, cx: &gpui::App) -> (u32, u32) {
     let screen = window
@@ -85,6 +94,9 @@ impl BackdropView {
             super::clear_file_error(cx);
             // The same picture stays until it is there for the new screen.
             let before = self.wallpaper.take();
+            let moved = before
+                .as_ref()
+                .is_some_and(|before| before.moves && before.path == *path);
             let image = before.and_then(|before| {
                 let same = before.path == *path;
                 let image = before.image?;
@@ -97,14 +109,18 @@ impl BackdropView {
             let source = path.clone();
             let load = cx.spawn(async move |this, cx| {
                 let decoded = cx
-                    .background_spawn(async move { decode(&source, screen) })
+                    .background_spawn(async move {
+                        let image = decode(&source, screen)?;
+                        anyhow::Ok((image, moves(&source)))
+                    })
                     .await;
                 this.update(cx, |this, cx| {
                     let Some(wallpaper) = &mut this.wallpaper else {
                         return;
                     };
                     match decoded {
-                        Ok(image) => {
+                        Ok((image, moves)) => {
+                            wallpaper.moves = moves;
                             if let Some(old) = wallpaper.image.replace(Arc::new(image)) {
                                 cx.drop_image(old, None);
                             }
@@ -126,10 +142,23 @@ impl BackdropView {
                 path: path.clone(),
                 screen,
                 image,
+                moves: moved,
                 _load: load,
             });
         }
-        self.wallpaper.as_ref()?.image.clone()
+        let shown = self.wallpaper.as_mut()?;
+        if shown.moves {
+            let reel = Reel::File(path.into());
+            let side = screen.0.max(screen.1);
+            if let Moving::Ready(frame) = animations::moving(&reel, side, Some(cx.entity_id()), cx)
+            {
+                if let Some(first) = shown.image.take() {
+                    cx.drop_image(first, Some(window));
+                }
+                return Some(frame);
+            }
+        }
+        shown.image.clone()
     }
 
     pub(super) fn drop_wallpaper(&mut self, cx: &mut gpui::App) {
@@ -184,5 +213,24 @@ mod tests {
         let big = std::fs::File::create(dir.path().join("big.png")).unwrap();
         big.set_len(MAX_BYTES + 1).unwrap();
         assert_eq!(why("big.png"), "The picture exceeds 64 MiB.");
+    }
+
+    #[test]
+    fn a_gif_moves_unless_it_has_one_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let gif = |frames: usize| {
+            let path = dir.path().join(format!("{frames}.gif"));
+            let mut encoder =
+                image::codecs::gif::GifEncoder::new(std::fs::File::create(&path).unwrap());
+            for _ in 0..frames {
+                let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 20, 255]));
+                encoder.encode_frame(image::Frame::new(picture)).unwrap();
+            }
+            drop(encoder);
+            path.to_str().unwrap().to_owned()
+        };
+        assert!(moves(&gif(3)));
+        assert!(!moves(&gif(1)));
+        assert!(!moves("/nowhere"));
     }
 }

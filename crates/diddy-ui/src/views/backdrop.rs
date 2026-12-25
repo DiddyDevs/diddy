@@ -352,6 +352,7 @@ fn user_background(
 
 impl Render for BackdropView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
         let chosen = app_background(settings::store(cx).read(cx).settings());
         self.volume = chosen.volume;
         let frame = self.video_frame(&chosen, window, cx);

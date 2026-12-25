@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::{Duration, Instant};
@@ -23,7 +24,7 @@ use web_time::{Duration, Instant};
 use async_channel::{Sender, bounded};
 use diddy_core::image_limits::{self, Measure};
 use diddy_core::{FetchFormat, MediaSourceRef};
-use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
+use gpui::{App, AppContext as _, EntityId, Global, ImageFormat, RenderImage};
 use image::codecs::png::PngDecoder;
 use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
@@ -49,6 +50,8 @@ pub enum Reel {
     /// The file of an avatar, cropped and scaled here, where what the server
     /// scales stands still.
     Original(String, u32),
+    /// A file on this device: the user's background.
+    File(PathBuf),
 }
 
 /// What [`moving`] has for a picture.
@@ -282,7 +285,7 @@ fn kept_pace(reel: &Reel, side: u32, cx: &App) -> Option<Pace> {
     match reel {
         Reel::Original(..) => Some(pace(side, phone)),
         Reel::Avatar(..) => phone.then(|| pace(side, phone)),
-        Reel::Media(_) | Reel::Viewer(_) => None,
+        Reel::Media(_) | Reel::Viewer(_) | Reel::File(_) => None,
     }
 }
 
@@ -329,14 +332,20 @@ async fn decode_whole(
 
 fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
     let kept = kept_pace(&reel, side, cx);
-    let core = AppState::global(cx).read(cx).core();
+    let core = |cx: &App| AppState::global(cx).read(cx).core().clone();
     let request = match &reel {
-        Reel::Media((source, format)) => core.fetch_media_source(source.clone(), *format),
-        Reel::Viewer(source) => core.fetch_media_source(source.clone(), FetchFormat::File),
-        Reel::Avatar(uri, pixels) => core.fetch_animated_thumbnail(uri.clone(), *pixels, *pixels),
+        Reel::Media((source, format)) => core(cx).fetch_media_source(source.clone(), *format),
+        Reel::Viewer(source) => core(cx).fetch_media_source(source.clone(), FetchFormat::File),
+        Reel::Avatar(uri, pixels) => {
+            core(cx).fetch_animated_thumbnail(uri.clone(), *pixels, *pixels)
+        }
         Reel::Original(uri, _) => {
-            let original = core.fetch_moving_original(uri.clone());
+            let original = core(cx).fetch_moving_original(uri.clone());
             Box::pin(async move { Ok(original.await?.unwrap_or_default()) })
+        }
+        Reel::File(path) => {
+            let path = path.clone();
+            Box::pin(cx.background_spawn(async move { Ok(Arc::new(std::fs::read(path)?)) }))
         }
     };
     cx.spawn(async move |cx| {
@@ -597,6 +606,11 @@ fn playable(measure: &Measure) -> bool {
     let canvas = measure.decoded_bytes() / measure.frames.max(1);
     measure.frames > 1
         && (canvas <= MAX_CANVAS_BYTES || measure.fits(crate::apng::MAX_FRAME_BYTES as u64))
+}
+
+/// Whether the picture in `bytes` is one that [`moving`] plays.
+pub(crate) fn moves(bytes: &[u8]) -> bool {
+    image_limits::measure(bytes).is_some_and(|measure| playable(&measure))
 }
 
 fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
