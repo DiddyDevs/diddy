@@ -39,6 +39,8 @@ mod incoming_call;
 mod incoming_call_service;
 mod invite_details;
 pub mod jump_to_time;
+#[cfg(test)]
+mod key_backup_test;
 pub mod key_export;
 pub mod keychain;
 pub mod languages;

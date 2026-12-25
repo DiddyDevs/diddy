@@ -209,6 +209,7 @@ async fn decrypt(room: &Room, raw: &Raw<impl Sized>) -> Option<(Value, TimelineE
         .decrypt_event(raw.cast_ref_unchecked(), None)
         .await
         .ok()?;
+    let decrypted = crate::encryption_service::with_backed_up_key(room, decrypted).await;
     if decrypted.kind.is_utd() {
         return None;
     }

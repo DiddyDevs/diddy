@@ -296,7 +296,16 @@ impl Core {
                     .await
                     .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not read the history of the room."))?;
-                let events: Vec<PastEvent> = page.chunk.iter().filter_map(past_event).collect();
+                let mut events: Vec<PastEvent> = Vec::with_capacity(page.chunk.len());
+                for event in page.chunk.iter().cloned() {
+                    // A locked message does not say what kind it is.
+                    let event = if filter.event_types.is_empty() {
+                        event
+                    } else {
+                        crate::encryption_service::with_backed_up_key(&room, event).await
+                    };
+                    events.extend(past_event(&event));
+                }
                 let selection = select_for_redaction(&events, &filter);
                 for id in &selection.event_ids {
                     let Ok(id) = EventId::parse(id) else {
