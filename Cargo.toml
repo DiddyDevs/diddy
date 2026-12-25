@@ -182,3 +182,9 @@ inherits = "release"
 lto = false
 codegen-units = 16
 opt-level = "s"
+
+# The client in the container image: slower to build, smaller and faster to run.
+[profile.browser-release]
+inherits = "browser"
+lto = "thin"
+codegen-units = 1

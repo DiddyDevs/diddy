@@ -40,16 +40,15 @@ pub fn is_documentation(path: &str) -> bool {
     path.ends_with(".md") || path.starts_with("docs/") || path == "LICENSE"
 }
 
-/// Files of this repository that are in no app and no installer: the website, the prototype for
-/// browsers, the checks and this tool. main still checks them, but nobody has to install a
-/// nightly for them. What builds the installers is not among them.
+/// Files of this repository that are in no app and no installer: the website, the checks and this
+/// tool. main still checks them, but nobody has to install a nightly for them. What builds the
+/// installers is not among them.
 pub fn is_beside_the_apps(path: &str) -> bool {
     let installers = path.starts_with(".github/workflows/release")
         || path.starts_with(".github/actions/")
         || path.starts_with("crates/xtask/src/notices");
     let beside = [
         ".github/",
-        "crates/diddy-browser-server/",
         "crates/diddy-web/",
         "crates/xtask/",
         "packaging/ios/simulator/",

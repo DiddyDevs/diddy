@@ -5,7 +5,8 @@ memory, and `/config.json`. The container image holds both.
 
 ## Container
 
-From the repository root:
+Releases publish it as `ghcr.io/diddydevs/diddy-browser` (`:nightly`, `:stable`, `:<version>`).
+To build it yourself, from the repository root:
 
 ```sh
 docker build -f crates/diddy-browser-server/Dockerfile -t diddy-browser .

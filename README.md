@@ -57,8 +57,13 @@ The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](ht
 The browser client is the same app compiled to WebAssembly. You host it yourself: a container serves the files, and the browser talks to the homeserver directly.
 
 ```sh
+docker run --rm -p 8080:8080 -e DIDDY_HOMESERVER=example.org --read-only ghcr.io/diddydevs/diddy-browser:nightly
+```
+
+`:nightly` follows the nightlies, `:stable` the stable releases (appears with the first one). To build it yourself:
+
+```sh
 docker build -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
-docker run --rm -p 8080:8080 -e DIDDY_HOMESERVER=example.org --read-only diddy-browser
 ```
 
 Then open <http://localhost:8080>. Anywhere but on localhost it needs HTTPS and an origin of its own; the [server's README](crates/diddy-browser-server/README.md) says how.

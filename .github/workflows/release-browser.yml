@@ -1,0 +1,64 @@
+name: Release browser image
+
+# Builds the image of the browser client (crates/diddy-browser-server) for a release, each
+# architecture on a runner of its own. release.yml publishes it after the GitHub release is out.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build
+        type: string
+        required: true
+      inputs-artifact:
+        description: The artifact of release-inputs.yml
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Container image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.inputs-artifact }}
+      - name: Build
+        run: docker buildx build --load --progress=plain -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
+      - name: Starts and is healthy
+        run: |
+          docker run -d --name diddy-browser --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --health-interval 2s diddy-browser
+          for attempt in $(seq 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' diddy-browser)"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          echo "::error::The container is $status, not healthy."
+          docker logs diddy-browser
+          exit 1
+      - name: Save the image
+        run: docker save diddy-browser | gzip > diddy-browser.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Not diddy-*: those are the files of the GitHub release.
+          name: browser-image-${{ matrix.arch }}
+          path: diddy-browser.tar.gz
+          # Compressed already.
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
