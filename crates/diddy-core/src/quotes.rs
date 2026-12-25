@@ -22,6 +22,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::sync::broadcast;
 use tracing::warn;
 
+use crate::encryption_service::with_backed_up_key;
 use crate::trust;
 
 #[derive(Clone, Debug)]
@@ -135,6 +136,7 @@ pub(crate) async fn load(room: &Room, id: &EventId) -> Loaded {
             };
         }
     };
+    let event = with_backed_up_key(room, event).await;
     match original(room, id, event).await {
         Some(original) => Loaded::Ready(Box::new(original)),
         None => Loaded::Gone,

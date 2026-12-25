@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt as _;
-use matrix_sdk::Client;
+use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::encryption::CrossSigningResetAuthType;
 use matrix_sdk::encryption::identities::Device;
 use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
@@ -25,6 +25,7 @@ use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
 use matrix_sdk::ruma::{DeviceId, MilliSecondsSinceUnixEpoch};
+use matrix_sdk::{Client, Room};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
@@ -776,6 +777,37 @@ impl Core {
             Ok(())
         })
     }
+}
+
+/// `event`, decrypted with its key from the backup if it was locked. For what
+/// reads a message once and hears of no later change: the SDK asks for the key
+/// too, but hands out the locked message before it has it.
+pub(crate) async fn with_backed_up_key(room: &Room, event: TimelineEvent) -> TimelineEvent {
+    let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind else {
+        return event;
+    };
+    let Some(session) = utd_info.session_id.clone() else {
+        return event;
+    };
+    let backups = room.client().encryption().backups();
+    // Another message may have brought the key meanwhile.
+    for download in [false, true] {
+        if download
+            && !matches!(
+                backups.download_room_key(room.room_id(), &session).await,
+                Ok(true)
+            )
+        {
+            break;
+        }
+        let raw = event.raw().cast_ref_unchecked();
+        if let Ok(read) = room.decrypt_event(raw, None).await
+            && !read.kind.is_utd()
+        {
+            return read;
+        }
+    }
+    event
 }
 
 /// What a flow looks like independent of its stage.

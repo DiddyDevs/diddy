@@ -180,10 +180,11 @@ async fn load_page(
             .await
             .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not load older messages."))?;
-        let events: Vec<Value> = chunk
-            .iter()
-            .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
-            .collect();
+        let mut events: Vec<Value> = Vec::with_capacity(chunk.len());
+        for event in chunk {
+            let event = crate::encryption_service::with_backed_up_key(room, event).await;
+            events.extend(serde_json::from_str(event.raw().json().get()).ok());
+        }
         let found = events
             .iter()
             .filter(|event| !event_expired(event, cutoff))

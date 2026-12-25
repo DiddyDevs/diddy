@@ -17,13 +17,14 @@ use matrix_sdk_base::store::QueueWedgeError;
 ///
 /// Cross-signing is bootstrapped for brand-new accounts only (the SDK checks
 /// whether an identity exists), a backup is created only if the account has
-/// none and has not disabled backups, and room keys are downloaded from the
-/// backup once its key arrives (after verification or recovery).
+/// none and has not disabled backups, and a room key is downloaded from the
+/// backup when a message cannot be read without it. Downloading all of them at
+/// once held up old messages for minutes on an account with thousands of keys.
 pub fn encryption_settings() -> EncryptionSettings {
     EncryptionSettings {
         auto_enable_cross_signing: true,
         auto_enable_backups: true,
-        backup_download_strategy: BackupDownloadStrategy::OneShot,
+        backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
     }
 }
 

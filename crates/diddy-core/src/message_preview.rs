@@ -70,6 +70,7 @@ impl Core {
                 }
                 Err(err) => return Err(crate::tasks::error(err)),
             };
+            let event = crate::encryption_service::with_backed_up_key(&room, event).await;
             let json: Value = event.raw().deserialize_as_unchecked()?;
             if is_redacted(&json) {
                 return Ok(MessagePreview::Gone);
