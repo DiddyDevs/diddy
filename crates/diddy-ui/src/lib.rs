@@ -138,6 +138,7 @@ mod toast_model;
 mod track_player;
 mod unseen_model;
 mod unwatched;
+mod update_model;
 mod verification_model;
 mod verification_prompt_model;
 mod video_model;

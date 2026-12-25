@@ -1,6 +1,4 @@
-use std::path::PathBuf;
-
-use diddy_core::{UpdateAsset, UpdateOutcome, is_skipped_update};
+use diddy_core::UpdateOutcome;
 use gpui::prelude::*;
 use gpui::{App, Div, Entity, FontWeight, div, px};
 
@@ -9,63 +7,7 @@ use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
-
-#[derive(Default)]
-pub(crate) struct Updates(Option<Notice>);
-
-struct Notice {
-    version: String,
-    notes_url: String,
-    asset: Option<UpdateAsset>,
-    phase: Phase,
-}
-
-enum Phase {
-    Available,
-    Downloading,
-    Failed,
-    RestartReady(PathBuf),
-    DiskImageOpened,
-    Dismissed,
-}
-
-impl Updates {
-    /// Shows a release unless the user skipped that version. While one is being
-    /// installed, a newer announcement waits for the next hourly check.
-    ///
-    /// `requested` is a check the user asked for ("Check now"): it shows the
-    /// release even if it was skipped or its card closed.
-    pub(crate) fn announce(
-        &mut self,
-        version: String,
-        notes_url: String,
-        asset: Option<UpdateAsset>,
-        skipped: &str,
-        requested: bool,
-    ) {
-        if !requested && is_skipped_update(&version, skipped) {
-            return;
-        }
-        if let Some(notice) = &mut self.0 {
-            if matches!(notice.phase, Phase::Downloading | Phase::RestartReady(_)) {
-                return;
-            }
-            if notice.version == version {
-                notice.asset = asset;
-                if requested && matches!(notice.phase, Phase::Dismissed) {
-                    notice.phase = Phase::Available;
-                }
-                return;
-            }
-        }
-        self.0 = Some(Notice {
-            version,
-            notes_url,
-            asset,
-            phase: Phase::Available,
-        });
-    }
-}
+use crate::update_model::{Installed, Notice, Phase};
 
 /// What the card says: the headline's bold part, the rest of it and the line
 /// below. `current` is the running version.
@@ -80,7 +22,7 @@ fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
     let name = diddy_i18n::t!("Diddy {{version}}", version = version);
     let you_have = diddy_i18n::t!("You have {{current}}.", current = current);
     let (headline, detail) = match phase {
-        Phase::Available | Phase::Dismissed => (diddy_i18n::t!("is available"), you_have),
+        Phase::Available => (diddy_i18n::t!("is available"), you_have),
         Phase::Downloading => (diddy_i18n::t!("is downloading…"), you_have),
         Phase::Failed => (diddy_i18n::t!("couldn’t be installed"), you_have),
         Phase::RestartReady(_) => (
@@ -99,6 +41,28 @@ fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
     }
 }
 
+/// The release in one line, under "Latest version" in the settings.
+pub(crate) fn status_line(phase: &Phase, version: &str) -> String {
+    match phase {
+        Phase::Available => diddy_i18n::t!("Diddy {{version}} is available.", version = version),
+        Phase::Downloading => {
+            diddy_i18n::t!("Diddy {{version}} is downloading…", version = version)
+        }
+        Phase::Failed => diddy_i18n::t!(
+            "Diddy {{version}} couldn’t be installed.",
+            version = version
+        ),
+        Phase::RestartReady(_) => diddy_i18n::t!(
+            "Diddy {{version}} is ready. Restart to use it.",
+            version = version
+        ),
+        Phase::DiskImageOpened => diddy_i18n::t!(
+            "Diddy {{version}} is ready. Quit Diddy, then drag the new app into Applications.",
+            version = version
+        ),
+    }
+}
+
 /// The pill: "Update" installs in place, "Download" opens the release page when
 /// no installer fits this system.
 fn action_label(phase: &Phase, has_asset: bool) -> Option<&'static str> {
@@ -109,70 +73,60 @@ fn action_label(phase: &Phase, has_asset: bool) -> Option<&'static str> {
         Phase::Failed if has_asset => Some(diddy_i18n::t!("Retry")),
         Phase::Failed => Some(diddy_i18n::t!("Download")),
         Phase::RestartReady(_) => Some(diddy_i18n::t!("Restart now")),
-        Phase::DiskImageOpened | Phase::Dismissed => None,
+        Phase::DiskImageOpened => None,
     }
-}
-
-/// "Skip this version" is offered while the version is only offered; the ✕
-/// closes the card for this session only.
-fn skips_version(phase: &Phase) -> bool {
-    matches!(phase, Phase::Available | Phase::Failed)
 }
 
 /// Closes the card, for this session or, with `skip`, for good: the version
 /// is not announced again (Settings → About → "Check now" still finds it).
 fn dismiss(state: &Entity<AppState>, skip: bool, cx: &mut App) {
     let skipped = state.update(cx, |state, cx| {
-        let notice = state.updates.0.as_mut()?;
-        if matches!(notice.phase, Phase::Downloading) {
-            return None;
-        }
-        let skipped = (skip && skips_version(&notice.phase)).then(|| notice.version.clone());
-        notice.phase = Phase::Dismissed;
         cx.notify();
-        skipped
+        state.updates.close(skip)
     });
     if let Some(version) = skipped {
         prefs::edit(cx, |s| s.skipped_update_version = version);
     }
 }
 
+/// The button that takes `notice` one step further, on the card and in the
+/// settings. None when nothing is left to press.
+pub(crate) fn action_button(
+    id: &'static str,
+    state: &Entity<AppState>,
+    notice: &Notice,
+) -> Option<Button> {
+    let label = action_label(&notice.phase, notice.asset.is_some())?;
+    let button = Button::new(id, label)
+        .primary()
+        .loading(notice.phase == Phase::Downloading);
+    Some(match &notice.phase {
+        Phase::RestartReady(path) => {
+            let path = path.clone();
+            button.on_click(move |_, _, cx| {
+                cx.set_restart_path(path.clone());
+                cx.set_restart_arguments(std::env::args_os().skip(1).collect());
+                cx.restart();
+            })
+        }
+        _ if notice.asset.is_some() => {
+            let state = state.clone();
+            button.on_click(move |_, _, cx| state.update(cx, install))
+        }
+        _ => {
+            let url = notice.notes_url.clone();
+            button.on_click(move |_, _, cx| cx.open_url(&url))
+        }
+    })
+}
+
 pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
-    let notice = state.read(cx).updates.0.as_ref()?;
-    if !prefs::get(cx).update_channel.offers(&notice.version)
-        && !matches!(notice.phase, Phase::Downloading | Phase::RestartReady(_))
-    {
-        return None;
-    }
-    if matches!(notice.phase, Phase::Dismissed) {
-        return None;
-    }
+    let channel = prefs::get(cx).update_channel;
+    let notice = state.read(cx).updates.card(channel)?;
     crate::plugin_page::cover();
     let theme = cx.theme();
     let words = wording(&notice.phase, &notice.version, env!("CARGO_PKG_VERSION"));
-    let action = action_label(&notice.phase, notice.asset.is_some()).map(|label| {
-        let button = Button::new("update-action", label)
-            .primary()
-            .loading(matches!(notice.phase, Phase::Downloading));
-        match &notice.phase {
-            Phase::RestartReady(path) => {
-                let path = path.clone();
-                button.on_click(move |_, _, cx| {
-                    cx.set_restart_path(path.clone());
-                    cx.set_restart_arguments(std::env::args_os().skip(1).collect());
-                    cx.restart();
-                })
-            }
-            _ if notice.asset.is_some() => {
-                let state = state.clone();
-                button.on_click(move |_, _, cx| state.update(cx, install))
-            }
-            _ => {
-                let url = notice.notes_url.clone();
-                button.on_click(move |_, _, cx| cx.open_url(&url))
-            }
-        }
-    });
+    let action = action_button("update-action", state, notice);
     let link = |id: &'static str, label: &'static str| {
         let link = div()
             .id(id)
@@ -188,7 +142,7 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
         link("update-release-notes", diddy_i18n::t!("Release notes"))
             .on_click(move |_, _, cx| cx.open_url(&url))
     });
-    let skip = skips_version(&notice.phase).then(|| {
+    let skip = notice.phase.skippable().then(|| {
         let state = state.clone();
         link("skip-update", diddy_i18n::t!("Skip this version"))
             .on_click(move |_, _, cx| dismiss(&state, true, cx))
@@ -244,36 +198,27 @@ pub(super) fn render(state: &Entity<AppState>, cx: &App) -> Option<Div> {
 }
 
 fn install(state: &mut AppState, cx: &mut Context<AppState>) {
-    let Some(notice) = &mut state.updates.0 else {
+    let Some(asset) = state.updates.start_install() else {
         return;
     };
-    let Some(asset) = notice.asset.clone() else {
-        return;
-    };
-    if !matches!(notice.phase, Phase::Available | Phase::Failed) {
-        return;
-    }
-    notice.phase = Phase::Downloading;
     cx.notify();
     let install = state.core().install_update(asset);
     cx.spawn(async move |this, cx| {
         let result = install.await;
         let _ = this.update(cx, |state, cx| {
-            if let Some(notice) = &mut state.updates.0 {
-                notice.phase = match result {
-                    Ok(UpdateOutcome::RestartAppImage(path)) => Phase::RestartReady(path),
-                    Ok(UpdateOutcome::DiskImageOpened) => Phase::DiskImageOpened,
-                    Ok(UpdateOutcome::QuitForInstaller) => {
-                        cx.quit();
-                        Phase::Dismissed
-                    }
-                    Err(error) => {
-                        tracing::warn!("Diddy update failed: {error:#}");
-                        Phase::Failed
-                    }
-                };
-                cx.notify();
-            }
+            state.updates.installed(match result {
+                Ok(UpdateOutcome::RestartAppImage(path)) => Installed::Restart(path),
+                Ok(UpdateOutcome::DiskImageOpened) => Installed::DiskImage,
+                Ok(UpdateOutcome::QuitForInstaller) => {
+                    cx.quit();
+                    Installed::Quit
+                }
+                Err(error) => {
+                    tracing::warn!("Diddy update failed: {error:#}");
+                    Installed::Failed
+                }
+            });
+            cx.notify();
         });
     })
     .detach();
@@ -281,6 +226,8 @@ fn install(state: &mut AppState, cx: &mut Context<AppState>) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -314,51 +261,5 @@ mod tests {
             Some("Restart now")
         );
         assert_eq!(action_label(&Phase::DiskImageOpened, true), None);
-    }
-
-    #[test]
-    fn only_an_offered_version_is_skipped() {
-        assert!(skips_version(&Phase::Available));
-        assert!(skips_version(&Phase::Failed));
-        assert!(!skips_version(&Phase::Downloading));
-        assert!(!skips_version(&Phase::RestartReady(PathBuf::new())));
-        assert!(!skips_version(&Phase::DiskImageOpened));
-    }
-
-    #[test]
-    fn a_skipped_version_is_not_announced_again() {
-        let mut updates = Updates::default();
-        updates.announce("1.5.1".into(), "url".into(), None, "1.5.1", false);
-        assert!(updates.0.is_none());
-        updates.announce("1.5.2".into(), "url".into(), None, "1.5.1", false);
-        assert_eq!(updates.0.as_ref().unwrap().version, "1.5.2");
-    }
-
-    #[test]
-    fn check_now_shows_a_skipped_or_closed_version() {
-        let mut updates = Updates::default();
-        updates.announce("1.5.1".into(), "url".into(), None, "1.5.1", true);
-        assert_eq!(updates.0.as_ref().unwrap().version, "1.5.1");
-        updates.0.as_mut().unwrap().phase = Phase::Dismissed;
-        // The hourly check leaves a closed card closed for the session.
-        updates.announce("1.5.1".into(), "url".into(), None, "", false);
-        assert!(matches!(
-            updates.0.as_ref().unwrap().phase,
-            Phase::Dismissed
-        ));
-        updates.announce("1.5.1".into(), "url".into(), None, "", true);
-        assert!(matches!(
-            updates.0.as_ref().unwrap().phase,
-            Phase::Available
-        ));
-    }
-
-    #[test]
-    fn a_running_install_is_not_replaced() {
-        let mut updates = Updates::default();
-        updates.announce("1.5.1".into(), "url".into(), None, "", false);
-        updates.0.as_mut().unwrap().phase = Phase::Downloading;
-        updates.announce("1.5.2".into(), "url".into(), None, "", false);
-        assert_eq!(updates.0.as_ref().unwrap().version, "1.5.1");
     }
 }

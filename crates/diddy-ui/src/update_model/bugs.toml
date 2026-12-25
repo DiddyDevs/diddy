@@ -1,0 +1,50 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "update-downloads-twice"
+file = "update_model.rs"
+find = "!matches!(notice.phase, Phase::Available | Phase::Failed)"
+plant = "false"
+rule = "only one download runs, and the card knows of it"
+
+[[bug]]
+name = "update-newer-release-replaces-download"
+file = "update_model.rs"
+find = "notice.phase == Phase::Downloading\n                || (matches!(notice.phase, Phase::RestartReady(_)) && !notice.closed)"
+plant = "(matches!(notice.phase, Phase::RestartReady(_)) && !notice.closed)"
+rule = "only one download runs, and the card knows of it"
+
+[[bug]]
+name = "update-download-hidden-by-channel"
+file = "update_model.rs"
+find = "channel.offers(&notice.version)\n                || matches!(notice.phase, Phase::Downloading | Phase::RestartReady(_))"
+plant = "channel.offers(&notice.version)"
+rule = "a download stays in sight"
+
+[[bug]]
+name = "update-close-forgets-the-download"
+file = "update_model.rs"
+find = "notice.closed = true;\n        (skip && notice.phase.skippable()).then(|| notice.version.clone())"
+plant = "notice.closed = true;\n        notice.phase = Phase::Available;\n        (skip && notice.phase.skippable()).then(|| notice.version.clone())"
+rule = "closing the card does not forget the download"
+
+[[bug]]
+name = "update-check-now-leaves-card-closed"
+file = "update_model.rs"
+find = "notice.closed && !requested"
+plant = "notice.closed"
+rule = "what \"Check now\" finds is shown, unless an installation is in the way"
+
+[[bug]]
+name = "update-hourly-check-reopens-card"
+file = "update_model.rs"
+find = "notice.version == version"
+plant = "false"
+rule = "a closed card only comes back when the user asks"
+
+[[bug]]
+name = "update-skipped-announced-again"
+file = "update_model.rs"
+find = "!requested && is_skipped_update(&version, skipped)"
+plant = "false"
+rule = "the hourly check leaves a skipped version alone"
