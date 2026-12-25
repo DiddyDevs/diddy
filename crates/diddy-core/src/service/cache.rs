@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result};
+use matrix_sdk::Client;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::{
     EVENT_CACHE_STORE_DATABASE_NAME, MEDIA_STORE_DATABASE_NAME, STATE_STORE_DATABASE_NAME,
@@ -124,9 +125,48 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Whether some messages have not reached the server yet. Only the cache has
+    /// them, so clearing it deletes them.
+    pub fn has_unsent_messages(&self) -> CoreFuture<bool> {
+        let core = self.clone();
+        self.run(async move { has_unsent(&core.client().await?).await })
+    }
+}
+
+async fn has_unsent(client: &Client) -> Result<bool> {
+    let rooms = client
+        .state_store()
+        .load_rooms_with_unsent_requests()
+        .await
+        .map_err(matrix_sdk::Error::from)
+        .map_err(crate::tasks::error)?;
+    Ok(!rooms.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_message_that_waits_for_the_connection_is_unsent() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        assert!(!has_unsent(&client).await.unwrap());
+        client.send_queue().set_enabled(false).await;
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("later").into())
+            .await
+            .unwrap();
+        assert!(has_unsent(&client).await.unwrap());
+    }
 
     #[test]
     fn cache_files_spare_the_crypto_store() {

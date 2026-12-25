@@ -1279,6 +1279,7 @@
     "The cache could not be cleared: {{error}}": "Der Cache konnte nicht geleert werden: {{error}}",
     "Clear Cache & Reload?": "Cache leeren & neu laden?",
     "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys.": "Diddy löscht die zwischengespeicherten Räume und Nachrichten dieses Kontos und synchronisiert erneut. Das kann dauern. Du bleibst angemeldet und behältst deine Verschlüsselungsschlüssel.",
+    "Messages that have not been sent yet will be deleted too.": "Noch nicht gesendete Nachrichten werden ebenfalls gelöscht.",
     "What's New": "Neuigkeiten",
     "Version {{version}}": "Version {{version}}",
     "Sync settings between devices": "Einstellungen zwischen Geräten abgleichen",

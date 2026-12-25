@@ -42,6 +42,8 @@ pub struct AboutState {
     playback_error: Option<SharedString>,
     /// "Clear Cache & Reload" asks before it deletes anything.
     pub(super) confirm_clear_cache: bool,
+    /// Messages wait to be sent, which clearing the cache would delete.
+    unsent_messages: bool,
     /// The account's cache is being cleared.
     clearing_cache: bool,
     /// Why the cache could not be cleared, under its row.
@@ -118,6 +120,7 @@ impl AboutState {
             clearing_playback: false,
             playback_error: None,
             confirm_clear_cache: false,
+            unsent_messages: false,
             clearing_cache: false,
             cache_error: None,
             update_check: UpdateCheck::Idle,
@@ -294,6 +297,22 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Opens the confirmation, once it is known what would be lost.
+    fn ask_clear_cache(&mut self, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().has_unsent_messages();
+        cx.spawn(async move |this, cx| {
+            let unsent = request.await;
+            this.update(cx, |this, cx| {
+                // Not known: better one warning too many.
+                this.about.unsent_messages = unsent.unwrap_or(true);
+                this.about.confirm_clear_cache = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn close_clear_cache(&mut self, cx: &mut Context<Self>) {
         self.about.confirm_clear_cache = false;
         cx.notify();
@@ -309,6 +328,12 @@ impl SettingsView {
                 .text(t!(
                     "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys."
                 ))
+                .children(self.about.unsent_messages.then(|| {
+                    error_line(
+                        cx,
+                        t!("Messages that have not been sent yet will be deleted too."),
+                    )
+                }))
                 .button(
                     Button::new("clear-cache-confirm-button", t!("Clear Cache"))
                         .danger()
@@ -587,10 +612,7 @@ impl SettingsView {
                 "clear-cache",
                 clear_cache_label(false),
                 Tone::CriticalSoft,
-                cx.listener(|this, _, _, cx| {
-                    this.about.confirm_clear_cache = true;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, _, cx| this.ask_clear_cache(cx)),
             )
         };
         let playback = if self.about.clearing_playback {

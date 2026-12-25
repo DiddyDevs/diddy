@@ -2234,6 +2234,7 @@
     "The cache could not be cleared: {{error}}": "The cache could not be cleared: {{error}}",
     "Clear Cache & Reload?": "Clear Cache & Reload?",
     "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys.": "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys.",
+    "Messages that have not been sent yet will be deleted too.": "Messages that have not been sent yet will be deleted too.",
     "What's New": "What's New",
     "Version {{version}}": "Version {{version}}",
     "Check Now": "Check Now",
