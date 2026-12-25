@@ -81,14 +81,15 @@ pub(super) fn for_urls<V: 'static>(
         div()
             .mt(px(ATTACHMENT_GAP))
             .w_full()
-            .child(
+            .child(super::phone::scrolls_sideways(
+                ElementId::Name(SharedString::from(format!("cards-sideways-{key}"))),
                 h_flex()
                     .id(ElementId::Name(SharedString::from(format!("cards-{key}"))))
                     .gap(px(8.))
                     .items_start()
                     .overflow_x_scroll()
                     .children(cards),
-            )
+            ))
             .into_any_element(),
     )
 }

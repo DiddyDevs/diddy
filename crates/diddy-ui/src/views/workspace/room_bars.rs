@@ -74,12 +74,29 @@ impl Workspace {
                     && this.room_bars.access.as_ref() != Some(&access)
                 {
                     this.room_bars.access = Some(access);
+                    this.tell_writable(cx);
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Tells the messages whether there is a composer to answer in.
+    pub(super) fn tell_writable(&self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_bars.room.clone() else {
+            return;
+        };
+        let writable = composer_slot(self.room_bars.access.as_ref()) == ComposerSlot::Composer;
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.set_writable(&room_id, writable, cx)
+        });
+        if let Some(panel) = &self.message_ui.thread
+            && panel.read(cx).room_id() == room_id
+        {
+            panel.update(cx, |panel, cx| panel.set_writable(writable, cx));
+        }
     }
 
     /// Joins the room that replaced this one.

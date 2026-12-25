@@ -2,10 +2,12 @@
 //! of the notch, a way back, and a long press for what the right mouse button does. The look is
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
+mod swipe;
 mod tabs;
 mod taps;
 mod you;
 
+pub use swipe::{Swipes, hear_swipes, scrolls_sideways, swipeable};
 pub use tabs::{count_badge, floating, no_spaces, server_rail, tab_bar_room};
 pub use taps::{back_button_area, moves, patient};
 pub use you::YouView;

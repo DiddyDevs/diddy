@@ -465,6 +465,7 @@ impl Workspace {
         })
         .detach();
         self.message_ui.thread = Some(panel);
+        self.tell_writable(cx);
         cx.notify();
     }
 

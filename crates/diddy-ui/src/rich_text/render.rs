@@ -595,7 +595,8 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                 .when(collapsed, |el| {
                     el.max_h(fs(code::COLLAPSED_HEIGHT)).overflow_hidden()
                 })
-                .child(
+                .child(crate::views::phone::scrolls_sideways(
+                    ElementId::Name(format!("code-sideways-{key}").into()),
                     div()
                         .id(ElementId::Name(format!("code-{key}").into()))
                         .overflow_x_scroll()
@@ -608,7 +609,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                                 .whitespace_nowrap()
                                 .child(content),
                         ),
-                )
+                ))
                 .when(collapsed, |el| {
                     let fill = theme.surface_variant;
                     el.child(

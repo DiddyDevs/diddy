@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "swipe-replies-below-the-threshold"
+file = "phone_model/swipe.rs"
+find = "*armed && may_reply(id)"
+plant = "may_reply(id)"
+rule = "only a swipe let go past the threshold replies"
+
+[[bug]]
+name = "swipe-takes-a-finger-that-scrolls"
+file = "phone_model/swipe.rs"
+find = "right > down.abs()"
+plant = "true"
+rule = "a finger that scrolls or began elsewhere is left alone"
+
+[[bug]]
+name = "swipe-leaves-momentum-to-the-list"
+file = "phone_model/swipe.rs"
+find = "self.finger = Finger::Spent"
+plant = "self.finger = Finger::Elsewhere"
+rule = "what a swipe does never scrolls the list"
+
+[[bug]]
+name = "swipe-ticks-at-every-step"
+file = "phone_model/swipe.rs"
+find = "now && !*armed"
+plant = "now"
+rule = "one tick per passing of the threshold"
+
+[[bug]]
+name = "swipe-goes-on-under-a-sheet"
+file = "phone_model/swipe.rs"
+find = "*began != layers"
+plant = "false"
+rule = "only a swipe let go past the threshold replies"
