@@ -83,6 +83,13 @@ def choose(artifacts, name, wanted):
     )
 
 
+def inside(directory):
+    """Every file and link below it. A link to a directory is one, not what lies there."""
+    return [
+        path for path in sorted(directory.rglob("*")) if path.is_symlink() or not path.is_dir()
+    ]
+
+
 def files(workspace, target):
     """What to pack, relative to the target directory."""
     ours = {crate.name for crate in (workspace / "crates").iterdir()}
@@ -90,7 +97,9 @@ def files(workspace, target):
     for build in [target / "release/build", *sorted(target.glob("*/release/build"))]:
         for package in sorted(build.iterdir()) if build.is_dir() else []:
             if package.name not in ours:
-                found += [path for path in sorted(package.rglob("*")) if not path.is_dir()]
+                found += inside(package)
+    # The headers cxx collects for the C++ code of other crates.
+    found += inside(target / "cxxbridge")
     return [
         path.relative_to(target) for path in found if "livekit_webrtc" not in path.parts
     ]
@@ -117,7 +126,8 @@ def unpack(workspace, target, archive):
     target.mkdir(parents=True, exist_ok=True)
     zstd = subprocess.Popen(["zstd", "-d", "-q", "-c", str(archive)], stdout=subprocess.PIPE)
     with zstd.stdout, tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
-        tar.extractall(target, filter="data")
+        # Not "data": cxx links to its headers by their absolute path.
+        tar.extractall(target, filter="tar")
     if zstd.wait() != 0:
         raise OSError("zstd failed")
     built = json.loads((target / SOURCES).read_text("utf-8"))

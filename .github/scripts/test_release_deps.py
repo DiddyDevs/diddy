@@ -81,6 +81,10 @@ class ReleaseDeps(unittest.TestCase):
         built = self.write("target/release/build/ring/1/out/a.rlib", "code")
         built.chmod(0o755)
         time = built.stat().st_mtime
+        header = self.write("registry/cxx.h", "header")
+        link = self.target / "release/build/webrtc-sys/1/out/cxx.h"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(header)
         archive = self.root / "archive"
         save(self.workspace, self.target, archive)
         shutil.rmtree(self.target)
@@ -89,6 +93,7 @@ class ReleaseDeps(unittest.TestCase):
         self.assertEqual(built.read_text("utf-8"), "code")
         self.assertAlmostEqual(built.stat().st_mtime, time, places=3)
         self.assertTrue(built.stat().st_mode & 0o100)
+        self.assertEqual(link.readlink(), header)
         self.assertEqual((self.workspace / "vendor/sdk/lib.rs").stat().st_mtime, OLD)
         self.assertNotEqual(changed.stat().st_mtime, OLD)
         self.assertTrue((self.target / SOURCES).is_file())
