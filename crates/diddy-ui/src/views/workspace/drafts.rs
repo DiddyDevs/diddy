@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use diddy_core::ScheduledDraft;
 use diddy_core::private_file::{self, Stored};
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
@@ -36,6 +37,49 @@ impl Draft {
     /// A draft with nothing worth keeping: no text and no reply.
     fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.reply.is_none()
+    }
+
+    /// What is left once `sent` went out: a reply begun since. `None` if the
+    /// draft says something else by now.
+    fn without(&self, sent: &Draft) -> Option<Draft> {
+        (self.text == sent.text).then(|| Draft {
+            reply: self
+                .reply
+                .clone()
+                .filter(|reply| sent.reply.as_ref() != Some(reply)),
+            ..Draft::default()
+        })
+    }
+
+    /// Both drafts, `more` on a line of its own after what is there.
+    fn and(mut self, more: Draft) -> Draft {
+        if self.text.trim().is_empty() {
+            self.text = more.text;
+        } else {
+            self.text = format!("{}\n{}", self.text.trim_end(), more.text);
+        }
+        self.mentions.extend(more.mentions);
+        self.reply = self.reply.or(more.reply);
+        self
+    }
+}
+
+impl From<ScheduledDraft> for Draft {
+    fn from(draft: ScheduledDraft) -> Self {
+        Self {
+            text: draft.text,
+            mentions: draft
+                .mentions
+                .into_iter()
+                .map(|mention| (mention.label, mention.target))
+                .collect(),
+            reply: draft.reply.map(|reply| DraftReply {
+                event_id: reply.event_id,
+                sender: reply.sender,
+                sender_id: reply.sender_id,
+                snippet: reply.snippet,
+            }),
+        }
     }
 }
 
@@ -76,6 +120,22 @@ impl Drafts {
         self.dirty = true;
         self.trim();
         true
+    }
+
+    /// `sent` went out from the composer of `room_id`, maybe a while ago:
+    /// takes it out of that room's draft, unless the draft says something else
+    /// by now. Returns whether it did.
+    pub fn sent(&mut self, room_id: &str, sent: &Draft) -> bool {
+        match self.get(room_id).and_then(|draft| draft.without(sent)) {
+            Some(rest) => self.set(room_id, rest),
+            None => false,
+        }
+    }
+
+    /// Adds `draft` to what `room_id` has.
+    pub fn add(&mut self, room_id: &str, draft: Draft) {
+        let draft = self.get(room_id).cloned().unwrap_or_default().and(draft);
+        self.set(room_id, draft);
     }
 
     fn trim(&mut self) {
@@ -166,7 +226,14 @@ impl Workspace {
         let Some(room_id) = self.composer_room().map(str::to_owned) else {
             return;
         };
-        let draft = Draft {
+        if self.drafts.set(&room_id, self.composer_draft(cx)) {
+            self.write_drafts_soon(cx);
+        }
+    }
+
+    /// What the composer holds.
+    pub(super) fn composer_draft(&self, cx: &Context<Self>) -> Draft {
+        Draft {
             text: self.composer.read(cx).value().to_owned(),
             mentions: self
                 .mentions
@@ -187,9 +254,49 @@ impl Workspace {
                 }),
                 _ => None,
             },
-        };
-        if self.drafts.set(&room_id, draft) {
+        }
+    }
+
+    /// `sent`, written in `room_id`, has gone out by another way than
+    /// [`Workspace::send`]: it goes from where it stands, which is the
+    /// composer or, once the room was left, the room's draft. What was written
+    /// since stays. Returns whether the room is still open.
+    pub(super) fn forget_sent(
+        &mut self,
+        room_id: &str,
+        sent: &Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.sync_draft(cx);
+        let open = self.composer_room() == Some(room_id);
+        if self.drafts.sent(room_id, sent) {
             self.write_drafts_soon(cx);
+            if open {
+                self.restore_draft(Some(room_id), window, cx);
+                self.stop_typing(cx);
+            }
+        }
+        open
+    }
+
+    /// Adds `draft` to what is being written in `room_id`: to its composer if
+    /// the room is open, else to its draft.
+    pub(super) fn add_to_draft(
+        &mut self,
+        room_id: &str,
+        draft: Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_draft(cx);
+        self.drafts.add(room_id, draft);
+        self.write_drafts_soon(cx);
+        if self.composer_room() == Some(room_id) {
+            self.restore_draft(Some(room_id), window, cx);
+            use gpui::Focusable as _;
+            self.composer.focus_handle(cx).focus(window, cx);
+            cx.notify();
         }
     }
 
@@ -403,6 +510,70 @@ mod tests {
         assert_eq!(drafts.get("!a:x"), None);
         // Nothing to forget the second time.
         assert!(!drafts.set("!a:x", draft("")));
+    }
+
+    #[test]
+    fn what_was_sent_goes_from_its_own_room_only() {
+        let reply = |event_id: &str| {
+            Some(DraftReply {
+                event_id: event_id.into(),
+                sender: "Al".into(),
+                sender_id: "@al:x".into(),
+                snippet: "hey".into(),
+            })
+        };
+        let sent = Draft {
+            text: "see you at 8".into(),
+            mentions: vec![("@Al".into(), "@al:x".into())],
+            reply: reply("$1"),
+        };
+        let mut drafts = Drafts::default();
+        drafts.set("!a:x", sent.clone());
+        drafts.set("!b:x", draft("see you at 8"));
+        drafts.set("!c:x", draft("something else"));
+        assert!(drafts.sent("!a:x", &sent));
+        assert_eq!(drafts.get("!a:x"), None);
+        assert_eq!(drafts.get("!b:x"), Some(&draft("see you at 8")));
+        // Nothing there any more, or something else by now.
+        assert!(!drafts.sent("!a:x", &sent));
+        assert!(!drafts.sent("!c:x", &sent));
+        assert_eq!(drafts.get("!c:x"), Some(&draft("something else")));
+
+        // Another message is being answered by now: that stays.
+        let answering = Draft {
+            reply: reply("$2"),
+            ..sent.clone()
+        };
+        drafts.set("!a:x", answering);
+        assert!(drafts.sent("!a:x", &sent));
+        assert_eq!(
+            drafts.get("!a:x"),
+            Some(&Draft {
+                reply: reply("$2"),
+                ..Draft::default()
+            })
+        );
+    }
+
+    #[test]
+    fn what_comes_back_joins_the_draft() {
+        let mut drafts = Drafts::default();
+        let named = Draft {
+            text: "ask @Al".into(),
+            mentions: vec![("@Al".into(), "@al:x".into())],
+            reply: None,
+        };
+        drafts.add("!a:x", named.clone());
+        assert_eq!(drafts.get("!a:x"), Some(&named));
+        drafts.set("!b:x", draft("first "));
+        drafts.add("!b:x", named.clone());
+        assert_eq!(
+            drafts.get("!b:x"),
+            Some(&Draft {
+                text: "first\nask @Al".into(),
+                ..named
+            })
+        );
     }
 
     #[test]

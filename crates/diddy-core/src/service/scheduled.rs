@@ -129,8 +129,10 @@ pub struct ScheduleRequest {
 }
 
 /// Where the message waits and why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleOutcome {
+    /// Names the message for [`Core::cancel_scheduled`].
+    pub key: String,
     pub route: Route,
     pub reason: RouteReason,
 }
@@ -486,8 +488,9 @@ impl Core {
                     }
                 }
             }
+            let key = new_id();
             let record = ScheduledMessage {
-                id: new_id(),
+                id: key.clone(),
                 room_id: request.room_id,
                 send_at_ms: request.send_at_ms,
                 created_at_ms: now_ms(),
@@ -526,7 +529,7 @@ impl Core {
                 }
             }
             core.inner.scheduled.wake.notify_one();
-            Ok(ScheduleOutcome { route, reason })
+            Ok(ScheduleOutcome { key, route, reason })
         })
     }
 

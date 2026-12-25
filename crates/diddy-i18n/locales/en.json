@@ -3115,6 +3115,8 @@
     "Send Later…": "Send Later…",
     "Attachments cannot be scheduled.": "Attachments cannot be scheduled.",
     "There is no text to schedule.": "There is no text to schedule.",
+    "The message was not scheduled: {{error}}": "The message was not scheduled: {{error}}",
+    "The message is still scheduled: {{error}}": "The message is still scheduled: {{error}}",
     "Photos & Videos": "Photos & Videos",
     "Attach file": "Attach file",
     "Poll": "Poll"
