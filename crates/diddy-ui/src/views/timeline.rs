@@ -1584,10 +1584,7 @@ impl TimelineView {
                 let label = self.time_labels.day_label(*timestamp_ms);
                 dividers::day_divider(label, &theme)
             }
-            ItemKind::ReadMarker if model::read_marker_visible(&self.items, ix) => {
-                dividers::new_messages_divider(&theme)
-            }
-            ItemKind::ReadMarker => div().into_any_element(),
+            ItemKind::ReadMarker => dividers::new_messages_divider(&theme),
             ItemKind::TimelineStart => self.render_intro(cx),
         }
     }
