@@ -9,10 +9,10 @@
 //! Dialects and MatrixRTC parsing are not here: the wrapper and the feeder do
 //! those for every backend. Requires the `matrix-sdk` feature.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use matrix_rtc_core::{
@@ -50,7 +50,7 @@ use matrix_sdk_base::crypto::{CollectStrategy, OlmError, SessionRecipientCollect
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 // The sticky duration for `m.rtc.member` comes from the core
 // (`JoinSessionParams::sticky_duration_ms`), which re-sends the membership at
@@ -113,6 +113,41 @@ pub fn media_key_trust() -> MediaKeyTrust {
     } else {
         MediaKeyTrust::AllDevices
     }
+}
+
+/// Diddy: how long the transports a homeserver advertises are taken from
+/// memory: finding out takes up to three requests, and every join does (#910).
+const TRANSPORTS_FRESH: Duration = Duration::from_secs(60 * 60);
+
+/// Diddy: the advertised transports by our user id, and when they were read.
+/// Process-wide because every join builds its own backend.
+static TRANSPORTS: LazyLock<StdMutex<HashMap<String, (Instant, Value)>>> =
+    LazyLock::new(StdMutex::default);
+
+fn known_transports(user_id: &str, now: Instant) -> Option<Value> {
+    let known = TRANSPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (read, transports) = known.get(user_id)?;
+    (now.saturating_duration_since(*read) < TRANSPORTS_FRESH).then(|| transports.clone())
+}
+
+/// "None advertised" is asked again: it is what a server says before its calls
+/// are set up.
+fn keep_transports(user_id: &str, now: Instant, transports: &Value) {
+    if transports.as_array().is_some_and(|all| !all.is_empty()) {
+        TRANSPORTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(user_id.to_owned(), (now, transports.clone()));
+    }
+}
+
+/// Diddy: has the next join ask the homeserver for its transports, after one
+/// that failed: they may have changed.
+pub fn forget_rtc_transports() {
+    TRANSPORTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }
 
 /// Diddy: decides what a call hears of the pre-2026 memberships in its room's
@@ -738,8 +773,7 @@ impl MatrixBackend for SdkMatrixBackend {
         let encryption = self.client.encryption();
         let mut devices = Vec::with_capacity(recipients.len());
         let mut unknown = Vec::new();
-        // One `/keys/query` per user per batch.
-        let mut queried: HashSet<OwnedUserId> = HashSet::new();
+        self.query_unknown_devices(&recipients).await;
 
         for recipient in &recipients {
             let user = match UserId::parse(&recipient.user_id) {
@@ -754,22 +788,7 @@ impl MatrixBackend for SdkMatrixBackend {
             };
             let device_id = <&DeviceId>::from(recipient.device_id.as_str());
 
-            let mut found = encryption.get_device(&user, device_id).await;
-
-            // Routine on the first key we send a peer, and likely on the
-            // pre-sticky path, where nothing has forced a `/keys/query` yet.
-            if matches!(found, Ok(None)) && queried.insert(user.clone()) {
-                log::debug!(
-                    "{user}/{device_id} is not in the crypto store; querying keys before \
-                     giving up on delivering a media key to them",
-                );
-                if let Err(error) = encryption.request_user_identity(&user).await {
-                    log::warn!("keys query for {user} failed: {error}");
-                }
-                found = encryption.get_device(&user, device_id).await;
-            }
-
-            match found {
+            match encryption.get_device(&user, device_id).await {
                 Ok(Some(device)) => devices.push(device),
                 Ok(None) => unknown.push(ToDeviceDelivery::failed(
                     recipient.clone(),
@@ -1095,7 +1114,61 @@ impl MatrixBackend for SdkMatrixBackend {
     /// falls back to the well-known `rtc_foci`. Nothing discovered is an empty
     /// array ("none advertised"); a failed request stays an error rather than
     /// reading as "none".
+    ///
+    /// Diddy: asked once an hour, see [`TRANSPORTS`].
     async fn rtc_transports(&self) -> Result<Value, BackendError> {
+        let user_id = self.own_user_id();
+        if let Some(known) = known_transports(&user_id, Instant::now()) {
+            return Ok(known);
+        }
+        let transports = self.discover_rtc_transports().await?;
+        keep_transports(&user_id, Instant::now(), &transports);
+        Ok(transports)
+    }
+}
+
+impl SdkMatrixBackend {
+    /// Asks for the keys of the recipients whose device is not in the crypto
+    /// store, before giving up on delivering a media key to them. Routine on
+    /// the first key we send a peer, and likely on the pre-sticky path, where
+    /// nothing has forced a `/keys/query` yet.
+    ///
+    /// Diddy: one query per user as upstream, which is all the SDK offers, but
+    /// not one after the other: the call only connects once they are done
+    /// (#910).
+    async fn query_unknown_devices(&self, recipients: &[ToDeviceRecipient]) {
+        let encryption = self.client.encryption();
+        let mut unknown: HashSet<OwnedUserId> = HashSet::new();
+        for recipient in recipients {
+            let Ok(user) = UserId::parse(&recipient.user_id) else {
+                continue;
+            };
+            let device_id = <&DeviceId>::from(recipient.device_id.as_str());
+            if matches!(encryption.get_device(&user, device_id).await, Ok(None)) {
+                unknown.insert(user);
+            }
+        }
+        let mut unknown = unknown.into_iter();
+        let mut queries = JoinSet::new();
+        loop {
+            while queries.len() < KEY_QUERIES_AT_ONCE
+                && let Some(user) = unknown.next()
+            {
+                log::debug!("querying the keys of {user} for a media key");
+                let client = self.client.clone();
+                queries.spawn(async move {
+                    if let Err(error) = client.encryption().request_user_identity(&user).await {
+                        log::warn!("keys query for {user} failed: {error}");
+                    }
+                });
+            }
+            if queries.join_next().await.is_none() {
+                return;
+            }
+        }
+    }
+
+    async fn discover_rtc_transports(&self) -> Result<Value, BackendError> {
         if let Some(transports) = rtc_requests::transports(&self.client).await? {
             return Ok(transports);
         }
@@ -1108,6 +1181,9 @@ impl MatrixBackend for SdkMatrixBackend {
         serde_json::to_value(transports).map_err(backend_error)
     }
 }
+
+/// Diddy: `/keys/query` requests on the way at the same time.
+const KEY_QUERIES_AT_ONCE: usize = 8;
 
 /// Relations asked for per event; a call wants one raised hand per member.
 const RELATIONS_LOOKUP_LIMIT: u32 = 50;
@@ -1495,6 +1571,26 @@ mod tests {
 
     fn raw_event(json: &str) -> Raw<AnySyncTimelineEvent> {
         Raw::from_json_string(json.to_owned()).expect("valid json")
+    }
+
+    #[test]
+    fn transports_are_remembered_for_an_hour_unless_there_were_none() {
+        let user = "@transports:example.org";
+        let now = Instant::now();
+        assert_eq!(known_transports(user, now), None);
+        keep_transports(user, now, &serde_json::json!([]));
+        assert_eq!(known_transports(user, now), None);
+
+        let transports = serde_json::json!([{ "type": "livekit" }]);
+        keep_transports(user, now, &transports);
+        assert_eq!(known_transports(user, now), Some(transports.clone()));
+        assert_eq!(known_transports("@other:example.org", now), None);
+        assert_eq!(known_transports(user, now + TRANSPORTS_FRESH), None);
+
+        // A join failed.
+        keep_transports(user, now, &transports);
+        forget_rtc_transports();
+        assert_eq!(known_transports(user, now), None);
     }
 
     #[test]

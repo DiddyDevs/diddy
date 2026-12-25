@@ -7,7 +7,7 @@
 //! and roster changes, so no state needs locking.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -344,6 +344,26 @@ pub fn list_share_sources() -> Vec<ShareSource> {
     screen::list_sources()
 }
 
+/// What every call is joined with. Its HTTP client, for the tokens of the media server, is shared:
+/// making one reads the certificates of the system, and its connections can be used again.
+static CALL_OPTIONS: LazyLock<LiveKitCallOptions> = LazyLock::new(|| LiveKitCallOptions {
+    http: Some(Default::default()),
+    ..LiveKitCallOptions::default()
+});
+
+/// Opens the microphone and the speakers; blocks until the system has answered.
+fn open_devices(
+    input: Option<&str>,
+    output: Option<&str>,
+    processing: &Processing,
+    frames: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
+) -> (Result<Capture>, Result<Playback>) {
+    (
+        Capture::start(input, processing.clone(), frames, true),
+        Playback::start(output, processing.clone(), true),
+    )
+}
+
 /// Joins the call in `room` (starting it if nobody is in it) and spawns the
 /// task that runs it on the current Tokio runtime.
 ///
@@ -382,47 +402,51 @@ pub async fn join(
     if let Some(notice) = key_notice {
         warn!("{notice}");
     }
+    let processing = Processing::new(options.voice);
+    let (frames_tx, frames_rx) = async_channel::bounded(50);
+    // Opening them can take a second, which the connection needs as well. Whatever the call
+    // comes to, they are closed again when nobody takes them.
+    let devices = tokio::task::spawn_blocking({
+        let (input, output) = (options.input_device.clone(), options.output_device.clone());
+        let (processing, frames) = (processing.clone(), frames_tx.clone());
+        move || open_devices(input.as_deref(), output.as_deref(), &processing, frames)
+    });
     let memberships = Memberships::install(&room_id);
-    let call = LiveKitCall::join(
+    let joined = LiveKitCall::join(
         &room,
         LiveKitCallOptions {
             slot_id: SLOT_ID.to_owned(),
             application: APPLICATION.to_owned(),
             format,
             kind: model::call_kind(options.direct, options.announce),
-            ..LiveKitCallOptions::default()
+            ..CALL_OPTIONS.clone()
         },
     )
-    .await
-    .map_err(describe_join_error)?;
+    .await;
+    if joined.is_err() {
+        matrix_rtc_matrix_sdk::forget_rtc_transports();
+    }
+    let call = joined.map_err(describe_join_error)?;
     info!(room = %room_id, "joined the call");
 
     let local_member = call.membership_id().to_owned();
     // Off in a room that is not encrypted.
     let encrypted = call.session().room().e2ee_manager().enabled();
-    let processing = Processing::new(options.voice);
     let mut notice = None;
     #[cfg(feature = "test-control")]
     tokio::spawn(crate::meter::log_while_in_call(crate::meter::begin_call()));
 
-    // Microphone: publish the track first, then feed it from the device.
-    let mic = call
-        .publish(PublishOptions::microphone())
-        .await
-        .context(CallFailure::PublishMicrophone)?;
-    let (frames_tx, frames_rx) = async_channel::bounded(50);
+    let microphone = call.publish(PublishOptions::microphone());
+    let (mic, devices) = tokio::join!(microphone, devices);
+    let mic = mic.context(CallFailure::PublishMicrophone)?;
+    let (capture, playback) = devices.context("opening the audio devices was interrupted")?;
     if options.audio.muted
         && let Err(err) = mic.set_muted(true)
     {
         debug!("muting the published microphone failed: {err}");
     }
     let mut mic_failure = None;
-    let capture = match Capture::start(
-        options.input_device.as_deref(),
-        processing.clone(),
-        frames_tx.clone(),
-        true,
-    ) {
+    let capture = match capture {
         Ok(capture) => Some(capture),
         Err(err) => {
             warn!("microphone unavailable: {err:#}");
@@ -430,8 +454,7 @@ pub async fn join(
             None
         }
     };
-    let playback = match Playback::start(options.output_device.as_deref(), processing.clone(), true)
-    {
+    let playback = match playback {
         Ok(playback) => Some(playback),
         Err(err) => {
             warn!("speakers unavailable: {err:#}");
@@ -439,6 +462,8 @@ pub async fn join(
             None
         }
     };
+    // What was said before the others could hear us.
+    while frames_rx.try_recv().is_ok() {}
     let (mic_commands, mic_pump) = microphone::spawn(
         mic,
         frames_rx,
