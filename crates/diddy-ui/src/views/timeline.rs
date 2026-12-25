@@ -65,6 +65,7 @@ mod cover;
 mod left_rooms;
 mod opening;
 pub(super) mod retention;
+pub(super) mod reveal;
 mod state_rows;
 mod typing;
 mod warm;
@@ -73,6 +74,7 @@ use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, Visit};
 use crate::warm_rooms_model::WarmRooms;
 use left_rooms::LeftRooms;
 use opening::Opening;
+use reveal::{reveal_row, shows_end};
 pub use typing::TypingPill;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
@@ -139,6 +141,9 @@ pub struct TimelineView {
     /// The newest [`crate::state::EventTarget`] already handled.
     handled_target: u64,
     at_bottom: bool,
+    /// A row was brought on screen: whether the end still shows is known once
+    /// the list was laid out.
+    revealed: bool,
     /// Event the room was last marked as read up to.
     last_read_event: Option<String>,
     /// Who is typing, drawn over the messages by the workspace.
@@ -308,6 +313,7 @@ impl TimelineView {
             highlight_seq: 0,
             handled_target,
             at_bottom: true,
+            revealed: false,
             last_read_event: None,
             typing: cx.new(|_| TypingPill::default()),
             first_visible: 0,
@@ -504,12 +510,28 @@ impl TimelineView {
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.index.event_at(event_id) {
             self.open_run_at(ix);
-            self.list.scroll_to_reveal_item(ix);
-            self.at_bottom = false;
+            self.reveal(ix);
             self.highlight(event_id.to_owned(), cx);
             cx.notify();
         } else {
             self.load_around(event_id.to_owned(), cx);
+        }
+    }
+
+    /// Brings row `ix` on screen, also from the end of the room.
+    fn reveal(&mut self, ix: usize) {
+        reveal_row(&self.list, ix);
+        self.revealed = true;
+    }
+
+    /// The list was laid out with a revealed row: this is no scrolling by
+    /// hand, which [`Self::on_scroll`] hears of.
+    fn after_reveal(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        let at_bottom = !self.load.is_around() && shows_end(&self.list);
+        if std::mem::replace(&mut self.at_bottom, at_bottom) != at_bottom {
+            self.look_below();
+            self.mark_read(window_active, cx);
+            cx.notify();
         }
     }
 
@@ -786,7 +808,7 @@ impl TimelineView {
         self.remeasure_event(previous.as_deref());
         self.remeasure_event(Some(&event_id));
         if let Some(ix) = self.index.event_at(&event_id) {
-            self.list.scroll_to_reveal_item(ix);
+            self.reveal(ix);
         }
         cx.notify();
     }
@@ -1100,8 +1122,7 @@ impl TimelineView {
         }
         if let Some(ix) = self.marker_index() {
             self.jumping_to_unread = false;
-            self.list.scroll_to_reveal_item(ix);
-            self.at_bottom = false;
+            self.reveal(ix);
             cx.notify();
         } else if !self.load.has_older() {
             self.jumping_to_unread = false;
@@ -2142,6 +2163,11 @@ impl Render for TimelineView {
         if columns != self.columns {
             self.columns = columns;
             self.list.remeasure();
+        }
+        if std::mem::take(&mut self.revealed) {
+            cx.on_next_frame(window, |this, window, cx| {
+                this.after_reveal(window.is_window_active(), cx)
+            });
         }
         let theme = cx.theme().clone();
         let rows = list(
