@@ -96,6 +96,10 @@ final class Person {
         ], in: room)
     }
 
+    func makeRoom(_ name: String) throws {
+        _ = try Person.request("POST", "/createRoom", ["name": name, "preset": "private_chat"], token: token)
+    }
+
     @discardableResult
     private func send(_ type: String, _ content: [String: Any], in room: String) throws -> String {
         Person.sent += 1
@@ -227,6 +231,10 @@ class DiddyTest: XCTestCase {
         // Else the session asks to be verified, over everything.
         if (try status()["encryption"] as? [String: Any])?["own_device_cross_signed"] as? Bool != true {
             try Control.send("setup_recovery", ["password": "diddy-test-pw"])
+            // It may have asked already, and the question stays.
+            app.terminate()
+            app.launch()
+            try waitFor("the app answers again", within: 60) { try Control.send("ping")["ok"] as? Bool == true }
         }
         try waitFor("the rooms are there", within: 180) { (try self.status()["rooms"] as? [Any])?.count ?? 0 >= 4 }
         try waitUntilAllowed()

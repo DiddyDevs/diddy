@@ -719,7 +719,7 @@ impl Render for CallView {
             .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .children(self.phone_bar(on_stage, cx))
+            .children(self.phone_bar(on_stage, window, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
             .children(self.plugin_dialog.clone())

@@ -6,7 +6,7 @@ use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Point, SharedString, Stateful,
-    div, px,
+    Window, div, px,
 };
 
 use super::membership::Menu;
@@ -21,6 +21,7 @@ use crate::rail::{self, RailSelection, Unread};
 use crate::room_preview::preview_line;
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, fs};
+use crate::views::phone::glass::Button as GlassButton;
 use crate::views::phone::{self, count_badge};
 use crate::views::trust_mark;
 
@@ -35,7 +36,7 @@ fn unread_dot(theme: &Theme) -> impl IntoElement + use<> {
         .flex_none()
         .size(px(9.))
         .rounded_full()
-        .bg(theme.foreground)
+        .bg(theme.primary)
 }
 
 /// A round button beside a title.
@@ -60,8 +61,58 @@ fn round_button(id: &'static str, glyph: Icon, theme: &Theme) -> Stateful<gpui::
 impl Sidebar {
     /// The title of the tab with its buttons, in the Spaces tab under the row of spaces, and the
     /// field that opens the search.
-    pub(super) fn render_phone_list_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_phone_list_header(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
+        let mut round = |id: &'static str,
+                         glyph: Icon,
+                         label: &'static str,
+                         press: fn(&mut Self, &mut Context<Self>),
+                         cx: &mut Context<Self>| {
+            let this = cx.weak_entity();
+            GlassButton::new(id, glyph, label)
+                .render(window, cx, move |_, cx| {
+                    this.update(cx, press).ok();
+                })
+                .unwrap_or_else(|| {
+                    round_button(id, glyph, &theme)
+                        .on_click(cx.listener(move |this, _, _, cx| press(this, cx)))
+                        .into_any_element()
+                })
+        };
+        let add = round(
+            "list-add",
+            Icon::Pencil,
+            diddy_i18n::t!("Start Chat"),
+            |this, cx| this.open_menu(Point::default(), Menu::Add, cx),
+            cx,
+        );
+        let notifications = round(
+            "list-notifications",
+            Icon::BellRing,
+            diddy_i18n::t!("Notifications"),
+            |this, cx| {
+                this.state
+                    .update(cx, |state, cx| state.open_page(Page::Notifications, cx))
+            },
+            cx,
+        );
+        let lobby = round(
+            "space-lobby",
+            Icon::Flag,
+            diddy_i18n::t!("Lobby"),
+            |this, cx| {
+                this.state.update(cx, |state, cx| {
+                    if let RailSelection::Space(id) = state.rail.clone() {
+                        state.open_page(Page::Lobby(id), cx);
+                    }
+                })
+            },
+            cx,
+        );
         let state = self.state.read(cx);
         let selection = state.rail.clone();
         let title = |text: SharedString, size: f32| {
@@ -73,27 +124,18 @@ impl Sidebar {
                 .font_weight(FontWeight::BOLD)
                 .child(text)
         };
-        let (rail, title, buttons) = match &selection {
+        let (rail, title, button) = match &selection {
             RailSelection::Home => (
                 None,
                 title(diddy_i18n::t!("Chats").into(), 34.).into_any_element(),
-                vec![round_button("list-add", Icon::Pencil, &theme).on_click(
-                    cx.listener(|this, _, _, cx| this.open_menu(Point::default(), Menu::Add, cx)),
-                )],
+                add,
             ),
             RailSelection::Inbox => (
                 None,
                 title(diddy_i18n::t!("Activity").into(), 34.).into_any_element(),
-                vec![
-                    round_button("list-notifications", Icon::BellRing, &theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.state
-                                .update(cx, |state, cx| state.open_page(Page::Notifications, cx))
-                        }),
-                    ),
-                ],
+                notifications,
             ),
-            RailSelection::Space(id) => {
+            RailSelection::Space(_) => {
                 let name = rail::title(&selection, &state.spaces).to_owned();
                 let menu = list_menu::list_menu(&selection).map(Menu::from_list);
                 let name = h_flex()
@@ -108,38 +150,18 @@ impl Sidebar {
                             this.open_menu(Point::default(), menu, cx);
                         }
                     }));
-                let lobby = id.clone();
-                let buttons =
-                    vec![
-                        round_button("space-lobby", Icon::Flag, &theme).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let page = Page::Lobby(lobby.clone());
-                                this.state.update(cx, |state, cx| state.open_page(page, cx))
-                            },
-                        )),
-                    ];
-                (
-                    Some(phone::server_rail(cx)),
-                    name.into_any_element(),
-                    buttons,
-                )
+                (Some(phone::server_rail(cx)), name.into_any_element(), lobby)
             }
         };
         let searches = selection != RailSelection::Inbox;
         let field = searches.then(|| {
-            h_flex()
+            phone::search_field(&theme)
                 .id("list-search")
                 .relative()
                 .mx(px(16.))
                 .mb(px(8.))
-                .h(px(36.))
-                .px(px(10.))
-                .gap(px(6.))
-                .rounded(px(11.))
-                .bg(theme.foreground.opacity(0.04))
-                .text_size(px(15.))
-                .text_color(faint(&theme))
-                .child(icon(Icon::Search, px(15.)))
+                .pr(px(14.))
+                .child(rounded_press_mark(px(22.), theme.ghost_active))
                 .child(diddy_i18n::t!("Search"))
                 .on_click(|_, window, cx| phone::open_search(window, cx))
         });
@@ -158,7 +180,7 @@ impl Sidebar {
                     .pt(px(if large { 6. } else { 0. }))
                     .pb(px(if large { 8. } else { 4. }))
                     .child(title)
-                    .child(h_flex().flex_none().children(buttons)),
+                    .child(h_flex().flex_none().child(button)),
             )
             .children(field)
             .into_any_element()
@@ -264,11 +286,7 @@ impl Sidebar {
         if let Some(presence) = presence {
             avatar = avatar.presence(presence);
         }
-        let quiet = if new {
-            theme.foreground
-        } else {
-            theme.muted_foreground
-        };
+        let quiet = theme.muted_foreground;
         let first = h_flex()
             .gap(px(8.))
             .child(
@@ -288,8 +306,8 @@ impl Sidebar {
             .children(time.map(|time| {
                 div()
                     .flex_none()
-                    .text_size(fs(11.5))
-                    .text_color(if new { theme.foreground } else { faint(&theme) })
+                    .text_size(fs(12.))
+                    .text_color(theme.muted_foreground)
                     .child(time)
             }));
         let second = h_flex()
@@ -333,7 +351,7 @@ impl Sidebar {
             .gap(px(12.))
             .pl(px(16.))
             .pr(px(14.))
-            .py(px(8.))
+            .py(px(10.))
             .when(muted, |el| el.opacity(MUTED))
             .child(avatar)
             .child(

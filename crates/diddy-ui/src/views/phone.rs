@@ -2,13 +2,16 @@
 //! of the notch, a way back, and a long press for what the right mouse button does. The look is
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
+pub(crate) mod glass;
 mod swipe;
+mod system_bar;
 mod tabs;
 mod taps;
 mod you;
 
 pub use swipe::{Swipes, hear_swipes, scrolls_sideways, swipeable};
-pub use tabs::{count_badge, floating, no_spaces, server_rail, tab_bar_room};
+pub use system_bar::system_bar;
+pub use tabs::{choose_tab, count_badge, floating, no_spaces, server_rail, tab_bar_room};
 pub use taps::{back_button_area, moves, patient};
 pub use you::YouView;
 
@@ -22,7 +25,7 @@ use gpui::{
     px, relative,
 };
 
-use crate::components::{IconButton, IconButtonSize, h_flex, v_flex};
+use crate::components::{IconButton, IconButtonSize, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::phone_model::pan::Pan;
 use crate::theme::Theme;
@@ -236,6 +239,19 @@ pub const BAR: f32 = 54.;
 /// Before the first button of a bar and after the last.
 pub const BAR_MARGIN: f32 = 6.;
 
+/// The search field keeps its shape when it becomes editable.
+pub fn search_field(theme: &Theme) -> Div {
+    h_flex()
+        .h(px(crate::phone_model::TOUCH_TARGET))
+        .pl(px(14.))
+        .gap(px(8.))
+        .rounded_full()
+        .bg(theme.foreground.opacity(0.075))
+        .text_size(px(17.))
+        .text_color(theme.muted_foreground)
+        .child(icon(Icon::Search, px(18.)))
+}
+
 /// The bar over a screen that goes back: its title beside the arrow, and what one does there at
 /// the end.
 pub fn nav_bar(
@@ -264,14 +280,18 @@ pub fn nav_bar_back_to(
         .text_size(px(17.))
         .line_height(px(22.))
         .font_weight(FontWeight::SEMIBOLD)
+        .when(actions.is_empty(), |el| el.text_center())
         .child(title.into());
     bar(background, theme)
         .child(back_chevron(back))
         .child(title)
+        .when(actions.is_empty(), |el| {
+            el.child(div().w(px(crate::phone_model::TOUCH_TARGET)).flex_none())
+        })
         .children(actions)
 }
 
-/// The empty bar at the top of a screen, clear of the notch, on a hairline.
+/// The empty bar at the top of a screen, clear of the notch.
 pub fn bar(background: Hsla, theme: &Theme) -> Div {
     let top = insets().top;
     h_flex()
@@ -283,9 +303,8 @@ pub fn bar(background: Hsla, theme: &Theme) -> Div {
         .h(top + px(BAR))
         .px(px(BAR_MARGIN))
         .gap(px(2.))
+        .text_color(theme.foreground)
         .bg(background)
-        .border_b_1()
-        .border_color(theme.border)
 }
 
 /// The way back at the start of a bar. It is as high as the bar and reaches to the edge of the

@@ -14,7 +14,7 @@ use gpui::{
 use super::kit::{self, fs};
 use crate::audio_model::seek_fraction;
 use crate::components::press::press_mark;
-use crate::components::{IconButton, Spinner, TextInput, h_flex, icon, v_flex};
+use crate::components::{Spinner, TextInput, h_flex, icon, v_flex};
 use crate::custom_theme_model::{slider_fraction, slider_value};
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
@@ -653,7 +653,7 @@ pub fn slider(
 const BAR: f32 = 48.;
 
 /// The bar over a page: the way back, and the title in the middle once `shown`.
-pub fn bar(back: IconButton, title: Option<SharedString>, theme: &Theme) -> gpui::Div {
+pub fn bar(back: impl IntoElement, title: Option<SharedString>, theme: &Theme) -> gpui::Div {
     const SIDE: f32 = 52.;
     let top = phone::insets().top;
     h_flex()
@@ -663,7 +663,7 @@ pub fn bar(back: IconButton, title: Option<SharedString>, theme: &Theme) -> gpui
         .w_full()
         .pt(top)
         .h(top + px(BAR))
-        .px(px(4.))
+        .px(px(12.))
         .bg(theme.window)
         .child(h_flex().flex_none().w(px(SIDE)).child(back))
         .child(

@@ -497,15 +497,10 @@ impl QuickSearch {
     /// A screen of its own: the field where the title was, and what is found under it.
     fn on_phone(&self, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let field = h_flex()
+        let field = phone::search_field(&theme)
             .flex_1()
             .min_w_0()
-            .h(px(38.))
-            .px(px(10.))
-            .gap(px(6.))
-            .rounded(px(11.))
-            .bg(theme.foreground.opacity(0.07))
-            .child(icon(Icon::Search, px(16.)).color(theme.muted_foreground))
+            .pr(px(14.))
             .child(div().flex_1().min_w_0().child(self.input.clone()));
         let cancel = kit::text_button("quick-search-cancel", diddy_i18n::t!("Cancel"), &theme)
             .flex_none()

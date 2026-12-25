@@ -211,12 +211,12 @@ impl ImageViewer {
                 // Those that are on their way out are not pressed any more.
                 let live = self.phone.flick.bars_show() && !self.phone.flick.is_leaving();
                 el.child(
-                    self.bar_above(cx)
+                    self.bar_above(bars, live, window, cx)
                         .opacity(bars)
                         .when(live, |el| el.occlude()),
                 )
                 .child(
-                    self.bar_below(video.as_ref(), cx)
+                    self.bar_below(video.as_ref(), bars, live, window, cx)
                         .opacity(bars)
                         .when(live, |el| el.occlude()),
                 )
@@ -433,7 +433,29 @@ impl ImageViewer {
     }
 
     /// Close, and who sent it when.
-    fn bar_above(&self, cx: &mut Context<Self>) -> Div {
+    fn bar_above(
+        &self,
+        opacity: f32,
+        live: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let this = cx.weak_entity();
+        let close = viewer_button(
+            "viewer-close",
+            Icon::Cross,
+            diddy_i18n::t!("Close"),
+            opacity,
+            live,
+        )
+        .render(window, cx, move |_, cx| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        })
+        .unwrap_or_else(|| {
+            round("viewer-close", Icon::Cross, true)
+                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                .into_any_element()
+        });
         let (sender, date) = credit_parts(self.credit.as_ref());
         let title = v_flex()
             .flex_1()
@@ -455,23 +477,46 @@ impl ImageViewer {
             .px(px(MARGIN))
             .gap(px(12.))
             .bg(shade(180.))
-            .child(
-                round("viewer-close", Icon::Cross, true)
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            )
+            .child(close)
             .child(title)
             // As wide as the button, so that the name is in the middle.
             .child(div().flex_none().w(px(TOUCH_TARGET)))
     }
 
     /// Share, save, which one of how many, and reply; over them the controls of a video.
-    fn bar_below(&self, video: Option<&Shown>, cx: &mut Context<Self>) -> Div {
+    fn bar_below(
+        &self,
+        video: Option<&Shown>,
+        opacity: f32,
+        live: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme().clone();
         let shares = sharing(cx).is_some();
         let under_way = self.phone.hand_over.task.as_ref().map(|(goal, _)| *goal);
-        let hands = |id, glyph, goal| {
+        let mut hands = |id, glyph, goal| {
             if under_way == Some(goal) {
                 return busy().into_any_element();
+            }
+            let label = match goal {
+                Goal::Share => diddy_i18n::t!("Share"),
+                Goal::Photos => diddy_i18n::t!("Save"),
+            };
+            let this = cx.weak_entity();
+            let button = viewer_button(id, glyph, label, opacity, live && under_way.is_none());
+            if let Some(button) = button.render(window, cx, move |window, cx| {
+                // A share popover on an iPad needs the bounds of its source button.
+                let side = px(TOUCH_TARGET);
+                let top = window.viewport_size().height
+                    - phone::home_indicator().max(px(10.))
+                    - px(6.)
+                    - side;
+                let from = Bounds::new(gpui::point(px(MARGIN), top), gpui::size(side, side));
+                this.update(cx, |this, cx| this.hand_over(goal, from, cx))
+                    .ok();
+            }) {
+                return button;
             }
             round(id, glyph, under_way.is_none())
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -494,10 +539,26 @@ impl ImageViewer {
                 .into_any_element()
         };
         let reply = self.phone.reply_to.is_some().then(|| {
-            round("viewer-reply", Icon::ReplyArrow, true).on_click(cx.listener(|this, _, _, cx| {
+            let this = cx.weak_entity();
+            let reply = |this: &mut Self, cx: &mut Context<Self>| {
                 this.phone.reply = true;
                 this.close(cx);
-            }))
+            };
+            viewer_button(
+                "viewer-reply",
+                Icon::ReplyArrow,
+                diddy_i18n::t!("Reply"),
+                opacity,
+                live,
+            )
+            .render(window, cx, move |_, cx| {
+                this.update(cx, reply).ok();
+            })
+            .unwrap_or_else(|| {
+                round("viewer-reply", Icon::ReplyArrow, true)
+                    .on_click(cx.listener(move |this, _, _, cx| reply(this, cx)))
+                    .into_any_element()
+            })
         });
         let position =
             self.gallery
@@ -803,6 +864,23 @@ fn line(size: f32, height: f32, color: Hsla) -> Div {
         .text_size(px(size))
         .line_height(px(height))
         .text_color(color)
+}
+
+/// The viewer is dark even when the app is light. UIKit draws on a separate layer,
+/// so it needs the opacity of the viewer's bars as well.
+fn viewer_button(
+    id: &'static str,
+    glyph: Icon,
+    label: &'static str,
+    opacity: f32,
+    enabled: bool,
+) -> phone::glass::Button {
+    let mut button = phone::glass::Button::new(id, glyph, label);
+    button.tint = Some(ON_DARK);
+    button.dark = Some(true);
+    button.opacity = opacity;
+    button.enabled = enabled;
+    button
 }
 
 /// A round button on the picture.

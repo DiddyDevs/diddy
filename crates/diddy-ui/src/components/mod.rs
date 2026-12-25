@@ -26,6 +26,7 @@ mod tooltip;
 mod undo;
 mod unread_badge;
 
+pub(crate) use avatar::initials;
 pub use avatar::{Avatar, presence_color, status_icon};
 pub use button::{Button, ButtonVariant};
 pub use context_menu::ContextMenu;

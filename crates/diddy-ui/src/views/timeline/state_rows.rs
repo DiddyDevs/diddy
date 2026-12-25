@@ -74,6 +74,15 @@ impl TimelineView {
         } else {
             row
         };
+        let row = if ix == 0 && self.under.0 > px(0.) {
+            div()
+                .w_full()
+                .pt(self.under.0)
+                .child(row)
+                .into_any_element()
+        } else {
+            row
+        };
         // Room between the newest message and the composer. A new last row
         // remeasures the one above it (`neighbours`), which drops this again.
         let padding = rows::row_bottom_padding(ix, self.items.len());

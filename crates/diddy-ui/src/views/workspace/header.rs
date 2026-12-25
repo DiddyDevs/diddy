@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::theme::img;
 use diddy_core::{Presence, RoomSummary};
 use gpui::prelude::*;
-use gpui::{Bounds, FontWeight, Pixels, canvas, div, px};
+use gpui::{App, Bounds, Div, FontWeight, Pixels, Point, Window, canvas, div, px};
 
 use super::Workspace;
 use crate::components::press::rounded_press_mark;
@@ -15,6 +15,7 @@ use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
 use crate::profile_model::presence_label;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::views::phone::glass::Button as GlassButton;
 use crate::views::{phone, room_menu, sync_banner};
 
 /// What the header remembers between frames.
@@ -286,17 +287,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let partner = room
-            .is_direct
-            .then_some(room.dm_user_id.as_deref())
-            .flatten();
-        let presence = partner
-            .and_then(|user_id| state.presences.get(user_id))
-            .map(|presence| presence.state);
-        let picture = room.avatar_url.clone().or_else(|| {
-            room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
-                .map(str::to_owned)
-        });
+        let (picture, presence) = self.room_picture(room, cx);
         // A phone says it under the header.
         let in_call = !state.phone && state.calls.shows_call_view(&room.id);
         let participants = in_call.then(|| {
@@ -426,14 +417,14 @@ impl Workspace {
 
     /// The bar over a room on a phone: back, who or what it is, and what one does with it. A tap
     /// on the room shows who is in it.
-    fn render_phone_header(
+    fn phone_room_name(
         &self,
         room: &RoomSummary,
         picture: Option<String>,
         presence: Option<Presence>,
         detail: Option<String>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui::Stateful<Div> {
         const PICTURE: f32 = 34.;
         let theme = cx.theme().clone();
         // Without a connection that is what matters, and there is no bar above that would say it.
@@ -463,7 +454,7 @@ impl Workspace {
                 .child(icon(header_glyph(room), px(18.)).color(theme.muted_foreground))
                 .into_any_element()
         };
-        let who = h_flex()
+        h_flex()
             .id("phone-room")
             .relative()
             .flex_1()
@@ -493,7 +484,82 @@ impl Workspace {
                     })),
             )
             .child(rounded_press_mark(px(10.), theme.ghost_active))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx)))
+    }
+
+    /// The parts of [`Self::render_phone_header`] on glass of the system, over the messages.
+    pub(super) fn render_glass_header(
+        &self,
+        room: &RoomSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let back = GlassButton::new("room-back", Icon::Back, diddy_i18n::t!("Back")).render(
+            window,
+            cx,
+            phone::go_back,
+        )?;
+        let pane = phone::glass::pane("room-name", None, window, cx)?;
+        let this = cx.weak_entity();
+        let info = GlassButton::new("room-menu", Icon::Info, diddy_i18n::t!("More Options"))
+            .render(window, cx, move |_, cx| {
+                this.update(cx, |this, cx| this.open_room_menu(Point::default(), cx))
+                    .ok();
+            })?;
+        let (picture, presence) = self.room_picture(room, cx);
+        let count = count_label(room.is_direct, room.member_count, None, presence);
+        let who = self.phone_room_name(room, picture, presence, count, cx);
+        let who = h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .occlude()
+            .pl(px(5.))
+            .pr(px(16.))
+            .child(div().absolute().inset_0().child(pane))
+            .child(who);
+        let top = phone::insets().top;
+        Some(
+            h_flex()
+                .w_full()
+                .pt(top)
+                .h(top + px(phone::BAR))
+                .px(px(12.))
+                .gap(px(8.))
+                .child(back)
+                .child(who)
+                .child(self.call_button.clone())
+                .child(info),
+        )
+    }
+
+    /// The picture of the room, or of who it is with, and whether they are there.
+    fn room_picture(&self, room: &RoomSummary, cx: &App) -> (Option<String>, Option<Presence>) {
+        let state = self.state.read(cx);
+        let partner = room
+            .is_direct
+            .then_some(room.dm_user_id.as_deref())
+            .flatten();
+        let presence = partner
+            .and_then(|user_id| state.presences.get(user_id))
+            .map(|presence| presence.state);
+        let picture = room.avatar_url.clone().or_else(|| {
+            room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
+                .map(str::to_owned)
+        });
+        (picture, presence)
+    }
+
+    fn render_phone_header(
+        &self,
+        room: &RoomSummary,
+        picture: Option<String>,
+        presence: Option<Presence>,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let who = self.phone_room_name(room, picture, presence, detail, cx);
         // One surface with the messages, no line between them.
         phone::bar(theme.background, &theme)
             .border_b_0()

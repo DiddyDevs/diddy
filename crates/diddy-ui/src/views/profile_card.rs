@@ -436,12 +436,19 @@ fn badge_chip(ix: usize, badge: &Badge, theme: &Theme, view: EntityId, cx: &mut 
         .px_2()
         .py_0p5()
         .rounded_full()
-        .border_1()
-        .border_color(border)
+        .max_w_full()
+        .map(|el| {
+            if theme.cell.is_some() {
+                el.bg(theme.foreground.opacity(0.06))
+                    .text_color(theme.muted_foreground)
+            } else {
+                el.border_1().border_color(border)
+            }
+        })
         .text_xs()
         .children(picture.map(|picture| div().relative().flex_none().size(px(14.)).child(picture)))
         .children(emoji)
-        .child(badge.label().to_owned())
+        .child(div().min_w_0().truncate().child(badge.label().to_owned()))
         .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
         .into_any_element()
 }

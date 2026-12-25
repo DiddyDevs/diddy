@@ -15,7 +15,6 @@ use gpui::{
 };
 
 use super::motion::{self, From};
-use super::press::press_mark;
 use super::sheet::{self, Pulled, SheetHandle, SheetParts};
 use super::{h_flex, icon, kbd, status_icon, v_flex};
 use crate::icons::Icon;
@@ -194,6 +193,15 @@ impl ContextMenu {
             handler: Rc::new(handler),
         }));
         self
+    }
+
+    /// A trailing symbol for a phone action that is text-only in the desktop menu.
+    pub fn phone_icon(self, icon: Icon, cx: &App) -> Self {
+        if crate::state::on_phone(cx) {
+            self.with_last(|item| item.icon = Some(icon))
+        } else {
+            self
+        }
     }
 
     /// A row for a presence, with its mark where others have an icon.
@@ -683,10 +691,6 @@ impl ContextMenu {
         let theme = cx.theme().clone();
         let id = ElementId::from("menu-sheet");
         let handle = SheetHandle::new(&id, window, cx);
-        let icons = self
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some() || item.presence.is_some()));
         let entries: Vec<_> = self
             .entries
             .into_iter()
@@ -704,7 +708,14 @@ impl ContextMenu {
             })
             .collect();
         let dismiss = self.on_dismiss;
-        let line = || div().h(px(1.)).flex_none().bg(theme.border);
+        let line = || {
+            div()
+                .h(px(1.))
+                .mx(px(14.))
+                .my(px(5.))
+                .flex_none()
+                .bg(theme.foreground.opacity(0.10))
+        };
         let groups = groups(&separators)
             .into_iter()
             .enumerate()
@@ -712,9 +723,10 @@ impl ContextMenu {
                 let rows = range.filter_map(|ix| {
                     let item = items[ix].take()?;
                     let (handle, dismiss) = (handle.clone(), dismiss.clone());
-                    Some(sheet_item(ix, item, icons, handle, dismiss, &theme))
+                    Some(sheet_item(ix, item, handle, dismiss, &theme))
                 });
                 v_flex()
+                    .flex_none()
                     .when(at > 0, |el| el.child(line()))
                     .children(rows)
                     .into_any_element()
@@ -729,7 +741,8 @@ impl ContextMenu {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .pb(px(8.))
+            .px(px(6.))
+            .pb(px(12.))
             .children(
                 self.header
                     .map(|header| div().px(px(14.)).pb(px(6.)).child(header)),
@@ -747,7 +760,7 @@ impl ContextMenu {
                 above: self.over_sheet,
                 background: theme.surface_variant,
                 grabber_on_top: false,
-                floating: false,
+                floating: true,
                 children: vec![list.into_any_element()],
             },
             window,
@@ -769,19 +782,24 @@ impl ContextMenu {
 fn sheet_item(
     ix: usize,
     item: Item,
-    icons: bool,
     handle: SheetHandle,
     dismiss: Dismiss,
     theme: &Theme,
 ) -> AnyElement {
     let (color, _, active) = tone_colors(item.tone, theme);
+    // Keep only destructive actions in colour. A check mark carries selection.
+    let color = if matches!(item.tone, Tone::Accent) {
+        theme.foreground
+    } else {
+        color
+    };
     let (handler, keeps_open) = (item.handler, item.keeps_open);
     let glyph = item
         .icon
         .map(|glyph| {
             icon(glyph, px(20.))
                 .filled(item.filled)
-                .color(color.opacity(0.75))
+                .color(color)
                 .into_any_element()
         })
         .or(item
@@ -794,26 +812,24 @@ fn sheet_item(
         .py(px(8.))
         .flex_none()
         .gap(px(14.))
-        .px(px(22.))
-        .when(item.nested, |el| el.pl(px(60.)).min_h(px(42.)))
-        .text_size(px(17.))
-        .line_height(px(22.))
+        .px(px(14.))
+        .rounded(px(18.))
+        .when(item.nested, |el| el.pl(px(36.)))
+        .text_size(fs(16.))
+        .line_height(fs(21.))
         .text_color(color)
         .when(item.pressed, |el| el.bg(active))
-        .children(icons.then(|| {
-            h_flex()
-                .w(px(24.))
-                .flex_none()
-                .justify_center()
-                .children(glyph)
-        }))
         .child(div().flex_1().min_w_0().child(item.label))
         .children(
             item.checked
                 .then(|| icon(Icon::Check, px(20.)).color(theme.primary)),
         )
+        .children(glyph)
         .children(item.submenu)
-        .child(press_mark(theme))
+        .child(super::press::rounded_press_mark(
+            px(18.),
+            theme.ghost_active,
+        ))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
             if keeps_open {

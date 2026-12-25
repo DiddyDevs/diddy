@@ -88,6 +88,9 @@ pub struct Workspace {
     /// Where the composer card was drawn last: clicks on it leave the board
     /// open.
     composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// How high what floats over the top and the bottom of a phone's messages is, the latter
+    /// without what it keeps clear of itself.
+    floating: Rc<Cell<(Pixels, Pixels)>>,
     call_view: Entity<CallView>,
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
@@ -469,6 +472,7 @@ impl Workspace {
             board: None,
             sticker_packs_cache: None,
             composer_bounds: Rc::default(),
+            floating: Rc::default(),
             call_view,
             call_button,
             message_ui: Default::default(),
@@ -782,7 +786,7 @@ impl Workspace {
     fn render_messages(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let composer = match self.render_room_bar(cx) {
             Some(bar) => bar,
-            None => self.render_composer(window, cx).into_any_element(),
+            None => self.render_composer(None, window, cx).into_any_element(),
         };
         v_flex()
             .flex_1()

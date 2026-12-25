@@ -497,6 +497,7 @@ impl ProfileCard {
                     this.copy(id.clone(), Copied::User, cx)
                 }),
             )
+            .phone_icon(Icon::Mention, cx)
             .item(
                 diddy_i18n::t!("Copy User Link"),
                 None,
@@ -504,7 +505,8 @@ impl ProfileCard {
                 on_card(&view, move |this, _, cx| {
                     this.copy(link.clone(), Copied::User, cx)
                 }),
-            );
+            )
+            .phone_icon(Icon::Link, cx);
         if let Some(server) = server_of(&self.user.id) {
             let foreign = own_server.as_deref() != Some(server);
             let (copy, explore, url) = (server.to_owned(), server.to_owned(), server_url(server));
@@ -518,6 +520,7 @@ impl ProfileCard {
                         this.copy(copy.clone(), Copied::Server, cx)
                     }),
                 )
+                .phone_icon(Icon::Server, cx)
                 .item(
                     diddy_i18n::t!("Explore Community"),
                     None,
@@ -526,28 +529,41 @@ impl ProfileCard {
                         cx.emit(ProfileCardEvent::ExploreServer(explore.clone()))
                     }),
                 )
+                .phone_icon(Icon::Explore, cx)
                 .item(
                     diddy_i18n::t!("Open in Browser"),
                     None,
                     false,
                     on_card(&view, move |_, _, cx| cx.open_url(&url)),
-                );
+                )
+                .phone_icon(Icon::External, cx);
             if foreign {
                 menu = menu.danger();
             }
         }
-        if can_invite || !own {
+        if can_invite {
+            menu = menu
+                .separator()
+                .item(
+                    diddy_i18n::t!("Invite to Room"),
+                    None,
+                    false,
+                    on_card(&view, |this, window, cx| this.open_invite(window, cx)),
+                )
+                .phone_icon(Icon::UserPlus, cx);
+        }
+        if !moderation.is_empty() || !own {
             menu = menu.separator();
         }
-        if can_invite {
-            menu = menu.item(
-                diddy_i18n::t!("Invite to Room"),
-                None,
-                false,
-                on_card(&view, |this, window, cx| this.open_invite(window, cx)),
-            );
-        }
         for action in moderation {
+            use diddy_core::moderation::ModerationAction;
+            let sign = match action {
+                ModerationAction::Kick => Icon::ArrowGoRight,
+                ModerationAction::Ban => Icon::NoEntry,
+                ModerationAction::Unban => Icon::Check,
+                ModerationAction::Disinvite => Icon::Cross,
+                ModerationAction::Invite => Icon::UserPlus,
+            };
             menu = menu
                 .item(
                     menu_label(action),
@@ -557,6 +573,7 @@ impl ProfileCard {
                         this.open_moderation(action, window, cx)
                     }),
                 )
+                .phone_icon(sign, cx)
                 .danger();
         }
         if !own {
@@ -570,6 +587,14 @@ impl ProfileCard {
                     None,
                     self.blocking,
                     on_card(&view, |this, _, cx| this.toggle_block(cx)),
+                )
+                .phone_icon(
+                    if blocked {
+                        Icon::Check
+                    } else {
+                        Icon::Prohibited
+                    },
+                    cx,
                 )
                 .danger();
         }

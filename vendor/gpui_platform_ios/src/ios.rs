@@ -5,9 +5,11 @@ mod display;
 mod events;
 mod feedback;
 mod files;
+mod native_views;
 mod notifications;
 mod platform;
 mod rules;
+mod split;
 mod text_input;
 mod window;
 

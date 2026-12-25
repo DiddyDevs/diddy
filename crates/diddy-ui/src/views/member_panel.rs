@@ -11,6 +11,7 @@ use gpui::{
     WeakEntity, Window, div, px, uniform_list,
 };
 
+use super::phone;
 use super::user_menu::{message_user, user_menu};
 use crate::components::bounce::bounce;
 use crate::components::{
@@ -398,6 +399,7 @@ impl MemberPanel {
                         .items_end()
                         .pb(px(6.))
                         .text_size(fs(font_size::CAPTION2))
+                        .when(theme.cell.is_some(), |el| el.h(fs(50.)).text_size(fs(13.)))
                         .line_height(fs(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
@@ -467,24 +469,30 @@ impl MemberPanel {
                 .hover(|el| el.opacity(0.8))
                 .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
         });
-        let field = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h(fs(36.))
-            .pl(px(10.))
-            .pr(px(6.))
-            .gap(px(8.))
-            .overflow_hidden()
-            .rounded(radius::CONTROL)
-            .bg(theme.surface_variant)
-            .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .children(chip);
+        let phone = theme.cell.is_some();
+        let field = if phone {
+            phone::search_field(theme)
+        } else {
+            h_flex()
+                .h(fs(36.))
+                .pl(px(10.))
+                .gap(px(8.))
+                .rounded(radius::CONTROL)
+                .bg(theme.surface_variant)
+                .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
+        }
+        .flex_1()
+        .min_w_0()
+        .pr(px(6.))
+        .overflow_hidden()
+        .child(div().flex_1().min_w_0().child(self.search.clone()))
+        .children(chip);
         let view = cx.weak_entity();
         h_flex()
             .flex_none()
             .px(px(8.))
             .pt(px(8.))
+            .when(phone, |el| el.pl(px(16.)).pr(px(10.)).pt(px(6.)))
             .gap(px(4.))
             .child(field)
             .child(
@@ -595,6 +603,7 @@ fn render_member(
 ) -> AnyElement {
     state.update(cx, |state, cx| state.ensure_profile(&member.user_id, cx));
     let state = state.read(cx);
+    let phone = state.phone;
     let profile = state.profile(&member.user_id);
     let status = profile
         .and_then(|p| p.diddy.as_ref())
@@ -624,7 +633,7 @@ fn render_member(
         .seed(member.user_id.clone())
         .place(crate::avatar_motion_model::AvatarPlace::MemberList)
         .image(member.avatar_url.clone())
-        .size(AVATAR_SIZE)
+        .size(if phone { px(38.) } else { AVATAR_SIZE })
         .presence_ring(theme.side_panel);
     let avatar = match member_badge(shown_presence(matrix, status)) {
         Some(presence) => avatar.presence(presence),
@@ -690,6 +699,7 @@ fn render_member(
                     }),
                 ),
         );
+    let corner = if phone { px(14.) } else { radius::CONTROL };
     let element = h_flex()
         .id(("member", row.index))
         .group("member-row")
@@ -698,14 +708,15 @@ fn render_member(
         .w_full()
         .px(px(8.))
         .gap(px(10.))
-        .rounded(radius::CONTROL)
+        .rounded(corner)
+        .when(phone, |el| el.h(fs(46.)))
         .when(row.selected, |el| el.bg(active))
         .when(plate.is_some(), |el| el.overflow_hidden())
         .children(plate.map(|plate| {
             super::profile_decor::nameplate_backdrop(
                 &plate,
                 theme.sidebar,
-                radius::CONTROL,
+                corner,
                 panel.entity_id(),
                 cx,
             )
@@ -752,8 +763,15 @@ fn render_member(
                     .tooltip(move |_, cx| Tooltip::text(tag.clone(), cx)),
             )
         })
-        .child(actions);
-    focus::control(element, theme)
+        .when(!phone, |el| el.child(actions))
+        .when(phone, |el| {
+            el.child(crate::components::press::rounded_press_mark(
+                corner,
+                theme.ghost_active,
+            ))
+        });
+    // Keep uniform_list rows the same height, including the group headings.
+    let element = focus::control(element, theme)
         .cursor_pointer()
         .hover(move |el| el.bg(if row.selected { active } else { hover }))
         .on_click(move |_, _, cx| {
@@ -768,7 +786,16 @@ fn render_member(
             })
             .ok();
         })
-        .into_any_element()
+        .into_any_element();
+    if phone {
+        div()
+            .h(fs(50.))
+            .pt(fs(2.))
+            .child(element)
+            .into_any_element()
+    } else {
+        element
+    }
 }
 
 /// Three dots in a pill: the member is typing.
@@ -819,6 +846,33 @@ impl Render for MemberPanel {
         let title_tooltip =
             SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
         let phone = self.state.read(cx).phone;
+        let back = phone::back_button(cx).map(|back| {
+            phone::glass::Button::new("members-back", Icon::Back, diddy_i18n::t!("Back"))
+                .render(window, cx, phone::go_back)
+                .unwrap_or_else(|| back.into_any_element())
+        });
+        let invite = can_invite.then(|| {
+            let view = cx.weak_entity();
+            let open = move |cx: &mut App| {
+                view.update(cx, |_, cx| cx.emit(MemberPanelEvent::Invite))
+                    .ok();
+            };
+            if phone {
+                let show = open.clone();
+                if let Some(button) = phone::glass::Button::new(
+                    "members-invite",
+                    Icon::UserPlus,
+                    diddy_i18n::t!("Invite"),
+                )
+                .render(window, cx, move |_, cx| show(cx))
+                {
+                    return button;
+                }
+            }
+            IconButton::new("member-invite", Icon::UserPlus, diddy_i18n::t!("Invite"))
+                .on_click(move |_, _, cx| open(cx))
+                .into_any_element()
+        });
         let search = self.render_search(&theme, cx);
         let filter_chip = self.render_filter_chip(&theme, cx);
 
@@ -835,8 +889,8 @@ impl Render for MemberPanel {
             })
             .bg(theme.side_panel)
             .child(
-                match crate::views::phone::back_button(cx) {
-                    Some(back) => crate::views::phone::bar(theme.side_panel, &theme).child(back),
+                match back {
+                    Some(back) => phone::bar(theme.side_panel, &theme).px(px(12.)).child(back),
                     None => h_flex()
                         .h(HEADER_HEIGHT)
                         .flex_none()
@@ -849,6 +903,7 @@ impl Render for MemberPanel {
                 .child(
                     h_flex()
                         .id("member-title")
+                        .when(phone, |el| el.justify_center())
                         .flex_1()
                         .min_w_0()
                         .gap(px(8.))
@@ -865,17 +920,9 @@ impl Render for MemberPanel {
                                 .child(compact_count(joined)),
                         ),
                 )
-                .when(can_invite, |el| {
-                    el.child(
-                        IconButton::new("member-invite", Icon::UserPlus, diddy_i18n::t!("Invite"))
-                            .on_click({
-                                let view = cx.weak_entity();
-                                move |_, _, cx| {
-                                    view.update(cx, |_, cx| cx.emit(MemberPanelEvent::Invite))
-                                        .ok();
-                                }
-                            }),
-                    )
+                .children(invite)
+                .when(phone && !can_invite, |el| {
+                    el.child(div().flex_none().w(px(44.)))
                 })
                 // The way back is at the start on a phone.
                 .when(!phone, |el| {
@@ -912,7 +959,7 @@ impl Render for MemberPanel {
                         .into(),
                 )
             }))
-            .child(div().h(px(8.)).flex_none())
+            .when(!phone, |el| el.child(div().h(px(8.)).flex_none()))
             .child(body)
             .children(self.render_menu(cx))
     }

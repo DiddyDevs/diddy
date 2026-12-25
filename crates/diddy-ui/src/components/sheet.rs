@@ -20,7 +20,7 @@ use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::phone;
 
 /// The corners at the top.
-pub(crate) const CORNER: f32 = 24.;
+pub(crate) const CORNER: f32 = 30.;
 
 /// How high the grabber and the bar under it are.
 const BAR: f32 = 64.;
@@ -149,7 +149,7 @@ pub(crate) struct SheetParts {
     pub background: gpui::Hsla,
     /// The grabber lies on the content, such as a picture up to the sheet's edge.
     pub grabber_on_top: bool,
-    /// A card of its own clear of the edges, which draws its surface and grabber itself.
+    /// Short action lists float clear of the home indicator. Forms and profiles dock to the bottom.
     pub floating: bool,
     pub children: Vec<AnyElement>,
 }
@@ -160,7 +160,7 @@ pub(crate) fn grabber(theme: &Theme) -> Div {
         .flex_none()
         .self_center()
         .my(px(8.))
-        .w(px(38.))
+        .w(px(36.))
         .h(px(5.))
         .rounded_full()
         .bg(theme.foreground.opacity(0.2))
@@ -188,6 +188,7 @@ pub(crate) fn sheet(
         floating,
         children,
     } = parts;
+    let has_preview = above.is_some();
     let state = handle.0.clone();
     let level = state.read(cx).level;
     let (down, moving, closed) = state.update(cx, |state, _| {
@@ -206,6 +207,19 @@ pub(crate) fn sheet(
         window.defer(cx, move |window, cx| closed(window, cx));
     }
 
+    // Give stacked menus separate views. Reusing the same native view twice in a frame
+    // would leave the upper menu transparent. Deep stacks keep an opaque surface.
+    let glass = if floating {
+        let id = match level {
+            1 => Some("actions"),
+            2 => Some("actions-above"),
+            3 => Some("actions-top"),
+            _ => None,
+        };
+        id.and_then(|id| phone::glass::pane(id, Some(CORNER), window, cx))
+    } else {
+        None
+    };
     let grabber = grabber(&theme);
     let card = v_flex()
         .relative()
@@ -213,6 +227,13 @@ pub(crate) fn sheet(
         .max_h_full()
         .when(full, |el| el.h_full())
         .when(!floating, |el| el.rounded_t(px(CORNER)).bg(background))
+        .when(floating, |el| {
+            let el = el.rounded(px(CORNER));
+            match glass {
+                Some(pane) => el.child(div().absolute().inset_0().child(pane)),
+                None => el.bg(background),
+            }
+        })
         .text_color(theme.foreground)
         .occlude()
         // Its colour goes on behind the round corners of the keyboard. What fills the screen
@@ -221,9 +242,7 @@ pub(crate) fn sheet(
             el.pb(insets.bottom)
         })
         .map(|el| {
-            if floating {
-                el.children(children)
-            } else if grabber_on_top {
+            if grabber_on_top {
                 let above = div().absolute().top_0().left_0().w_full();
                 el.children(children)
                     .child(above.flex().flex_col().child(grabber))
@@ -252,6 +271,13 @@ pub(crate) fn sheet(
         .when_some(on_outside, |el, close| el.on_click(close))
         // Some of what is behind it stays in view, so one sees where one is.
         .pt(insets.top + px(10.))
+        .when(floating, |el| {
+            el.px(px(12.)).pb(if insets.keyboard {
+                insets.bottom + px(8.)
+            } else {
+                insets.bottom.max(px(12.))
+            })
+        })
         .children(above.map(|above| {
             let shown = 1. - down;
             div()
@@ -269,6 +295,9 @@ pub(crate) fn sheet(
             div()
                 .w_full()
                 .max_h_full()
+                // Reserve room for the lifted message and the reaction strip. The list
+                // of actions can scroll, and the strip must stay reachable.
+                .when(has_preview, |el| el.max_h(gpui::relative(0.60)))
                 .when(full, |el| el.h_full())
                 .flex()
                 .flex_col()
@@ -454,6 +483,7 @@ impl RenderOnce for PopoverSheet {
             div().id(self.id),
             SheetParts {
                 handle,
+                floating: matches!(self.pulled, Pulled::Anywhere),
                 pulled: self.pulled,
                 close: Some(self.close),
                 outside: true,
@@ -461,7 +491,6 @@ impl RenderOnce for PopoverSheet {
                 above: None,
                 background,
                 grabber_on_top: false,
-                floating: false,
                 children: vec![self.content],
             },
             window,
