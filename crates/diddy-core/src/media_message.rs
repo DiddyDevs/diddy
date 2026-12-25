@@ -8,9 +8,10 @@ use diddy_i18n::t;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
+use futures_util::StreamExt as _;
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
 };
@@ -37,6 +38,10 @@ const SMALL_IMAGE: u64 = 512 * 1024;
 const ANIMATED_PREVIEW_MAX: u64 = 12 * 1024 * 1024;
 /// Largest side asked of the server for a preview thumbnail (2× for HiDPI).
 const PREVIEW_PIXELS: u32 = 640;
+/// How many files are read, scaled and hashed at once when several are sent.
+const PREPARED_AT_ONCE: usize = 3;
+/// How much of them is held in memory for that. A bigger file is prepared on its own.
+const PREPARED_MIB: u32 = 64;
 /// The biggest file downloaded after the server could not scale it, in case
 /// it is a HEIC under another name.
 const HEIC_FALLBACK_MAX: u64 = 20 * 1024 * 1024;
@@ -773,6 +778,52 @@ pub struct AttachmentRequest {
     pub spoiler: bool,
 }
 
+/// What a file of `bytes` takes of [`PREPARED_MIB`].
+fn prepared_weight(bytes: u64) -> u32 {
+    u32::try_from(bytes / (1024 * 1024) + 1)
+        .unwrap_or(u32::MAX)
+        .min(PREPARED_MIB)
+}
+
+/// Sends `items`, each with its weight, one after another in their order, while the next ones are
+/// prepared already: at most [`PREPARED_AT_ONCE`], and no more than weigh [`PREPARED_MIB`]
+/// together. One that fails is reported with its index and does not stop the others.
+async fn prepare_ahead<T, P, Preparing, Sending>(
+    items: Vec<(u32, T)>,
+    prepare: impl Fn(T) -> Preparing,
+    send: impl Fn(P) -> Sending,
+    failed: impl Fn(usize, anyhow::Error),
+) where
+    Preparing: Future<Output = Result<P>>,
+    Sending: Future<Output = Result<()>>,
+{
+    let memory = Arc::new(tokio::sync::Semaphore::new(PREPARED_MIB as usize));
+    // Taken in the order of the items, so the one that is sent next never waits for a later one.
+    let admitted = futures_util::stream::iter(items.into_iter().enumerate()).then(
+        |(index, (weight, item))| {
+            let memory = memory.clone();
+            async move { (index, item, memory.acquire_many_owned(weight).await.ok()) }
+        },
+    );
+    let mut prepared = std::pin::pin!(
+        admitted
+            .map(|(index, item, held)| {
+                let preparing = prepare(item);
+                async move { (index, preparing.await, held) }
+            })
+            .buffered(PREPARED_AT_ONCE)
+    );
+    while let Some((index, prepared, _held)) = prepared.next().await {
+        let sent = match prepared {
+            Ok(prepared) => send(prepared).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = sent {
+            failed(index, err);
+        }
+    }
+}
+
 /// Everything needed for the upload, computed off the async runtime.
 struct Prepared {
     filename: String,
@@ -780,6 +831,39 @@ struct Prepared {
     bytes: Vec<u8>,
     info: AttachmentInfo,
     thumbnail: Option<Thumbnail>,
+}
+
+/// What [`Core::send_prepared`] needs of a request besides the file.
+struct Outgoing {
+    caption: Option<String>,
+    in_reply_to: Option<String>,
+    mentions: Vec<crate::Mention>,
+    spoiler: bool,
+}
+
+/// [`prepare`] off the async runtime.
+async fn prepare_request(
+    request: AttachmentRequest,
+    max_size: Option<u64>,
+) -> Result<(Outgoing, Prepared)> {
+    let AttachmentRequest {
+        source,
+        caption,
+        in_reply_to,
+        mentions,
+        spoiler,
+    } = request;
+    let prepared = crate::tasks::task::spawn_blocking(move || prepare(source, max_size))
+        .await
+        .map_err(crate::tasks::error)
+        .context("preparing the file was interrupted")??;
+    let outgoing = Outgoing {
+        caption,
+        in_reply_to,
+        mentions,
+        spoiler,
+    };
+    Ok((outgoing, prepared))
 }
 
 fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
@@ -938,18 +1022,54 @@ impl Core {
         })
     }
 
-    /// Uploads a file as a message of the room (encrypted in encrypted rooms).
-    /// The message shows up as a local echo with upload progress right away.
-    pub fn send_attachment(&self, room_id: String, request: AttachmentRequest) -> CoreFuture<()> {
+    /// Uploads files as messages of the room (encrypted in encrypted rooms), in
+    /// the order given. The messages show up as local echoes with upload
+    /// progress right away. Yields the files that failed before that, by their
+    /// index, and closes when all are on their way.
+    pub fn send_attachments(
+        &self,
+        room_id: String,
+        requests: Vec<AttachmentRequest>,
+    ) -> async_channel::Receiver<(usize, anyhow::Error)> {
+        let (failures, failed) = async_channel::unbounded();
+        let core = self.clone();
+        self.spawn(async move {
+            let max = core.max_upload_size().await.ok().flatten();
+            let mut items = Vec::with_capacity(requests.len());
+            for request in requests {
+                let bytes = match &request.source {
+                    AttachmentSource::Bytes { bytes, .. } => bytes.len() as u64,
+                    // Unreadable: preparing it says so.
+                    AttachmentSource::Path(path) => crate::tasks::fs::metadata(path)
+                        .await
+                        .map_or(0, |metadata| metadata.len()),
+                };
+                items.push((prepared_weight(bytes), request));
+            }
+            prepare_ahead(
+                items,
+                |request| prepare_request(request, max),
+                |prepared| core.send_prepared(room_id.clone(), prepared),
+                |index, err| {
+                    // An error means nobody shows it any more.
+                    let _ = failures.try_send((index, err));
+                },
+            )
+            .await;
+        });
+        failed
+    }
+
+    /// Hands a file to the send queue of the room, which uploads it.
+    fn send_prepared(
+        &self,
+        room_id: String,
+        (request, prepared): (Outgoing, Prepared),
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
-            let max = core.max_upload_size().await.ok().flatten();
-            let prepared = crate::tasks::task::spawn_blocking(move || prepare(request.source, max))
-                .await
-                .map_err(crate::tasks::error)
-                .context("preparing the file was interrupted")??;
             let (timeline, _) = core.timeline_for(&room_id).await?;
             let (caption, mentions) = match request
                 .caption
@@ -1010,6 +1130,97 @@ mod tests {
 
     fn plain(uri: &str) -> MediaSourceRef {
         MediaSourceRef::Plain(uri.to_owned())
+    }
+
+    /// Lets every task that can go on do so.
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn files_are_prepared_together_and_sent_in_their_order() {
+        use std::cell::RefCell;
+
+        let gates: Vec<_> = (0..5).map(|_| tokio::sync::Notify::new()).collect();
+        let started = RefCell::new(Vec::new());
+        let sent = RefCell::new(Vec::new());
+        let failures = RefCell::new(Vec::new());
+        let batch = prepare_ahead(
+            (0..5).map(|item| (1, item)).collect(),
+            |item: usize| {
+                started.borrow_mut().push(item);
+                let gate = &gates[item];
+                async move {
+                    gate.notified().await;
+                    anyhow::ensure!(item != 1, "unreadable");
+                    Ok(item)
+                }
+            },
+            |item| {
+                sent.borrow_mut().push(item);
+                async move {
+                    anyhow::ensure!(item != 3, "no room");
+                    Ok(())
+                }
+            },
+            |index, err| failures.borrow_mut().push((index, err.to_string())),
+        );
+        let release = async {
+            settle().await;
+            assert_eq!(*started.borrow(), [0, 1, 2], "three at once");
+            for gate in gates[1..].iter().rev() {
+                gate.notify_one();
+            }
+            settle().await;
+            assert!(sent.borrow().is_empty(), "the first one is still missing");
+            assert_eq!(started.borrow().len(), PREPARED_AT_ONCE);
+            gates[0].notify_one();
+        };
+        futures_util::future::join(batch, release).await;
+        assert_eq!(*sent.borrow(), [0, 2, 3, 4]);
+        assert_eq!(
+            *failures.borrow(),
+            [(1, "unreadable".to_owned()), (3, "no room".to_owned())]
+        );
+    }
+
+    #[tokio::test]
+    async fn big_files_are_prepared_one_at_a_time() {
+        use std::cell::Cell;
+
+        let mib = 1024 * 1024;
+        let sizes = [1, 500 * mib, 40 * mib, 30 * mib, 2 * mib, 0];
+        let (held, most) = (Cell::new(0), Cell::new(0));
+        let done = Cell::new(0);
+        prepare_ahead(
+            sizes
+                .into_iter()
+                .map(|bytes| (prepared_weight(bytes), prepared_weight(bytes)))
+                .collect(),
+            |weight| {
+                held.set(held.get() + weight);
+                most.set(most.get().max(held.get()));
+                async move {
+                    tokio::task::yield_now().await;
+                    Ok(weight)
+                }
+            },
+            |weight| {
+                let (held, done) = (&held, &done);
+                async move {
+                    tokio::task::yield_now().await;
+                    held.set(held.get() - weight);
+                    done.set(done.get() + 1);
+                    Ok(())
+                }
+            },
+            |_, err| panic!("{err}"),
+        )
+        .await;
+        assert_eq!(done.get(), sizes.len());
+        assert!(most.get() <= PREPARED_MIB, "{} MiB at once", most.get());
     }
 
     #[test]
