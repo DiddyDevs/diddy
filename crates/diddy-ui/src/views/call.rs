@@ -80,9 +80,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &ToggleSound, cx| press_sound(&AppState::global(cx), cx));
 }
 
-/// Repaint rate while video is on screen, matching the capped frame rate of
-/// the media side.
-const REPAINT_INTERVAL: Duration = Duration::from_millis(66);
+/// How often to look for a new frame while video is on screen, matching the
+/// capped frame rate of the media side.
+const REPAINT_INTERVAL: Duration = Duration::from_millis(33);
+/// How long to paint nothing while none comes. Painting is what asks for frames,
+/// and a video nobody asks for is stopped after a few seconds.
+const LONGEST_STILL: Duration = Duration::from_secs(1);
 
 /// What a call command that failed says, and what it was about.
 type Failed = (String, Option<CallFailure>);
@@ -474,21 +477,28 @@ impl CallView {
         self.stream.show(None);
     }
 
-    /// Frames arrive outside GPUI's knowledge, so while video is shown the
-    /// view repaints on a timer.
+    /// Frames arrive outside GPUI's knowledge, so while video is shown a timer
+    /// looks for them. A shared screen on which nothing moves sends hardly any.
     fn ensure_repaint(&mut self, cx: &mut Context<Self>) {
         if self.repainting || !self.state.read(cx).calls.has_video(self.preview_hidden) {
             return;
         }
         self.repainting = true;
         cx.spawn(async move |this, cx| {
+            let mut painted = Instant::now();
             loop {
                 cx.background_executor().timer(REPAINT_INTERVAL).await;
                 let keep_going = this
                     .update(cx, |this, cx| {
-                        let more = this.state.read(cx).calls.has_video(this.preview_hidden);
+                        let calls = &this.state.read(cx).calls;
+                        let more = calls.has_video(this.preview_hidden);
                         if more {
-                            cx.notify();
+                            if calls.video_news(this.preview_hidden)
+                                || painted.elapsed() >= LONGEST_STILL
+                            {
+                                painted = Instant::now();
+                                cx.notify();
+                            }
                         } else {
                             this.repainting = false;
                         }

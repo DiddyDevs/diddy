@@ -20,7 +20,7 @@ use tracing::warn;
 use super::membership::power_level;
 use super::senders::{announcements, state_values};
 use super::{Core, CoreEvent};
-use crate::membership::{MemberSummary, Membership, RoomMembers};
+use crate::membership::{MemberSummary, Membership, RoomMembers, shown_name};
 use crate::room_settings::{
     RoleTagCache, has_state_type, local_role_tags, role_tags, watch_role_tags,
 };

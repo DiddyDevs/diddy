@@ -10,8 +10,9 @@ use crate::view::{Drawn, VideoFrame};
 mod scale;
 use scale::{Plane, scale};
 
-/// How often the UI should repaint video, in milliseconds.
-pub const FRAME_INTERVAL_MS: u64 = 66;
+/// The shortest time between two pictures of a video that the UI paints, in
+/// milliseconds: 30 a second, as many as cameras send.
+pub const FRAME_INTERVAL_MS: u64 = 33;
 
 /// A borrowed I420 image with arbitrary row strides.
 pub struct I420<'a> {

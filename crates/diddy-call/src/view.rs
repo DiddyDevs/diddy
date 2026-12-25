@@ -52,6 +52,8 @@ struct SlotState {
     /// Counts the viewers that went away.
     viewer: u32,
     frame: Option<VideoFrame>,
+    /// The frame came after [`FrameSlot::take_news`] was last asked.
+    news: bool,
     /// Told about every request.
     media: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -70,6 +72,7 @@ impl FrameSlot {
         let mut state = self.lock();
         state.requested = None;
         state.frame = Some(frame);
+        state.news = true;
     }
 
     /// Stores the frame prepared for `request`. One that came meanwhile, for
@@ -85,6 +88,15 @@ impl FrameSlot {
             state.requested = None;
         }
         state.frame = Some(frame);
+        state.news = true;
+    }
+
+    /// Whether a frame came that nobody has painted, once for each: one that
+    /// nobody takes, because its tile is scrolled away, is no reason to go on
+    /// painting.
+    pub fn take_news(&self) -> bool {
+        let mut state = self.lock();
+        std::mem::take(&mut state.news) && state.frame.is_some()
     }
 
     /// Asks for the next frame, for a picture that is `drawn` like this. Only
@@ -529,6 +541,18 @@ mod tests {
         assert!(!slot.requested());
         assert!(slot.take_latest().is_some());
         assert!(!slot.requested());
+    }
+
+    #[test]
+    fn a_new_frame_is_news_once_unless_it_was_taken_already() {
+        let slot = FrameSlot::new();
+        assert!(!slot.take_news());
+        slot.publish(frame(1));
+        assert!(slot.take_news());
+        assert!(!slot.take_news(), "nobody took it, and it is not new");
+        slot.publish(frame(2));
+        assert!(slot.take_latest().is_some());
+        assert!(!slot.take_news(), "painted for another reason");
     }
 
     #[test]

@@ -107,6 +107,7 @@ enum Command {
     },
     ScreenShare {
         source: Option<ShareSource>,
+        smooth: bool,
         reply: oneshot::Sender<Result<()>>,
     },
     StopScreenShare,
@@ -201,9 +202,18 @@ impl CallHandle {
 
     /// Shares `source`, or the default screen (on Wayland: the one picked in
     /// the desktop portal).
-    pub async fn start_screen_share(&self, source: Option<ShareSource>) -> Result<()> {
-        self.request(|reply| Command::ScreenShare { source, reply })
-            .await
+    /// Shares `source`, with twice the frames if the motion is to be `smooth`.
+    pub async fn start_screen_share(
+        &self,
+        source: Option<ShareSource>,
+        smooth: bool,
+    ) -> Result<()> {
+        self.request(|reply| Command::ScreenShare {
+            source,
+            smooth,
+            reply,
+        })
+        .await
     }
 
     pub fn stop_screen_share(&self) -> Result<()> {
@@ -311,10 +321,11 @@ pub async fn list_camera_devices() -> Result<Vec<MediaDevice>> {
 async fn start_capture(
     track: Arc<dyn matrix_rtc_transport::LocalTrackHandle>,
     source: Option<ShareSource>,
+    interval: Duration,
 ) -> Result<ScreenCapture> {
     #[cfg(target_os = "ios")]
     {
-        let _ = source;
+        let _ = (source, interval);
         ScreenCapture::of_this_phone(track)
     }
     #[cfg(not(target_os = "ios"))]
@@ -324,7 +335,7 @@ async fn start_capture(
         if std::env::var_os("DIDDY_TEST_PHONE_SCREEN").is_some() {
             return ScreenCapture::of_this_phone(track);
         }
-        ScreenCapture::start(track, source).await
+        ScreenCapture::start(track, source, interval).await
     }
 }
 
@@ -952,8 +963,12 @@ impl Actor {
                 self.volumes.insert((member, screen_share), volume);
                 self.apply_volumes();
             }
-            Command::ScreenShare { source, reply } => {
-                let result = self.start_screen_share(source).await;
+            Command::ScreenShare {
+                source,
+                smooth,
+                reply,
+            } => {
+                let result = self.start_screen_share(source, smooth).await;
                 let _ = reply.send(result);
                 self.publish();
             }
@@ -1180,7 +1195,13 @@ impl Actor {
         Ok(())
     }
 
-    async fn start_screen_share(&mut self, source: Option<ShareSource>) -> Result<()> {
+    async fn start_screen_share(
+        &mut self,
+        source: Option<ShareSource>,
+        smooth: bool,
+    ) -> Result<()> {
+        // The recording of a phone has a pace of its own.
+        let smooth = smooth && !cfg!(target_os = "ios");
         if self.screen.is_some() {
             return Ok(());
         }
@@ -1189,10 +1210,10 @@ impl Actor {
             bail!(CallFailure::CallEnded);
         };
         let track = call
-            .publish(share_quality::share_publish_options())
+            .publish(share_quality::share_publish_options(smooth))
             .await
             .context(CallFailure::PublishScreenShare)?;
-        match start_capture(track.clone(), source).await {
+        match start_capture(track.clone(), source, share_quality::share_interval(smooth)).await {
             Ok(capture) => {
                 self.screen = Some(Screen { capture });
                 self.sync_system_sound().await;

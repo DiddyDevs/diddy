@@ -275,7 +275,7 @@ async fn share_memory() {
     options.simulcast = match std::env::var("LK_SIMULCAST").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
-        _ => share_quality::share_publish_options().simulcast,
+        _ => share_quality::share_publish_options(false).simulcast,
     };
     publisher
         .local_participant()
