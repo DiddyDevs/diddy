@@ -20,6 +20,7 @@ use super::pages::{GeneralPart, RoomKind, general_parts};
 use super::{Partner, RoomSettingsDialog};
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::native::FieldKind;
+use crate::space_access_model::{allowed_spaces, join_options, space_members_notes, space_names};
 use crate::theme::ActiveTheme as _;
 use crate::views::room_menu::mode_label;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
@@ -514,7 +515,18 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = settings.join_rule;
-        let options = join_options(settings.knock_supported, current);
+        let support = settings.join_support;
+        let allowed = &settings.allowed;
+        let state = self.state.read(cx);
+        let spaces = allowed_spaces(
+            &settings.room_id,
+            allowed,
+            &settings.declared_parents,
+            &state.spaces,
+            &state.rail,
+        );
+        let names = space_names(&spaces, &state.spaces, &state.rooms);
+        let options = join_options(support, !spaces.is_empty(), current);
         let selected = options
             .iter()
             .position(|option| *option == current)
@@ -531,19 +543,20 @@ impl RoomSettingsDialog {
             let handler = Self::index_handler(cx, move |this, index, cx| {
                 let rule = options[index];
                 if rule != current {
-                    this.change(RoomChange::JoinRule(rule), cx);
+                    let spaces = spaces.clone();
+                    this.change(RoomChange::JoinRule { rule, spaces }, cx);
                 }
             });
             kit::select(cx, window, "room-join-rule", &labels, selected, handler)
         };
         let (title, description) = join_wording(is_space);
-        let note = join_note(current);
-        kit::row(
-            cx,
-            title,
-            describe(Some(description), note.into_iter().chain(denial)),
-            Some(control),
-        )
+        let members = space_members_notes(current, support, allowed, &names);
+        let notes = members
+            .iter()
+            .map(String::as_str)
+            .chain(join_note(current))
+            .chain(denial);
+        kit::row(cx, title, describe(Some(description), notes), Some(control))
     }
 
     fn history_row(
@@ -926,21 +939,6 @@ fn is_untouched(typed: &str, previous: Option<&str>) -> bool {
     previous.is_none_or(|previous| typed.trim() == previous.trim())
 }
 
-/// The join rules to choose from. "Knock & Invite" needs a room version that
-/// knows it, unless it is already set. A rule set elsewhere that cannot be
-/// chosen here is listed while it is the current one, so the select shows it.
-fn join_options(knock_supported: bool, current: JoinRuleSetting) -> Vec<JoinRuleSetting> {
-    let mut options = vec![JoinRuleSetting::Invite];
-    if knock_supported || current == JoinRuleSetting::Knock {
-        options.push(JoinRuleSetting::Knock);
-    }
-    options.push(JoinRuleSetting::Public);
-    if !options.contains(&current) {
-        options.push(current);
-    }
-    options
-}
-
 /// Title and description of the join rule row.
 fn join_wording(is_space: bool) -> (&'static str, &'static str) {
     if is_space {
@@ -962,15 +960,13 @@ fn join_label(rule: JoinRuleSetting) -> &'static str {
         JoinRuleSetting::Knock => diddy_i18n::t!("Knock & Invite"),
         JoinRuleSetting::Public => diddy_i18n::t!("Public"),
         JoinRuleSetting::Restricted => diddy_i18n::t!("Space Members"),
+        JoinRuleSetting::KnockRestricted => diddy_i18n::t!("Space Members or Knock"),
         JoinRuleSetting::Other => diddy_i18n::t!("Unsupported"),
     }
 }
 
 fn join_note(rule: JoinRuleSetting) -> Option<&'static str> {
     match rule {
-        JoinRuleSetting::Restricted => Some(diddy_i18n::t!(
-            "Currently members of certain spaces can join. Choosing another option replaces that."
-        )),
         JoinRuleSetting::Other => Some(diddy_i18n::t!(
             "The current rule is one Diddy does not know."
         )),
@@ -1069,21 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn asking_to_join_is_offered_only_where_it_works() {
-        use JoinRuleSetting::{Invite, Knock, Public};
-        assert_eq!(join_options(true, Invite), [Invite, Knock, Public]);
-        assert_eq!(join_options(false, Public), [Invite, Public]);
-        assert_eq!(join_options(false, Knock), [Invite, Knock, Public]);
-    }
-
-    #[test]
-    fn a_rule_from_elsewhere_is_listed_only_while_it_is_set() {
-        use JoinRuleSetting::{Invite, Other, Public, Restricted};
-        assert_eq!(
-            join_options(false, Restricted),
-            [Invite, Public, Restricted]
-        );
-        assert_eq!(join_options(false, Other), [Invite, Public, Other]);
+    fn a_visibility_from_elsewhere_is_listed_only_while_it_is_set() {
         assert_eq!(history_options(HistorySetting::Joined).len(), 4);
         assert_eq!(
             history_options(HistorySetting::Other).last(),

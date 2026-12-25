@@ -408,6 +408,18 @@ fn space_and_sub_spaces<'a>(
     out
 }
 
+/// The IDs of a space and the joined ones below it; none for an unknown space.
+pub fn space_and_below(id: &str, spaces: &[SpaceSummary]) -> Vec<String> {
+    let by_id: HashMap<_, _> = spaces.iter().map(|s| (s.id.as_str(), s)).collect();
+    let Some(root) = by_id.get(id) else {
+        return Vec::new();
+    };
+    space_and_sub_spaces(root, &by_id)
+        .into_iter()
+        .map(|space| space.id.clone())
+        .collect()
+}
+
 fn push_category<'a>(
     space: &'a SpaceSummary,
     lookup: &Lookup<'a, '_>,

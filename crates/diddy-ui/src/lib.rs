@@ -118,6 +118,7 @@ mod settings_sync;
 mod soundboard_hotkeys;
 mod soundboard_hotkeys_model;
 mod soundboard_sync;
+mod space_access_model;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
