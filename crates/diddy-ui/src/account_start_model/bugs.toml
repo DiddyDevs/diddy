@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "account-start-any-core-counts"
+file = "account_start_model.rs"
+find = "*waits == serial"
+plant = "true"
+rule = "an account starts only when the one before has started or waited long enough"
+
+[[bug]]
+name = "account-start-one-the-user-opened"
+file = "account_start_model.rs"
+find = "!self.opened.iter().any(|opened| opened == id)"
+plant = "true"
+rule = "no account runs twice"
+
+[[bug]]
+name = "account-start-does-not-wait-for-the-next"
+file = "account_start_model.rs"
+find = "self.waits_for = Some(serial)"
+plant = "()"
+rule = "every account of the list was started"
