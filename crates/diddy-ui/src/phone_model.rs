@@ -10,6 +10,7 @@ pub mod glide;
 pub mod nav;
 pub mod pan;
 pub mod pull;
+pub mod swipe;
 pub mod tap;
 
 /// The narrowest window with the columns side by side.
