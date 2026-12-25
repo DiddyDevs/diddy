@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "marks-of-loaded-messages-stay-as-they-came"
+file = "trust/refresh.rs"
+find = "!self.0.contains_key(key)"
+plant = "false"
+rule = "a message shows what the SDK says by now"
+
+[[bug]]
+name = "marks-every-message-is-asked-about"
+file = "trust/refresh.rs"
+find = "!self.0.contains_key(key)"
+plant = "true"
+rule = "loading a message asks only about a new key"
+
+[[bug]]
+name = "marks-own-verification-concerns-nobody-else"
+file = "trust/refresh.rs"
+find = "users.contains(own)"
+plant = "false"
+rule = "a message shows what the SDK says by now"
+
+[[bug]]
+name = "marks-any-change-concerns-everyone"
+file = "trust/refresh.rs"
+find = "users.contains(&key.sender)"
+plant = "true"
+rule = "a change asks only about whom it concerns"
+
+[[bug]]
+name = "marks-a-changed-one-is-not-drawn-again"
+file = "trust/refresh.rs"
+find = "before != says"
+plant = "false"
+rule = "a message shows what the SDK says by now"

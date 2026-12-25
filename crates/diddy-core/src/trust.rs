@@ -17,11 +17,13 @@
 //!    encrypted was sent in clear. One that claims to be older may be, or may
 //!    be backdated, so it gets a grey warning that says so, without a mark.
 
+pub(crate) mod refresh;
+
 use std::collections::HashMap;
 
 use diddy_i18n::t;
 use matrix_sdk::Room;
-use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+use matrix_sdk::deserialized_responses::{EncryptionInfo, SyncOrStrippedState};
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::{EventId, OwnedEventId};
 use matrix_sdk_ui::timeline::{
@@ -30,7 +32,7 @@ use matrix_sdk_ui::timeline::{
 
 use crate::timeline::{EventContent, EventItem, ItemKind, TimelineItem};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TrustSeverity {
     /// Something is wrong with this message.
     Red,
@@ -38,7 +40,7 @@ pub enum TrustSeverity {
     Grey,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TrustReason {
     AuthenticityNotGuaranteed,
     UnknownDevice,
@@ -76,7 +78,7 @@ impl TrustReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TrustWarning {
     pub severity: TrustSeverity,
     pub reason: TrustReason,
@@ -108,9 +110,16 @@ pub(crate) fn warning(
                 | EventContent::Redacted { .. }
                 | EventContent::UnableToDecrypt { .. }
         );
-    if exempt {
-        return None;
-    }
+    if exempt { None } else { of_shield(shield) }
+}
+
+/// The warning for what the SDK says about how a message was encrypted. Lax
+/// mode: none for people we never tried to verify.
+pub(crate) fn of_encryption(info: &EncryptionInfo) -> Option<TrustWarning> {
+    of_shield(info.verification_state.to_shield_state_lax().into())
+}
+
+pub(crate) fn of_shield(shield: Shield) -> Option<TrustWarning> {
     let (severity, code) = match shield {
         Shield::Red { code } => (TrustSeverity::Red, code),
         Shield::Grey { code } => (TrustSeverity::Grey, code),

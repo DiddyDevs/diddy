@@ -11,6 +11,7 @@ use std::sync::{Arc, Weak};
 use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations};
 use crate::state_text;
+use crate::trust::refresh::{Changed, Key, Marks};
 use crate::trust::{self, TrustReason, TrustWarning};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
@@ -352,6 +353,8 @@ pub(crate) struct NameCache {
     main: Option<Weak<Timeline>>,
     encrypted_since: Option<u64>,
     clear: HashMap<OwnedEventId, trust::Sent>,
+    /// What the SDK says by now about the messages with a mark.
+    marks: Marks,
 }
 
 /// The users of `wanted` whose name is not cached yet, each once, in order.
@@ -445,6 +448,7 @@ impl NameCache {
             main: None,
             encrypted_since: None,
             clear: HashMap::new(),
+            marks: Marks::default(),
         }
     }
 
@@ -544,6 +548,10 @@ impl NameCache {
             self.prefetch(&wanted).await;
         }
         self.date_clear_messages(&items).await;
+        let marked = items.iter().filter_map(|item| mark_key(item.as_event()?));
+        for key in self.marks.unknown(marked) {
+            self.ask_about(&key).await;
+        }
         for item in items {
             if let Some(event) = item.as_event() {
                 if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
@@ -621,6 +629,48 @@ impl NameCache {
                 .unwrap_or_else(|| trust::sent_by_time(sent_ms, self.encrypted_since));
             self.clear.insert(id.to_owned(), sent);
         }
+    }
+
+    /// Asks the SDK what it says about a mark by now. Returns whether the
+    /// messages of `key` have to be drawn again.
+    async fn ask_about(&mut self, key: &Key) -> bool {
+        let info = self.room.get_encryption_info(&key.session, &key.sender);
+        // Without an answer, the room key is gone, what was said before stands.
+        match info.await {
+            Some(info) => self.marks.note(key, trust::of_encryption(&info)),
+            None => false,
+        }
+    }
+
+    /// `Set` diffs for the messages in `items` that get another mark, or none,
+    /// now that something `changed`: the SDK does not update all their items.
+    pub(crate) async fn refresh_marks(
+        &mut self,
+        items: &Vector<Arc<SdkItem>>,
+        changed: &Changed,
+    ) -> Vec<TimelineDiff> {
+        let mut redraw = Vec::new();
+        for key in self.marks.concerned(changed) {
+            if self.ask_about(&key).await {
+                redraw.push(key);
+            }
+        }
+        if redraw.is_empty() {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.as_event()
+                    .and_then(mark_key)
+                    .is_some_and(|key| redraw.contains(&key))
+            })
+            .map(|(index, item)| TimelineDiff::Set {
+                index,
+                item: self.map_item(item),
+            })
+            .collect()
     }
 
     /// Checks an ended poll's end against the room: only the earliest end
@@ -834,6 +884,22 @@ impl NameCache {
         }
     }
 
+    /// The warning for a message the SDK has `warning` for.
+    fn warning_by_now(
+        &self,
+        event: &EventTimelineItem,
+        warning: TrustWarning,
+    ) -> Option<TrustWarning> {
+        if warning.reason == TrustReason::SentInClear && self.main.is_some() {
+            let sent = event.event_id().and_then(|id| self.clear.get(id));
+            return trust::clear_warning(sent.copied().unwrap_or(trust::Sent::Unknown));
+        }
+        match mark_key(event) {
+            Some(key) => self.marks.warning(&key),
+            None => Some(warning),
+        }
+    }
+
     fn map_event(&self, event: &EventTimelineItem) -> EventItem {
         let sender_id = event.sender();
         let (sender_name, sender_avatar) = match event.sender_profile() {
@@ -907,14 +973,8 @@ impl NameCache {
         }
 
         let is_state = call_membership.is_some() || is_state_content(event.content());
-        // Lax mode: no warning for people we never tried to verify.
-        let trust = match trust::warning(event.get_shield(false), is_state, &content) {
-            Some(warning) if warning.reason == TrustReason::SentInClear && self.main.is_some() => {
-                let sent = event.event_id().and_then(|id| self.clear.get(id));
-                trust::clear_warning(sent.copied().unwrap_or(trust::Sent::Unknown))
-            }
-            warning => warning,
-        };
+        let trust = trust::warning(event.get_shield(false), is_state, &content)
+            .and_then(|warning| self.warning_by_now(event, warning));
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -953,6 +1013,21 @@ impl NameCache {
             ),
         }
     }
+}
+
+/// The key to ask about a message with, if it has a mark that can change.
+fn mark_key(event: &EventTimelineItem) -> Option<Key> {
+    let came_with = trust::of_shield(event.get_shield(false)).filter(|w| w.marks_message())?;
+    // As `get_shield` does: a live location is as good as its last update.
+    let info = match event.content().as_live_location_state() {
+        Some(live) => live.latest_location()?.encryption_info(),
+        None => event.encryption_info(),
+    }?;
+    Some(Key {
+        sender: event.sender().to_owned(),
+        session: info.session_id()?.to_owned(),
+        came_with,
+    })
 }
 
 /// The poll an event shows, if it is one.

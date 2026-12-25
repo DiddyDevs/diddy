@@ -30,6 +30,7 @@ use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
 use crate::outgoing::{Outgoing, text_content};
 use crate::timeline::{NameCache, TimelineUpdate};
+use crate::trust;
 
 /// The thread shown in the side panel. There is one at a time: opening another
 /// closes the first.
@@ -514,6 +515,8 @@ impl Core {
         room: Room,
     ) {
         let (mut items, stream) = timeline.subscribe().await;
+        // Before the first look at the marks, or a change in between is lost.
+        let mut trust_changes = std::pin::pin!(trust::refresh::changes(&room.client()).await);
         let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
         self.fetch_reply_details(&timeline, &mut names);
@@ -541,6 +544,13 @@ impl Core {
                     let mut diffs = names.map_diffs(diffs).await;
                     diffs.extend(names.refresh_stable_polls(&items));
                     self.fetch_reply_details(&timeline, &mut names);
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Some(changed) = trust_changes.next() => {
+                    let diffs = names.refresh_marks(&items, &changed).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 changed = retention.changed(), if watching => {
