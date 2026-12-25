@@ -204,10 +204,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn focus_handle(&self) -> gpui::FocusHandle {
-        self.focus_handle.clone()
-    }
-
     /// The security centre, shared with the settings window.
     pub fn security(&self) -> Entity<SecurityCenter> {
         self.security.clone()
