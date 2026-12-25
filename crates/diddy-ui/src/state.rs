@@ -15,7 +15,7 @@ use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
 
 use crate::audio::{AppSound, Audio};
-use crate::call_state::{self, CallOver, CallUiState, over_text};
+use crate::call_state::{self, CallOver, CallUiState, SessionChange, over_text};
 use crate::components::IdleTracker;
 use crate::desktop;
 use crate::idle;
@@ -357,6 +357,8 @@ pub enum StateChange {
     RoomTyping,
     /// [`AppState::toasts`] or whether the pointer is on them.
     Toasts,
+    /// Who speaks or reacts in our call, or its ping.
+    CallActivity,
 }
 
 impl EventEmitter<StateChange> for AppState {}
@@ -1853,6 +1855,7 @@ impl AppState {
             CoreEvent::Companion(companion) => self.calls.companion = companion,
             CoreEvent::PhoneRole(role) => self.calls.phone_role = role,
             CoreEvent::Call(event) => {
+                let change = self.calls.change(&event);
                 let sounds = self.calls.apply(event);
                 if let Some(over) = self.calls.take_over() {
                     self.tell_call_over(over, cx);
@@ -1863,6 +1866,17 @@ impl AppState {
                     }
                 }
                 self.sync_ringing(cx);
+                match change {
+                    SessionChange::Nothing => return,
+                    // Pictures that move only while their owner speaks are everywhere.
+                    SessionChange::Activity
+                        if !crate::settings::get(cx).avatars_only_while_speaking =>
+                    {
+                        cx.emit(StateChange::CallActivity);
+                        return;
+                    }
+                    SessionChange::Activity | SessionChange::More => {}
+                }
             }
             CoreEvent::IncomingCall(call) => {
                 self.announce_incoming_call(&call, cx);
