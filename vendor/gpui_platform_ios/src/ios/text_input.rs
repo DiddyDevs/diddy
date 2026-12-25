@@ -332,6 +332,7 @@ define_class!(
             // Diddy patch: or the field that stands in for this view.
             let stand_in = self.ivars().stand_in.borrow().clone();
             let previous = self.ivars().reconciling_responder.replace(true);
+            let was_first_responder = self.isFirstResponder();
             if self.canBecomeFirstResponder() {
                 if !self.isFirstResponder() { self.becomeFirstResponder(); }
             } else if self.isFirstResponder() && stand_in.is_none() {
@@ -352,10 +353,15 @@ define_class!(
             {
                 left.resignFirstResponder();
             }
-            self.ivars().reconciling_responder.set(previous);
-            if self.ivars().configuration_changed.replace(false) && self.isFirstResponder() {
+            if self.ivars().configuration_changed.replace(false) && self.isFirstResponder() && was_first_responder {
+                // Diddy patch: another field has the keyboard now. UIKit asks what is typed into it
+                // when it becomes the first responder; `reloadInputViews` alone may keep the
+                // corrections and the passwords of the field before. The keyboard does not move.
+                self.resignFirstResponder();
+                self.becomeFirstResponder();
                 self.reloadInputViews();
             }
+            self.ivars().reconciling_responder.set(previous);
             let content_changed = self.ivars().content_changed.replace(false);
             let selection_changed = self.ivars().selection_changed.replace(false);
             if content_changed || selection_changed {
@@ -426,10 +432,13 @@ define_class!(
         // Diddy patch: bullets here also keep the text out of the keyboard's memory.
         #[unsafe(method(isSecureTextEntry))]
         fn is_secure_text_entry(&self) -> bool { self.ivars().secret.get() }
-        // Diddy patch: what a password manager offers to fill in.
+        // Diddy patch: what a password manager offers to fill in. Without an answer iOS guesses, and
+        // may take the field for messages for one of a sign-in: then it offers passwords in place
+        // of words and corrects nothing. A type it does not know is an answer.
         #[unsafe(method_id(textContentType))]
         fn text_content_type(&self) -> Option<Retained<UITextContentType>> {
-            content_type(self.ivars().kind.get()).map(|kind| kind.retain())
+            let known = content_type(self.ivars().kind.get()).map(|kind| kind.retain());
+            Some(known.unwrap_or_else(|| NSString::from_str("")))
         }
         #[unsafe(method(smartQuotesType))]
         fn smart_quotes_type(&self) -> UITextSmartQuotesType {

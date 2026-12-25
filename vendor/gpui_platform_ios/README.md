@@ -17,6 +17,8 @@ The changes, each marked "Diddy patch":
   moves the cursor; `ios::set_keyboard_field` gives the keyboard to a `UITextField` of the app
   instead, as password managers only know those. The keyboard learns of what the app changed by
   itself, and grey predictions stay out of the text. The tokenizer is made once.
+  A field that belongs to no sign-in says so, and one that takes the keyboard over from another one
+  has its corrections and suggestions.
 - `src/ios/window.rs`, `src/ios/events.rs`: a touch has the phase of the message that brought it and
   is not held back at the edge of the screen; what the keyboard covers follows its curve in every
   frame; the back gesture also goes by its speed; two fingers send GPUI's `PinchEvent`.
