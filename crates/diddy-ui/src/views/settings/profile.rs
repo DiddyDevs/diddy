@@ -18,6 +18,7 @@ use gpui::{
     PathPromptOptions, RenderImage, SharedString, Window, div, px,
 };
 
+use super::cells::{self, Cell, Cells, pt};
 use super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
 use crate::components::{
@@ -28,6 +29,7 @@ use crate::icons::Icon;
 use crate::images;
 use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::NAME_FONTS;
+use crate::phone_model::TOUCH_TARGET;
 use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
     COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
@@ -153,7 +155,7 @@ fn input(
             .kind(FieldKind::Prose)
             .placeholder(placeholder)
             .bare(true)
-            .text_size(13.)
+            .text_size(kit::field_size(cx))
     });
     cx.subscribe_in(
         &input,
@@ -303,15 +305,18 @@ impl ProfileState {
 /// compact page.
 fn panel(cx: &App, compact: bool) -> gpui::Div {
     let theme = cx.theme();
-    v_flex()
+    let card = v_flex()
         .w_full()
         .min_w_0()
         .p(px(if compact { 16. } else { 24. }))
         .gap(px(16.))
-        .rounded(radius::CARD)
+        .bg(kit::card_fill(theme));
+    if crate::state::on_phone(cx) {
+        return card.rounded(px(cells::RADIUS));
+    }
+    card.rounded(radius::CARD)
         .border_1()
         .border_color(theme.border)
-        .bg(kit::card_fill(theme))
 }
 
 fn heading(cx: &App, glyph: Icon, title: &str, description: &str) -> AnyElement {
@@ -328,12 +333,32 @@ fn heading_with(
     action: Option<AnyElement>,
 ) -> AnyElement {
     let theme = cx.theme();
+    if crate::state::on_phone(cx) {
+        // No room for the action beside the text, and no need for a sign.
+        return v_flex()
+            .w_full()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(pt(17.))
+                    .line_height(pt(22.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .child(
+                div()
+                    .text_size(pt(13.))
+                    .line_height(pt(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(description.to_owned()),
+            )
+            .children(action.map(|action| h_flex().pt(px(10.)).child(action)))
+            .into_any_element();
+    }
     h_flex()
         .w_full()
         .gap(px(12.))
         .items_start()
-        // A phone has no room for the action beside the text.
-        .when(theme.cell.is_some(), |el| el.flex_wrap())
         .child(
             div()
                 .flex_none()
@@ -350,7 +375,7 @@ fn heading_with(
             // card instead of running past its right edge.
             v_flex()
                 .flex_1()
-                .min_w(px(if theme.cell.is_some() { 200. } else { 0. }))
+                .min_w_0()
                 .min_h(px(36.))
                 .justify_center()
                 .child(
@@ -388,20 +413,27 @@ fn field_row(
     compact: bool,
 ) -> AnyElement {
     let theme = cx.theme();
+    let phone = crate::state::on_phone(cx);
     let label = v_flex()
         .min_w_0()
         .gap(px(2.))
         .child(
             div()
-                .text_size(fs(13.))
-                .line_height(fs(18.))
-                .font_weight(FontWeight::MEDIUM)
+                .map(|el| {
+                    if phone {
+                        el.text_size(pt(15.)).line_height(pt(20.))
+                    } else {
+                        el.text_size(fs(13.))
+                            .line_height(fs(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                    }
+                })
                 .child(label),
         )
         .children(hint.map(|hint| {
             div()
-                .text_size(fs(12.))
-                .line_height(fs(16.))
+                .text_size(if phone { pt(13.) } else { fs(12.) })
+                .line_height(if phone { pt(18.) } else { fs(16.) })
                 .text_color(theme.muted_foreground)
                 .child(hint)
         }));
@@ -416,6 +448,22 @@ fn field_row(
             .child(div().flex_1().min_w_0().child(control))
     }
     .into_any_element()
+}
+
+/// A field that is a switch, which stays at the end of its line on a phone.
+fn switch_field(cx: &App, label: &'static str, switch: AnyElement, compact: bool) -> AnyElement {
+    if !crate::state::on_phone(cx) {
+        return field_row(cx, label, None, switch, compact);
+    }
+    h_flex()
+        .w_full()
+        .min_h(px(TOUCH_TARGET))
+        .justify_between()
+        .text_size(pt(17.))
+        .line_height(pt(22.))
+        .child(label)
+        .child(switch)
+        .into_any_element()
 }
 
 /// A hex colour field with a dot of the colour typed, or of `fallback`
@@ -932,6 +980,39 @@ impl SettingsView {
             ));
         }
         buttons
+    }
+
+    /// What the header of a computer has, at the end of a phone's page.
+    fn transfer_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let theme = cx.theme().clone();
+        let busy = self.profile.saving;
+        let mut cells = Cells::new();
+        if busy {
+            return cells;
+        }
+        cells = cells
+            .cell(
+                Cell::new("profile-export", diddy_i18n::t!("Export"))
+                    .color(theme.primary)
+                    .on_press(
+                        cx.listener(|this, _, window, cx| this.export_profile_file(window, cx)),
+                    ),
+            )
+            .cell(
+                Cell::new("profile-import", diddy_i18n::t!("Import"))
+                    .color(theme.primary)
+                    .on_press(
+                        cx.listener(|this, _, window, cx| this.import_profile_file(window, cx)),
+                    ),
+            );
+        if !self.profile.form(cx).is_default() {
+            cells = cells.cell(
+                Cell::new("profile-reset", diddy_i18n::t!("Reset to Default"))
+                    .color(theme.danger)
+                    .on_press(cx.listener(|this, _, window, cx| this.reset_profile(window, cx))),
+            );
+        }
+        cells
     }
 
     /// The card that sets up sharing, while there is no room for profile
@@ -1525,14 +1606,8 @@ impl SettingsView {
                 div().max_w_full().child(effects).into_any_element(),
                 compact,
             ))
-            .child(field_row(cx, diddy_i18n::t!("Bold"), None, bold, compact))
-            .child(field_row(
-                cx,
-                diddy_i18n::t!("Italic"),
-                None,
-                italic,
-                compact,
-            ))
+            .child(switch_field(cx, diddy_i18n::t!("Bold"), bold, compact))
+            .child(switch_field(cx, diddy_i18n::t!("Italic"), italic, compact))
             .into_any_element();
 
         // Name colour: a solid colour or a gradient.
@@ -1621,7 +1696,7 @@ impl SettingsView {
                 let selected = chosen.eq_ignore_ascii_case(preset);
                 div()
                     .id(ElementId::named_usize("color-preset", ix))
-                    .size(px(24.))
+                    .size(px(if crate::state::on_phone(cx) { 34. } else { 24. }))
                     .rounded_full()
                     .cursor_pointer()
                     .border_2()
@@ -2327,22 +2402,42 @@ impl SettingsView {
     /// onto further lines where there is no room for all.
     fn tab_strip(&self, changed: &[EditorTab], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let phone = self.state.read(cx).phone;
         h_flex()
-            .w_full()
-            .flex_wrap()
+            .id("profile-tabs")
+            .map(|el| {
+                if phone {
+                    // One line, up to the edges of the screen.
+                    el.mx(px(-cells::MARGIN))
+                        .px(px(cells::MARGIN))
+                        .overflow_x_scroll()
+                } else {
+                    el.w_full().flex_wrap()
+                }
+            })
             .gap(px(4.))
             .children(EditorTab::ALL.into_iter().enumerate().map(|(index, tab)| {
                 let selected = tab == self.profile.tab;
                 let tile = div()
                     .id(("profile-tab", index))
-                    .h(fs(32.))
-                    .px(px(12.))
+                    .map(|el| {
+                        if phone {
+                            el.h(px(TOUCH_TARGET))
+                                .flex_none()
+                                .px(px(16.))
+                                .rounded_full()
+                                .text_size(pt(15.))
+                        } else {
+                            el.h(fs(32.))
+                                .px(px(12.))
+                                .rounded(radius::CONTROL)
+                                .text_size(fs(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                        }
+                    })
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .rounded(radius::CONTROL)
-                    .text_size(fs(13.))
-                    .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer();
                 focus::control(tile, &theme)
                     .when(selected, |el| el.bg(theme.list_active))
@@ -2409,7 +2504,7 @@ impl SettingsView {
             .absolute()
             .left_0()
             .right_0()
-            .bottom(px(16.))
+            .bottom(px(16.) + crate::views::phone::home_indicator())
             .justify_center()
             .px(px(if compact { 16. } else { 24. }))
             .child(
@@ -2524,14 +2619,22 @@ impl SettingsView {
             preview.push(self.share_line(room, cx));
         }
 
-        let bottom = pad + if bar { SAVE_BAR_ROOM } else { 0. };
+        if self.state.read(cx).phone {
+            editor.extend(self.transfer_cells(cx).draw(window, cx));
+        }
+        let bottom =
+            px(pad + if bar { SAVE_BAR_ROOM } else { 0. }) + crate::views::phone::home_indicator();
+        // On a phone the page of the stack knows where it is scrolled to.
+        let scroll = self.page_scroll().filter(|_| self.state.read(cx).phone);
         let column = |id: &'static str, children: Vec<AnyElement>| {
-            div().id(id).h_full().overflow_y_scroll().child(
+            let column = div().id(id).h_full().overflow_y_scroll();
+            let column = column.when_some(scroll.as_ref(), |el, scroll| el.track_scroll(scroll));
+            column.child(
                 v_flex()
                     .w_full()
                     .gap(px(16.))
                     .pt(px(pad))
-                    .pb(px(bottom))
+                    .pb(bottom)
                     .children(children),
             )
         };

@@ -7,11 +7,14 @@ use gpui::{
 };
 
 use super::SettingsView;
-use super::kit::{Tone, button, card, error_line, field_with, fs, row_with, section};
+use super::cells::{self, Cell, Cells, End};
+use super::kit::{self, Tone, button, card, error_line, field_with, fs, row_with, section};
 use crate::components::{
     Button, IconButton, IconButtonSize, InputEvent, TextInput, h_flex, icon, v_flex,
 };
 use crate::icons::Icon;
+use crate::phone_theme::faint;
+use crate::theme::ActiveTheme as _;
 
 /// Whether the export form may be sent: a password, typed the same twice.
 pub fn can_export(password: &str, confirm: &str) -> bool {
@@ -48,12 +51,18 @@ impl LocalBackupState {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let input = |window: &mut Window, cx: &mut Context<SettingsView>, export: bool| {
+        // On a phone the fields have no labels beside them.
+        let phone = crate::state::on_phone(cx);
+        let input = |window: &mut Window,
+                     cx: &mut Context<SettingsView>,
+                     label: &'static str,
+                     export: bool| {
             let input = cx.new(|cx| {
                 TextInput::new(window, cx)
                     .masked(true)
                     .bare(true)
-                    .text_size(13.)
+                    .text_size(kit::field_size(cx))
+                    .placeholder(if phone { label } else { "" })
             });
             cx.subscribe_in(
                 &input,
@@ -70,12 +79,12 @@ impl LocalBackupState {
         };
         Self {
             export_open: false,
-            password: input(window, cx, true),
-            confirm: input(window, cx, true),
+            password: input(window, cx, diddy_i18n::t!("New Password"), true),
+            confirm: input(window, cx, diddy_i18n::t!("Confirm Password"), true),
             exporting: false,
             export_error: None,
             file: None,
-            import_password: input(window, cx, false),
+            import_password: input(window, cx, diddy_i18n::t!("Password"), false),
             importing: false,
             import_error: None,
         }
@@ -366,6 +375,80 @@ impl SettingsView {
             diddy_i18n::t!("Local Backup"),
             vec![card(cx, vec![export_row, import_row])],
         )
+    }
+}
+
+/// The copy of the keys in a file, on a phone.
+impl SettingsView {
+    pub(super) fn key_file_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let backup = &self.local_backup;
+        let password = backup.password.read(cx).value().to_owned();
+        let confirm = backup.confirm.read(cx).value().to_owned();
+        let act = |id: &'static str, label: &'static str, busy: bool, ready: bool| {
+            let cell = Cell::new(id, label);
+            if busy {
+                (cell.color(theme.muted_foreground).end(End::Busy), false)
+            } else if ready {
+                (cell.color(theme.primary), true)
+            } else {
+                (cell.color(faint(&theme)), false)
+            }
+        };
+        let field = |id: &'static str, input: &Entity<TextInput>| {
+            cells::field(id, None, input.clone(), End::Nothing, &theme)
+        };
+        let new = field("export-keys-password", &backup.password);
+        let again = field("export-keys-confirm", &backup.confirm);
+        let old = field("import-keys-password", &backup.import_password);
+        let (export, ready) = act(
+            "export-keys",
+            diddy_i18n::t!("Export…"),
+            backup.exporting,
+            can_export(&password, &confirm),
+        );
+        let export = if ready {
+            export.on_press(cx.listener(|this, _, window, cx| this.export_keys(window, cx)))
+        } else {
+            export
+        };
+        let mismatch = (!confirm_matches(&password, &confirm))
+            .then(|| diddy_i18n::t!("The passwords do not match.").into());
+        let export = Cells::titled(diddy_i18n::t!("Export Messages Data"))
+            .cells([new, again, export])
+            .note(diddy_i18n::t!(
+                "Save password protected copy of encryption data on your device to decrypt messages later."
+            ))
+            .error(backup.export_error.clone().or(mismatch));
+        let file = Cell::new("import-keys-file", diddy_i18n::t!("Choose File…"))
+            .color(theme.primary)
+            .value(backup.file.as_deref().map(|path| file_label(path).into()))
+            .on_press(cx.listener(|this, _, _, cx| {
+                if !this.local_backup.importing {
+                    this.pick_key_file(cx)
+                }
+            }));
+        let mut import = Cells::titled(diddy_i18n::t!("Import Messages Data")).cell(file);
+        if backup.file.is_some() {
+            let typed = !backup.import_password.read(cx).value().is_empty();
+            let (decrypt, ready) = act(
+                "import-keys-decrypt",
+                diddy_i18n::t!("Decrypt"),
+                backup.importing,
+                typed,
+            );
+            import = import.cell(old).cell(if ready {
+                decrypt.on_press(cx.listener(|this, _, window, cx| this.import_keys(window, cx)))
+            } else {
+                decrypt
+            });
+        }
+        let import = import
+            .note(diddy_i18n::t!(
+                "Load password protected copy of encryption data from device to decrypt your messages."
+            ))
+            .error(backup.import_error.clone());
+        vec![export, import]
     }
 }
 

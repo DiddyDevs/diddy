@@ -10,14 +10,17 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, ImageSource, SharedString, Window, div, px};
 
 use super::SettingsView;
+use super::cells::{self, Cell, Cells, End};
 use super::kit::{
     self, Tone, button, card, disabled_button, error_line, hint, row, row_between, section,
 };
-use crate::components::{InputEvent, TextInput, icon};
+use super::layout::Screen;
+use super::phone::Ask;
+use crate::components::{IconButton, InputEvent, TextInput, icon};
 use crate::icons::Icon;
-use crate::native::FieldKind;
+use crate::native::{FieldKind, Haptic, haptic};
 use crate::state::AppState;
-use crate::theme::img;
+use crate::theme::{ActiveTheme as _, img};
 
 /// Size of a picture in the pack editor, in logical pixels.
 const PICTURE: f32 = 32.;
@@ -269,7 +272,7 @@ impl SettingsView {
         card(cx, rows)
     }
 
-    fn browse_pack_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+    pub(super) fn browse_pack_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         if self.emojis.busy {
             return;
         }
@@ -317,7 +320,7 @@ impl SettingsView {
                         TextInput::new(window, cx)
                             .kind(FieldKind::Search)
                             .placeholder(diddy_i18n::t!("Search rooms and spaces"))
-                            .text_size(13.)
+                            .text_size(kit::field_size(cx))
                     });
                     cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
@@ -547,6 +550,280 @@ impl SettingsView {
             );
         }
         sections
+    }
+}
+
+/// The packs on a phone: the lists, the own pack, and the search for more.
+impl SettingsView {
+    pub(super) fn packs_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let packs = match &self.emojis.packs {
+            Some(Ok(packs)) => &packs[..],
+            _ => &[],
+        };
+        let own = packs.iter().find(|pack| pack.room_id.is_none());
+        let own = Cells::titled(diddy_i18n::t!("Default Pack"))
+            .cell(
+                Cell::new("own-pack", default_pack_name(own))
+                    .end(End::Chevron)
+                    .on_press(
+                        cx.listener(|this, _, window, cx| this.push(Screen::OwnPack, window, cx)),
+                    ),
+            )
+            .note(diddy_i18n::t!(
+                "Your own emojis and stickers, for every room."
+            ));
+        let mut favorites = Cells::titled(diddy_i18n::t!("Favorite Packs"));
+        match &self.emojis.favorites {
+            None => {
+                favorites = favorites.cell(
+                    Cell::new("packs-loading", diddy_i18n::t!("Loading favorite packs…"))
+                        .end(End::Busy),
+                )
+            }
+            Some(Err(error)) => favorites = favorites.error(Some(error.clone())),
+            Some(Ok(packs)) => {
+                let rows = packs.iter().enumerate().map(|(index, pack)| {
+                    let (id, key) = (pack.room_id.clone(), pack.state_key.clone());
+                    let remove = cells::word(
+                        ("pack-unfavorite", index),
+                        diddy_i18n::t!("Remove"),
+                        !self.emojis.busy,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            let core = this.state.read(cx).core();
+                            let request = core.set_global_pack(id.clone(), key.clone(), false);
+                            this.run_pack_edit(request, cx);
+                        }),
+                    );
+                    Cell::new(("favorite-pack", index), pack.name.clone())
+                        .detail(Some(self.room_name(&pack.room_id, cx)))
+                        .end(End::Own(remove))
+                });
+                favorites = favorites.cells(rows.collect::<Vec<_>>());
+            }
+        }
+        let find = Cell::new("packs-find", diddy_i18n::t!("Select Pack"))
+            .color(theme.primary)
+            .on_press(cx.listener(|this, _, window, cx| this.push(Screen::FindPacks, window, cx)));
+        let favorites = favorites
+            .cell(find)
+            .note(diddy_i18n::t!(
+                "Choose packs from rooms and spaces to use everywhere."
+            ))
+            .error(self.pack_error());
+        vec![own, favorites]
+    }
+
+    fn pack_error(&self) -> Option<SharedString> {
+        let listing = match &self.emojis.packs {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        self.emojis.error.clone().or(listing)
+    }
+
+    /// A room or space by its name, else by its ID.
+    fn room_name(&self, id: &str, cx: &gpui::App) -> SharedString {
+        let state = self.state.read(cx);
+        let room = state.rooms.iter().find(|room| room.id == id);
+        let space = state.spaces.iter().find(|space| space.id == id);
+        room.map(|room| room.title().to_owned())
+            .or_else(|| space.map(|space| space.name.clone()))
+            .unwrap_or_else(|| id.to_owned())
+            .into()
+    }
+
+    /// The own pack is opened: what is in it, from the server.
+    pub(super) fn enter_own_pack(&mut self, cx: &mut Context<Self>) {
+        self.emojis.editing = true;
+        self.emojis.images = None;
+        let state = self.state.clone();
+        self.emojis.load_images(&state, cx);
+    }
+
+    pub(super) fn own_pack_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let add = Cell::new("pack-upload", diddy_i18n::t!("Add Emoji"));
+        let add = if self.emojis.busy {
+            add.end(End::Busy)
+        } else {
+            add.color(theme.primary)
+                .on_press(cx.listener(|this, _, _, cx| this.add_pack_image(cx)))
+        };
+        let add = Cells::new()
+            .cell(add)
+            .note(diddy_i18n::t!(
+                "PNG, JPG, GIF or WebP. The file name becomes its shortcode."
+            ))
+            .error(self.emojis.error.clone());
+        let usage = PackUsage::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, usage)| {
+                Cell::new(
+                    ("pack-usage", index),
+                    diddy_i18n::text(PackUsage::LABELS[index]),
+                )
+                .end(End::Check(self.emojis.usage == usage))
+                .on_press(cx.listener(move |this, _, _, cx| {
+                    haptic(Haptic::Selection, cx);
+                    this.emojis.usage = usage;
+                    cx.notify();
+                }))
+            });
+        let usage: Vec<_> = usage.collect();
+        let usage = Cells::titled(diddy_i18n::t!("Use new images as")).cells(usage);
+        let images = Cells::titled(diddy_i18n::t!("Images"));
+        let images = match &self.emojis.images {
+            None => {
+                images.cell(Cell::new("pack-loading", diddy_i18n::t!("Loading…")).end(End::Busy))
+            }
+            Some(Err(error)) => images.error(Some(error.clone())),
+            Some(Ok(all)) if all.is_empty() => {
+                images.cell(Cell::new("pack-empty", diddy_i18n::t!("No emojis yet.")))
+            }
+            Some(Ok(all)) => {
+                let all = all.clone();
+                let rows = all.into_iter().enumerate();
+                images.cells(
+                    rows.map(|(index, image)| self.pack_image_cell(index, image, cx))
+                        .collect::<Vec<_>>(),
+                )
+            }
+        };
+        vec![add, usage, images]
+    }
+
+    fn pack_image_cell(&self, index: usize, image: PackImage, cx: &mut Context<Self>) -> Cell {
+        let picture =
+            crate::images::thumbnail(&image.mxc_uri, PICTURE as u32, Some(cx.entity_id()), cx);
+        let picture = picture.map(|picture| img(ImageSource::from(picture)).size(px(PICTURE)));
+        let name = format!(":{}:", image.shortcode);
+        let title = name.clone();
+        let remove = IconButton::new(
+            ("pack-remove", index),
+            Icon::Delete,
+            diddy_i18n::t!("Remove"),
+        )
+        .disabled(self.emojis.busy)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let shortcode = image.shortcode.clone();
+            this.ask(
+                Ask::new(diddy_i18n::t!("Remove"), move |this, _, cx| {
+                    let core = this.state.read(cx).core();
+                    let request = core.remove_user_pack_image(shortcode.clone());
+                    this.run_pack_edit(request, cx);
+                })
+                .title(title.clone()),
+                cx,
+            )
+        }));
+        Cell::new(("pack-image", index), name)
+            .picture(div().size(px(PICTURE)).children(picture), PICTURE)
+            .detail(Some(
+                diddy_i18n::text(PackUsage::LABELS[image.usage.index()]).into(),
+            ))
+            .end(End::Own(remove.into_any_element()))
+    }
+
+    /// The search for packs is opened.
+    pub(super) fn enter_pack_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.emojis.browsed = None;
+        let input = cx.new(|cx| {
+            let input = TextInput::new(window, cx)
+                .kind(FieldKind::Search)
+                .placeholder(diddy_i18n::t!("Search rooms and spaces"));
+            cells::sized(input, cx)
+        });
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.emojis.search = Some(input);
+    }
+
+    pub(super) fn pack_search_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let Some(input) = self.emojis.search.clone() else {
+            return Vec::new();
+        };
+        let state = self.state.read(cx);
+        let rooms = state.rooms.iter().map(|r| (r.title(), r.id.as_str()));
+        let spaces = state
+            .spaces
+            .iter()
+            .map(|s| (s.name.as_str(), s.id.as_str()));
+        let choices = matching_rooms(rooms.chain(spaces), input.read(cx).value());
+        let field = Cells::new().cell(cells::field(
+            "packs-search",
+            None,
+            input,
+            End::Nothing,
+            cx.theme(),
+        ));
+        let found = if choices.is_empty() {
+            Cells::new().note(diddy_i18n::t!("No matching rooms."))
+        } else {
+            let rows = choices.into_iter().enumerate().map(|(index, (name, id))| {
+                Cell::new(("pack-room", index), name)
+                    .end(End::Chevron)
+                    .on_press(cx.listener(move |this, _, window, cx| {
+                        this.push(Screen::RoomPacks(id.clone()), window, cx)
+                    }))
+            });
+            Cells::new().cells(rows.collect::<Vec<_>>())
+        };
+        vec![field, found]
+    }
+
+    pub(super) fn room_packs_cells(&self, id: &str, cx: &mut Context<Self>) -> Cells {
+        let theme = cx.theme().clone();
+        let cells = Cells::titled(self.room_name(id, cx)).error(self.emojis.error.clone());
+        let packs = match &self.emojis.browsed {
+            Some((room, packs)) if room == id => &packs.packs,
+            _ if self.emojis.busy => {
+                return cells
+                    .cell(Cell::new("packs-loading", diddy_i18n::t!("Loading…")).end(End::Busy));
+            }
+            _ => return cells,
+        };
+        if packs.is_empty() {
+            return cells.cell(Cell::new("packs-none", diddy_i18n::t!("No packs here.")));
+        }
+        let favorites = match &self.emojis.favorites {
+            Some(Ok(favorites)) => &favorites[..],
+            _ => &[],
+        };
+        let rows = packs.iter().enumerate().map(|(index, pack)| {
+            let chosen = favorites
+                .iter()
+                .any(|entry| entry.room_id == id && entry.state_key == pack.key);
+            let (room_id, key) = (id.to_owned(), pack.key.clone());
+            let add = cells::word(
+                ("pack-add", index),
+                if chosen {
+                    diddy_i18n::t!("Added")
+                } else {
+                    diddy_i18n::t!("Add")
+                },
+                !chosen && !self.emojis.busy,
+                &theme,
+                cx.listener(move |this, _, _, cx| {
+                    let core = this.state.read(cx).core();
+                    let request = core.set_global_pack(room_id.clone(), key.clone(), true);
+                    this.run_pack_edit(request, cx);
+                }),
+            );
+            Cell::new(("room-pack", index), pack.name.clone())
+                .detail(Some(
+                    diddy_i18n::tn!("{{count}} image", "{{count}} images", pack.images.len())
+                        .into(),
+                ))
+                .end(End::Own(add))
+        });
+        cells.cells(rows.collect::<Vec<_>>())
     }
 }
 

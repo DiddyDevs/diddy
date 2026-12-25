@@ -1277,9 +1277,11 @@ impl SecurityCenter {
         let notice = logout_notice(encrypted, &state.encryption, self.logout_check);
         let failed = self.error.is_some();
         let busy = self.busy;
-        let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out")).text(diddy_i18n::t!(
-            "You\u{2019}re about to log out. Are you sure?"
-        ));
+        let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out"))
+            .text(diddy_i18n::t!(
+                "You\u{2019}re about to log out. Are you sure?"
+            ))
+            .from_below();
         if let Some(notice) = &notice {
             alert = alert.child(
                 v_flex()

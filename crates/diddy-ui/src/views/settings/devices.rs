@@ -11,7 +11,10 @@ use gpui::{
 };
 
 use super::SettingsView;
-use super::kit::{Tone, button, card, disabled_button, error_line, field, fs, row, section};
+use super::cells::{self, Cell, Cells, End};
+use super::kit::{self, Tone, button, card, disabled_button, error_line, field, fs, row, section};
+use super::layout::Screen;
+use super::phone::Ask;
 use crate::components::{IconButton, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::native::FieldKind;
@@ -232,6 +235,17 @@ impl SettingsView {
         .detach();
     }
 
+    fn run_security(&self, action: SecurityAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.security.update(cx, |security, cx| match action {
+            SecurityAction::Verify | SecurityAction::Continue => security.open_verify(window, cx),
+            SecurityAction::SetUp | SecurityAction::Enable => {
+                security.start_inline_recovery(true, window, cx)
+            }
+            SecurityAction::Unlock => security.start_inline_recovery(false, window, cx),
+            SecurityAction::Manage => security.open_panel(window, cx),
+        });
+    }
+
     fn device_security(&self, cx: &mut Context<Self>) -> AnyElement {
         let status = self.state.read(cx).encryption;
         let inline = self
@@ -270,20 +284,7 @@ impl SettingsView {
                     } else {
                         Tone::Secondary
                     },
-                    cx.listener(move |this, _, window, cx| {
-                        this.security.update(cx, |security, cx| match action {
-                            SecurityAction::Verify | SecurityAction::Continue => {
-                                security.open_verify(window, cx)
-                            }
-                            SecurityAction::SetUp | SecurityAction::Enable => {
-                                security.start_inline_recovery(true, window, cx)
-                            }
-                            SecurityAction::Unlock => {
-                                security.start_inline_recovery(false, window, cx)
-                            }
-                            SecurityAction::Manage => security.open_panel(window, cx),
-                        });
-                    }),
+                    cx.listener(move |this, _, window, cx| this.run_security(action, window, cx)),
                 )
                 .into_any_element()
             });
@@ -310,7 +311,7 @@ impl SettingsView {
                 .placeholder(device.device_id.clone())
                 .default_value(name)
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe_in(
             &input,
@@ -433,7 +434,13 @@ impl SettingsView {
                 let page = &mut this.devices_page;
                 page.deleting = false;
                 match result {
-                    Ok(()) => this.devices_page.refresh(&this.state, cx),
+                    Ok(()) => {
+                        this.devices_page.refresh(&this.state, cx);
+                        // The page of the device that is gone.
+                        if matches!(this.screen(), Some(Screen::Device(_))) {
+                            this.go_back(window, cx);
+                        }
+                    }
                     Err(err) if is_password_required(&err) => {
                         let input = cx.new(|cx| {
                             TextInput::new(window, cx)
@@ -441,7 +448,7 @@ impl SettingsView {
                                 .placeholder(diddy_i18n::t!("Password"))
                                 .masked(true)
                                 .bare(true)
-                                .text_size(13.)
+                                .text_size(kit::field_size(cx))
                         });
                         cx.subscribe_in(
                             &input,
@@ -891,6 +898,307 @@ impl SettingsView {
         let local_backup = self.local_backup_section(cx);
         vec![security, this_device, other_devices, local_backup]
     }
+}
+
+/// The devices on a phone: a list, and a page for each.
+impl SettingsView {
+    fn known_device(&self, id: &str) -> Option<&DeviceInfo> {
+        let devices = self.devices_page.devices.as_ref()?.as_ref().ok()?;
+        devices.iter().find(|device| device.device_id == id)
+    }
+
+    /// Whether this device is verified, for the list of the pages.
+    pub(super) fn verification_value(&self, cx: &gpui::App) -> Option<SharedString> {
+        Some(match self.state.read(cx).encryption.device {
+            DeviceVerification::Verified => diddy_i18n::t!("Verified").into(),
+            DeviceVerification::Unverified => diddy_i18n::t!("Not verified").into(),
+            DeviceVerification::Unknown => return None,
+        })
+    }
+
+    pub(super) fn devices_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let cell = |device: &DeviceInfo, cx: &mut Context<Self>| {
+            let id = device.device_id.clone();
+            let unverified = device.verified == Some(false);
+            Cell::new(
+                SharedString::from(format!("device-{id}")),
+                device_name(device).to_owned(),
+            )
+            .detail(Some(if device.is_current {
+                diddy_i18n::t!("In use now").into()
+            } else {
+                last_activity(device).into()
+            }))
+            .value(unverified.then(|| diddy_i18n::t!("Not verified").into()))
+            .end(End::Chevron)
+            .on_press(cx.listener(move |this, _, window, cx| {
+                this.push(Screen::Device(id.clone()), window, cx)
+            }))
+        };
+        let mut groups = Vec::new();
+        match &self.devices_page.devices {
+            None => groups.push(
+                Cells::new()
+                    .cell(Cell::new("devices-loading", diddy_i18n::t!("Loading…")).end(End::Busy)),
+            ),
+            Some(Err(error)) => groups.push(Cells::new().error(Some(error.clone()))),
+            Some(Ok(devices)) => {
+                let (own, others): (Vec<_>, Vec<_>) =
+                    devices.iter().partition(|device| device.is_current);
+                let own: Vec<_> = own.into_iter().map(|device| cell(device, cx)).collect();
+                groups.push(Cells::titled(diddy_i18n::t!("This Device")).cells(own));
+                let others: Vec<_> = others.into_iter().map(|device| cell(device, cx)).collect();
+                let other = Cells::titled(diddy_i18n::t!("Other Devices"));
+                groups.push(if others.is_empty() {
+                    other.cell(Cell::new(
+                        "devices-none",
+                        diddy_i18n::t!("No other devices."),
+                    ))
+                } else {
+                    other.cells(others)
+                });
+            }
+        }
+        if let Some(url) = self.devices_page.dashboard.clone() {
+            groups.push(
+                Cells::new()
+                    .cell(
+                        Cell::new("devices-dashboard", diddy_i18n::t!("Device Dashboard"))
+                            .end(End::Chevron)
+                            .on_press(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .note(diddy_i18n::t!("Manage your devices on OIDC dashboard.")),
+            );
+        }
+        groups.push(Cells::new().error(self.devices_page.error.clone()));
+        groups
+    }
+
+    pub(super) fn device_cells(&self, id: &str, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let Some(device) = self.known_device(id).cloned() else {
+            let missing = match self.devices_page.devices {
+                None => Cell::new("device-loading", diddy_i18n::t!("Loading…")).end(End::Busy),
+                Some(_) => Cell::new(
+                    "device-missing",
+                    diddy_i18n::t!("This device is not in the list."),
+                ),
+            };
+            return vec![Cells::new().cell(missing)];
+        };
+        let page = &self.devices_page;
+        let editing = page
+            .rename
+            .as_ref()
+            .filter(|(renamed, _)| renamed == id)
+            .map(|(_, input)| input.clone());
+        let name = match editing {
+            Some(input) => {
+                let save = cells::word(
+                    "device-rename-save",
+                    diddy_i18n::t!("Save"),
+                    !page.rename_busy,
+                    &theme,
+                    cx.listener(|this, _, _, cx| this.save_device_rename(cx)),
+                );
+                cells::field("device-name", None, input, End::Own(save), &theme)
+            }
+            None => {
+                let edited = device.clone();
+                Cell::new("device-name", diddy_i18n::t!("Name"))
+                    .value(Some(device_name(&device).to_owned().into()))
+                    .end(End::Chevron)
+                    .on_press(cx.listener(move |this, _, window, cx| {
+                        this.start_device_rename(&edited, window, cx)
+                    }))
+            }
+        };
+        let fact = |id: &'static str, title: &'static str, value: String| {
+            Cell::new(id, title).value(Some(value.into()))
+        };
+        let mut facts = vec![
+            fact(
+                "device-id",
+                diddy_i18n::t!("Device ID"),
+                device.device_id.clone(),
+            ),
+            fact(
+                "device-activity",
+                diddy_i18n::t!("Last activity"),
+                last_activity(&device),
+            ),
+        ];
+        facts.extend(
+            device
+                .last_seen_ip
+                .clone()
+                .map(|ip| fact("device-ip", diddy_i18n::t!("IP address"), ip)),
+        );
+        facts.extend(device.verified.map(|verified| {
+            let value = if verified {
+                diddy_i18n::t!("Verified")
+            } else {
+                diddy_i18n::t!("Not verified")
+            };
+            fact(
+                "device-verified",
+                diddy_i18n::t!("Device verification"),
+                value.to_owned(),
+            )
+        }));
+        let mut actions = Cells::new().error(page.error.clone());
+        if device.is_current && device.verified == Some(false) {
+            actions = actions.cell(
+                Cell::new("device-verify", diddy_i18n::t!("Verify this session"))
+                    .color(theme.primary)
+                    .on_press(cx.listener(|this, _, window, cx| {
+                        this.security
+                            .update(cx, |security, cx| security.open_verify(window, cx));
+                    })),
+            );
+        } else if device.verified == Some(false)
+            && self.state.read(cx).encryption.can_verify_another_device()
+        {
+            let id = device.device_id.clone();
+            let verify = Cell::new("device-verify", diddy_i18n::t!("Verify"));
+            actions = actions.cell(if page.inviting {
+                verify.end(End::Busy)
+            } else {
+                verify
+                    .color(theme.primary)
+                    .on_press(cx.listener(move |this, _, _, cx| this.invite_device(id.clone(), cx)))
+            });
+        }
+        vec![
+            Cells::new()
+                .cell(name)
+                .note(diddy_i18n::t!("Device names are visible to public."))
+                .error(page.rename_error.clone()),
+            Cells::new().cells(facts),
+            actions,
+            self.device_sign_out_cells(&device, cx),
+        ]
+    }
+
+    /// Logging a device out, with the password of the account if the server wants it.
+    fn device_sign_out_cells(&self, device: &DeviceInfo, cx: &mut Context<Self>) -> Cells {
+        let theme = cx.theme().clone();
+        let page = &self.devices_page;
+        let log_out = Cell::new("device-log-out", diddy_i18n::t!("Log Out"));
+        if page.deleting {
+            return Cells::new().cell(log_out.color(theme.muted_foreground).end(End::Busy));
+        }
+        let failed = page
+            .delete_error
+            .as_deref()
+            .map(|error| sign_out_summary(1, Some(error)).into());
+        if let Some(password) = page.password.clone().filter(|_| !device.is_current) {
+            let typed = !password.read(cx).value().is_empty();
+            let send = cells::word(
+                "device-log-out-password",
+                diddy_i18n::t!("Log Out"),
+                typed,
+                &theme,
+                cx.listener(|this, _, window, cx| this.sign_out_selected_devices(window, cx)),
+            );
+            return Cells::new()
+                .cell(cells::field(
+                    "device-password",
+                    None,
+                    password,
+                    End::Own(send),
+                    &theme,
+                ))
+                .note(diddy_i18n::t!(
+                    "Enter the password of your account to log this device out."
+                ))
+                .error(failed);
+        }
+        let (id, name) = (device.device_id.clone(), device_name(device).to_owned());
+        let (current, in_browser) = (device.is_current, page.dashboard.is_some());
+        let log_out = log_out
+            .color(theme.danger)
+            .on_press(cx.listener(move |this, _, _, cx| {
+                if current {
+                    return this.confirm_logout_from_devices(cx);
+                }
+                if in_browser {
+                    return this.device_sign_out_in_browser(id.clone(), cx);
+                }
+                let id = id.clone();
+                this.ask(
+                    Ask::new(diddy_i18n::t!("Log Out"), move |this, window, cx| {
+                        this.devices_page.selected = vec![id.clone()];
+                        this.sign_out_selected_devices(window, cx);
+                    })
+                    .title(name.clone())
+                    .text(diddy_i18n::t!(
+                        "This device has to sign in again to be used."
+                    )),
+                    cx,
+                );
+            }));
+        Cells::new().cell(log_out).error(failed)
+    }
+
+    /// Forgets what was begun on the page of a device.
+    pub(super) fn leave_device(&mut self) {
+        self.devices_page.cancel_sign_out();
+        self.devices_page.rename = None;
+        self.devices_page.rename_error = None;
+        self.devices_page.error = None;
+    }
+
+    /// Verification, keys and recovery.
+    pub(super) fn security_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let status = self.state.read(cx).encryption;
+        let inline = self
+            .security
+            .update(cx, |security, cx| security.inline_recovery(cx));
+        let busy = inline.is_some();
+        let rows =
+            security_rows(status).into_iter().enumerate().map(
+                |(index, (name, description, action))| {
+                    let cell =
+                        Cell::new(("security", index), name).detail(Some(description.into()));
+                    match action.filter(|_| !busy) {
+                        Some(action) => cell.end(End::Chevron).on_press(cx.listener(
+                            move |this, _, window, cx| this.run_security(action, window, cx),
+                        )),
+                        None => cell,
+                    }
+                },
+            );
+        let rows: Vec<_> = rows.collect();
+        let refresh = Cell::new(
+            "security-refresh",
+            if self.devices_page.refreshing {
+                diddy_i18n::t!("Refreshing…")
+            } else {
+                diddy_i18n::t!("Refresh")
+            },
+        );
+        let refresh = if self.devices_page.refreshing {
+            refresh.end(End::Busy)
+        } else {
+            refresh
+                .color(theme.primary)
+                .on_press(cx.listener(|this, _, _, cx| this.refresh_security(cx)))
+        };
+        let mut groups = vec![Cells::new().cells(rows)];
+        groups.extend(inline.map(|inline| Cells::new().cell(Cell::own("recovery", inline))));
+        groups.push(
+            Cells::new()
+                .cell(refresh)
+                .error(self.devices_page.security_error.clone()),
+        );
+        groups
+    }
+}
+
+fn device_name(device: &DeviceInfo) -> &str {
+    device.display_name.as_deref().unwrap_or(&device.device_id)
 }
 
 #[cfg(test)]

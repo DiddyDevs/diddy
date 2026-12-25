@@ -301,6 +301,10 @@ impl DiddyRoot {
         self.open_settings(None, window, cx);
     }
 
+    pub fn open_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Some(Page::Account), window, cx);
+    }
+
     pub fn open_profile_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Some(Page::Profile), window, cx);
     }
@@ -326,12 +330,7 @@ impl DiddyRoot {
                 built
             }
         };
-        settings.update(cx, |settings, cx| {
-            settings.opened(window, cx);
-            if let Some(page) = page {
-                settings.show_page(page, window, cx);
-            }
-        });
+        settings.update(cx, |settings, cx| settings.opened(page, window, cx));
         cx.notify();
     }
 
@@ -557,13 +556,30 @@ impl Render for DiddyRoot {
             // Held for it: shortcuts and typing go to the workspace again.
             cx.defer_in(window, |this, window, cx| this.focus_what_shows(window, cx));
         }
+        let narrow = self.state.read(cx).phone;
+        // The settings of a phone slide over the rest, which moves aside.
+        let settings = self.settings.clone();
+        let covering = settings.filter(|_| narrow && self.settings_open);
+        let content = match covering {
+            Some(settings) => {
+                let open = settings.update(cx, |settings, cx| settings.next_frame(window, cx));
+                let (_, aside) = crate::phone_model::slide(open);
+                div()
+                    .relative()
+                    .left(gpui::relative(aside))
+                    .size_full()
+                    .flex()
+                    .child(content)
+                    .into_any_element()
+            }
+            None => content,
+        };
         let drag_strip = (!workspace_shown)
             .then(|| titlebar::row(None, cx))
             .flatten()
             .map(|row| row.absolute().top_0().left_0());
         // What the notch, the home indicator and the keyboard of a phone cover; nothing elsewhere.
         let covered = phone::covered(window);
-        let narrow = self.state.read(cx).phone;
         // The screens of a phone go to the edges and keep clear of it themselves.
         let (insets, top, bottom) = if narrow {
             let insets = Insets {

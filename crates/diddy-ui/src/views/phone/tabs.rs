@@ -6,11 +6,10 @@ use gpui::{
 };
 
 use super::{insets, on_root};
-use crate::components::press::{press_mark, rounded_press_mark};
+use crate::components::press::rounded_press_mark;
 use crate::components::{Avatar, Button, EmptyState, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
-use crate::phone_theme::faint;
 use crate::rail::{self, RailSelection};
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, Theme};
@@ -395,34 +394,6 @@ pub fn no_spaces(dialogs: &Entity<RoomDialogs>, cx: &App) -> impl IntoElement + 
                     join.update(cx, |dialogs, cx| dialogs.open_join(window, cx))
                 }),
         )
-}
-
-/// A row of an inset group that leads somewhere, as in the "You" tab.
-pub fn link_row(
-    id: &'static str,
-    glyph: Icon,
-    label: &str,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id(id)
-        .relative()
-        .w_full()
-        .min_h(px(50.))
-        .px(px(16.))
-        .gap(px(14.))
-        .text_size(px(17.))
-        .line_height(px(22.))
-        .child(press_mark(theme))
-        .child(
-            div().w(px(24.)).flex_none().child(
-                icon(glyph, px(20.))
-                    .filled(true)
-                    .color(theme.muted_foreground),
-            ),
-        )
-        .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
-        .child(icon(Icon::ChevronRight, px(16.)).color(faint(theme)))
 }
 
 #[cfg(test)]

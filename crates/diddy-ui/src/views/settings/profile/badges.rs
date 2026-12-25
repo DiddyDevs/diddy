@@ -30,7 +30,7 @@ impl BadgeEditor {
             let input = cx.new(|cx| {
                 TextInput::new(window, cx)
                     .bare(true)
-                    .text_size(13.)
+                    .text_size(kit::field_size(cx))
                     .placeholder(placeholder)
             });
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| {

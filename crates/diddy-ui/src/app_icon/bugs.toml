@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "app-icon-any-answer-ends-the-choice"
+file = "app_icon.rs"
+find = "turn == self.turn"
+plant = "turn <= self.turn"
+rule = "the mark stays on the last choice until the system answers it"
+
+[[bug]]
+name = "app-icon-the-mark-waits-for-the-system"
+file = "app_icon.rs"
+find = "self.asked = Some(id)"
+plant = ""
+rule = "a tap moves the mark at once"
+
+[[bug]]
+name = "app-icon-a-refused-choice-keeps-the-mark"
+file = "app_icon.rs"
+find = "self.asked = None"
+plant = ""
+rule = "in the end the mark is on the icon the system shows"

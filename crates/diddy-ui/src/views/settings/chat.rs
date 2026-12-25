@@ -4,10 +4,13 @@ use chrono::{Datelike, Local};
 use diddy_core::DeviceVerification;
 use diddy_core::settings::{MessageLayout, MessageSpacing, format_date};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, FontWeight, Window, div, px};
 
 use super::SettingsView;
-use super::kit::{self, Tone, card, fs, row, row_with, section, segmented, switch_row};
+use super::cells::{self, Cells, End};
+use super::kit::{self, Tone, card, fs, row_with, section};
+use super::layout::Setting;
+use super::rows::{Control, Look, Row};
 use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -57,7 +60,10 @@ pub struct ChatState {
 
 impl ChatState {
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let custom_date = cx.new(|cx| TextInput::new(window, cx).placeholder("D MMM YYYY"));
+        let custom_date = cx.new(|cx| {
+            let input = TextInput::new(window, cx).placeholder("D MMM YYYY");
+            cells::sized(input, cx)
+        });
         // Typing only changes the field; Save or Enter stores the pattern.
         cx.subscribe(
             &custom_date,
@@ -232,281 +238,324 @@ impl SettingsView {
             .into_any_element()
     }
 
+    pub(super) fn chat_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let s = prefs::current(cx);
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::MessageLayout => row
+                .note(diddy_i18n::t!(
+                    "How names, pictures and messages are arranged."
+                ))
+                .choice(
+                    "message-layout",
+                    Look::Segments,
+                    MessageLayout::ALL.map(MessageLayout::label),
+                    MessageLayout::ALL
+                        .iter()
+                        .position(|l| *l == s.message_layout),
+                    |index, _, cx| {
+                        prefs::edit(cx, |s| s.message_layout = MessageLayout::ALL[index])
+                    },
+                ),
+            Setting::MessageSpacing => row
+                .note(diddy_i18n::t!("The room between messages."))
+                .choice(
+                    "message-spacing",
+                    Look::Menu,
+                    MessageSpacing::ALL.map(MessageSpacing::label),
+                    MessageSpacing::ALL
+                        .iter()
+                        .position(|v| *v == s.message_spacing),
+                    |index, _, cx| {
+                        prefs::edit(cx, |s| s.message_spacing = MessageSpacing::ALL[index])
+                    },
+                ),
+            Setting::LegacyColor => row
+                .note(diddy_i18n::t!(
+                    "Colors names by their user ID, as other Matrix apps do."
+                ))
+                .switch("legacy-color", s.legacy_username_color, |v, _, cx| {
+                    prefs::edit(cx, |s| s.legacy_username_color = v)
+                }),
+            Setting::MessageTrust => {
+                let state = self.state.read(cx);
+                row.note(message_trust_description(
+                    s.message_verified_devices_only,
+                    state.message_trust_pending(s.message_verified_devices_only),
+                    state.encryption.device == DeviceVerification::Unverified,
+                ))
+                .switch(
+                    "message-verified-devices-only",
+                    s.message_verified_devices_only,
+                    |v, _, cx| prefs::edit(cx, |s| s.message_verified_devices_only = v),
+                )
+            }
+            Setting::EnterNewline => row.note(newline_text(crate::state::on_phone(cx))).switch(
+                "enter-newline",
+                s.enter_for_newline,
+                |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
+            ),
+            Setting::Markdown => row
+                .note(diddy_i18n::t!(
+                    "Turns **bold**, lists and code you type into formatted text."
+                ))
+                .switch("markdown", s.markdown_formatting, |v, _, cx| {
+                    prefs::edit(cx, |s| s.markdown_formatting = v)
+                }),
+            Setting::SpellCheck => row
+                .note(diddy_i18n::t!("Underline misspelled words while you type."))
+                .switch("spell-check", s.spell_check, |v, _, cx| {
+                    prefs::edit(cx, |s| s.spell_check = v)
+                }),
+            Setting::HideActivity => row
+                .note(diddy_i18n::t!(
+                    "Turn off both typing status and read receipts to keep your activity private."
+                ))
+                .switch(
+                    "hide-activity",
+                    hides_activity(s.send_typing_notifications, s.send_read_receipts),
+                    |hide, _, cx| {
+                        prefs::edit(cx, |s| {
+                            s.send_typing_notifications = !hide;
+                            s.send_read_receipts = !hide;
+                        })
+                    },
+                ),
+            Setting::NoAutoLoad => row
+                .note(diddy_i18n::t!(
+                    "Pictures and videos load only when you click them."
+                ))
+                .switch("no-autoload", !s.media_auto_load, |v, _, cx| {
+                    prefs::edit(cx, |s| s.media_auto_load = !v)
+                }),
+            Setting::UrlPreview => row.note(diddy_i18n::text(URL_PREVIEW_TEXT)).switch(
+                "url-preview",
+                s.url_preview,
+                |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
+            ),
+            Setting::UrlPreviewEncrypted => row
+                .note(diddy_i18n::text(URL_PREVIEW_ENCRYPTED_TEXT))
+                .switch("url-preview-enc", s.url_preview_encrypted, |v, _, cx| {
+                    prefs::edit(cx, |s| s.url_preview_encrypted = v)
+                }),
+            Setting::HideMembership => row
+                .note(diddy_i18n::t!("No lines about people joining or leaving."))
+                .switch("hide-membership", s.hide_membership_events, |v, _, cx| {
+                    prefs::edit(cx, |s| s.hide_membership_events = v)
+                }),
+            Setting::HideProfile => row
+                .note(diddy_i18n::t!(
+                    "No lines about people changing their name or picture."
+                ))
+                .switch("hide-profile", s.hide_profile_events, |v, _, cx| {
+                    prefs::edit(cx, |s| s.hide_profile_events = v)
+                }),
+            Setting::ShowHidden => row
+                .note(diddy_i18n::t!(
+                    "Also shows technical events, which helps when something looks wrong."
+                ))
+                .switch("show-hidden", s.show_hidden_events, |v, _, cx| {
+                    prefs::edit(cx, |s| s.show_hidden_events = v)
+                }),
+            Setting::Hour24 => row
+                .note(diddy_i18n::t!("Shows 14:00 instead of 2:00 PM."))
+                .switch("hour24", s.hour24_clock, |v, _, cx| {
+                    prefs::edit(cx, |s| s.hour24_clock = v)
+                }),
+            Setting::DateFormat => {
+                let labels = DATE_PRESETS.map(|pattern| {
+                    if pattern.is_empty() {
+                        diddy_i18n::t!("Custom").to_owned()
+                    } else {
+                        today_as(pattern)
+                    }
+                });
+                let selected = if self.chat.custom {
+                    DATE_PRESETS.len() - 1
+                } else {
+                    DATE_PRESETS
+                        .iter()
+                        .position(|pattern| *pattern == s.date_format)
+                        .unwrap_or(0)
+                };
+                let view = cx.weak_entity();
+                row.choice(
+                    "date-format",
+                    Look::Menu,
+                    labels,
+                    Some(selected),
+                    move |index, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.chat.custom = DATE_PRESETS[index].is_empty();
+                            if !this.chat.custom {
+                                prefs::edit(cx, |s| s.date_format = DATE_PRESETS[index].into());
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                )
+            }
+            _ => return None,
+        })
+    }
+
     pub(super) fn chat_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let s = prefs::current(cx);
+        // A phone's system checks the spelling and has one clock for all its apps.
+        let own = crate::native::native(cx).is_none();
+        let editor: &[Setting] = if own {
+            &[
+                Setting::EnterNewline,
+                Setting::Markdown,
+                Setting::SpellCheck,
+                Setting::HideActivity,
+            ]
+        } else {
+            &[
+                Setting::EnterNewline,
+                Setting::Markdown,
+                Setting::HideActivity,
+            ]
+        };
+        let mut sections: Vec<_> = [
+            (
+                diddy_i18n::t!("Messages"),
+                &[
+                    Setting::MessageLayout,
+                    Setting::MessageSpacing,
+                    Setting::LegacyColor,
+                ][..],
+            ),
+            (diddy_i18n::t!("Encryption"), &[Setting::MessageTrust][..]),
+            (diddy_i18n::t!("Editor"), editor),
+            (
+                diddy_i18n::t!("Media & Previews"),
+                &[
+                    Setting::NoAutoLoad,
+                    Setting::UrlPreview,
+                    Setting::UrlPreviewEncrypted,
+                ][..],
+            ),
+            (
+                diddy_i18n::t!("Timeline"),
+                &[
+                    Setting::HideMembership,
+                    Setting::HideProfile,
+                    Setting::ShowHidden,
+                ][..],
+            ),
+        ]
+        .into_iter()
+        .map(|(title, settings)| {
+            let rows = self.desktop_rows(settings, window, cx);
+            section(title, vec![card(cx, rows)])
+        })
+        .collect();
 
-        let layout = segmented(
-            cx,
-            "message-layout",
-            &MessageLayout::ALL.map(MessageLayout::label),
-            MessageLayout::ALL
-                .iter()
-                .position(|l| *l == s.message_layout)
-                .unwrap_or(0),
-            |index, _, cx| prefs::edit(cx, |s| s.message_layout = MessageLayout::ALL[index]),
-        );
-        let spacing_options: Vec<SharedString> = MessageSpacing::ALL
-            .iter()
-            .map(|spacing| spacing.label().into())
-            .collect();
-        let spacing = kit::select(
-            cx,
-            window,
-            "message-spacing",
-            &spacing_options,
-            MessageSpacing::ALL
-                .iter()
-                .position(|v| *v == s.message_spacing)
-                .unwrap_or(3),
-            |index, _, cx| prefs::edit(cx, |s| s.message_spacing = MessageSpacing::ALL[index]),
-        );
-
-        let messages = card(
-            cx,
-            vec![
-                row(
-                    cx,
-                    diddy_i18n::t!("Message Layout"),
-                    Some(diddy_i18n::t!("How names, pictures and messages are arranged.").into()),
-                    Some(layout),
-                ),
-                row(
-                    cx,
-                    diddy_i18n::t!("Message Spacing"),
-                    Some(diddy_i18n::t!("The room between messages.").into()),
-                    Some(spacing),
-                ),
-                switch_row(
-                    cx,
-                    "legacy-color",
-                    diddy_i18n::t!("Legacy Username Color"),
-                    Some(diddy_i18n::t!(
-                        "Colors names by their user ID, as other Matrix apps do."
-                    )),
-                    s.legacy_username_color,
-                    |v, _, cx| prefs::edit(cx, |s| s.legacy_username_color = v),
-                ),
-            ],
-        );
-        let messages = section(diddy_i18n::t!("Messages"), vec![messages]);
-
-        let state = self.state.read(cx);
-        let trust = message_trust_description(
-            s.message_verified_devices_only,
-            state.message_trust_pending(s.message_verified_devices_only),
-            state.encryption.device == DeviceVerification::Unverified,
-        );
-        let encryption = card(
-            cx,
-            vec![switch_row(
+        let mut date_time = if own {
+            self.desktop_rows(&[Setting::Hour24], window, cx)
+        } else {
+            Vec::new()
+        };
+        if self.chat.custom
+            && let Some(Row {
+                title,
+                control: Control::Choice(choice),
+                ..
+            }) = self.row(Setting::DateFormat, cx)
+        {
+            let stored = prefs::get(cx).date_format.clone();
+            let change = choice.change;
+            let select = kit::select(
                 cx,
-                "message-verified-devices-only",
-                diddy_i18n::t!("Only verified devices"),
-                Some(&trust),
-                s.message_verified_devices_only,
-                |v, _, cx| prefs::edit(cx, |s| s.message_verified_devices_only = v),
-            )],
-        );
-        let encryption = section(diddy_i18n::t!("Encryption"), vec![encryption]);
+                window,
+                choice.id,
+                &choice.options,
+                choice.selected.unwrap_or_default(),
+                move |index, window, cx| change(index, window, cx),
+            );
+            let field = self.custom_date_field(&stored, cx);
+            date_time.push(row_with(
+                cx,
+                title,
+                Some(today_as(&stored).into()),
+                Some(select),
+                field,
+            ));
+        } else {
+            date_time.extend(self.desktop_rows(&[Setting::DateFormat], window, cx));
+        }
+        sections.push(section(
+            diddy_i18n::t!("Date & Time"),
+            vec![card(cx, date_time)],
+        ));
+        sections
+    }
 
-        let newline_key = if cfg!(target_os = "macos") {
+    /// The field of a custom date format on a phone, under its options.
+    pub(super) fn custom_date_cells(&mut self, cx: &mut Context<Self>) -> Option<Cells> {
+        if !self.chat.custom {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let stored = prefs::get(cx).date_format.clone();
+        let typed = self.chat.custom_date.read(cx).value().to_owned();
+        let changed = custom_date_change(&typed, &stored).is_some();
+        let save = cells::word(
+            "date-format-save",
+            diddy_i18n::t!("Save"),
+            changed,
+            &theme,
+            cx.listener(|this, _, _, cx| this.save_custom_date(cx)),
+        );
+        let field = cells::field(
+            "date-format-field",
+            None,
+            self.chat.custom_date.clone(),
+            End::Own(save),
+            &theme,
+        );
+        let tokens = DATE_TOKENS.iter().map(|(group, tokens)| {
+            let tokens = tokens
+                .iter()
+                .map(|(token, meaning)| format!("{token}: {}", diddy_i18n::text(meaning)));
+            format!(
+                "{} – {}",
+                diddy_i18n::text(group),
+                tokens.collect::<Vec<_>>().join(", ")
+            )
+        });
+        Some(
+            tokens.fold(
+                Cells::titled(diddy_i18n::t!("Custom"))
+                    .cell(field)
+                    .note(today_as(&typed)),
+                Cells::note,
+            ),
+        )
+    }
+}
+
+/// What the return key does with "ENTER for Newline". On a phone there is a button to send with.
+fn newline_text(phone: bool) -> String {
+    if phone {
+        return diddy_i18n::t!(
+            "The return key starts a new line, and the button beside the message sends it."
+        )
+        .to_owned();
+    }
+    diddy_i18n::t!(
+        "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
+        newline_key = if cfg!(target_os = "macos") {
             "⌘"
         } else {
             "Ctrl"
-        };
-        let mut editor = vec![
-            switch_row(
-                cx,
-                "enter-newline",
-                diddy_i18n::t!("ENTER for Newline"),
-                Some(&diddy_i18n::t!(
-                    "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
-                    newline_key = newline_key
-                )),
-                s.enter_for_newline,
-                |v, _, cx| prefs::edit(cx, |s| s.enter_for_newline = v),
-            ),
-            switch_row(
-                cx,
-                "markdown",
-                diddy_i18n::t!("Markdown Formatting"),
-                Some(diddy_i18n::t!(
-                    "Turns **bold**, lists and code you type into formatted text."
-                )),
-                s.markdown_formatting,
-                |v, _, cx| prefs::edit(cx, |s| s.markdown_formatting = v),
-            ),
-            switch_row(
-                cx,
-                "hide-activity",
-                diddy_i18n::t!("Hide Typing & Read Receipts"),
-                Some(diddy_i18n::t!(
-                    "Turn off both typing status and read receipts to keep your activity private."
-                )),
-                hides_activity(s.send_typing_notifications, s.send_read_receipts),
-                |hide, _, cx| {
-                    prefs::edit(cx, |s| {
-                        s.send_typing_notifications = !hide;
-                        s.send_read_receipts = !hide;
-                    })
-                },
-            ),
-        ];
-        // The keyboard of a phone checks the spelling itself.
-        if crate::native::native(cx).is_none() {
-            editor.insert(
-                2,
-                switch_row(
-                    cx,
-                    "spell-check",
-                    diddy_i18n::t!("Spell Checking"),
-                    Some(diddy_i18n::t!("Underline misspelled words while you type.")),
-                    s.spell_check,
-                    |v, _, cx| prefs::edit(cx, |s| s.spell_check = v),
-                ),
-            );
         }
-        let editor = section(diddy_i18n::t!("Editor"), vec![card(cx, editor)]);
-
-        let media = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "no-autoload",
-                    diddy_i18n::t!("Disable Media Auto Load"),
-                    Some(diddy_i18n::t!(
-                        "Pictures and videos load only when you click them."
-                    )),
-                    !s.media_auto_load,
-                    |v, _, cx| prefs::edit(cx, |s| s.media_auto_load = !v),
-                ),
-                switch_row(
-                    cx,
-                    "url-preview",
-                    diddy_i18n::t!("Url Preview"),
-                    Some(diddy_i18n::text(URL_PREVIEW_TEXT)),
-                    s.url_preview,
-                    |v, _, cx| prefs::edit(cx, |s| s.url_preview = v),
-                ),
-                switch_row(
-                    cx,
-                    "url-preview-enc",
-                    diddy_i18n::t!("Url Preview in Encrypted Room"),
-                    Some(diddy_i18n::text(URL_PREVIEW_ENCRYPTED_TEXT)),
-                    s.url_preview_encrypted,
-                    |v, _, cx| prefs::edit(cx, |s| s.url_preview_encrypted = v),
-                ),
-            ],
-        );
-        let media = section(diddy_i18n::t!("Media & Previews"), vec![media]);
-
-        let timeline = card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "hide-membership",
-                    diddy_i18n::t!("Hide Membership Change"),
-                    Some(diddy_i18n::t!("No lines about people joining or leaving.")),
-                    s.hide_membership_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.hide_membership_events = v),
-                ),
-                switch_row(
-                    cx,
-                    "hide-profile",
-                    diddy_i18n::t!("Hide Profile Change"),
-                    Some(diddy_i18n::t!(
-                        "No lines about people changing their name or picture."
-                    )),
-                    s.hide_profile_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.hide_profile_events = v),
-                ),
-                switch_row(
-                    cx,
-                    "show-hidden",
-                    diddy_i18n::t!("Show Hidden Events"),
-                    Some(diddy_i18n::t!(
-                        "Also shows technical events, which helps when something looks wrong."
-                    )),
-                    s.show_hidden_events,
-                    |v, _, cx| prefs::edit(cx, |s| s.show_hidden_events = v),
-                ),
-            ],
-        );
-        let timeline = section(diddy_i18n::t!("Timeline"), vec![timeline]);
-
-        // Date and time.
-        let custom = self.chat.custom;
-        let labels: Vec<SharedString> = DATE_PRESETS
-            .iter()
-            .map(|pattern| {
-                if pattern.is_empty() {
-                    diddy_i18n::t!("Custom").into()
-                } else {
-                    today_as(pattern).into()
-                }
-            })
-            .collect();
-        let selected = if custom {
-            DATE_PRESETS.len() - 1
-        } else {
-            DATE_PRESETS
-                .iter()
-                .position(|pattern| *pattern == s.date_format)
-                .unwrap_or(0)
-        };
-        let view = cx.weak_entity();
-        let date_select = kit::select(
-            cx,
-            window,
-            "date-format",
-            &labels,
-            selected,
-            move |index, _, cx| {
-                view.update(cx, |this, cx| {
-                    if DATE_PRESETS[index].is_empty() {
-                        this.chat.custom = true;
-                    } else {
-                        this.chat.custom = false;
-                        prefs::edit(cx, |s| s.date_format = DATE_PRESETS[index].into());
-                    }
-                    cx.notify();
-                })
-                .ok();
-            },
-        );
-        let date_row = if custom {
-            let field = self.custom_date_field(&s.date_format, cx);
-            row_with(
-                cx,
-                diddy_i18n::t!("Date Format"),
-                Some(today_as(&s.date_format).into()),
-                Some(date_select),
-                field,
-            )
-        } else {
-            row(cx, diddy_i18n::t!("Date Format"), None, Some(date_select))
-        };
-        // A phone has a setting of its own for all its apps.
-        let clock = crate::native::native(cx).is_none().then(|| {
-            switch_row(
-                cx,
-                "hour24",
-                diddy_i18n::t!("24-Hour Time Format"),
-                Some(diddy_i18n::t!("Shows 14:00 instead of 2:00 PM.")),
-                s.hour24_clock,
-                |v, _, cx| prefs::edit(cx, |s| s.hour24_clock = v),
-            )
-        });
-        let date_time = card(cx, clock.into_iter().chain([date_row]).collect());
-        let date_time = section(diddy_i18n::t!("Date & Time"), vec![date_time]);
-        vec![messages, encryption, editor, media, timeline, date_time]
-    }
+    )
 }
 
 /// What the tokens of a custom date format print.

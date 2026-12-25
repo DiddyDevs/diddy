@@ -655,6 +655,7 @@ pub struct Alert {
     content: Vec<AnyElement>,
     buttons: Vec<Button>,
     ignore_keys: bool,
+    from_below: bool,
 }
 
 impl Alert {
@@ -666,12 +667,20 @@ impl Alert {
             content: Vec::new(),
             buttons: Vec::new(),
             ignore_keys: false,
+            from_below: false,
         }
     }
 
     /// Neither Escape nor Enter presses a button, as [`Modal::ignore_keys`].
     pub fn ignore_keys(mut self) -> Self {
         self.ignore_keys = true;
+        self
+    }
+
+    /// On a phone it lies at the bottom edge, as the system asks about something the user has
+    /// just chosen to do.
+    pub fn from_below(mut self) -> Self {
+        self.from_below = true;
         self
     }
 
@@ -764,9 +773,17 @@ impl RenderOnce for Alert {
         let backdrop = backdrop(self.id, &theme)
             .pt(px(16.) + covered.top)
             .pb(px(16.) + covered.bottom);
+        let at_the_bottom = self.from_below && crate::state::on_phone(cx);
+        let backdrop = backdrop.when(at_the_bottom, |el| el.items_end());
         on_dialog_keys(backdrop, &focus, parts, cancel, confirm).child(motion::appear(
             surface(&theme)
-                .w(ALERT_WIDTH)
+                .map(|el| {
+                    if at_the_bottom {
+                        el.w_full()
+                    } else {
+                        el.w(ALERT_WIDTH)
+                    }
+                })
                 .pt(px(24.))
                 .pb(px(20.))
                 .text_center()

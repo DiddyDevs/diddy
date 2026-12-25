@@ -38,7 +38,7 @@ impl EditorTab {
             EditorTab::Identity => diddy_i18n::t!("Identity"),
             EditorTab::Card => diddy_i18n::t!("Card"),
             EditorTab::Avatar => diddy_i18n::t!("Avatar"),
-            EditorTab::About => diddy_i18n::t!("About"),
+            EditorTab::About => diddy_i18n::t!("About me"),
             EditorTab::Status => diddy_i18n::t!("Status"),
             EditorTab::Layout => diddy_i18n::t!("Layout"),
             EditorTab::Privacy => diddy_i18n::t!("Privacy"),
@@ -516,7 +516,7 @@ mod tests {
         );
         assert_eq!(
             unsaved_line(&[EditorTab::Identity, EditorTab::About]),
-            "Unsaved changes in Identity and About"
+            "Unsaved changes in Identity and About me"
         );
         assert_eq!(
             unsaved_line(&[EditorTab::Identity, EditorTab::Card, EditorTab::Layout]),

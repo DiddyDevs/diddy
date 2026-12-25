@@ -11,8 +11,13 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, PathPromptOptions, SharedString, Window, div, px};
 
 use super::SettingsView;
+use super::cells::{self, Cell, Cells, End};
 use super::kit::{self, Tone, button, card, error_line, fs, hint, row, row_with, section, switch};
+use super::layout::Screen;
+use super::phone::Ask;
+use super::rows::switch_cell;
 use crate::components::{IconButton, h_flex, v_flex};
+use crate::native::{Haptic, haptic};
 use crate::plugin_calls;
 use crate::plugin_page_model::embedding_available;
 use crate::plugins::Plugins;
@@ -280,21 +285,7 @@ impl SettingsView {
             }
         });
 
-        let problem = match &plugin.status {
-            PluginStatus::Crashed { reason, disabled } => Some(if *disabled {
-                diddy_i18n::t!(
-                    "Switched off after repeated failures: {{reason}}",
-                    reason = reason
-                )
-            } else {
-                diddy_i18n::t!("Last run failed: {{reason}}", reason = reason)
-            }),
-            PluginStatus::Broken { reason } => Some(diddy_i18n::t!(
-                "This plugin cannot run: {{reason}}",
-                reason = reason
-            )),
-            PluginStatus::Enabled | PluginStatus::Disabled => None,
-        };
+        let problem = problem_text(&plugin.status);
 
         let id = plugin.id.clone();
         let removal = if plugin.built_in {
@@ -484,6 +475,306 @@ impl SettingsView {
                 )],
             )],
         )
+    }
+}
+
+/// Why a plugin does not run, if it does not.
+fn problem_text(status: &PluginStatus) -> Option<String> {
+    match status {
+        PluginStatus::Crashed { reason, disabled } => Some(if *disabled {
+            diddy_i18n::t!(
+                "Switched off after repeated failures: {{reason}}",
+                reason = reason
+            )
+        } else {
+            diddy_i18n::t!("Last run failed: {{reason}}", reason = reason)
+        }),
+        PluginStatus::Broken { reason } => Some(diddy_i18n::t!(
+            "This plugin cannot run: {{reason}}",
+            reason = reason
+        )),
+        PluginStatus::Enabled | PluginStatus::Disabled => None,
+    }
+}
+
+/// The plugins on a phone: a list, and a page for each.
+impl SettingsView {
+    fn installed_plugins(cx: &App) -> Option<Vec<PluginSummary>> {
+        Plugins::try_global(cx).map(|plugins| plugins.read(cx).summaries().to_vec())
+    }
+
+    pub(super) fn plugin_name(&self, id: &str, cx: &App) -> Option<String> {
+        let plugins = Self::installed_plugins(cx)?;
+        let plugin = plugins.into_iter().find(|plugin| plugin.id == id)?;
+        Some(plugin.name)
+    }
+
+    pub(super) fn plugins_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let Some(installed) = Self::installed_plugins(cx) else {
+            return vec![
+                Cells::new().note(diddy_i18n::t!("Plugins are unavailable on this system.")),
+            ];
+        };
+        let rows: Vec<_> = installed
+            .into_iter()
+            .map(|plugin| {
+                let id = plugin.id.clone();
+                let value = if problem_text(&plugin.status).is_some() {
+                    diddy_i18n::t!("Problem")
+                } else if plugin.enabled {
+                    diddy_i18n::t!("On")
+                } else {
+                    diddy_i18n::t!("Off")
+                };
+                Cell::new(SharedString::from(format!("plugin-{id}")), plugin.name)
+                    .value(Some(value.into()))
+                    .end(End::Chevron)
+                    .on_press(cx.listener(move |this, _, window, cx| {
+                        this.push(Screen::Plugin(id.clone()), window, cx)
+                    }))
+            })
+            .collect();
+        let list = if rows.is_empty() {
+            Cells::new().note(diddy_i18n::t!(
+                "No plugins installed. Plugins add slash commands and react to messages."
+            ))
+        } else {
+            Cells::titled(diddy_i18n::t!("Installed Plugins")).cells(rows)
+        };
+        let pick = |cx: &mut Context<Self>, id: &'static str, label: &'static str, folder: bool| {
+            let cell = Cell::new(id, label);
+            if self.plugins.busy {
+                cell.color(theme.muted_foreground)
+            } else {
+                cell.color(theme.primary)
+                    .on_press(cx.listener(move |this, _, _, cx| this.pick_plugin(folder, cx)))
+            }
+        };
+        let add = Cells::titled(diddy_i18n::t!("Add Plugin"))
+            .cell(pick(
+                cx,
+                "plugin-from-folder",
+                diddy_i18n::t!("From a folder"),
+                true,
+            ))
+            .cell(pick(
+                cx,
+                "plugin-from-zip",
+                diddy_i18n::t!("From a zip file"),
+                false,
+            ))
+            .note(diddy_i18n::t!("A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust."))
+            .error(
+                self.plugins
+                    .error
+                    .clone()
+                    .filter(|_| self.plugins.failed.is_none()),
+            );
+        vec![list, add]
+    }
+
+    /// What the user agrees to by installing the plugin just read from a file.
+    pub(super) fn candidate_cells(&self, cx: &mut Context<Self>) -> Option<Cells> {
+        let candidate = self.plugins.candidate.as_ref()?;
+        let manifest = &candidate.manifest;
+        let added = candidate.added_permissions();
+        let lines = permission_lines(
+            &manifest.permissions,
+            &added,
+            Sites {
+                hosts: &manifest.hosts,
+                frame_hosts: &manifest.frame_hosts,
+                page_in_browser: !embedding_available(),
+            },
+        );
+        let old = candidate.replaces.as_ref();
+        let title = candidate_title(
+            &manifest.name,
+            old.map(|old| old.version.as_str()),
+            &manifest.version,
+        );
+        let label = match old {
+            Some(_) => diddy_i18n::t!("Update"),
+            None => diddy_i18n::t!("Install"),
+        };
+        let theme = cx.theme();
+        let install = Cell::new("plugin-confirm", label).color(theme.primary);
+        let install = if self.plugins.busy {
+            install.end(End::Busy)
+        } else {
+            install.on_press(cx.listener(|this, _, _, cx| this.install_plugin(cx)))
+        };
+        let cells = Cells::titled(title)
+            .cell(Cell::new("plugin-candidate", manifest.name.clone()).detail(
+                row_description(false, &manifest.author, &manifest.description).map(Into::into),
+            ))
+            .cell(install)
+            .cell(
+                Cell::new("plugin-cancel", diddy_i18n::t!("Cancel")).on_press(cx.listener(
+                    |this, _, _, cx| {
+                        this.plugins.candidate = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        Some(lines.into_iter().fold(cells, Cells::note))
+    }
+
+    /// A plugin: its switch, its settings, what it may do, and removing it.
+    pub(super) fn plugin_cells(
+        &self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let installed = Self::installed_plugins(cx).unwrap_or_default();
+        let Some(plugin) = installed.into_iter().find(|plugin| plugin.id == id) else {
+            return vec![Cells::new().note(diddy_i18n::t!("This plugin is not installed."))];
+        };
+        let broken = matches!(plugin.status, PluginStatus::Broken { .. });
+        let failed = self.plugins.error.clone();
+        let failed = failed.filter(|_| self.plugins.failed.as_deref() == Some(id));
+        let mut first = Cells::new().error(problem_text(&plugin.status).map(Into::into));
+        if !broken {
+            let (view, id) = (cx.weak_entity(), plugin.id.clone());
+            first = first.cell(switch_cell(
+                "plugin-enabled",
+                diddy_i18n::t!("Use this plugin"),
+                plugin.enabled,
+                self.plugins.busy,
+                move |enabled, _, cx| {
+                    let id = id.clone();
+                    view.update(cx, |this, cx| {
+                        this.change_plugins(
+                            Some(id.clone()),
+                            move |manager| manager.set_enabled(&id, enabled),
+                            cx,
+                        )
+                    })
+                    .ok();
+                },
+            ));
+        }
+        let about = row_description(plugin.built_in, &plugin.author, &plugin.description);
+        let first = match about {
+            Some(about) => first.note(about),
+            None => first,
+        };
+        let mut groups = vec![first];
+        for setting in plugin.settings.iter().filter(|s| !s.spec.hidden) {
+            groups.push(plugin_setting_cells(&plugin.id, setting, window, cx));
+        }
+        if !plugin.commands.is_empty() {
+            let commands = plugin.commands.iter().enumerate().map(|(index, command)| {
+                Cell::new(("plugin-command", index), format!("/{}", command.name))
+                    .detail(Some(command.description.clone().into()))
+            });
+            groups.push(Cells::titled(diddy_i18n::t!("Commands")).cells(commands));
+        }
+        if !broken {
+            let sites = Sites {
+                hosts: &plugin.hosts,
+                frame_hosts: &plugin.frame_hosts,
+                page_in_browser: !embedding_available(),
+            };
+            let lines = permission_lines(&plugin.permissions, &[], sites);
+            groups.push(
+                lines
+                    .into_iter()
+                    .fold(Cells::titled(diddy_i18n::t!("It may")), Cells::note),
+            );
+        }
+        if !plugin.built_in {
+            let (id, name) = (plugin.id.clone(), plugin.name.clone());
+            let remove = Cell::new("plugin-uninstall", diddy_i18n::t!("Uninstall"));
+            let remove = if self.plugins.busy {
+                remove.color(theme.muted_foreground).end(End::Busy)
+            } else {
+                remove
+                    .color(theme.danger)
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        let id = id.clone();
+                        this.ask(
+                            Ask::new(diddy_i18n::t!("Uninstall"), move |this, window, cx| {
+                                let id = id.clone();
+                                this.change_plugins(
+                                    Some(id.clone()),
+                                    move |manager| manager.uninstall(&id),
+                                    cx,
+                                );
+                                this.go_back(window, cx);
+                            })
+                            .title(name.clone())
+                            .text(diddy_i18n::t!("Remove the plugin and its data?")),
+                            cx,
+                        )
+                    }))
+            };
+            groups.push(Cells::new().cell(remove));
+        }
+        if let Some(last) = groups.pop() {
+            groups.push(last.error(failed));
+        }
+        groups
+    }
+}
+
+/// One of a plugin's settings on a card of its own, with what it does under it.
+fn plugin_setting_cells(
+    plugin_id: &str,
+    setting: &PluginSetting,
+    window: &mut Window,
+    cx: &mut App,
+) -> Cells {
+    let spec = &setting.spec;
+    let id = SharedString::from(format!("plugin-setting-{plugin_id}-{}", spec.id));
+    let (plugin_id, key) = (plugin_id.to_owned(), spec.id.clone());
+    let change = move |value: SettingValue, cx: &mut App| {
+        plugin_calls::set_setting(plugin_id.clone(), key.clone(), value, cx).detach();
+    };
+    let cells =
+        match (&spec.kind, &setting.value) {
+            (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => Cells::new().cell(
+                switch_cell(id, spec.label.clone(), *on, false, move |on, _, cx| {
+                    change(SettingValue::Toggle(on), cx)
+                }),
+            ),
+            (SettingKind::Choice { options, .. }, SettingValue::Choice(current)) => {
+                let change = std::rc::Rc::new(change);
+                let options = options.iter().enumerate().map(|(index, option)| {
+                    let (change, value) = (change.clone(), option.value.clone());
+                    Cell::new((id.clone(), index), option.label.clone())
+                        .end(End::Check(option.value == *current))
+                        .on_press(move |_, _, cx| {
+                            haptic(Haptic::Selection, cx);
+                            change(SettingValue::Choice(value.clone()), cx)
+                        })
+                });
+                Cells::titled(spec.label.clone()).cells(options.collect::<Vec<_>>())
+            }
+            (SettingKind::Range { min, max, step, .. }, SettingValue::Number(number)) => {
+                let slider = cells::slider(
+                    cx,
+                    window,
+                    id.clone(),
+                    *number as f32,
+                    (*min as f32, *max as f32, *step as f32),
+                    None,
+                    Some(div().child(number.to_string()).into_any_element()),
+                    None,
+                    move |value, _, cx| change(SettingValue::Number(value.round() as i64), cx),
+                );
+                Cells::titled(spec.label.clone()).cell(Cell::own(id, slider))
+            }
+            // A value of another kind than declared cannot come from the host.
+            _ => Cells::new(),
+        };
+    if spec.description.is_empty() {
+        cells
+    } else {
+        cells.note(spec.description.clone())
     }
 }
 
