@@ -297,7 +297,9 @@ impl Workspace {
             room.partner_avatar(partner.and_then(|user_id| state.profile(user_id)))
                 .map(str::to_owned)
         });
-        let participants = state.calls.shows_call_view(&room.id).then(|| {
+        // A phone says it under the header.
+        let in_call = !state.phone && state.calls.shows_call_view(&room.id);
+        let participants = in_call.then(|| {
             let calls = &state.calls;
             let mut ids: Vec<&str> = calls
                 .participants_in(&room.id)
@@ -483,15 +485,17 @@ impl Workspace {
                     .children(detail.map(|detail| {
                         div()
                             .truncate()
-                            .text_size(px(12.))
-                            .line_height(px(15.))
+                            .text_size(px(13.))
+                            .line_height(px(16.))
                             .text_color(theme.muted_foreground)
                             .child(detail)
                     })),
             )
             .child(rounded_press_mark(px(10.), theme.ghost_active))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx)));
+        // One surface with the messages, no line between them.
         phone::bar(theme.background, &theme)
+            .border_b_0()
             .children(phone::back_button(cx))
             .child(who)
             .child(self.call_button.clone())

@@ -184,10 +184,9 @@ impl Workspace {
         let state = self.state.read(cx);
         let calls = &state.calls;
         let call_page = !self.settings_open
-            && state.page.is_none()
+            && (state.phone || state.page.is_none())
             && state
-                .selected_room
-                .as_deref()
+                .call_room()
                 .is_some_and(|id| calls.shows_call_view(id));
         let overlay = self.viewer.is_some()
             || self.text_viewer.is_some()

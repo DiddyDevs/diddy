@@ -31,8 +31,7 @@ impl Workspace {
                     Some(page) => matches!(page, Page::Lobby(_)),
                     None => room.is_some(),
                 },
-            call_chat: state.calls.chat_open
-                && room.is_some_and(|id| state.calls.shows_call_view(id)),
+            call: state.calls.screen().is_some(),
             page: state.page.is_some(),
             room: room.is_some(),
         }
@@ -98,7 +97,17 @@ impl Workspace {
         }
         if let Some(&top) = open.last() {
             if !covered {
-                layers.push(div().absolute().inset_0().bg(shade));
+                // What a screen slides over cannot be tapped any more, but the way back can, from
+                // the moment on and at the place where one expects its button. While the screen
+                // slides out again what comes to light is there at once.
+                let comes = !self.nav.is_leaving();
+                layers.push(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(shade)
+                        .when(comes, |el| el.occlude().child(phone::early_back())),
+                );
             }
             let screen = self.phone_screen(top, window, cx);
             layers.push(
@@ -162,13 +171,7 @@ impl Workspace {
         let content = match screen {
             Screen::Room => Some(self.phone_room(window, cx)),
             Screen::Page => self.page_view(cx),
-            Screen::CallChat => Some(
-                phone::screen(
-                    phone::nav_bar(diddy_i18n::t!("Chat"), Vec::new(), theme.background, &theme),
-                    self.render_messages(window, cx),
-                )
-                .into_any_element(),
-            ),
+            Screen::Call => Some(self.call_view.clone().into_any_element()),
             Screen::Thread => self
                 .thread_panel()
                 .map(|panel| crate::views::thread_panel::cached(&panel, width).into_any_element()),
@@ -190,22 +193,18 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The messages under the bar with the room's name. A call has its view in place of them.
+    /// The messages under the bar with the room's name, and between them the call one is in or
+    /// could join here.
     fn phone_room(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(room) = self.state.read(cx).selected_room().cloned() else {
             return div().into_any_element();
         };
         let bar = self.render_header(&room, false, true, false, cx);
-        let in_call = self.state.read(cx).calls.shows_call_view(&room.id);
-        let content = if in_call {
-            self.call_view.clone().into_any_element()
-        } else {
-            self.render_messages(window, cx).into_any_element()
-        };
         v_flex()
             .size_full()
             .child(bar)
-            .child(content)
+            .children(crate::views::chat_call_strip(&self.state, &room, cx))
+            .child(self.render_messages(window, cx))
             .into_any_element()
     }
 
@@ -271,10 +270,9 @@ impl Workspace {
             // A thread opened from the list of them goes back to it.
             Some(Screen::Thread) => self.message_ui.thread = None,
             Some(Screen::Threads) => self.message_ui.thread_list = None,
-            Some(Screen::CallChat) => self.state.update(cx, |state, cx| {
-                state.calls.chat_open = false;
-                cx.notify();
-            }),
+            Some(Screen::Call) => self
+                .state
+                .update(cx, |state, cx| state.close_call_screen(cx)),
             Some(Screen::Page | Screen::Room) => {
                 self.state.update(cx, |state, cx| state.go_back(cx))
             }

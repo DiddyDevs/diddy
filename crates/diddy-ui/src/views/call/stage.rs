@@ -6,7 +6,7 @@ use super::clock::CallClock;
 use super::layout::{self, GAP, Side};
 use super::panel::{encryption_lock, signal_bars};
 use super::stream_view::over_the_window;
-use super::tile::{Tile, calling_screen};
+use super::tile::{Tile, calling_screen, lone_voice};
 use super::widgets::popover_title;
 use super::{BarMenu, CallView, CallViewEvent, run_command};
 use crate::avatar_motion_model::AvatarPlace;
@@ -14,6 +14,7 @@ use crate::call_state;
 use crate::call_volume_model::Sound;
 use crate::components::{Avatar, IconButton, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::state::on_phone;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Around the stage.
@@ -490,6 +491,9 @@ impl CallView {
             .as_ref()
             .and_then(|key| tiles.iter().position(|tile| tile.key == *key))
             .map(|index| tiles.remove(index));
+        let lone_voice = (on_phone(cx) && focused.is_none())
+            .then(|| lone_voice(&tiles))
+            .flatten();
         let stage = if let Some(calling) = calling {
             // Our own camera, if it is on, stays small below the person we call.
             let own = tiles.into_iter().find(|tile| tile.image.is_some());
@@ -506,6 +510,8 @@ impl CallView {
                 )
                 .children(own.map(|own| self.tile(own, (210., 118.), false, cx)))
                 .into_any_element()
+        } else if let Some(person) = lone_voice {
+            self.phone_person(&tiles[person], cx)
         } else if let Some(focused) = focused {
             let large = large.as_deref() == Some(focused.key.as_str());
             self.spotlight(focused, tiles, large, area, cx)
@@ -518,7 +524,7 @@ impl CallView {
         v_flex()
             .flex_1()
             .min_h_0()
-            .when(!ringing_alone, |el| {
+            .when(!ringing_alone && !on_phone(cx), |el| {
                 el.child(self.stage_header(&session, cx))
             })
             .children(plugin)
@@ -538,7 +544,7 @@ impl CallView {
 }
 
 /// One entry per person, however many devices they are in the call with.
-fn distinct_people(session: &CallSessionView) -> Vec<&CallParticipant> {
+pub(super) fn distinct_people(session: &CallSessionView) -> Vec<&CallParticipant> {
     let mut seen = std::collections::HashSet::new();
     session
         .participants

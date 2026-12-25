@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "call-screen-stays-after-hanging-up"
+file = "call_state/screen.rs"
+find = "self.part == Part::Looking"
+plant = "true"
+rule = "the call screen shows as long as the user wants it and there is a call"
+
+[[bug]]
+name = "call-screen-closes-before-the-call-is-up"
+file = "call_state/screen.rs"
+find = "self.part == Part::Asked"
+plant = "false"
+rule = "the call screen shows as long as the user wants it and there is a call"
+
+[[bug]]
+name = "call-screen-outlives-its-call"
+file = "call_state.rs"
+find = "screen.follow(standing)"
+plant = "true"
+rule = "the call screen shows as long as the user wants it and there is a call"

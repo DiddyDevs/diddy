@@ -32,19 +32,22 @@ mod header;
 mod layout;
 mod mic_check;
 mod panel;
+mod phone;
 mod plugin_dialog;
 mod plugin_panel;
 mod prescreen;
 mod soundboard;
 mod stage;
 mod stream_view;
+mod strip;
 pub(in crate::views) mod tile;
 mod volume;
 mod widgets;
 mod words;
 
 pub use header::CallHeaderButton;
-pub use panel::{call_panel, phone_call_bar};
+pub use panel::call_panel;
+pub use strip::{chat_call_strip, phone_call_bar};
 
 actions!(call, [ToggleMicrophone, ToggleSound]);
 
@@ -117,7 +120,7 @@ pub(super) fn run_command(
             .calls
             .active_room()
             .map(str::to_owned)
-            .or_else(|| state.selected_room.clone())
+            .or_else(|| state.call_room().map(str::to_owned))
             .unwrap_or_default()
     };
     state.update(cx, |state, cx| {
@@ -218,6 +221,9 @@ fn play_switch(now: CallAudio, next: CallAudio, cx: &App) {
 pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx: &mut App) {
     state.update(cx, |state, cx| {
         state.calls.start_join(&room_id);
+        if state.phone {
+            state.show_call(room_id.clone(), cx);
+        }
         // The call view shows the join in progress.
         state.calls.chat_open = false;
         cx.notify();
@@ -387,15 +393,15 @@ impl CallView {
             }
             // The microphone does not stay open for a room left behind.
             if this.mic_check.as_ref().is_some_and(|(room, _)| {
-                state.selected_room.as_ref() != Some(room) || state.calls.joining(room)
+                state.call_room() != Some(room) || state.calls.joining(room)
             }) {
                 this.mic_check = None;
             }
             // The workspace keeps this entity even while another room or a
             // page is open. In that case render() never gets to retire old
             // images.
-            let release = state.page.is_some()
-                || !session.is_some_and(|s| Some(&s.room_id) == state.selected_room.as_ref());
+            let release = (state.page.is_some() && !state.phone)
+                || !session.is_some_and(|s| Some(s.room_id.as_str()) == state.call_room());
             if release {
                 this.release_frames(cx);
             }
@@ -634,7 +640,7 @@ impl Render for CallView {
         let theme = cx.theme().clone();
         let (room_id, session) = {
             let state = self.state.read(cx);
-            let room_id = state.selected_room.clone().unwrap_or_default();
+            let room_id = state.call_room().unwrap_or_default().to_owned();
             let session = state
                 .calls
                 .session
@@ -713,6 +719,7 @@ impl Render for CallView {
             .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .children(self.phone_bar(on_stage, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(self.open_menu(cx))
             .children(self.plugin_dialog.clone())

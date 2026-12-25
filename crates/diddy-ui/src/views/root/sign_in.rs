@@ -64,8 +64,8 @@ impl DiddyRoot {
                     .child(
                         div()
                             .absolute()
-                            .top(phone::insets().top + px(4.))
-                            .left(px(6.))
+                            .top(phone::insets().top)
+                            .left(px(phone::BAR_MARGIN))
                             .child(back),
                     )
             }))

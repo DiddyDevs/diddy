@@ -99,6 +99,11 @@ impl Nav {
         }
     }
 
+    /// Whether the topmost is on its way out.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.is_some()
+    }
+
     /// Whether what `leaving` is about is still to be closed.
     pub fn is_over(&self, leaving: Leaving) -> bool {
         self.leaving == Some(leaving)

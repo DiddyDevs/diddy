@@ -91,14 +91,17 @@ impl Render for CallHeaderButton {
         // Where our power level does not let us start or join the call, the
         // button says why instead of failing with a 403 after the click.
         let blocked = calls.call_blocked_in(&room_id);
-        let enabled = !here && blocked.is_none();
+        let phone = state.phone;
+        let success = cx.theme().success;
+        // On a phone it leads back to the call, which lies over the chat.
+        let enabled = (phone || !here) && blocked.is_none();
         let tip = match blocked {
             Some(reason) => reason,
             None if here => diddy_i18n::t!("You're in this call").to_owned(),
             None if elsewhere => diddy_i18n::t!("You're in another call").to_owned(),
             None => diddy_i18n::t!("Call").to_owned(),
         };
-        let glyph = if self.state.read(cx).phone {
+        let glyph = if phone {
             Icon::Phone
         } else {
             Icon::VideoCamera
@@ -117,15 +120,21 @@ impl Render for CallHeaderButton {
             .child(
                 IconButton::new("room-call", glyph, tip)
                     .active(self.open)
+                    .tint((phone && here).then_some(success))
                     .disabled(!enabled)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if here {
+                            this.state
+                                .update(cx, |state, cx| state.show_call(room_id.clone(), cx));
+                            return;
+                        }
                         this.open = true;
                         cx.notify();
                     })),
             )
             // A right-click opens the same menu: ringing everybody takes a
             // deliberate choice.
-            .when(enabled, |el| {
+            .when(enabled && !here, |el| {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, _, _, cx| {

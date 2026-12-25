@@ -4,7 +4,7 @@ use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, SharedString, canvas, div, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TouchPhase, Window, canvas, div, px,
 };
 
 use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
@@ -12,6 +12,7 @@ use super::media_message::{save_button, save_status, upload_bar};
 use crate::audio_model::{
     BAR_COUNT, audio_time, progress, rate_label, seek_fraction, voice_time, waveform_bars,
 };
+use crate::components::finger::follow_finger;
 use crate::components::{IconButton, IconButtonSize, Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache;
@@ -45,12 +46,32 @@ fn shown_fraction(track: &Track, state: &Playback, cx: &mut App) -> f32 {
 /// The area over a bar that takes clicks and drags and turns them into
 /// seeking. The drag state lives in [`track_player`], so it survives the
 /// redraws that moving the pointer causes.
-fn scrub_area(track: &Track) -> AnyElement {
+/// Without `fingers` a finger only taps it: one that moves scrolls the messages.
+fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
     let media = track.clone();
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
             watchers::note(Watched::Track, window, cx);
+            let touched = media.clone();
+            let key = format!("scrub {:?}", media.key);
+            let drag = move |phase, position: Point<Pixels>, _: &mut Window, cx: &mut App| {
+                let fraction = seek_fraction(
+                    position.x.into(),
+                    bounds.left().into(),
+                    bounds.size.width.into(),
+                );
+                match phase {
+                    TouchPhase::Started => track_player::begin_scrub(&touched.key, fraction, cx),
+                    TouchPhase::Moved => track_player::move_scrub(&touched.key, fraction, cx),
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        track_player::end_scrub(&touched, fraction, cx)
+                    }
+                }
+            };
+            if fingers {
+                follow_finger(key, bounds, window, drag);
+            }
             let down = media.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble
@@ -210,7 +231,9 @@ pub(super) fn render_voice(
                                     theme.foreground.opacity(0.28)
                                 })
                         }))
-                        .when(seekable, |el| el.cursor_pointer().child(scrub_area(&track))),
+                        .when(seekable, |el| {
+                            el.cursor_pointer().child(scrub_area(&track, false))
+                        }),
                 )
                 .children(time.map(|time| {
                     div()
@@ -335,7 +358,7 @@ pub(super) fn render_audio(
                                 .items_center()
                                 .cursor_pointer()
                                 .child(slider_bar(gpui::relative(1.).into(), fraction, &theme))
-                                .when(error.is_none(), |el| el.child(scrub_area(&track))),
+                                .when(error.is_none(), |el| el.child(scrub_area(&track, true))),
                         )
                         .child(
                             div()
@@ -409,6 +432,7 @@ fn slider_bar(width: gpui::Length, value: f32, theme: &Theme) -> gpui::Div {
 
 /// The small volume bar; clicks set the volume.
 fn volume_slider(key: &str, bar: gpui::Div) -> AnyElement {
+    let finger = SharedString::from(format!("volume-{key}"));
     div()
         .id(ElementId::Name(SharedString::from(format!("volume-{key}"))))
         .relative()
@@ -422,19 +446,19 @@ fn volume_slider(key: &str, bar: gpui::Div) -> AnyElement {
             canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
+                    let set = move |x: Pixels, cx: &mut App| {
+                        let (left, width) = (bounds.left().into(), bounds.size.width.into());
+                        track_player::set_volume(seek_fraction(x.into(), left, width), cx);
+                    };
+                    follow_finger(finger.clone(), bounds, window, move |_, at, _, cx| {
+                        set(at.x, cx)
+                    });
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                         if phase == DispatchPhase::Bubble
                             && event.button == MouseButton::Left
                             && bounds.contains(&event.position)
                         {
-                            track_player::set_volume(
-                                seek_fraction(
-                                    event.position.x.into(),
-                                    bounds.left().into(),
-                                    bounds.size.width.into(),
-                                ),
-                                cx,
-                            );
+                            set(event.position.x, cx);
                         }
                     });
                 },

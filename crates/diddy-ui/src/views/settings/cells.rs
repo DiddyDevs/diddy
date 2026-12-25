@@ -657,6 +657,8 @@ pub fn bar(back: IconButton, title: Option<SharedString>, theme: &Theme) -> gpui
     const SIDE: f32 = 52.;
     let top = phone::insets().top;
     h_flex()
+        .relative()
+        .child(phone::patient())
         .flex_none()
         .w_full()
         .pt(top)

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce,
+    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Window, div, prelude::*, px,
 };
 
@@ -10,6 +10,7 @@ use super::{Tooltip, focus, icon};
 use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, radius};
+use crate::views::phone;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -23,7 +24,12 @@ pub enum IconButtonSize {
     Medium,
     /// 40 px, for the few main actions of a bar.
     Large,
+    /// The way back in the bar of a phone, over all of its height and the margin before it.
+    Back,
 }
+
+/// Of the way back, from the edge of the screen on.
+const BACK_WIDTH: f32 = 50.;
 
 impl IconButtonSize {
     /// Box and icon.
@@ -32,6 +38,7 @@ impl IconButtonSize {
             Self::Small => (24., 16.),
             Self::Medium => (32., 20.),
             Self::Large => (40., 24.),
+            Self::Back => (BACK_WIDTH, 24.),
         }
     }
 }
@@ -47,6 +54,7 @@ pub struct IconButton {
     disabled: bool,
     danger: bool,
     round: bool,
+    tint: Option<Hsla>,
     badge: Option<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -63,6 +71,7 @@ impl IconButton {
             disabled: false,
             danger: false,
             round: false,
+            tint: None,
             badge: None,
             on_click: None,
         }
@@ -96,6 +105,12 @@ impl IconButton {
         self
     }
 
+    /// In a colour of its own, and filled: what it stands for goes on.
+    pub fn tint(mut self, tint: Option<Hsla>) -> Self {
+        self.tint = tint;
+        self
+    }
+
     /// Something small at the top right corner, such as an unread badge.
     pub fn badge(mut self, badge: Option<impl IntoElement>) -> Self {
         self.badge = badge.map(IntoElement::into_any_element);
@@ -114,47 +129,57 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let phone = crate::state::on_phone(cx);
+        let on_phone = crate::state::on_phone(cx);
         let (side, glyph) = match self.size {
             // Small ones sit in rows that have no room for more.
-            IconButtonSize::Medium | IconButtonSize::Large if phone => (TOUCH_TARGET, 22.),
+            IconButtonSize::Medium | IconButtonSize::Large if on_phone => (TOUCH_TARGET, 22.),
             size => size.metrics(),
         };
         let rest = theme
             .foreground
-            .opacity(if self.active { 1. } else { 0.72 });
+            .opacity(if self.active || self.size == IconButtonSize::Back {
+                1.
+            } else {
+                0.72
+            });
         let (hover_fill, hover_text) = if self.danger {
             (theme.danger.opacity(0.14), theme.danger)
         } else {
             (theme.ghost_hover, theme.foreground)
         };
         let pressed = theme.ghost_active;
+        let back = self.size == IconButtonSize::Back;
         let label = self.label;
         let button = div()
             .id(self.id)
             .relative()
             .flex_none()
             .size(px(side))
+            .when(back, |el| {
+                el.h(px(phone::BAR))
+                    .ml(px(-phone::BAR_MARGIN))
+                    .child(phone::back_button_area())
+            })
             .flex()
             .items_center()
             .justify_center()
             .map(|el| {
-                if self.round || phone {
+                if self.round || on_phone {
                     el.rounded_full()
                 } else {
                     el.rounded(radius::SMALL)
                 }
             })
-            .text_color(rest)
+            .text_color(self.tint.unwrap_or(rest))
             .when(self.active, |el| el.bg(theme.list_active))
             // A finger does not hover, and a long press is for menus.
-            .when(!phone, |el| {
+            .when(!on_phone, |el| {
                 el.tooltip(move |_, cx| Tooltip::text(label.clone(), cx))
             })
-            .when(phone, |el| {
+            .when(on_phone && !back, |el| {
                 el.child(rounded_press_mark(px(side / 2.), theme.ghost_active))
             })
-            .child(icon(self.glyph, px(glyph)).filled(self.active))
+            .child(icon(self.glyph, px(glyph)).filled(self.active || self.tint.is_some()))
             .children(
                 self.badge
                     .map(|badge| div().absolute().top(px(-4.)).right(px(-4.)).child(badge)),
@@ -165,7 +190,7 @@ impl RenderOnce for IconButton {
         focus::control(button, theme)
             .cursor_pointer()
             .hover(move |el| el.bg(hover_fill).text_color(hover_text))
-            .active(move |el| el.bg(pressed))
+            .when(!back, |el| el.active(move |el| el.bg(pressed)))
             .when_some(self.on_click, |el, handler| {
                 el.on_click(move |event, window, cx| {
                     cx.stop_propagation();

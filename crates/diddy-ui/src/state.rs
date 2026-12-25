@@ -1248,6 +1248,8 @@ impl AppState {
             self.phone = phone;
             // Beside the room they are a part of it; here they would cover it.
             self.show_members &= !phone;
+            // Beside the lists the room shows its call by itself.
+            self.calls.close_screen();
             self.listen_for_computer(cx);
             cx.notify();
         }
@@ -1272,6 +1274,48 @@ impl AppState {
 
     pub fn moves(&self) -> u64 {
         self.moves
+    }
+
+    /// The room whose call the call view is about: on a phone that of the call screen, whatever
+    /// lies under it.
+    pub fn call_room(&self) -> Option<&str> {
+        if self.phone {
+            self.calls.screen()
+        } else {
+            self.selected_room.as_deref()
+        }
+    }
+
+    /// Lays the call of a room over what a phone shows.
+    pub fn show_call(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let room = self.rooms.iter().find(|room| room.id == room_id);
+        let voice = room.is_some_and(|room| room.is_call_room);
+        self.calls.open_screen(room_id, voice);
+        self.moves += 1;
+        self.waiting_room.left();
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// Back to what lies under the call screen; the call goes on.
+    pub fn close_call_screen(&mut self, cx: &mut Context<Self>) {
+        self.calls.close_screen();
+        self.update_focused_room();
+        cx.notify();
+    }
+
+    /// From the call screen to the messages of its room.
+    pub fn show_chat_of_call(&mut self, cx: &mut Context<Self>) {
+        match self.calls.screen().map(str::to_owned) {
+            Some(room_id) if self.selected_room.as_ref() != Some(&room_id) => {
+                self.select_room(room_id, cx)
+            }
+            _ => {
+                self.page = None;
+                self.show_members = false;
+                self.close_call_screen(cx);
+            }
+        }
     }
 
     /// A phone can be asked to be the camera and microphone of the user's computer.
@@ -1315,6 +1359,7 @@ impl AppState {
     fn user_moved(&mut self, cx: &mut Context<Self>) {
         self.moves += 1;
         self.waiting_room.left();
+        self.calls.close_screen();
         self.update_focused_room();
         cx.notify();
     }
@@ -1689,9 +1734,10 @@ impl AppState {
     }
 
     fn update_focused_room(&self) {
-        // Behind a page the room is not being looked at.
+        // Behind a page or a call the room is not being looked at.
+        let covered = self.page.is_some() || self.calls.screen().is_some();
         self.core
-            .set_focused_room(if self.window_focused && self.page.is_none() {
+            .set_focused_room(if self.window_focused && !covered {
                 self.selected_room.clone()
             } else {
                 None
@@ -1912,7 +1958,11 @@ impl AppState {
             CoreEvent::PhoneRole(role) => self.calls.phone_role = role,
             CoreEvent::Call(event) => {
                 let change = self.calls.change(&event);
+                let screen = self.calls.screen().is_some();
                 let sounds = self.calls.apply(event);
+                if screen != self.calls.screen().is_some() {
+                    self.update_focused_room();
+                }
                 if let Some(over) = self.calls.take_over() {
                     self.tell_call_over(over, cx);
                 }

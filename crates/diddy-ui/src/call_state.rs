@@ -16,6 +16,10 @@ use diddy_core::{
 use crate::audio::AppSound;
 use crate::companion_model::{phone_camera, phone_microphone};
 
+mod screen;
+
+use screen::{CallScreen, Standing};
+
 /// What the prescreen switches mean for the next join, as the previous
 /// client's call preferences: microphone, camera and sound start on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +65,9 @@ pub struct CallUiState {
     pub prefs: CallPrefs,
     /// The chat column next to the call view is open.
     pub chat_open: bool,
+    /// What covers the chat or list of a phone, see [`CallScreen`]. Elsewhere the call has the
+    /// place of the messages.
+    screen: Option<CallScreen>,
     /// Matrix IDs of the people in each room's call (rooms without one are absent).
     room_calls: HashMap<String, Vec<String>>,
     /// Why we may not start or join a room's call (rooms where we may are
@@ -203,6 +210,65 @@ impl CallUiState {
         self.left = None;
         self.mic_before_deafen = false;
         self.clear_error();
+        if let Some(screen) = self.screen.as_mut().filter(|s| s.room_id == room_id) {
+            screen.asked();
+        }
+    }
+
+    /// Lays the call of `room_id` over the chat or list of a phone. `voice` if the room is there
+    /// for calls. To join it from there [`Self::start_join`] comes first: without anybody in the
+    /// call there would be nothing to show yet.
+    pub fn open_screen(&mut self, room_id: String, voice: bool) {
+        if self.screen() != Some(&room_id) {
+            let mut screen = CallScreen::new(room_id, voice);
+            if self.joining(&screen.room_id) {
+                screen.asked();
+            }
+            self.screen = Some(screen);
+            self.settle_screen();
+        }
+    }
+
+    pub fn close_screen(&mut self) {
+        self.screen = None;
+    }
+
+    /// The room whose call screen is open.
+    pub fn screen(&self) -> Option<&str> {
+        self.screen.as_ref().map(|screen| screen.room_id.as_str())
+    }
+
+    /// Closes the call screen if its call is over. Has to follow every change of what it shows.
+    fn settle_screen(&mut self) {
+        let Some(mut screen) = self.screen.take() else {
+            return;
+        };
+        let room_id = &screen.room_id;
+        let standing = if self.in_call(room_id) {
+            Standing::In
+        } else if self.joining(room_id) {
+            Standing::Joining
+        } else if self.has_problem(room_id) {
+            Standing::Broken
+        } else {
+            Standing::Out {
+                others: self.shows_call_view(room_id),
+            }
+        };
+        if screen.follow(standing) {
+            self.screen = Some(screen);
+        }
+    }
+
+    /// Joining the call of `room_id` failed or our call there broke, and the user has not closed
+    /// the message.
+    pub fn has_problem(&self, room_id: &str) -> bool {
+        let ended = |s: &CallSessionView| matches!(s.status, CallStatus::Ended(_));
+        self.error_in(room_id).is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.room_id == room_id && ended(s))
     }
 
     /// The join of `room_id` ended, with a message if it failed.
@@ -223,6 +289,7 @@ impl CallUiState {
             }
             self.fail(room_id, message);
         }
+        self.settle_screen();
     }
 
     pub fn joining(&self, room_id: &str) -> bool {
@@ -326,6 +393,12 @@ impl CallUiState {
     /// Takes in what the core reports and returns the sounds that tell what
     /// changed in our call.
     pub fn apply(&mut self, event: CallEvent) -> Vec<AppSound> {
+        let sounds = self.take_in(event);
+        self.settle_screen();
+        sounds
+    }
+
+    fn take_in(&mut self, event: CallEvent) -> Vec<AppSound> {
         match event {
             CallEvent::RoomCall {
                 room_id,
@@ -494,13 +567,23 @@ impl CallUiState {
     /// broke, or joining it failed. After we leave, our own name in its list
     /// does not count, and in a one-to-one call neither does the other's.
     pub fn shows_call_view(&self, room_id: &str) -> bool {
-        let left = self.left.as_ref().filter(|left| left.room_id == room_id);
-        self.participants_in(room_id)
-            .iter()
-            .any(|user| left.is_none_or(|left| !left.users.contains(user)))
+        !self.others_in(room_id).is_empty()
             || self.session.as_ref().is_some_and(|s| s.room_id == room_id)
             || self.joining(room_id)
             || self.error_in(room_id).is_some()
+    }
+
+    /// Who is in the call of `room_id`, each person once, without the names a call of ours left
+    /// behind there.
+    pub fn others_in(&self, room_id: &str) -> Vec<&str> {
+        let left = self.left.as_ref().filter(|left| left.room_id == room_id);
+        let mut seen = HashSet::new();
+        self.participants_in(room_id)
+            .iter()
+            .filter(|user| left.is_none_or(|left| !left.users.contains(user)))
+            .map(String::as_str)
+            .filter(|user| seen.insert(*user))
+            .collect()
     }
 
     /// We are in any call.
@@ -523,6 +606,7 @@ impl CallUiState {
         {
             self.session = None;
         }
+        self.settle_screen();
     }
 
     pub fn has_video(&self, preview_hidden: bool) -> bool {

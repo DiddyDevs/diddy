@@ -3079,7 +3079,16 @@
     "Your voice": "Deine Stimme",
     "{{percent}} %": "{{percent}} %",
     "Copy Access Token": "Zugangstoken kopieren",
-    "Images": "Bilder"
+    "Images": "Bilder",
+    "Return": "Zurück",
+    "The call does not work": "Der Anruf funktioniert nicht",
+    "{{name}} is in a call": "{{name}} ist in einem Anruf",
+    "{{count}} people are in a call": {
+      "one": "{{count}} Person ist in einem Anruf",
+      "other": "{{count}} Personen sind in einem Anruf"
+    },
+    "Minimise call": "Anruf minimieren",
+    "Nobody is in the call yet.": "Noch ist niemand im Anruf."
   },
   "contexts": {
     "button": {

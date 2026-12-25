@@ -313,7 +313,7 @@ impl TimelineView {
             first_visible: 0,
             hover: MessageHover::default(),
             unseen: Unseen::default(),
-            columns: model::columns(1.),
+            columns: model::columns(1., false),
             jumping_to_unread: false,
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
@@ -1497,11 +1497,13 @@ impl TimelineView {
     /// A click on the messages also counts as engagement: some window
     /// managers deliver clicks without reporting keyboard focus to GPUI.
     fn mark_read(&mut self, engaged: bool, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let covered = state.page.is_some() || state.calls.screen().is_some();
         let Some(latest) = model::read_target(
             &self.items,
             self.last_read_event.as_deref(),
             self.load.is_open() && self.at_bottom && !self.load.is_around(),
-            self.state.read(cx).page.is_some(),
+            covered,
             engaged,
         ) else {
             return;
@@ -1614,6 +1616,7 @@ impl TimelineView {
         } else {
             self.time_labels.clock_label(event.timestamp_ms)
         };
+        let line_height = fs(model::line_height(phone));
         let columns = self.columns;
         let hovered = self.hover.row() == Some(ix);
         let header_time = || {
@@ -1644,7 +1647,7 @@ impl TimelineView {
                 .w(px(columns.compact))
                 .flex_none()
                 .mr(px(8.))
-                .h(fs(LINE_HEIGHT));
+                .h(line_height);
             if group_start {
                 column.child(
                     h_flex()
@@ -1689,7 +1692,7 @@ impl TimelineView {
         let header = shape.header_above.then(|| {
             h_flex()
                 .gap(px(8.))
-                .h(fs(LINE_HEIGHT))
+                .h(line_height)
                 .child(
                     div()
                         .min_w_0()
@@ -1844,7 +1847,7 @@ impl TimelineView {
             .render(&theme, handler.clone()),
             (None, _, _) => render_content(&event, rich.zip(mentions), &theme, cx),
         };
-        let (above, below) = model::row_padding(group_start, for_me);
+        let (above, below) = model::row_padding(group_start, for_me, phone);
 
         let mark = {
             let event = event.clone();
@@ -1882,13 +1885,13 @@ impl TimelineView {
             .relative()
             .w_full()
             .flex_none()
-            .pl(px(if phone { 16. } else { 12. }))
-            .pr(px(if phone { 16. } else { 8. }))
+            .pl(px(if phone { model::PHONE_EDGE } else { 12. }))
+            .pr(px(if phone { model::PHONE_EDGE } else { 8. }))
             .pt(px(above))
             .pb(px(below))
             .when(!phone, |row| row.rounded(radius::ROW))
             .text_size(fs(NAME_SIZE))
-            .line_height(fs(LINE_HEIGHT))
+            .line_height(line_height)
             .on_hover(self.hover_listener(ix, Part::Row, cx))
             .when(hovered, |row| row.bg(theme.list_hover))
             // Mentions of me and replies to me.
@@ -1935,9 +1938,8 @@ impl TimelineView {
     }
 }
 
-/// The size of the names and texts of messages, and the height of their lines.
+/// The size of the names and texts of messages.
 const NAME_SIZE: f32 = 15.;
-const LINE_HEIGHT: f32 = 22.;
 
 /// How far a phone scrolls before it offers the way back to the newest message.
 const FAR_FROM_LATEST: f32 = 160.;
@@ -2138,13 +2140,13 @@ impl Render for TimelineView {
                 .drawn(room_id, &self.items, self.load.is_kept(), window);
         }
         self.time_labels.sync(TimeContext::now());
-        let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)));
+        let phone = self.state.read(cx).phone;
+        let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)), phone);
         if columns != self.columns {
             self.columns = columns;
             self.list.remeasure();
         }
         let theme = cx.theme().clone();
-        let phone = self.state.read(cx).phone;
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),

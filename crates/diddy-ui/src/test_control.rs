@@ -103,10 +103,20 @@ pub(crate) enum Command {
         y: i32,
         percent: u16,
     },
+    /// A finger that throws what is at (`x`, `from`) towards `to`. All of it at once: with a
+    /// request for each step the finger would rest between them.
+    Flick {
+        x: i32,
+        from: i32,
+        to: i32,
+    },
     /// The swipe from the left edge of a phone: `percent` of the way across.
+    /// It starts `y` below the top.
     BackGesture {
         phase: Phase,
         percent: u8,
+        #[serde(default = "middle")]
+        y: u16,
     },
     /// What a notch, a home indicator and a keyboard would cover.
     Insets {
@@ -144,6 +154,10 @@ impl From<Phase> for TouchPhase {
 
 fn yes() -> bool {
     true
+}
+
+fn middle() -> u16 {
+    400
 }
 
 /// Parses one request line into the command and the client's `id`, if any.
@@ -309,7 +323,33 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             });
             dispatch(event, cx)
         }
-        Command::BackGesture { phase, percent } => {
+        Command::Flick { x, from, to } => cx.update(|cx| {
+            const STEPS: i32 = 6;
+            let window = *cx.windows().first().ok_or("no window")?;
+            window
+                .update(cx, |_, window, cx| {
+                    for step in 0..=STEPS + 1 {
+                        let phase = match step {
+                            0 => TouchPhase::Started,
+                            _ if step <= STEPS => TouchPhase::Moved,
+                            _ => TouchPhase::Ended,
+                        };
+                        let y = from + (to - from) * step.min(STEPS) / STEPS;
+                        let touch = TouchEvent {
+                            id: TouchId(1),
+                            phase,
+                            position: point(px(x as f32), px(y as f32)),
+                            predicted_position: None,
+                            force: None,
+                        };
+                        window.dispatch_event(PlatformInput::Touch(touch), cx);
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                })
+                .map_err(|err| format!("{err:#}"))?;
+            Ok(json!({}))
+        }),
+        Command::BackGesture { phase, percent, y } => {
             let event = PlatformInput::BackGesture(BackGestureEvent {
                 phase: match phase {
                     Phase::Started => BackGesturePhase::Started,
@@ -317,7 +357,7 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
                     Phase::Ended => BackGesturePhase::Committed,
                     Phase::Cancelled => BackGesturePhase::Cancelled,
                 },
-                start_position: point(px(4.), px(400.)),
+                start_position: point(px(4.), px(y.into())),
                 progress: f32::from(percent) / 100.,
             });
             dispatch(event, cx)

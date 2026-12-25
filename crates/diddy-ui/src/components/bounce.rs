@@ -113,6 +113,9 @@ fn fingers(state: Entity<Bounce>, scrolls: Scrolls) -> impl IntoElement {
                 if started && !hitbox.should_handle_scroll(window) {
                     return state.update(cx, |state, _| state.is_not_touched());
                 }
+                if started {
+                    crate::views::phone::moves(bounds);
+                }
                 let down = event.delta.pixel_delta(px(20.)).y.into();
                 let room = (scrolls.0)();
                 let taken = state.update(cx, |state, cx| {

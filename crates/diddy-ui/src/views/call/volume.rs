@@ -10,8 +10,10 @@ use gpui::{
 use super::{CallView, CallViewEvent, run_command};
 use crate::audio_model::seek_fraction;
 use crate::call_volume_model::{MemberVolume, Sound};
+use crate::components::finger::follow_finger;
 use crate::components::{ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::user_menu::user_menu;
 
@@ -164,7 +166,12 @@ impl CallView {
             .relative()
             .flex_1()
             .min_w(px(120.))
-            .h(px(16.))
+            // Room for a finger.
+            .h(px(if theme.cell.is_some() {
+                TOUCH_TARGET
+            } else {
+                16.
+            }))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -194,6 +201,17 @@ impl CallView {
                                     })
                                     .ok();
                             }
+                        });
+                        let (touch_view, touch_member) = (view.clone(), slide_member.clone());
+                        let key = format!("volume {sound:?} {slide_member}");
+                        follow_finger(key, bounds, window, move |_, position, _, cx| {
+                            let level = at(position.x);
+                            touch_view
+                                .update(cx, |this, cx| {
+                                    let level = |v: MemberVolume| v.with_level(level);
+                                    this.change_volume(&touch_member, sound, level, cx)
+                                })
+                                .ok();
                         });
                         let (drag_view, drag_member) = (view.clone(), slide_member.clone());
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
