@@ -20,6 +20,8 @@
 mod encoder_demand;
 pub mod event_types;
 mod failure;
+#[cfg(any(feature = "livekit", test))]
+mod membership_hold;
 #[cfg(feature = "test-control")]
 pub mod meter;
 pub mod model;

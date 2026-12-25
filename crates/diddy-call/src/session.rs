@@ -43,9 +43,11 @@ use crate::view::{
 };
 
 mod camera_track;
+mod memberships;
 mod remote_video;
 mod system_sound;
 use camera_track::CameraTrack;
+use memberships::Memberships;
 pub(crate) use remote_video::receive_video;
 use remote_video::{RemoteVideo, convert};
 use system_sound::SystemSound;
@@ -380,6 +382,7 @@ pub async fn join(
     if let Some(notice) = key_notice {
         warn!("{notice}");
     }
+    let memberships = Memberships::install(&room_id);
     let call = LiveKitCall::join(
         &room,
         LiveKitCallOptions {
@@ -454,6 +457,7 @@ pub async fn join(
         room_id: room_id.clone(),
         direct: options.direct,
         call: Some(call),
+        memberships,
         events,
         local_member,
         agent: CallAudio::default(),
@@ -632,6 +636,8 @@ struct Actor {
     /// See [`CallSessionView::direct`].
     direct: bool,
     call: Option<LiveKitCall>,
+    /// Whose memberships outlast a lapse.
+    memberships: Memberships,
     events: EventSink,
     local_member: String,
     agent: CallAudio,
@@ -898,14 +904,18 @@ impl Actor {
         }));
     }
 
-    /// Notes who has lost their media connection (#38).
+    /// Notes who has lost their media connection (#38), and whose media arrives (#909).
     fn note_lingering(&mut self) {
         let Some(call) = self.call.as_ref() else {
             return;
         };
         let connected = model::status(&call.status()) == crate::view::CallStatus::Connected;
+        let participants = call.participants();
         self.lingering
-            .update(&call.participants(), connected, Instant::now());
+            .update(&participants, connected, Instant::now());
+        if let Some(sending) = model::sending(&participants, connected) {
+            self.memberships.set_sending(sending);
+        }
     }
 
     fn status_ended(&self, status: &watch::Receiver<RtcStatus>) -> bool {
