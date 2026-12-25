@@ -96,6 +96,10 @@ final class Person {
         ], in: room)
     }
 
+    func makeRoom(_ name: String) throws {
+        _ = try Person.request("POST", "/createRoom", ["name": name, "preset": "private_chat"], token: token)
+    }
+
     @discardableResult
     private func send(_ type: String, _ content: [String: Any], in room: String) throws -> String {
         Person.sent += 1

@@ -1,0 +1,55 @@
+import XCTest
+
+/// The bar with the tabs is of the system's glass, between the list and Diddy's own icons: pictures
+/// of what lies under it, on it and over it.
+final class TabBarTests: DiddyTest {
+    func testGlass() throws {
+        let ava = try Person("ava")
+        for name in ["Garden", "Climbing", "Reading group", "Kitchen", "Photography", "Travel plans",
+                     "Weekend", "Board games", "Music", "Neighbours", "Cycling", "Film club"] {
+            try ava.makeRoom(name)
+        }
+        try open()
+        try waitFor("all rooms are there") { (try self.status()["rooms"] as? [Any])?.count ?? 0 >= 16 }
+        pause(4)
+        shot("1-dark")
+        // Other letters and pictures under its edges.
+        drag(from: 600, to: 555)
+        shot("2-scrolled")
+        try Control.send("change_settings", ["values": ["theme_mode": "light"]])
+        pause(3)
+        shot("3-light")
+        try Control.send("change_settings", ["values": ["theme_mode": "dark"]])
+        pause(2)
+        let width = app.frame.width, height = app.frame.height
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: width / 2, dy: 420))
+            .press(forDuration: 1.2)
+        pause(2)
+        shot("4-under-a-menu")
+        tap(width / 2, 70)
+        pause(2)
+        // A room half over it.
+        try Control.send("open_room", ["room_id": try room("Studio")])
+        pause(4)
+        try Control.send("back_gesture", ["phase": "started", "percent": 0])
+        try Control.send("back_gesture", ["phase": "moved", "percent": 45])
+        pause(1)
+        shot("5-under-a-room")
+        try Control.send("back_gesture", ["phase": "ended", "percent": 100])
+        try waitFor("back at the chats") { try self.status()["selected_room"] is NSNull }
+        pause(2)
+        shot("6-back")
+        // The glass does not keep the taps.
+        tap(width * 7 / 8 - 10, height - 50)
+        pause(3)
+        shot("7-you")
+    }
+
+    private func drag(from: CGFloat, to: CGFloat) {
+        let start = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.width / 2, dy: from))
+        let end = start.withOffset(CGVector(dx: 0, dy: to - from))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        pause(2)
+    }
+}
