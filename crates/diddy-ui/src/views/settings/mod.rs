@@ -315,7 +315,7 @@ impl SettingsView {
         self.jump = false;
         self.set_recording(None, cx);
         self.about.reset(window, cx);
-        self.appearance.error = None;
+        self.appearance.reset();
         self.plugins.reset();
         self.profile.reset();
         self.search

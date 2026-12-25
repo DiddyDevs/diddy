@@ -133,8 +133,11 @@ pub fn languages() -> Vec<Language> {
     if let Some(list) = &languages_read().list {
         return list.clone();
     }
-    let list = list_languages(&languages_read().own);
-    languages_write().list = Some(list.clone());
+    // Under one lock: the list would never get a file that is added while it
+    // is made.
+    let mut languages = languages_write();
+    let list = list_languages(&languages.own);
+    languages.list = Some(list.clone());
     list
 }
 

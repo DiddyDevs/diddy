@@ -58,7 +58,9 @@ are in `crates/diddy-i18n/locales/`, and anyone can load their own file in
    **Remove language file**.
 
 Texts that English no longer has (after an update reworded them) are
-skipped when a file is loaded, so an older file keeps working.
+skipped when a file is loaded, so an older file keeps working. A file that
+cannot be used any more is listed there with the reason; your choice of
+language stays until you load a corrected one.
 
 **System** follows the operating system's language when Diddy has it, else
 its base language, else English.

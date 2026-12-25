@@ -1,6 +1,7 @@
 //! Settings → Appearance: language, theme, accent, background and display
 //! options.
 
+use diddy_core::languages::{self, BrokenFile};
 use diddy_core::settings::{
     ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
     FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP, GRADIENT_ANGLE_MAX,
@@ -14,6 +15,7 @@ use gpui::{
     AnyElement, Context, Entity, FontWeight, ObjectFit, PathPromptOptions, RenderImage,
     SharedString, Window, div, px,
 };
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use super::SettingsView;
@@ -95,7 +97,9 @@ pub struct AppearanceState {
     /// Why the system of a phone did not take an icon.
     icon_error: Option<String>,
     /// The last error of a language file button.
-    pub(super) error: Option<SharedString>,
+    error: Option<SharedString>,
+    /// The broken language file whose removal waits for a second click.
+    removing: Option<OsString>,
     /// Why the background file dialog could not open.
     background_error: Option<SharedString>,
     /// What the last language file button did.
@@ -139,6 +143,7 @@ impl AppearanceState {
             icon_previews: app_icon::previews(),
             icon_error: None,
             error: None,
+            removing: None,
             background_error: None,
             language_notice: None,
         }
@@ -148,6 +153,12 @@ impl AppearanceState {
         for image in self.icon_previews.drain(..) {
             cx.drop_image(image, None);
         }
+    }
+
+    /// Clears what was left over from the last visit.
+    pub(super) fn reset(&mut self) {
+        self.error = None;
+        self.removing = None;
     }
 }
 
@@ -450,6 +461,12 @@ impl SettingsView {
             ),
             Some(select),
         )];
+        rows.extend(
+            languages::broken_files()
+                .into_iter()
+                .enumerate()
+                .map(|(index, broken)| self.broken_language_row(index, broken, cx)),
+        );
         rows.push(row(
             cx,
             t!("Translate Diddy"),
@@ -473,6 +490,78 @@ impl SettingsView {
             (None, None) => {}
         }
         section(t!("Language"), vec![card(cx, rows)])
+    }
+
+    /// A language file that could not be loaded: why, and a way to remove it.
+    fn broken_language_row(
+        &self,
+        index: usize,
+        broken: BrokenFile,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let file = broken.file;
+        let removal = if self.appearance.removing.as_ref() == Some(&file) {
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        // Wraps on a phone instead of pushing the buttons out.
+                        .min_w_0()
+                        .text_size(fs(12.))
+                        .child(t!("Remove Diddy's copy of this file?")),
+                )
+                .child(button(
+                    cx,
+                    ("broken-language-keep", index),
+                    t!("Cancel"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| {
+                        this.appearance.removing = None;
+                        cx.notify();
+                    }),
+                ))
+                .child(button(
+                    cx,
+                    ("broken-language-remove", index),
+                    t!("Remove"),
+                    Tone::Critical,
+                    cx.listener(move |this, _, _, cx| {
+                        this.appearance.removing = None;
+                        this.remove_broken_language_file(file.clone(), cx);
+                    }),
+                ))
+        } else {
+            h_flex().child(button(
+                cx,
+                ("broken-language-uninstall", index),
+                t!("Remove language file"),
+                Tone::CriticalSoft,
+                cx.listener(move |this, _, _, cx| {
+                    this.appearance.removing = Some(file.clone());
+                    cx.notify();
+                }),
+            ))
+        };
+        let below = v_flex()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(fs(12.))
+                    .text_color(cx.theme().danger)
+                    .child(broken.reason),
+            )
+            .child(removal)
+            .into_any_element();
+        row_with(
+            cx,
+            broken.title,
+            Some(
+                t!("This language file cannot be used. Load a corrected one, or remove it.").into(),
+            ),
+            None,
+            below,
+        )
     }
 
     fn export_template(&mut self, cx: &mut Context<Self>) {
@@ -541,6 +630,16 @@ impl SettingsView {
                 this.language_result(result.map(|()| None), cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn remove_broken_language_file(&mut self, file: OsString, cx: &mut Context<Self>) {
+        let remove = self.state.read(cx).core().remove_broken_language_file(file);
+        cx.spawn(async move |this, cx| {
+            let result = remove.await.map(|()| None);
+            this.update(cx, |this, cx| this.language_result(result, cx))
+                .ok();
         })
         .detach();
     }
