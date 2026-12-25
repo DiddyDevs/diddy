@@ -1,6 +1,7 @@
 //! GPUI front end. Views read [`AppState`] and call commands on
 //! [`diddy_core::Core`]; this crate never sees matrix-sdk types.
 
+mod account_start_model;
 mod agent_voice;
 mod animations;
 mod apng;

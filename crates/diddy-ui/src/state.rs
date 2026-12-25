@@ -14,6 +14,7 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
 
+use crate::account_start_model::{self, AccountStarts, has_started};
 use crate::audio::{AppSound, Audio};
 use crate::call_state::{self, CallOver, CallUiState, over_text};
 use crate::components::IdleTracker;
@@ -165,6 +166,7 @@ pub struct AppState {
     next_serial: u64,
     /// The other signed-in accounts, syncing in the background (#67).
     background: Vec<BackgroundSession>,
+    account_starts: AccountStarts,
     /// The account switched to last; `None` for the one opened on start.
     pub switched_account: Option<ConnectionProfile>,
     /// The threads of the open room, with that room's id.
@@ -384,7 +386,8 @@ impl AppState {
     ) -> Self {
         Self::pump_events(events, 0, cx);
         Self::restore(&core, cx);
-        Self::start_background_accounts(&core, cx);
+        // Its rooms come first, see `account_start_model`.
+        Self::limit_account_start(0, cx);
 
         Self {
             core,
@@ -437,6 +440,7 @@ impl AppState {
             core_serial: 0,
             next_serial: 1,
             background: Vec::new(),
+            account_starts: AccountStarts::new(0),
             switched_account: None,
             threads: None,
         }
@@ -473,14 +477,47 @@ impl AppState {
     /// Hands an event to the screen or to the background account whose core
     /// sent it. `false` once that core is neither.
     fn route(&mut self, serial: u64, event: CoreEvent, cx: &mut Context<Self>) -> bool {
-        if serial == self.core_serial {
+        let started = if serial == self.core_serial {
             self.apply(event, cx);
-            true
+            has_started(
+                &self.session,
+                self.session_expired,
+                &self.sync,
+                !self.rooms.is_empty(),
+            )
         } else if let Some(index) = self.background.iter().position(|a| a.serial == serial) {
             self.apply_background(index, event, cx);
-            true
+            let account = &self.background[index];
+            has_started(
+                &account.session,
+                account.session_expired,
+                &account.sync,
+                !account.rooms.is_empty(),
+            )
         } else {
-            false
+            return false;
+        };
+        if started {
+            self.account_start_over(serial, cx);
+        }
+        true
+    }
+
+    /// Lets the next account start if the core `serial` takes too long.
+    fn limit_account_start(serial: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(account_start_model::LONGEST_WAIT)
+                .await;
+            this.update(cx, |state, cx| state.account_start_over(serial, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn account_start_over(&mut self, serial: u64, cx: &mut Context<Self>) {
+        if self.account_starts.over(serial) {
+            self.start_next_account(cx);
         }
     }
 
@@ -490,9 +527,11 @@ impl AppState {
         serial
     }
 
-    /// Starts the other signed-in accounts in the background (#67).
-    fn start_background_accounts(core: &Core, cx: &mut Context<Self>) {
-        let list = core.connection_profiles();
+    /// Starts the next of the other signed-in accounts in the background
+    /// (#67); the one after it follows from [`Self::account_start_over`]. The
+    /// list is read each time: accounts are deleted and signed out meanwhile.
+    fn start_next_account(&self, cx: &mut Context<Self>) {
+        let list = self.core.connection_profiles();
         cx.spawn(async move |this, cx| {
             let profiles = match list.await {
                 Ok(profiles) => profiles,
@@ -501,57 +540,68 @@ impl AppState {
                     return;
                 }
             };
-            for id in diddy_core::accounts::background_ids(&profiles) {
-                let name = profiles
-                    .iter()
-                    .find(|profile| profile.id == id)
-                    .map(|profile| profile.name.clone())
-                    .unwrap_or_default();
-                let Ok(open) = this.update(cx, |state, _| state.core.open_in_background(id)) else {
-                    return;
-                };
-                match open.await {
-                    Ok(opened) => {
-                        if this
-                            .update(cx, |state, cx| state.add_background(opened, name, cx))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
+            let next = this.update(cx, |state, _| {
+                let mut ids = diddy_core::accounts::background_ids(&profiles);
+                ids.retain(|id| state.background.iter().all(|a| a.account_id() != *id));
+                let id = state.account_starts.next(ids)?;
+                Some((id.clone(), state.core.open_in_background(id)))
+            });
+            let Ok(Some((id, open))) = next else {
+                return;
+            };
+            let name = profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map(|profile| profile.name.clone())
+                .unwrap_or_default();
+            let opened = open.await;
+            this.update(cx, |state, cx| {
+                let added = match opened {
+                    Ok(opened) => state.add_background(opened, name, cx),
                     Err(err) => {
-                        tracing::warn!("starting an account in the background failed: {err:#}")
+                        tracing::warn!("starting an account in the background failed: {err:#}");
+                        false
                     }
+                };
+                if !added {
+                    state.start_next_account(cx);
                 }
-            }
+            })
+            .ok();
         })
         .detach();
     }
 
     /// Adopts a core started by [`Core::open_in_background`] and restores its
     /// session, unless the account is on screen or running already by now.
+    /// Returns whether it did.
     fn add_background(
         &mut self,
         opened: diddy_core::BackgroundAccount,
         name: String,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let id = opened.core.account_id();
         if id == self.core.account_id()
             || self.background.iter().any(|a| a.account_id() == id)
             || !keep_in_background(self.background.len())
         {
-            return;
+            return false;
+        }
+        let serial = self.take_serial();
+        if !self.account_starts.started(&id, serial) {
+            return false;
         }
         tracing::info!(account = id, "syncing an account in the background");
-        let serial = self.take_serial();
         let core = opened.core;
         crate::apply_settings_to_core(&core, &crate::settings::current(cx), false);
         Self::pump_events(opened.events, serial, cx);
         Self::restore(&core, cx);
         self.background
             .push(BackgroundSession::new(serial, core, name));
+        Self::limit_account_start(serial, cx);
         cx.notify();
+        true
     }
 
     /// The accounts syncing in the background.
@@ -593,6 +643,7 @@ impl AppState {
             .iter()
             .find(|account| account.account_id() == id)
             .map(|account| account.core.clone());
+        self.account_starts.opened(&id);
         let others = self.background.len() - usize::from(running.is_some());
         let switch = self
             .core
