@@ -12,7 +12,7 @@ use crate::tasks::{task::JoinHandle, time::Instant};
 use anyhow::{Context, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::room::Receipts;
-use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, uint};
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::sync_service::SyncService;
 use matrix_sdk_ui::timeline::{
@@ -102,6 +102,9 @@ struct TimelineCache<T> {
     /// How many items the timelines had that were dropped after their room was
     /// open, see [`Timelines::take_left`].
     left: HashMap<OwnedRoomId, usize>,
+    /// The messages a timeline was opened around. The SDK has what it loaded
+    /// there, see [`answers`].
+    around: HashSet<OwnedEventId>,
 }
 
 impl<T> Default for Timelines<T> {
@@ -113,6 +116,7 @@ impl<T> Default for Timelines<T> {
                 latest_view: HashMap::new(),
                 building: HashMap::new(),
                 left: HashMap::new(),
+                around: HashSet::new(),
             }),
             view_seq: AtomicU64::new(0),
         }
@@ -366,6 +370,16 @@ impl<T> Timelines<T> {
         true
     }
 
+    /// Builds a timeline of the messages around `target`.
+    async fn build_around(&self, room: &Room, target: OwnedEventId) -> Result<Timeline> {
+        if !self.lock().around.contains(&target) {
+            answers(room, &target).await?;
+        }
+        let timeline = build_timeline_around(room, target.clone()).await?;
+        self.lock().around.insert(target);
+        Ok(timeline)
+    }
+
     /// The timeline the UI shows and pages through: the one around an event
     /// if the room was opened at one, otherwise the live one.
     fn shown(&self, room_id: &RoomId) -> Option<Arc<T>> {
@@ -441,6 +455,8 @@ impl<T> Timelines<T> {
         cache.building.clear();
         cache.latest_view.clear();
         cache.left.clear();
+        // The SDK's caches go as well.
+        cache.around.clear();
     }
 }
 
@@ -813,22 +829,7 @@ impl Core {
         debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
         let focused = match at_event {
             Some(target) => Some(Arc::new(
-                room.timeline_builder()
-                    .with_focus(TimelineFocus::Event {
-                        target,
-                        num_context_events: CONTEXT_EVENTS,
-                        thread_mode: TimelineEventFocusThreadMode::Automatic {
-                            hide_threaded_events: false,
-                        },
-                    })
-                    .event_filter(|event, rules| {
-                        (default_event_filter(event, rules) || is_stable_poll_event(event))
-                            && shows_in_timeline(event)
-                    })
-                    .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
-                    .build()
-                    .await
-                    .map_err(crate::tasks::error)?,
+                self.inner.timelines.build_around(&room, target).await?,
             )),
             None => None,
         };
@@ -1089,6 +1090,36 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         .map_err(crate::tasks::error)
 }
 
+/// Fails if the server does not have `target` or cannot be reached. To be asked
+/// before the first [`build_timeline_around`] it: when loading fails there, the
+/// SDK leaves something behind that makes every later try fail as well, until
+/// the app starts again (matrix-org/matrix-rust-sdk#7173).
+async fn answers(room: &Room, target: &EventId) -> Result<()> {
+    room.event_with_context(target, false, uint!(0), None)
+        .await
+        .map_err(crate::tasks::error)?;
+    Ok(())
+}
+
+async fn build_timeline_around(room: &Room, target: OwnedEventId) -> Result<Timeline> {
+    room.timeline_builder()
+        .with_focus(TimelineFocus::Event {
+            target,
+            num_context_events: CONTEXT_EVENTS,
+            thread_mode: TimelineEventFocusThreadMode::Automatic {
+                hide_threaded_events: false,
+            },
+        })
+        .event_filter(|event, rules| {
+            (default_event_filter(event, rules) || is_stable_poll_event(event))
+                && shows_in_timeline(event)
+        })
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+        .build()
+        .await
+        .map_err(crate::tasks::error)
+}
+
 /// One Matrix request keeps the notification count and the divider on the
 /// same event. Only the receipt's visibility depends on the privacy setting.
 fn read_receipts(target: OwnedEventId, public: bool) -> Receipts {
@@ -1176,6 +1207,45 @@ mod tests {
             .unwrap();
             assert_eq!(peak.get(), count.min(MARK_READ_CONCURRENCY));
             assert_eq!(done.get(), count);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jump_that_failed_works_once_the_server_answers() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
+        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomContextResponseTemplate};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
+        let message = serde_json::json!({
+            "event_id": target,
+            "room_id": room_id,
+            "sender": "@a:example.org",
+            "origin_server_ts": 1,
+            "type": "m.room.message",
+            "content": { "msgtype": "m.text", "body": "found" },
+        });
+        let message = TimelineEvent::from_plaintext(Raw::new(&message).unwrap().cast_unchecked());
+        let timelines = Timelines::<Timeline>::default();
+        // Nothing is set up yet: 404.
+        assert!(timelines.build_around(&room, target.into()).await.is_err());
+
+        // Asked once whether it answers, once for the messages, and not again
+        // for the second jump to the same one.
+        server
+            .mock_room_event_context()
+            .ok(RoomContextResponseTemplate::new(message))
+            .expect(2)
+            .mount()
+            .await;
+
+        for _ in 0..2 {
+            let timeline = timelines.build_around(&room, target.into()).await.unwrap();
+            assert!(timeline.item_by_event_id(target).await.is_some());
         }
     }
 
