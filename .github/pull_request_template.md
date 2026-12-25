@@ -13,7 +13,8 @@ second fix go in their own PRs. -->
 
 ## Platforms
 
-<!-- Linux, macOS, Windows: "done" for each, or what is missing and why. -->
+<!-- Linux, macOS, Windows, iPhone and iPad: "done" for each, or what is missing and why. The browser
+client is a prototype: say what does not work there. -->
 
 ## Why the bug got through
 

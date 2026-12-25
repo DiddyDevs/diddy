@@ -332,8 +332,38 @@ struct System {
     format: Format,
     label: &'static str,
     logo: fn() -> Markup,
+    /// The files the button does not offer, listed under it.
+    rows: Vec<Row>,
     /// How to start an installer that is not code-signed.
     warning: Option<&'static str>,
+}
+
+/// A line of further downloads under a card's button.
+struct Row {
+    label: &'static str,
+    title: Option<&'static str>,
+    links: Vec<Link>,
+}
+
+struct Link {
+    format: Format,
+    text: &'static str,
+    /// Format and architecture: the text alone repeats from row to row.
+    name: String,
+}
+
+/// A Linux format in both architectures.
+fn linux_row(label: &'static str, title: &'static str, x64: Format, arm: Format) -> Row {
+    let link = |format, arch: &'static str| Link {
+        format,
+        text: arch,
+        name: format!("{label} {arch}"),
+    };
+    Row {
+        label,
+        title: Some(title),
+        links: vec![link(x64, "x86_64"), link(arm, "ARM64")],
+    }
 }
 
 fn systems(texts: &Texts) -> [System; 3] {
@@ -344,6 +374,15 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::Windows,
             label: ".exe",
             logo: icons::windows,
+            rows: vec![Row {
+                label: "ARM64",
+                title: None,
+                links: vec![Link {
+                    format: Format::WindowsArm,
+                    text: ".exe",
+                    name: ".exe ARM64".to_owned(),
+                }],
+            }],
             warning: Some(texts.windows_warning),
         },
         System {
@@ -352,6 +391,7 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::Mac,
             label: ".dmg",
             logo: icons::apple,
+            rows: Vec::new(),
             warning: Some(texts.mac_warning),
         },
         System {
@@ -360,6 +400,22 @@ fn systems(texts: &Texts) -> [System; 3] {
             format: Format::AppImage,
             label: "AppImage",
             logo: icons::linux,
+            rows: vec![
+                linux_row(
+                    "AppImage",
+                    texts.appimage,
+                    Format::AppImage,
+                    Format::AppImageArm,
+                ),
+                linux_row(".deb", texts.deb, Format::Deb, Format::DebArm),
+                linux_row(".rpm", texts.rpm, Format::Rpm, Format::RpmArm),
+                linux_row(
+                    "Flatpak",
+                    texts.flatpak,
+                    Format::Flatpak,
+                    Format::FlatpakArm,
+                ),
+            ],
             warning: None,
         },
     ]
@@ -395,11 +451,6 @@ fn card(language: Language, card: Card) -> Markup {
 /// The download page with the installers of `release`, or a link to GitHub when there is none.
 pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> String {
     let texts = view.language.texts();
-    let alternatives = [
-        (Format::Deb, ".deb", texts.deb),
-        (Format::Rpm, ".rpm", texts.rpm),
-        (Format::Flatpak, "Flatpak", texts.flatpak),
-    ];
     let body = html! {
         main.download {
             div.wrap.stage {
@@ -420,14 +471,26 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                     ul {
                         @for system in &systems(texts) {
                             @let below = html! {
-                                @if let Some(warning) = system.warning {
-                                    p.warning { (warning) }
-                                } @else {
+                                @if !system.rows.is_empty() {
                                     div.formats {
-                                        @for (format, label, title) in alternatives {
-                                            a href=(release.package(format).url) { strong { (label) } " " (title) }
+                                        @for row in &system.rows {
+                                            div {
+                                                strong { (row.label) }
+                                                @if let Some(title) = row.title {
+                                                    span { (title) }
+                                                }
+                                                @for link in &row.links {
+                                                    a href=(release.package(link.format).url)
+                                                        aria-label={ (texts.download) ": " (link.name) } {
+                                                        (link.text)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
+                                }
+                                @if let Some(warning) = system.warning {
+                                    p.warning { (warning) }
                                 }
                             };
                             (card(view.language, Card {
@@ -562,6 +625,26 @@ mod tests {
         let page = download(&Assets::default(), GERMAN, Some(&picked));
         assert!(page.contains("Nightly-Versionen können Fehler haben."));
         assert!(page.contains("3,0 MB"));
+    }
+
+    #[test]
+    fn download_links_have_distinct_names() {
+        let data = serde_json::json!([release_with_ipa("v0.1.0", false)]);
+        let picked = select_release(&data).expect("complete");
+        for view in View::ALL {
+            let page = download(&Assets::default(), view, Some(&picked));
+            let names: Vec<&str> = page
+                .split(r#"aria-label=""#)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next())
+                .filter(|name| name.starts_with(view.language.texts().download))
+                .collect();
+            // Every installer, the AppImage a second time in its row, and the iPhone app: the
+            // checksums are not a download button.
+            assert_eq!(names.len(), Format::ALL.len() + 1, "{names:?}");
+            let distinct: std::collections::HashSet<_> = names.iter().collect();
+            assert_eq!(distinct.len(), names.len(), "{names:?}");
+        }
     }
 
     #[test]

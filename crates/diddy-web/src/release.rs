@@ -16,22 +16,32 @@ const TIMEOUT: Duration = Duration::from_millis(4500);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Windows,
+    WindowsArm,
     Mac,
     AppImage,
+    AppImageArm,
     Deb,
+    DebArm,
     Rpm,
+    RpmArm,
     Flatpak,
+    FlatpakArm,
     Checksums,
 }
 
 impl Format {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Windows,
+        Self::WindowsArm,
         Self::Mac,
         Self::AppImage,
+        Self::AppImageArm,
         Self::Deb,
+        Self::DebArm,
         Self::Rpm,
+        Self::RpmArm,
         Self::Flatpak,
+        Self::FlatpakArm,
         Self::Checksums,
     ];
 
@@ -39,11 +49,16 @@ impl Format {
     pub fn key(self) -> &'static str {
         match self {
             Self::Windows => "windows",
+            Self::WindowsArm => "windowsArm64",
             Self::Mac => "mac",
             Self::AppImage => "appImage",
+            Self::AppImageArm => "appImageArm64",
             Self::Deb => "deb",
+            Self::DebArm => "debArm64",
             Self::Rpm => "rpm",
+            Self::RpmArm => "rpmArm64",
             Self::Flatpak => "flatpak",
+            Self::FlatpakArm => "flatpakArm64",
             Self::Checksums => "checksums",
         }
     }
@@ -51,11 +66,16 @@ impl Format {
     fn matches(self, name: &str) -> bool {
         match self {
             Self::Windows => name.ends_with("-windows-x64-setup.exe"),
+            Self::WindowsArm => name.ends_with("-windows-arm64-setup.exe"),
             Self::Mac => name.ends_with("-macos-arm64.dmg"),
             Self::AppImage => name.ends_with("-x86_64.AppImage"),
+            Self::AppImageArm => name.ends_with("-aarch64.AppImage"),
             Self::Deb => name.ends_with("_amd64.deb"),
+            Self::DebArm => name.ends_with("_arm64.deb"),
             Self::Rpm => name.ends_with(".x86_64.rpm"),
+            Self::RpmArm => name.ends_with(".aarch64.rpm"),
             Self::Flatpak => name.ends_with("-x86_64.flatpak"),
+            Self::FlatpakArm => name.ends_with("-aarch64.flatpak"),
             Self::Checksums => name == "SHA256SUMS",
         }
     }
@@ -334,6 +354,12 @@ pub(crate) mod tests {
             format!("{prefix}.x86_64.rpm"),
             format!("{prefix}-x86_64.flatpak"),
             "SHA256SUMS".to_owned(),
+            // After the others, so their places and sizes stay what the tests expect.
+            format!("{prefix}-windows-arm64-setup.exe"),
+            format!("{prefix}-aarch64.AppImage"),
+            format!("{prefix}_arm64.deb"),
+            format!("{prefix}.aarch64.rpm"),
+            format!("{prefix}-aarch64.flatpak"),
         ]
         .into_iter()
         .enumerate()
@@ -402,7 +428,8 @@ pub(crate) mod tests {
             ("name", json!("<b>-ios.ipa")),
         ] {
             let mut middle = release_with_ipa("v0.1.0-nightly2", true);
-            middle["assets"][7][field] = value;
+            let assets = middle["assets"].as_array_mut().expect("assets");
+            assets.last_mut().expect("the ipa")[field] = value;
             let mut draft = release_with_ipa("v0.1.0-nightly3", true);
             draft["draft"] = json!(true);
             let data = json!([
@@ -434,7 +461,10 @@ pub(crate) mod tests {
     #[test]
     fn picks_the_first_complete_build() {
         let mut incomplete = release("v0.1.0-nightly4", true);
-        incomplete["assets"].as_array_mut().map(Vec::pop);
+        incomplete["assets"]
+            .as_array_mut()
+            .expect("assets")
+            .remove(6);
         let data = json!([
             incomplete,
             { "tag_name": "v0.1.0-nightly3", "draft": true, "prerelease": true, "assets": assets("d") },
@@ -450,6 +480,66 @@ pub(crate) mod tests {
             "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0-nightly2/diddy-0.1.0-macos-arm64.dmg"
         );
         assert_eq!(picked.package(Format::Checksums).bytes, 7_000_000);
+    }
+
+    #[test]
+    fn a_build_without_one_arm64_installer_is_not_complete() {
+        for end in [
+            "-windows-arm64-setup.exe",
+            "-aarch64.AppImage",
+            "_arm64.deb",
+            ".aarch64.rpm",
+            "-aarch64.flatpak",
+        ] {
+            let mut entry = release("v0.1.0", false);
+            let assets = entry["assets"].as_array_mut().expect("assets");
+            assets.retain(|asset| !asset["name"].as_str().expect("name").ends_with(end));
+            assert_eq!(assets.len(), Format::ALL.len() - 1, "{end}");
+            assert_eq!(select_release(&json!([entry])), None, "{end}");
+        }
+    }
+
+    #[test]
+    fn every_format_picks_its_own_file() {
+        let names = [
+            (
+                Format::Windows,
+                "Diddy-0.1.0-nightly29-windows-x64-setup.exe",
+            ),
+            (
+                Format::WindowsArm,
+                "Diddy-0.1.0-nightly29-windows-arm64-setup.exe",
+            ),
+            (Format::Mac, "Diddy-0.1.0-nightly29-macos-arm64.dmg"),
+            (Format::AppImage, "Diddy-0.1.0-nightly29-x86_64.AppImage"),
+            (
+                Format::AppImageArm,
+                "Diddy-0.1.0-nightly29-aarch64.AppImage",
+            ),
+            (Format::Deb, "diddy_0.1.0.nightly29-1_amd64.deb"),
+            (Format::DebArm, "diddy_0.1.0.nightly29-1_arm64.deb"),
+            (Format::Rpm, "diddy-0.1.0.nightly29-1.x86_64.rpm"),
+            (Format::RpmArm, "diddy-0.1.0.nightly29-1.aarch64.rpm"),
+            (Format::Flatpak, "Diddy-0.1.0-nightly29-x86_64.flatpak"),
+            (Format::FlatpakArm, "Diddy-0.1.0-nightly29-aarch64.flatpak"),
+            (Format::Checksums, "SHA256SUMS"),
+        ];
+        // Both ways round, so the order of the assets cannot hide a mix-up.
+        for reversed in [false, true] {
+            let mut assets: Vec<Value> = names
+                .iter()
+                .map(|(_, name)| json!({ "name": name, "state": "uploaded", "size": 1 }))
+                .collect();
+            if reversed {
+                assets.reverse();
+            }
+            let data = json!([{ "tag_name": "v0.1.0-nightly29", "draft": false, "prerelease": true, "assets": assets }]);
+            let picked = select_release(&data).expect("complete");
+            for (format, name) in names {
+                let url = &picked.package(format).url;
+                assert!(url.ends_with(&format!("/{name}")), "{format:?}: {url}");
+            }
+        }
     }
 
     #[test]
@@ -517,6 +607,9 @@ pub(crate) mod tests {
         assert_eq!(value["tag"], "v0.1.0");
         assert_eq!(value["nightly"], false);
         assert_eq!(value["packages"]["appImage"]["bytes"], 3_000_000);
-        assert_eq!(value["packages"].as_object().map(|o| o.len()), Some(7));
+        assert_eq!(
+            value["packages"].as_object().map(|o| o.len()),
+            Some(Format::ALL.len())
+        );
     }
 }

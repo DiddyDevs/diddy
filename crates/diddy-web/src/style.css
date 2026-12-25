@@ -578,6 +578,8 @@ a {
   grid-template-columns: repeat(2, 1fr);
 }
 .sheet li {
+  /* The download rows fit themselves to the card, which is narrow on phones and three in a row. */
+  container-type: inline-size;
   min-width: 0;
   overflow-wrap: break-word;
 }
@@ -597,19 +599,54 @@ a {
 .formats {
   font-size: 0.97rem;
 }
+/* Label, title and the links, in the same columns in every row. */
 .formats {
   display: grid;
+  grid-template-columns: max-content 1fr max-content max-content;
+  column-gap: 14px;
 }
-.formats a {
-  padding-block: 6px;
-  text-decoration: none;
-}
-.formats a:hover {
-  text-decoration: underline;
+.formats div {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
 }
 .formats strong {
-  display: inline-block;
   min-width: 4.6em;
+}
+.formats a {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-width: 44px;
+  min-height: 44px;
+}
+.formats a:hover {
+  text-decoration-thickness: 2px;
+}
+.formats + .warning {
+  margin-top: 10px;
+}
+/* No room for all of them on one line: the two architectures go under the title. */
+@container (max-width: 420px) {
+  .formats {
+    grid-template-columns: max-content max-content 1fr;
+  }
+  .formats div {
+    padding-top: 8px;
+  }
+  .formats span {
+    grid-column: 2 / -1;
+  }
+  .formats span ~ a {
+    grid-row: 2;
+  }
+  .formats span + a {
+    grid-column: 2;
+  }
+  .formats span + a + a {
+    grid-column: 3;
+  }
 }
 .panel {
   margin-top: clamp(32px, 4vw, 52px);

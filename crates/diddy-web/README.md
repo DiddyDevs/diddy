@@ -19,11 +19,11 @@ cargo test -p diddy-web
 - `src/pages.rs` – the pages (maud templates), `src/style.css` – all styles, `src/icons.rs` – inline SVG icons.
 - `src/rules.rs` – pure rules of the server (encoding and language choice, caching, path normalisation, asset names).
 - `src/release.rs` – which GitHub release the download page offers: the first complete stable or
-  nightly build (all six packages and `SHA256SUMS`) among the thirty newest releases. The `.ipa` for
-  iPhone and iPad comes from that release or, as a nightly has it only when that app changed, from
-  the next older one with it. GitHub is asked at most once every five minutes; during outages the
-  last complete build stays, and on a cold start without one the page links to GitHub Releases.
-  `/api/release` returns the same as JSON.
+  nightly build (all eleven packages, x64 and ARM64, and `SHA256SUMS`) among the thirty newest
+  releases. The `.ipa` for iPhone and iPad comes from that release or, as a nightly has it only when
+  that app changed, from the next older one with it. GitHub is asked at most once every five minutes;
+  during outages the last complete build stays, and on a cold start without one the page links to
+  GitHub Releases. `/api/release` returns the same as JSON.
 - `src/site.rs` – everything the server answers, kept in memory with Brotli and gzip variants. Hashed
   assets under `/assets/` are cached for a year; GET and HEAD only, security headers on every
   response, unknown paths get the landing page with 404. `/healthz` answers `ok`.
