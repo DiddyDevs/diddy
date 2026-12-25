@@ -5,6 +5,10 @@
 //! switching it on again to the app. Without that the queue stays off for the
 //! rest of the session: every new message waits as a grey local echo and is
 //! never sent (#604).
+//!
+//! It also starts the queues of the rooms that had unsent messages when Diddy
+//! was closed. The SDK starts a queue when something uses its room, so they
+//! would wait until somebody opens the room.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -55,6 +59,7 @@ pub(crate) async fn watch(client: Client) {
     let mut errors = queue.subscribe_errors();
     let mut updates = queue.subscribe();
     let mut failures = Failures::default();
+    queue.respawn_tasks_for_rooms_with_unsent_requests().await;
     loop {
         tokio::select! {
             error = errors.recv() => match error {
@@ -92,7 +97,64 @@ pub(crate) async fn watch(client: Client) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use matrix_sdk::config::StoreConfig;
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    use matrix_sdk::ruma::{event_id, room_id};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk::{MemoryStore, cross_process_lock::CrossProcessLockConfig};
+
     use super::*;
+
+    /// A message written without a connection, then Diddy was closed: it goes
+    /// out at the next start, without opening the room.
+    #[tokio::test]
+    async fn messages_left_from_the_last_run_are_sent() {
+        let server = MatrixMockServer::new().await;
+        let store = Arc::new(MemoryStore::new());
+        let start = || {
+            server.client_builder().on_builder(|builder| {
+                builder.store_config(
+                    StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+                        .state_store(store.clone()),
+                )
+            })
+        };
+        let last_run = start().build().await;
+        let room = server
+            .sync_joined_room(&last_run, room_id!("!r:example.org"))
+            .await;
+        last_run.send_queue().set_enabled(false).await;
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("still here").into())
+            .await
+            .unwrap();
+        drop((room, last_run));
+
+        server.mock_room_state_encryption().plain().mount().await;
+        server
+            .mock_room_send()
+            .ok(event_id!("$sent"))
+            .mock_once()
+            .mount()
+            .await;
+        let client = start().build().await;
+        let mut updates = client.send_queue().subscribe();
+        let watching = tokio::spawn(watch(client.clone()));
+        let sent = async {
+            loop {
+                if let RoomSendQueueUpdate::SentEvent { .. } = updates.recv().await.unwrap().update
+                {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), sent)
+            .await
+            .expect("the message was never sent");
+        watching.abort();
+    }
 
     fn room(id: &str) -> OwnedRoomId {
         OwnedRoomId::try_from(id).unwrap()
