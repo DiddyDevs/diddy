@@ -1,13 +1,13 @@
 //! Diddy patch: views of UIKit in the middle of what GPUI draws (`gpui::NativeView`).
 //!
 //! On macOS GPUI has them beneath its layer and cuts holes into what it draws. A glass of UIKit
-//! would have nothing to refract there. So this parts the scene at the first native view: what is
-//! drawn before it goes to the window's layer, what is drawn after it to a second, transparent
-//! one, and the views lie between the two. The second one only exists while a view is shown.
+//! would have nothing to refract there. So this parts the scene at the native views (split.rs):
+//! what is drawn before them goes to the window's layer, what is drawn after them to transparent
+//! layers over it, and the views lie between. Those layers only exist while a view is shown.
 //!
 //! A finger reaches a view where GPUI says that nothing it drew covers the view there.
 
-use super::split::split;
+use super::split::Parts;
 use gpui::{DevicePixels, NativeViewId, PlatformAtlas, ScaledPixels, Scene, Size};
 use gpui_platform_apple::metal_renderer::{Context, MetalRenderer};
 use objc2::rc::Retained;
@@ -85,11 +85,16 @@ impl Drop for Overlay {
     }
 }
 
-type Views = Rc<RefCell<Vec<(NativeViewId, Retained<UIView>)>>>;
+struct Attached {
+    id: NativeViewId,
+    view: Retained<UIView>,
+    /// The overlay right over it, counted from 1, or 0 before it was shown.
+    under: usize,
+}
 
 struct Attachment {
     id: NativeViewId,
-    views: Weak<RefCell<Vec<(NativeViewId, Retained<UIView>)>>>,
+    views: Weak<RefCell<Vec<Attached>>>,
 }
 
 impl Drop for Attachment {
@@ -97,26 +102,25 @@ impl Drop for Attachment {
         let Some(views) = self.views.upgrade() else {
             return;
         };
-        views.borrow_mut().retain(|(id, view)| {
-            if *id == self.id {
-                view.removeFromSuperview();
+        views.borrow_mut().retain(|attached| {
+            if attached.id == self.id {
+                attached.view.removeFromSuperview();
             }
-            *id != self.id
+            attached.id != self.id
         });
     }
 }
 
-/// Draws a window: its layer, the native views over it, and the layer over those.
+/// Draws a window: its layer, and over it native views and overlays in turns.
 pub(super) struct WindowRenderer {
     renderer: MetalRenderer,
     switch: Retained<LayerSwitch>,
     window_view: Retained<UIView>,
     window_layer: Retained<CAMetalLayer>,
-    overlay: Option<Overlay>,
-    views: Views,
+    overlays: Vec<Overlay>,
+    views: Rc<RefCell<Vec<Attached>>>,
     drawable_size: CGSize,
-    below: Scene,
-    above: Scene,
+    parts: Parts,
 }
 
 impl WindowRenderer {
@@ -132,11 +136,10 @@ impl WindowRenderer {
             switch,
             window_view,
             window_layer,
-            overlay: None,
-            views: Views::default(),
+            overlays: Vec::new(),
+            views: Rc::default(),
             drawable_size: CGSize::ZERO,
-            below: Scene::default(),
-            above: Scene::default(),
+            parts: Parts::default(),
         })
     }
 
@@ -148,7 +151,7 @@ impl WindowRenderer {
         self.renderer.update_drawable_size(size);
         self.drawable_size = CGSize::new(size.width.0 as f64, size.height.0 as f64);
         self.window_layer.setDrawableSize(self.drawable_size);
-        if let Some(Overlay { layer, .. }) = &self.overlay {
+        for Overlay { layer, .. } in &self.overlays {
             layer.setContentsScale(self.window_layer.contentsScale());
             layer.setDrawableSize(self.drawable_size);
         }
@@ -157,16 +160,16 @@ impl WindowRenderer {
     /// The native view that `part` belongs to.
     pub(super) fn owner_of(&self, part: &UIView) -> Option<NativeViewId> {
         let views = self.views.borrow();
-        let owner = views.iter().find(|(_, view)| part.isDescendantOfView(view));
-        owner.map(|(id, _)| *id)
+        let owner = views.iter().find(|attached| part.isDescendantOfView(&attached.view));
+        owner.map(|attached| attached.id)
     }
 
     /// Puts `view` into the window, hidden until a scene has it.
     pub(super) fn attach(&self, id: NativeViewId, view: Retained<UIView>) -> Box<dyn Any> {
         view.setHidden(true);
-        // Beneath the overlay and what else is in the window, such as the fields of a sign-in.
+        // Beneath the overlays and what else is in the window, such as the fields of a sign-in.
         self.window_view.insertSubview_atIndex(&view, 0);
-        self.views.borrow_mut().push((id, view));
+        self.views.borrow_mut().push(Attached { id, view, under: 0 });
         Box::new(Attachment {
             id,
             views: Rc::downgrade(&self.views),
@@ -174,37 +177,82 @@ impl WindowRenderer {
     }
 
     pub(super) fn draw(&mut self, scene: &Scene) {
-        self.place_views(scene);
         if scene.native_views.is_empty() {
-            if self.overlay.take().is_some() {
+            self.place_views(scene);
+            if !self.overlays.is_empty() {
+                self.overlays.clear();
                 self.present_with_transaction(false);
             }
             self.renderer.draw(scene);
             return;
         }
-        if self.overlay.is_none() {
-            self.overlay = Some(self.new_overlay());
-            self.present_with_transaction(true);
-        }
-        let mut below = std::mem::take(&mut self.below);
-        let mut above = std::mem::take(&mut self.above);
-        split(scene, scene.batches(), &mut below, &mut above);
-        self.renderer.draw(&below);
-        if let Some(Overlay { layer, .. }) = &self.overlay {
-            self.switch.ivars().replace(layer.clone());
+        let mut parts = std::mem::take(&mut self.parts);
+        let place = |view: usize| {
+            let view = &scene.native_views[view];
+            view.bounds.intersect(&view.content_mask.bounds)
+        };
+        parts.split(scene, scene.batches(), place);
+        self.stack(scene, &parts);
+        self.place_views(scene);
+
+        for (index, part) in parts.scenes().iter().enumerate() {
+            let Some(overlay) = index.checked_sub(1).map(|index| &self.overlays[index]) else {
+                self.renderer.draw(part);
+                continue;
+            };
+            self.switch.ivars().replace(overlay.layer.clone());
             // Clears to nothing instead of black.
             self.renderer.update_transparency(true);
-            self.renderer.draw(&above);
+            self.renderer.draw(part);
             self.renderer.update_transparency(false);
-            self.switch.ivars().replace(self.window_layer.clone());
         }
-        self.below = below;
-        self.above = above;
+        self.switch.ivars().replace(self.window_layer.clone());
+        self.parts = parts;
+    }
+
+    /// Brings the overlays and the native views into the order of `parts`.
+    fn stack(&mut self, scene: &Scene, parts: &Parts) {
+        let wanted = parts.scenes().len() - 1;
+        let mut moved = self.overlays.len() != wanted;
+        self.overlays.truncate(wanted);
+        while self.overlays.len() < wanted {
+            self.overlays.push(self.new_overlay());
+        }
+        let mut views = self.views.borrow_mut();
+        for (painted, under) in scene.native_views.iter().zip(parts.over_view()) {
+            if let Some(attached) = views.iter_mut().find(|attached| attached.id == painted.id) {
+                moved |= attached.under != *under;
+                attached.under = *under;
+            }
+        }
+        if !moved {
+            return;
+        }
+        // The ones that are hidden stay at the bottom.
+        let mut place = 0;
+        let mut put = |view: &UIView| {
+            self.window_view.insertSubview_atIndex(view, place);
+            place += 1;
+        };
+        for level in 0..=wanted {
+            for attached in views.iter().filter(|attached| attached.under == level) {
+                put(&attached.view);
+            }
+            if let Some(overlay) = self.overlays.get(level.wrapping_sub(1)) {
+                put(&overlay.view);
+            }
+        }
+        for attached in views.iter_mut().filter(|attached| attached.under > wanted) {
+            attached.under = 0;
+            self.window_view.insertSubview_atIndex(&attached.view, 0);
+        }
+        drop(views);
+        self.present_with_transaction(true);
     }
 
     fn place_views(&self, scene: &Scene) {
         let scale = self.window_layer.contentsScale();
-        for (id, view) in self.views.borrow().iter() {
+        for Attached { id, view, .. } in self.views.borrow().iter() {
             let painted = scene.native_views.iter().find(|painted| painted.id == *id);
             if let Some(painted) = painted {
                 let bounds = painted.bounds;
@@ -241,8 +289,6 @@ impl WindowRenderer {
         self.switch.prepare(&layer, false);
         layer.setContentsScale(self.window_layer.contentsScale());
         layer.setDrawableSize(self.drawable_size);
-        let views = self.views.borrow().len() as isize;
-        self.window_view.insertSubview_atIndex(&view, views);
         Overlay { view, layer }
     }
 
@@ -251,7 +297,7 @@ impl WindowRenderer {
     fn present_with_transaction(&mut self, on: bool) {
         self.renderer.set_presents_with_transaction(on);
         self.window_layer.setPresentsWithTransaction(on);
-        if let Some(Overlay { layer, .. }) = &self.overlay {
+        for Overlay { layer, .. } in &self.overlays {
             layer.setPresentsWithTransaction(on);
         }
     }

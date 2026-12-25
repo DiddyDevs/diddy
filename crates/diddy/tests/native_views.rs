@@ -64,33 +64,54 @@ fn drawn(scene: &Scene) -> Vec<f32> {
     places.iter().map(|at| at.origin.x.as_f32()).collect()
 }
 
-/// `views` are the places of native views among the batches of [`scene`].
-fn parts(views: &[usize]) -> (Vec<f32>, Vec<f32>) {
+/// The parts of [`scene`] with native views among its batches: before which batch, and where.
+fn parts(views: &[(usize, f32)]) -> (Vec<Vec<f32>>, Vec<usize>) {
     let scene = scene();
     let mut batches: Vec<_> = scene.batches().collect();
     assert_eq!(batches.len(), 6);
-    for (index, &at) in views.iter().enumerate().rev() {
-        batches.insert(at, PrimitiveBatch::NativeViews(index..index + 1));
+    for (index, (at, _)) in views.iter().enumerate().rev() {
+        batches.insert(*at, PrimitiveBatch::NativeViews(index..index + 1));
     }
+    let mut parts = split::Parts::default();
     // What is left of the frame before must not show.
-    let (mut below, mut above) = (self::scene(), self::scene());
-    split::split(&scene, batches.into_iter(), &mut below, &mut above);
-    (drawn(&below), drawn(&above))
+    parts.split(&scene, scene.batches(), |_| unreachable!("no views"));
+    assert_eq!(parts.scenes().len(), 1);
+    parts.split(&scene, batches.into_iter(), |view| bounds(views[view].1));
+    let drawn = parts.scenes().iter().map(drawn).collect();
+    (drawn, parts.over_view().to_vec())
 }
+
+const FAR: f32 = 1000.;
 
 #[test]
 fn what_is_drawn_after_the_view_lies_over_it() {
-    assert_eq!(parts(&[2]), (vec![0., 1.], vec![2., 3., 4., 5.]));
-    assert_eq!(parts(&[5]), (vec![0., 1., 2., 3., 4.], vec![5.]));
+    let (drawn, over) = parts(&[(2, 0.)]);
+    assert_eq!(drawn, [vec![0., 1.], vec![2., 3., 4., 5.]]);
+    assert_eq!(over, [1]);
 }
 
 #[test]
 fn a_view_under_or_over_everything_leaves_one_part_empty() {
-    assert_eq!(parts(&[0]), (vec![], vec![0., 1., 2., 3., 4., 5.]));
-    assert_eq!(parts(&[6]), (vec![0., 1., 2., 3., 4., 5.], vec![]));
+    let all = vec![0., 1., 2., 3., 4., 5.];
+    assert_eq!(parts(&[(0, 0.)]).0, [vec![], all.clone()]);
+    assert_eq!(parts(&[(6, 0.)]).0, [all, vec![]]);
 }
 
 #[test]
-fn the_first_of_several_views_parts_it() {
-    assert_eq!(parts(&[1, 4]), (vec![0.], vec![1., 2., 3., 4., 5.]));
+fn a_view_over_what_covers_another_one_has_a_part_of_its_own() {
+    let (drawn, over) = parts(&[(1, 0.), (4, 0.)]);
+    assert_eq!(drawn, [vec![0.], vec![1., 2., 3.], vec![4., 5.]]);
+    assert_eq!(over, [1, 2]);
+}
+
+#[test]
+fn views_side_by_side_share_a_layer() {
+    // Nothing was drawn between them where the second one is.
+    let (drawn, over) = parts(&[(1, 0.), (4, FAR)]);
+    assert_eq!(drawn, [vec![0.], vec![1., 2., 3., 4., 5.]]);
+    assert_eq!(over, [1, 1]);
+    // Two in a row, and a third one on top of the second.
+    let (drawn, over) = parts(&[(6, 0.), (6, FAR), (6, FAR)]);
+    assert_eq!(drawn.len(), 3);
+    assert_eq!(over, [1, 1, 2]);
 }
