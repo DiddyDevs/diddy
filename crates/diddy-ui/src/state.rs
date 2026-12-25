@@ -2002,14 +2002,11 @@ impl AppState {
                 self.sync_ringing(cx);
                 match change {
                     SessionChange::Nothing => return,
-                    // Pictures that move only while their owner speaks are everywhere.
-                    SessionChange::Activity
-                        if !crate::settings::get(cx).avatars_only_while_speaking =>
-                    {
+                    SessionChange::Activity => {
                         cx.emit(StateChange::CallActivity);
                         return;
                     }
-                    SessionChange::Activity | SessionChange::More => {}
+                    SessionChange::More => {}
                 }
             }
             CoreEvent::IncomingCall(call) => {

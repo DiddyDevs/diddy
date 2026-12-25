@@ -22,12 +22,12 @@ use crate::theme::{monochrome_pictures, pictures_rest};
 pub fn positioned_image(
     image: Arc<RenderImage>,
     pos: Option<ImagePos>,
-    rounding: Pixels,
+    rounding: impl Into<Corners<Pixels>>,
 ) -> impl IntoElement {
     PositionedImage {
         image,
         pos,
-        rounding,
+        rounding: rounding.into(),
     }
 }
 
@@ -40,7 +40,7 @@ pub fn natural_size(image: &RenderImage) -> (f32, f32) {
 struct PositionedImage {
     image: Arc<RenderImage>,
     pos: Option<ImagePos>,
-    rounding: Pixels,
+    rounding: Corners<Pixels>,
 }
 
 impl Element for PositionedImage {
@@ -102,12 +102,14 @@ impl Element for PositionedImage {
             origin: bounds.origin + point(px(rect.x), px(rect.y)),
             size: size(px(rect.width), px(rect.height)),
         };
-        let radius = px(clamped_radius(f32::from(self.rounding), width, height));
+        let corners = self
+            .rounding
+            .map(|radius| px(clamped_radius(f32::from(*radius), width, height)));
         window
             .paint_image(
                 bounds,
                 drawn,
-                Corners::all(radius),
+                corners,
                 self.image.clone(),
                 0,
                 monochrome_pictures(),

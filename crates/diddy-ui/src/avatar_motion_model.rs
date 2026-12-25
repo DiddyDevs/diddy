@@ -31,11 +31,11 @@ impl AvatarPlace {
     }
 }
 
-/// Whether pictures in `place` wait for their owner to speak. On a phone, as in
-/// the first Diddy for iPhone, only those of a call do: that is where one sees
-/// who speaks, and the setting is on from the start.
-pub fn waits_for_voice(place: AvatarPlace, only_while_speaking: bool, phone: bool) -> bool {
-    only_while_speaking && (!phone || place == AvatarPlace::Calls)
+/// Whether pictures in `place` wait for their owner to speak. Only those of a
+/// call do: that is where one sees who speaks, and the setting is on from the
+/// start.
+pub fn waits_for_voice(place: AvatarPlace, only_while_speaking: bool) -> bool {
+    only_while_speaking && place == AvatarPlace::Calls
 }
 
 /// Whether a picture in `place` moves: the place is switched on, and if it
@@ -85,24 +85,20 @@ mod tests {
         let places = vec!["chat".to_owned(), "calls".to_owned()];
         assert!(animates(AvatarPlace::Chat, &places, false, false));
         assert!(!animates(AvatarPlace::MemberList, &places, false, true));
-        // "Only while speaking" holds them still everywhere until they speak.
-        assert!(!animates(AvatarPlace::Chat, &places, true, false));
+        assert!(!animates(AvatarPlace::Calls, &places, true, false));
         assert!(animates(AvatarPlace::Calls, &places, true, true));
         assert!(!animates(AvatarPlace::Calls, &[], false, true));
     }
 
     #[test]
-    fn on_a_phone_only_the_pictures_of_a_call_wait_for_a_voice() {
+    fn only_the_pictures_of_a_call_wait_for_a_voice() {
         let places = ANIMATED_AVATAR_PLACES.map(str::to_owned);
         for place in ALL {
             // As it is after the installation, with nobody speaking.
-            let moves = |phone| {
-                let waits = waits_for_voice(place, true, phone);
-                animates(place, &places, waits, false)
-            };
-            assert!(!moves(false), "{place:?}");
-            assert_eq!(moves(true), place != AvatarPlace::Calls, "{place:?}");
-            assert!(!waits_for_voice(place, false, true));
+            let waits = waits_for_voice(place, true);
+            let moves = animates(place, &places, waits, false);
+            assert_eq!(moves, place != AvatarPlace::Calls, "{place:?}");
+            assert!(!waits_for_voice(place, false));
         }
     }
 

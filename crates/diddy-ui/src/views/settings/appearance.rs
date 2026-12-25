@@ -275,13 +275,9 @@ impl SettingsView {
                     prefs::edit(cx, |s| s.dynamic_page_title = value)
                 }),
             Setting::OnlySpeaking => row
-                .note(if crate::state::on_phone(cx) {
-                    diddy_i18n::t!("In a call, pictures move only while the person speaks.")
-                } else {
-                    diddy_i18n::t!(
-                        "Pictures stand still and move only while the person speaks in your call."
-                    )
-                })
+                .note(diddy_i18n::t!(
+                    "In a call, pictures move only while the person speaks."
+                ))
                 .switch(
                     "avatars-speaking",
                     s.avatars_only_while_speaking,

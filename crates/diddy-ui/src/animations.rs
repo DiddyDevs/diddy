@@ -50,6 +50,9 @@ pub enum Reel {
     /// The file of an avatar, cropped and scaled here, where what the server
     /// scales stands still.
     Original(String, u32),
+    /// The file of a profile banner with its own aspect ratio, if it moves: what
+    /// the server scales stands still.
+    Banner(String),
     /// A file on this device: the user's background.
     File(PathBuf),
 }
@@ -217,9 +220,12 @@ fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
     if covered && let Some(view) = view {
         cx.default_global::<Films>().held.hold(view);
     }
-    let avatar = matches!(reel, Reel::Avatar(..) | Reel::Original(..));
+    let profile = matches!(
+        reel,
+        Reel::Avatar(..) | Reel::Original(..) | Reel::Banner(_)
+    );
     plays(cx.reduce_motion(), cx.active_window().is_some(), covered)
-        && !(avatar && crate::settings::saves_power(cx))
+        && !(profile && crate::settings::saves_power(cx))
 }
 
 /// A sheet has closed: what lay under it goes on.
@@ -285,7 +291,7 @@ fn kept_pace(reel: &Reel, side: u32, cx: &App) -> Option<Pace> {
     match reel {
         Reel::Original(..) => Some(pace(side, phone)),
         Reel::Avatar(..) => phone.then(|| pace(side, phone)),
-        Reel::Media(_) | Reel::Viewer(_) | Reel::File(_) => None,
+        Reel::Media(_) | Reel::Viewer(_) | Reel::Banner(_) | Reel::File(_) => None,
     }
 }
 
@@ -339,7 +345,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         Reel::Avatar(uri, pixels) => {
             core(cx).fetch_animated_thumbnail(uri.clone(), *pixels, *pixels)
         }
-        Reel::Original(uri, _) => {
+        Reel::Original(uri, _) | Reel::Banner(uri) => {
             let original = core(cx).fetch_moving_original(uri.clone());
             Box::pin(async move { Ok(original.await?.unwrap_or_default()) })
         }
