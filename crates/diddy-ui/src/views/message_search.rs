@@ -16,6 +16,7 @@ use super::page_kit::{
     Tone, chip, error_state, field_label, list_card, list_row, note, page_body, page_column,
     page_header, pill, room_avatar, search_field, section_title, skeleton_rows,
 };
+use super::trust_mark;
 use crate::components::bounce::bounce;
 use crate::components::sheet::PopoverSheet;
 use crate::components::{
@@ -487,6 +488,14 @@ impl MessageSearchView {
                                         .text_color(theme.muted_foreground)
                                         .child(local_message_time_label(hit.timestamp_ms)),
                                 )
+                                .children(trust_mark::sign(
+                                    ElementId::NamedInteger(
+                                        "search-hit-trust".into(),
+                                        (index * 1000 + row) as u64,
+                                    ),
+                                    hit.trust,
+                                    theme,
+                                ))
                                 .child(div().flex_1())
                                 .child(jump),
                         )

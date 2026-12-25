@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::{Stream, StreamExt as _, stream};
-use matrix_sdk::Client;
 use matrix_sdk::ruma::{OwnedUserId, UserId};
+use matrix_sdk::{Client, Room};
 
 use super::TrustWarning;
 
@@ -88,6 +88,13 @@ impl Marks {
     pub(crate) fn warning(&self, key: &Key) -> Option<TrustWarning> {
         self.0.get(key).copied().unwrap_or(Some(key.came_with))
     }
+}
+
+/// What the SDK says about `key` by now. `None` if it does not know the room
+/// key (any more).
+pub(crate) async fn ask(room: &Room, key: &Key) -> Option<Option<TrustWarning>> {
+    let info = room.get_encryption_info(&key.session, &key.sender).await?;
+    Some(super::of_encryption(&info))
 }
 
 /// Whoever's devices or identity change from now on. The SDK has saved a

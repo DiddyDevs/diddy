@@ -24,6 +24,7 @@ use crate::views::page_kit::{
     Tone, error_state, list_card, list_row, note, page_body, page_column, page_header, pill,
     room_avatar, section_title, skeleton_rows,
 };
+use crate::views::trust_mark;
 
 pub struct NotificationsView {
     state: Entity<AppState>,
@@ -199,6 +200,11 @@ impl NotificationsView {
                                 .text_color(theme.muted_foreground)
                                 .child(local_message_time_label(item.timestamp_ms)),
                         )
+                        .children(trust_mark::sign(
+                            ElementId::NamedInteger("notification-trust".into(), index as u64),
+                            item.trust,
+                            theme,
+                        ))
                         .child(div().flex_1())
                         .child(jump),
                 )

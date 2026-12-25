@@ -23,6 +23,7 @@ use crate::views::page_kit::{
     Tone, error_state, list_card, list_row, note, page_body, page_column, page_header,
     skeleton_rows,
 };
+use crate::views::trust_mark;
 
 type Key = (String, String);
 
@@ -143,6 +144,7 @@ impl SavedView {
                 sender_name,
                 timestamp_ms,
                 body,
+                ..
             }) => (
                 saved_heading(Some(sender_name), &room_name, is_direct),
                 Some(local_message_time_label(*timestamp_ms)),
@@ -169,6 +171,10 @@ impl SavedView {
             ),
         };
         let found = sender.is_some();
+        let trust = match preview {
+            Some(MessagePreview::Found { trust, .. }) => *trust,
+            _ => None,
+        };
         let avatar = match sender {
             Some((sender_id, sender_name)) => {
                 let url = state
@@ -216,7 +222,8 @@ impl SavedView {
                                 .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(time)
-                        })),
+                        }))
+                        .children(trust_mark::sign(id("saved-trust"), trust, theme)),
                 )
             })
             .child(match text {

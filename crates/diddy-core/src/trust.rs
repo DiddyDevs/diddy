@@ -16,6 +16,9 @@
 //!    only against the message: one that claims to be from after the room was
 //!    encrypted was sent in clear. One that claims to be older may be, or may
 //!    be backdated, so it gets a grey warning that says so, without a mark.
+//!
+//! A message shown away from its timeline (a quote of one that is not loaded, a
+//! pin, a search result, a notification, …) has only its time ([`of_event`]).
 
 pub(crate) mod refresh;
 
@@ -23,12 +26,13 @@ use std::collections::HashMap;
 
 use diddy_i18n::t;
 use matrix_sdk::Room;
-use matrix_sdk::deserialized_responses::{EncryptionInfo, SyncOrStrippedState};
+use matrix_sdk::deserialized_responses::{EncryptionInfo, SyncOrStrippedState, TimelineEvent};
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
-use matrix_sdk::ruma::{EventId, OwnedEventId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedUserId};
 use matrix_sdk_ui::timeline::{
     TimelineEventShieldState as Shield, TimelineEventShieldStateCode as Code,
 };
+use serde_json::Value;
 
 use crate::timeline::{EventContent, EventItem, ItemKind, TimelineItem};
 
@@ -137,6 +141,99 @@ pub(crate) fn of_shield(shield: Shield) -> Option<TrustWarning> {
     Some(TrustWarning { severity, reason })
 }
 
+/// How a message came, read from the event alone.
+#[derive(Debug, PartialEq, Eq)]
+enum Came {
+    Encrypted {
+        warning: Option<TrustWarning>,
+        session: Option<String>,
+        sender: OwnedUserId,
+    },
+    Clear {
+        sent_ms: u64,
+    },
+    /// It is never encrypted, or there is nothing left to vouch for; see
+    /// [`warning`].
+    Exempt,
+}
+
+impl Came {
+    fn of(event: &TimelineEvent) -> Self {
+        let raw = event.raw();
+        let redacted = matches!(
+            raw.get_field::<Value>("unsigned"),
+            Ok(Some(unsigned)) if unsigned.get("redacted_because").is_some()
+        );
+        if redacted || event.kind.is_utd() {
+            return Self::Exempt;
+        }
+        if let Some(info) = event.encryption_info() {
+            return Self::Encrypted {
+                warning: of_encryption(info),
+                session: info.session_id().map(ToOwned::to_owned),
+                sender: info.sender.clone(),
+            };
+        }
+        let is_state = matches!(raw.get_field::<Value>("state_key"), Ok(Some(_)));
+        let kind = raw.get_field::<String>("type").ok().flatten();
+        // Without the key an encrypted event can come as if it were clear.
+        let never_clear = ["m.room.encrypted", "m.reaction", "m.room.redaction"];
+        match raw.get_field("origin_server_ts") {
+            Ok(Some(sent_ms))
+                if !is_state && kind.is_some_and(|kind| !never_clear.contains(&&*kind)) =>
+            {
+                Self::Clear { sent_ms }
+            }
+            _ => Self::Exempt,
+        }
+    }
+}
+
+/// What is known about the warning of a message outside of a timeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// The SDK may say something else about the room key by now.
+    Marked(refresh::Key),
+    Fixed(Option<TrustWarning>),
+}
+
+/// The warning of a message without encryption, by its time alone.
+pub(crate) async fn of_clear(room: &Room, sent_ms: u64) -> Option<TrustWarning> {
+    if !room.encryption_state().is_encrypted() {
+        return None;
+    }
+    clear_warning(sent_by_time(sent_ms, encrypted_since(room).await))
+}
+
+/// What `event` tells about its warning. Of its surroundings nothing is known,
+/// so a message without encryption is judged by its time.
+pub(crate) async fn known(room: &Room, event: &TimelineEvent) -> Known {
+    match Came::of(event) {
+        Came::Encrypted {
+            warning: Some(came_with),
+            session: Some(session),
+            sender,
+        } if came_with.marks_message() => Known::Marked(refresh::Key {
+            sender,
+            session,
+            came_with,
+        }),
+        Came::Encrypted { warning, .. } => Known::Fixed(warning),
+        Came::Clear { sent_ms } => Known::Fixed(of_clear(room, sent_ms).await),
+        Came::Exempt => Known::Fixed(None),
+    }
+}
+
+/// The warning of a message outside of a timeline.
+pub(crate) async fn of_event(room: &Room, event: &TimelineEvent) -> Option<TrustWarning> {
+    match known(room, event).await {
+        Known::Marked(key) => refresh::ask(room, &key)
+            .await
+            .unwrap_or(Some(key.came_with)),
+        Known::Fixed(warning) => warning,
+    }
+}
+
 /// Whether `shield` is the SDK's "sent in clear".
 pub(crate) fn is_clear(shield: Shield) -> bool {
     matches!(
@@ -239,6 +336,8 @@ mod server_tests;
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::serde::Raw;
+
     use super::*;
     use crate::state_text;
 
@@ -260,6 +359,33 @@ mod tests {
 
     fn text() -> EventContent {
         EventContent::Unsupported
+    }
+
+    #[test]
+    fn only_messages_that_should_be_encrypted_count_as_clear() {
+        let came = |kind: &str, extra: (&str, Value)| {
+            let mut event = serde_json::json!({
+                "type": kind,
+                "event_id": "$a",
+                "sender": "@a:x",
+                "origin_server_ts": 5,
+                "content": {},
+            });
+            event[extra.0] = extra.1;
+            let raw = Raw::new(&event).unwrap().cast_unchecked();
+            Came::of(&TimelineEvent::from_plaintext(raw))
+        };
+        let nothing = || ("unsigned", serde_json::json!({}));
+        let clear = Came::Clear { sent_ms: 5 };
+        assert_eq!(came("m.room.message", nothing()), clear);
+        assert_eq!(came("m.poll.start", nothing()), clear);
+        for kind in ["m.room.encrypted", "m.reaction", "m.room.redaction"] {
+            assert_eq!(came(kind, nothing()), Came::Exempt, "{kind}");
+        }
+        let state = ("state_key", Value::from(""));
+        assert_eq!(came("m.room.name", state), Came::Exempt);
+        let deleted = ("unsigned", serde_json::json!({ "redacted_because": {} }));
+        assert_eq!(came("m.room.message", deleted), Came::Exempt);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::anyhow;
 use futures_util::StreamExt as _;
@@ -14,6 +14,7 @@ use crate::message_actions::strip_reply_fallback;
 use crate::retention::is_expired;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{distinct_users, member_profiles};
+use crate::trust::{self, TrustWarning};
 use crate::visible_text;
 
 /// One message found by [`Core::search_messages`].
@@ -28,6 +29,8 @@ pub struct SearchHit {
     pub timestamp_ms: u64,
     /// Plain text around the match.
     pub snippet: String,
+    /// Set in rooms that are encrypted now: what the server finds was not.
+    pub trust: Option<TrustWarning>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,10 +201,18 @@ impl Core {
             let mut hits = resolve_hits(raw_hits, room_id.as_deref(), &events.highlights, &term);
             // An edit is found under its own, later, time; that goes unnoticed.
             let found: BTreeSet<&str> = hits.iter().map(|hit| hit.room_id.as_str()).collect();
-            let found = found
+            let found: Vec<_> = found
                 .into_iter()
                 .filter_map(|id| client.get_room(&RoomId::parse(id).ok()?))
                 .collect();
+            let mut encrypted = HashMap::new();
+            for room in &found {
+                if room.encryption_state().is_encrypted() {
+                    let since = trust::encrypted_since(room).await;
+                    encrypted.insert(room.room_id().to_string(), since);
+                }
+            }
+            warn_of_clear_hits(&mut hits, &encrypted);
             let cutoffs = core.retention_cutoffs(found).await;
             hits.retain(|hit| !is_expired(hit.timestamp_ms, cutoffs.get(&hit.room_id).copied()));
 
@@ -433,9 +444,21 @@ pub(crate) fn resolve_hits(
             sender_name,
             timestamp_ms: event.origin_server_ts,
             snippet,
+            trust: None,
         });
     }
     resolved
+}
+
+/// Gives the hits in `encrypted` rooms their warning: the server can only find
+/// what it can read. `encrypted` has the time encryption was turned on, if it
+/// is known.
+fn warn_of_clear_hits(hits: &mut [SearchHit], encrypted: &HashMap<String, Option<u64>>) {
+    for hit in hits {
+        if let Some(since) = encrypted.get(&hit.room_id) {
+            hit.trust = trust::clear_warning(trust::sent_by_time(hit.timestamp_ms, *since));
+        }
+    }
 }
 
 /// One line of plain text, at most [`SNIPPET_CHARS`] long, around the first
@@ -502,6 +525,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::TrustReason;
 
     fn raw(value: serde_json::Value, profile_name: Option<&str>) -> RawHit {
         RawHit {
@@ -620,7 +644,33 @@ mod tests {
                 sender_name: "Alice".into(),
                 timestamp_ms: 1_700_000_000_000,
                 snippet: "hello world again".into(),
+                trust: None,
             }]
+        );
+    }
+
+    #[test]
+    fn a_hit_from_after_encryption_was_turned_on_gets_a_mark() {
+        let hits = [("!enc:x", 1_999), ("!enc:x", 2_000), ("!clear:x", 2_000)];
+        let mut hits = hits.map(|(room, sent_ms)| SearchHit {
+            room_id: room.into(),
+            event_id: "$a".into(),
+            sender_id: "@a:x".into(),
+            sender_name: "A".into(),
+            timestamp_ms: sent_ms,
+            snippet: "text".into(),
+            trust: None,
+        });
+        let encrypted = HashMap::from([("!enc:x".to_owned(), Some(2_000))]);
+        warn_of_clear_hits(&mut hits, &encrypted);
+        let reasons = hits.map(|hit| hit.trust.map(|warning| warning.reason));
+        assert_eq!(
+            reasons,
+            [
+                Some(TrustReason::MaybeBeforeEncryption),
+                Some(TrustReason::SentInClear),
+                None
+            ]
         );
     }
 

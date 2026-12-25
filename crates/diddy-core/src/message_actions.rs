@@ -6,7 +6,7 @@
 //! edit or delete) are small pure functions so they can be unit-tested.
 
 use diddy_i18n::t;
-use matrix_sdk::ruma::UserId;
+use matrix_sdk::ruma::{EventId, UserId};
 use matrix_sdk_ui::timeline::{
     EmbeddedEvent, EventTimelineItem, InReplyToDetails, MsgLikeKind, TimelineDetails,
     TimelineItemContent,
@@ -14,6 +14,7 @@ use matrix_sdk_ui::timeline::{
 
 use crate::media_message::media_summary;
 use crate::timeline::{EventContent, MessageStyle, map_message_type};
+use crate::trust::TrustWarning;
 
 /// Longest quoted text shown in a reply preview or thread summary.
 pub const SNIPPET_CHARS: usize = 140;
@@ -100,6 +101,9 @@ pub enum ReplyState {
         snippet: String,
         /// When the original was sent, for message retention.
         sent_ms: u64,
+        /// The original's warning, if it had to be loaded for the quote. One
+        /// that is in the timeline has its own there.
+        trust: Option<TrustWarning>,
     },
 }
 
@@ -476,19 +480,30 @@ fn embedded_avatar(
     .or_else(|| avatar_of(&event.sender))
 }
 
+/// The quote of `event`.
+pub(crate) fn quoted(
+    event: &EmbeddedEvent,
+    trust: Option<TrustWarning>,
+    name_of: &dyn Fn(&UserId) -> String,
+    avatar_of: &dyn Fn(&UserId) -> Option<String>,
+) -> ReplyState {
+    ReplyState::Ready {
+        sender: embedded_sender(event, name_of),
+        sender_id: event.sender.to_string(),
+        sender_avatar: embedded_avatar(event, avatar_of),
+        snippet: embedded_snippet(event),
+        sent_ms: u64::from(event.timestamp.0),
+        trust,
+    }
+}
+
 fn map_reply(
     details: &InReplyToDetails,
     name_of: &dyn Fn(&UserId) -> String,
     avatar_of: &dyn Fn(&UserId) -> Option<String>,
 ) -> ReplyPreview {
     let state = match &details.event {
-        TimelineDetails::Ready(event) => ReplyState::Ready {
-            sender: embedded_sender(event, name_of),
-            sender_id: event.sender.to_string(),
-            sender_avatar: embedded_avatar(event, avatar_of),
-            snippet: embedded_snippet(event),
-            sent_ms: u64::from(event.timestamp.0),
-        },
+        TimelineDetails::Ready(event) => quoted(event, None, name_of, avatar_of),
         TimelineDetails::Unavailable | TimelineDetails::Pending => ReplyState::Loading,
         TimelineDetails::Error(_) => ReplyState::Unavailable,
     };
@@ -498,20 +513,14 @@ fn map_reply(
     }
 }
 
-/// Whether the SDK has not looked up the replied-to event yet, so the caller
-/// should request it (`Timeline::fetch_details_for_event`). The SDK can only do
-/// that for events the server has sent back, not for local echoes.
-pub(crate) fn needs_reply_details(event: &EventTimelineItem) -> bool {
-    match event.content() {
-        TimelineItemContent::MsgLike(msg) => {
-            event.is_remote_event()
-                && msg
-                    .in_reply_to
-                    .as_ref()
-                    .is_some_and(|reply| matches!(reply.event, TimelineDetails::Unavailable))
-        }
-        _ => false,
-    }
+/// The message `event` replies to, if its timeline does not have it, so it has
+/// to be loaded for the quote (see `quotes`).
+pub(crate) fn missing_original(event: &EventTimelineItem) -> Option<&EventId> {
+    let TimelineItemContent::MsgLike(msg) = event.content() else {
+        return None;
+    };
+    let reply = msg.in_reply_to.as_ref()?;
+    matches!(reply.event, TimelineDetails::Unavailable).then_some(&*reply.event_id)
 }
 
 /// Users whose names the relations of `event` need: reaction senders and the

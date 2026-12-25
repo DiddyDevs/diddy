@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use crate::incoming_call::is_notification_event;
-use crate::message_actions::{self, MessageRelations};
+use crate::message_actions::{self, MessageRelations, ReplyState};
+use crate::quotes::{Original, Originals};
 use crate::state_text;
 use crate::trust::refresh::{Changed, Key, Marks};
 use crate::trust::{self, TrustReason, TrustWarning};
@@ -323,12 +324,12 @@ pub(crate) struct NameCache {
     names: HashMap<OwnedUserId, String>,
     /// MXC avatars of those users, where they have one.
     avatars: HashMap<OwnedUserId, String>,
-    /// Events whose replied-to message still has to be fetched, and those that
-    /// were already asked for, so each is requested once. An event leaves the
-    /// second set when its quote has arrived, so it is requested again if the
-    /// timeline is rebuilt and loses it.
-    wanted_replies: Vec<OwnedEventId>,
-    requested_replies: HashSet<OwnedEventId>,
+    /// The messages quoted here that the timeline does not have: what was
+    /// loaded of them, those still to load, and all that were asked for, so
+    /// each is requested once.
+    originals: Originals,
+    wanted_originals: Vec<OwnedEventId>,
+    requested_originals: HashSet<OwnedEventId>,
     /// Ended polls, checked against MSC3381's rule on who may end them, which
     /// the SDK does not apply: the end the SDK took, and the poll counted
     /// again where that end does not count.
@@ -440,8 +441,9 @@ impl NameCache {
             room,
             names: HashMap::new(),
             avatars: HashMap::new(),
-            wanted_replies: Vec::new(),
-            requested_replies: HashSet::new(),
+            originals: Originals::default(),
+            wanted_originals: Vec::new(),
+            requested_originals: HashSet::new(),
             polls: HashMap::new(),
             stable_polls: HashMap::new(),
             changed_polls: Vec::new(),
@@ -461,10 +463,54 @@ impl NameCache {
         }
     }
 
-    /// Events (the replies, not the originals) whose quoted message the SDK has
-    /// not looked up. Pass each to `Timeline::fetch_details_for_event`.
-    pub(crate) fn take_wanted_replies(&mut self) -> Vec<OwnedEventId> {
-        std::mem::take(&mut self.wanted_replies)
+    pub(crate) fn room(&self) -> &Room {
+        &self.room
+    }
+
+    /// With the quoted messages that were loaded for this timeline before.
+    pub(crate) fn with_originals(self, originals: Originals) -> Self {
+        Self { originals, ..self }
+    }
+
+    /// The quoted messages to load, and where to put them. Tell
+    /// [`Self::show_original`] of each.
+    pub(crate) fn take_wanted_originals(&mut self) -> (Vec<OwnedEventId>, Originals) {
+        let wanted = std::mem::take(&mut self.wanted_originals);
+        (wanted, self.originals.clone())
+    }
+
+    /// What was loaded of the message `event` quotes.
+    fn original(&self, event: &EventTimelineItem) -> Option<Option<Original>> {
+        let id = message_actions::missing_original(event)?;
+        let originals = self.originals.lock().expect("quoted messages");
+        originals.get(id).cloned()
+    }
+
+    /// The keys to ask about the marks of `event` with: its own, and that of
+    /// the message it quotes.
+    fn mark_keys(&self, event: &EventTimelineItem) -> impl Iterator<Item = Key> + use<> {
+        let quoted = match self.original(event).flatten().map(|quoted| quoted.trust) {
+            Some(trust::Known::Marked(key)) => Some(key),
+            _ => None,
+        };
+        mark_key(event).into_iter().chain(quoted)
+    }
+
+    /// What stands above a reply whose original is not in the timeline.
+    fn quote_of(&self, event: &EventTimelineItem) -> Option<ReplyState> {
+        let Some(original) = self.original(event)? else {
+            return Some(ReplyState::Unavailable);
+        };
+        let trust = match &original.trust {
+            trust::Known::Marked(key) => self.marks.warning(key),
+            trust::Known::Fixed(warning) => *warning,
+        };
+        Some(message_actions::quoted(
+            &original.event,
+            trust,
+            &|user| self.cached(user).name,
+            &|user| self.cached(user).avatar_url,
+        ))
     }
 
     pub(crate) async fn resolve(&mut self, user_id: &UserId) -> String {
@@ -513,6 +559,16 @@ impl NameCache {
         }
     }
 
+    fn related_users(&self, event: &EventTimelineItem) -> Vec<OwnedUserId> {
+        let mut users = message_actions::related_users(event);
+        users.extend(
+            self.original(event)
+                .flatten()
+                .map(|quoted| quoted.event.sender),
+        );
+        users
+    }
+
     /// Collects user IDs referenced by `items` that are not yet in `self.names`.
     fn collect_missing_users<'a>(
         &self,
@@ -530,7 +586,7 @@ impl NameCache {
                     wanted.push(user_id.clone());
                 }
             }
-            for user_id in message_actions::related_users(event) {
+            for user_id in self.related_users(event) {
                 if !self.names.contains_key(&user_id) {
                     wanted.push(user_id);
                 }
@@ -548,7 +604,8 @@ impl NameCache {
             self.prefetch(&wanted).await;
         }
         self.date_clear_messages(&items).await;
-        let marked = items.iter().filter_map(|item| mark_key(item.as_event()?));
+        let events = items.iter().filter_map(|item| item.as_event());
+        let marked: Vec<_> = events.flat_map(|event| self.mark_keys(event)).collect();
         for key in self.marks.unknown(marked) {
             self.ask_about(&key).await;
         }
@@ -564,7 +621,7 @@ impl NameCache {
                         let _ = self.resolve(user_id).await;
                     }
                 }
-                for user_id in message_actions::related_users(event) {
+                for user_id in self.related_users(event) {
                     if !self.names.contains_key(&user_id) {
                         let _ = self.resolve(&user_id).await;
                     }
@@ -585,12 +642,11 @@ impl NameCache {
                 } else if let Some(poll_id) = stable_poll_relation_target(event) {
                     self.recount_stable_poll(&poll_id).await;
                 }
-                if let Some(event_id) = event.event_id() {
-                    if !message_actions::needs_reply_details(event) {
-                        self.requested_replies.remove(event_id);
-                    } else if self.requested_replies.insert(event_id.to_owned()) {
-                        self.wanted_replies.push(event_id.to_owned());
-                    }
+                if let Some(quoted) = message_actions::missing_original(event)
+                    && self.original(event).is_none()
+                    && self.requested_originals.insert(quoted.to_owned())
+                {
+                    self.wanted_originals.push(quoted.to_owned());
                 }
             }
         }
@@ -634,10 +690,9 @@ impl NameCache {
     /// Asks the SDK what it says about a mark by now. Returns whether the
     /// messages of `key` have to be drawn again.
     async fn ask_about(&mut self, key: &Key) -> bool {
-        let info = self.room.get_encryption_info(&key.session, &key.sender);
         // Without an answer, the room key is gone, what was said before stands.
-        match info.await {
-            Some(info) => self.marks.note(key, trust::of_encryption(&info)),
+        match trust::refresh::ask(&self.room, key).await {
+            Some(says) => self.marks.note(key, says),
             None => false,
         }
     }
@@ -658,14 +713,39 @@ impl NameCache {
         if redraw.is_empty() {
             return Vec::new();
         }
+        self.draw_again(items, |event| {
+            self.mark_keys(event).any(|key| redraw.contains(&key))
+        })
+    }
+
+    /// `Set` diffs for the replies in `items` to the message `id`, which was
+    /// loaded for them.
+    pub(crate) async fn show_original(
+        &mut self,
+        items: &Vector<Arc<SdkItem>>,
+        id: &EventId,
+    ) -> Vec<TimelineDiff> {
+        let quotes = |event: &EventTimelineItem| {
+            message_actions::missing_original(event).is_some_and(|quoted| quoted == id)
+        };
+        let replies: Vec<_> = items
+            .iter()
+            .filter(|item| item.as_event().is_some_and(quotes))
+            .cloned()
+            .collect();
+        self.warm_up(&replies).await;
+        self.draw_again(items, quotes)
+    }
+
+    fn draw_again(
+        &self,
+        items: &Vector<Arc<SdkItem>>,
+        concerned: impl Fn(&EventTimelineItem) -> bool,
+    ) -> Vec<TimelineDiff> {
         items
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                item.as_event()
-                    .and_then(mark_key)
-                    .is_some_and(|key| redraw.contains(&key))
-            })
+            .filter(|(_, item)| item.as_event().is_some_and(&concerned))
             .map(|(index, item)| TimelineDiff::Set {
                 index,
                 item: self.map_item(item),
@@ -975,6 +1055,15 @@ impl NameCache {
         let is_state = call_membership.is_some() || is_state_content(event.content());
         let trust = trust::warning(event.get_shield(false), is_state, &content)
             .and_then(|warning| self.warning_by_now(event, warning));
+        let mut relations = message_actions::map_relations(
+            event,
+            &self.own_user_id,
+            &|user| self.cached(user).name,
+            &|user| self.cached(user).avatar_url,
+        );
+        if let (Some(reply), Some(quote)) = (&mut relations.in_reply_to, self.quote_of(event)) {
+            reply.state = quote;
+        }
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -1005,12 +1094,7 @@ impl NameCache {
             trust,
             turns_on_encryption: turns_on_encryption(event.content()),
             encrypted: sent_encrypted(event),
-            relations: message_actions::map_relations(
-                event,
-                &self.own_user_id,
-                &|user| self.cached(user).name,
-                &|user| self.cached(user).avatar_url,
-            ),
+            relations,
         }
     }
 }

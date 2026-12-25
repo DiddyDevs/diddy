@@ -1124,6 +1124,7 @@ mod tests {
                             sender_avatar: None,
                             snippet: "hi".into(),
                             sent_ms: 0,
+                            trust: None,
                         },
                     }),
                     ..Default::default()

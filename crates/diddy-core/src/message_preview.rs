@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::inbox::{PreviewText, event_text};
 use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
+use crate::trust::{self, TrustWarning};
 
 /// What became of a message that was looked up by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,7 @@ pub enum MessagePreview {
         timestamp_ms: u64,
         /// The words, or what stands for anything else ("Photo: cat.png").
         body: PreviewText,
+        trust: Option<TrustWarning>,
     },
     /// Deleted, or the server will not show it any more.
     Gone,
@@ -86,6 +88,7 @@ impl Core {
             }
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| sender_id.clone());
+            let trust = trust::of_event(&room, &event).await;
             Ok(MessagePreview::Found {
                 sender_name,
                 sender_id,
@@ -94,6 +97,7 @@ impl Core {
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 body: event_text(&json, Some(room.own_user_id().as_str())),
+                trust,
             })
         })
     }

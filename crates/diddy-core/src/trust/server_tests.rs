@@ -9,7 +9,7 @@ use matrix_sdk::Client;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::encryption::identities::UserIdentity;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::{RoomId, UserId, event_id, user_id};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, RoomId, UserId, event_id, user_id};
 use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
 use matrix_sdk::test_utils::wiremock::matchers::path_regex;
 use matrix_sdk::test_utils::wiremock::{Mock, MockGuard, ResponseTemplate};
@@ -19,7 +19,10 @@ use matrix_sdk_ui::timeline::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::message_actions::ReplyState;
+use crate::notifications::Notifications;
 use crate::timeline::{NameCache, TimelineDiff};
+use crate::{CoreEvent, quotes};
 
 const ROOM: &str = "!room:example.org";
 /// When encryption was turned on in [`ROOM`].
@@ -306,6 +309,16 @@ fn joined_room(client: &Client) -> Room {
     client.get_room(<&RoomId>::try_from(ROOM).unwrap()).unwrap()
 }
 
+/// Applies `diffs`, which only replace items.
+fn replace(shown: &mut [TimelineItem], diffs: Vec<TimelineDiff>) {
+    for diff in diffs {
+        let TimelineDiff::Set { index, item } = diff else {
+            panic!("not a replacement: {diff:?}");
+        };
+        shown[index] = item;
+    }
+}
+
 /// Follows `timeline`, which shows one message, the way the app does, and
 /// returns once that message has the `mark`.
 async fn until_mark(
@@ -329,12 +342,8 @@ async fn until_mark(
                     shown = names.map_items(timeline.items().await.iter()).await;
                 }
                 Some(changed) = changes.next() => {
-                    for diff in names.refresh_marks(&timeline.items().await, &changed).await {
-                        let TimelineDiff::Set { index, item } = diff else {
-                            panic!("not a replacement: {diff:?}");
-                        };
-                        shown[index] = item;
-                    }
+                    let items = timeline.items().await;
+                    replace(&mut shown, names.refresh_marks(&items, &changed).await);
                 }
             }
         }
@@ -416,4 +425,120 @@ async fn a_mark_follows_an_identity_that_changes() {
     let identity = talk.identity_of_alice().await;
     identity.withdraw_verification().await.unwrap();
     until_mark(&timeline, &mut names, &mut changes, None).await;
+}
+
+/// The marks of the messages quoted in `items`, from the oldest reply to the
+/// newest; `None` for a quote that is not there yet.
+fn quote_marks(items: &[TimelineItem]) -> Vec<Option<Option<TrustReason>>> {
+    items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Event(event) => event.relations.in_reply_to.as_ref(),
+            _ => None,
+        })
+        .map(|reply| match &reply.state {
+            ReplyState::Ready { trust, .. } => Some(trust.map(|warning| warning.reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_quote_has_the_mark_of_its_original() {
+    let talk = Talk::new().await;
+    let device = talk.device_of_alice("ALICE").await;
+    let secret = talk.write(&device, "$secret:example.org").await;
+    // The room's newest messages quote what only the server has.
+    let originals = [
+        secret,
+        message("$invented:example.org", ENCRYPTED_SINCE + 1),
+        message("$old:example.org", 1_000),
+    ];
+    let mut replies = Vec::new();
+    for original in originals {
+        let id = original["event_id"].as_str().unwrap().to_owned();
+        let path = format!("/rooms/.*/event/.*{}", &id[1..]);
+        answer(&talk.server, &path, original).await;
+        let mut reply = message(&format!("$reply-to-{}", &id[1..]), 5_000);
+        reply["content"]["m.relates_to"] = json!({ "m.in_reply_to": { "event_id": id } });
+        replies.push(reply);
+    }
+    sync_room(&talk.server, &talk.bob, "1", &replies).await;
+    let room = joined_room(&talk.bob);
+    let timeline = room.timeline().await.unwrap();
+    let mut names = NameCache::new(room.clone());
+    let mut changes = pin!(refresh::changes(&talk.bob).await);
+
+    let items = timeline.items().await;
+    let mut shown = names.map_items(items.iter()).await;
+    assert_eq!(quote_marks(&shown), [None, None, None]);
+    // What `Core::load_originals` does.
+    let (wanted, originals) = names.take_wanted_originals();
+    assert_eq!(wanted.len(), 3);
+    for id in wanted {
+        let original = quotes::load(&room, &id).await;
+        originals.lock().unwrap().insert(id.clone(), original);
+        replace(&mut shown, names.show_original(&items, &id).await);
+    }
+    let clear = Some(TrustReason::SentInClear);
+    let maybe = Some(TrustReason::MaybeBeforeEncryption);
+    assert_eq!(
+        quote_marks(&shown),
+        [
+            Some(Some(TrustReason::UnsignedDevice)),
+            Some(clear),
+            Some(maybe)
+        ]
+    );
+
+    // Its mark follows a verification too.
+    let encryption = device.encryption();
+    encryption.bootstrap_cross_signing(None).await.unwrap();
+    talk.bob_asks_for_her_keys().await;
+    while quote_marks(&shown)[0] != Some(None) {
+        let changed = tokio::time::timeout(Duration::from_secs(20), changes.next()).await;
+        let changed = changed.expect("the mark did not go away").unwrap();
+        replace(&mut shown, names.refresh_marks(&items, &changed).await);
+    }
+    // Opened again, the room has all it needs.
+    let mut again = NameCache::new(room).with_originals(originals);
+    let shown = again.map_items(items.iter()).await;
+    assert_eq!(quote_marks(&shown), [Some(None), Some(clear), Some(maybe)]);
+    assert!(again.take_wanted_originals().0.is_empty());
+}
+
+#[tokio::test]
+async fn a_notification_has_the_mark_of_its_message() {
+    let talk = Talk::new().await;
+    let device = talk.device_of_alice("ALICE").await;
+    let (events, notified) = async_channel::unbounded();
+    let notifications = Arc::new(Notifications::new());
+    notifications.register(&talk.bob, events).await;
+    // The push rules need to know who Bob is in the room.
+    joined_room(&talk.bob).sync_members().await.unwrap();
+    let tomorrow = u64::from(MilliSecondsSinceUnixEpoch::now().0) + 86_400_000;
+    let next = async || loop {
+        let event = notified.recv();
+        let event = tokio::time::timeout(Duration::from_secs(20), event).await;
+        if let CoreEvent::Notification { body, .. } = event.expect("no notification").unwrap() {
+            return body;
+        }
+    };
+
+    let clear = message("$clear", tomorrow);
+    sync_room(&talk.server, &talk.bob, "1", &[clear]).await;
+    assert_eq!(next().await, "⚠ $clear");
+
+    let mut unsigned = talk.write(&device, "$unsigned").await;
+    unsigned["origin_server_ts"] = json!(tomorrow);
+    sync_room(&talk.server, &talk.bob, "2", &[unsigned]).await;
+    assert_eq!(next().await, "⚠ $unsigned");
+
+    let encryption = device.encryption();
+    encryption.bootstrap_cross_signing(None).await.unwrap();
+    talk.bob_asks_for_her_keys().await;
+    let mut signed = talk.write(&device, "$signed").await;
+    signed["origin_server_ts"] = json!(tomorrow);
+    sync_room(&talk.server, &talk.bob, "3", &[signed]).await;
+    assert_eq!(next().await, "$signed");
 }

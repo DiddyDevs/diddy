@@ -1315,6 +1315,7 @@ mod tests {
             sender_name: "A".into(),
             timestamp_ms: 0,
             snippet: "text".into(),
+            trust: None,
         }
     }
 

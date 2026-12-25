@@ -29,6 +29,7 @@ use tracing::{debug, warn};
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
 use crate::outgoing::{Outgoing, text_content};
+use crate::quotes;
 use crate::timeline::{NameCache, TimelineUpdate};
 use crate::trust;
 
@@ -517,9 +518,10 @@ impl Core {
         let (mut items, stream) = timeline.subscribe().await;
         // Before the first look at the marks, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(trust::refresh::changes(&room.client()).await);
+        let (on_loaded, loaded) = async_channel::unbounded();
         let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
-        self.fetch_reply_details(&timeline, &mut names);
+        self.load_originals(&mut names, &on_loaded);
         let (room, root) = (room_id.to_string(), root.to_string());
         let hide_after = *retention.borrow_and_update();
         for update in [
@@ -543,7 +545,14 @@ impl Core {
                     }
                     let mut diffs = names.map_diffs(diffs).await;
                     diffs.extend(names.refresh_stable_polls(&items));
-                    self.fetch_reply_details(&timeline, &mut names);
+                    self.load_originals(&mut names, &on_loaded);
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Ok(id) = loaded.recv() => {
+                    let diffs = names.show_original(&items, &id).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 Some(changed) = trust_changes.next() => {
@@ -570,28 +579,36 @@ impl Core {
         debug!(%room, %root, "thread stream ended");
     }
 
-    /// Asks the SDK for the messages that replies in `timeline` quote and that
-    /// it has not loaded; they arrive as ordinary item updates. Concurrency is
-    /// bounded so opening a reply-heavy room does not flood the homeserver.
-    pub(super) fn fetch_reply_details(&self, timeline: &Arc<Timeline>, names: &mut NameCache) {
-        let wanted = names.take_wanted_replies();
+    /// Loads the messages that replies quote and that their timeline does not
+    /// have; `loaded` hears of each. Concurrency is bounded so opening a
+    /// reply-heavy room does not flood the homeserver.
+    pub(super) fn load_originals(
+        &self,
+        names: &mut NameCache,
+        loaded: &async_channel::Sender<OwnedEventId>,
+    ) {
+        let (wanted, originals) = names.take_wanted_originals();
         if wanted.is_empty() {
             return;
         }
-        let timeline = timeline.clone();
+        let room = names.room().clone();
         let semaphore = self.inner.reply_fetches.clone();
+        let loaded = loaded.clone();
         self.spawn(async move {
             futures_util::stream::iter(wanted)
-                .for_each_concurrent(4, |event_id| {
-                    let timeline = timeline.clone();
-                    let semaphore = semaphore.clone();
+                .for_each_concurrent(4, |id| {
+                    let (room, originals) = (room.clone(), originals.clone());
+                    let (semaphore, loaded) = (semaphore.clone(), loaded.clone());
                     async move {
                         let Ok(_permit) = semaphore.acquire_owned().await else {
                             return;
                         };
-                        if let Err(err) = timeline.fetch_details_for_event(&event_id).await {
-                            warn!(%event_id, "loading the quoted message failed: {err:#}");
-                        }
+                        let original = quotes::load(&room, &id).await;
+                        originals
+                            .lock()
+                            .expect("quoted messages")
+                            .insert(id.clone(), original);
+                        let _ = loaded.try_send(id);
                     }
                 })
                 .await;

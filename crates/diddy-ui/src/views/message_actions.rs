@@ -8,7 +8,8 @@ use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread, UserRef,
+    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread, TrustWarning,
+    UserRef,
 };
 use gpui::Action as _;
 use gpui::prelude::*;
@@ -19,6 +20,7 @@ use gpui::{
 };
 
 use super::timeline::sender;
+use super::trust_mark;
 use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
@@ -627,6 +629,7 @@ const QUOTE_HEIGHT: f32 = 22.;
 pub fn reply_quote(
     row: usize,
     reply: &ReplyPreview,
+    trust: Option<TrustWarning>,
     kind: QuoteKind,
     indent: Pixels,
     avatar: Pixels,
@@ -726,6 +729,11 @@ pub fn reply_quote(
                     )),
             )
         })
+        .children(trust_mark::sign(
+            ElementId::NamedInteger("reply-quote-trust".into(), row as u64),
+            trust,
+            theme,
+        ))
         .child(
             div()
                 .min_w_0()

@@ -17,6 +17,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
+use crate::views::trust_mark;
 
 /// What the header knows about the selected room's pins.
 #[derive(Default)]
@@ -406,8 +407,14 @@ impl Workspace {
                 sender_id,
                 sender_name,
                 timestamp_ms,
+                trust,
                 ..
-            })) => Some((sender_id.clone(), sender_name.clone(), *timestamp_ms)),
+            })) => Some((
+                sender_id.clone(),
+                sender_name.clone(),
+                *timestamp_ms,
+                *trust,
+            )),
             _ => None,
         };
         let (open_room, open_event) = (room_id.to_owned(), event_id.to_owned());
@@ -447,10 +454,10 @@ impl Workspace {
             });
         let avatar_url = sender
             .as_ref()
-            .and_then(|(id, _, _)| self.state.read(cx).profile(id))
+            .and_then(|(id, ..)| self.state.read(cx).profile(id))
             .and_then(|profile| profile.avatar_url.clone());
         let top = match sender {
-            Some((sender_id, name, timestamp_ms)) => h_flex()
+            Some((sender_id, name, timestamp_ms, trust)) => h_flex()
                 .flex_1()
                 .min_w_0()
                 .gap(px(12.))
@@ -479,7 +486,12 @@ impl Workspace {
                                 .text_size(fs(font_size::CAPTION))
                                 .text_color(theme.muted_foreground)
                                 .child(local_header_time_label(timestamp_ms)),
-                        ),
+                        )
+                        .children(trust_mark::sign(
+                            SharedString::from(format!("pin-trust-{event_id}")).into(),
+                            trust,
+                            theme,
+                        )),
                 ),
             None => h_flex().flex_1(),
         };
@@ -547,6 +559,7 @@ mod tests {
             sender_name: "Anna".into(),
             timestamp_ms: 0,
             body: diddy_core::PreviewText::Written("Hello".into()),
+            trust: None,
         });
         assert_eq!(pin_body(Some(&found)), Some(PinBody::Text("Hello".into())));
         assert_eq!(

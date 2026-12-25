@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use diddy_i18n::t;
 use futures_util::stream::{self, StreamExt as _};
+use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::push::get_notifications;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, push::Action, serde::Raw};
 use matrix_sdk::{Room, RoomState};
@@ -12,6 +13,7 @@ use crate::retention::event_expired;
 use crate::service::{Core, CoreFuture};
 use crate::state_text::RoomChange;
 use crate::timeline::{MemberProfile, member_profiles};
+use crate::trust::{self, TrustWarning};
 
 const PAGE_SIZE: u32 = 24;
 /// Notifications and rooms looked up at the same time.
@@ -35,6 +37,7 @@ pub struct InboxNotification {
     pub is_read: bool,
     /// A mention or keyword hit (the push rule set the highlight tweak).
     pub is_highlight: bool,
+    pub trust: Option<TrustWarning>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,7 +73,7 @@ impl Core {
                     std::future::ready(room.map(|room| (room, notification)))
                 })
                 .map(|(room, notification)| async move {
-                    let event = event_json(&room, &notification).await?;
+                    let event = loaded(&room, &notification).await?;
                     Some((room, notification, event))
                 })
                 .buffered(CONCURRENT_LOOKUPS)
@@ -84,7 +87,7 @@ impl Core {
             let cutoffs = core.retention_cutoffs(found.into_values().collect()).await;
             let events: Vec<_> = events
                 .into_iter()
-                .filter(|(room, _, event)| {
+                .filter(|(room, _, (event, _))| {
                     !event_expired(event, cutoffs.get(room.room_id().as_str()).copied())
                 })
                 .collect();
@@ -93,7 +96,7 @@ impl Core {
             let by_room = senders_by_room(
                 events
                     .iter()
-                    .map(|(room, _, event)| (room.room_id(), event)),
+                    .map(|(room, _, (event, _))| (room.room_id(), event)),
             );
             let rooms: HashMap<OwnedRoomId, RoomNames> = stream::iter(by_room)
                 .map(|(room_id, senders)| {
@@ -111,9 +114,13 @@ impl Core {
                 .await;
             let notifications = events
                 .iter()
-                .filter_map(|(room, notification, event)| {
+                .filter_map(|(room, notification, (event, trust))| {
                     let names = rooms.get(room.room_id())?;
-                    convert(room, names, notification, event)
+                    let shown = convert(room, names, notification, event)?;
+                    Some(InboxNotification {
+                        trust: *trust,
+                        ..shown
+                    })
                 })
                 .collect();
             Ok(NotificationFeed {
@@ -158,18 +165,22 @@ fn event_sender(event: &Value) -> Option<OwnedUserId> {
 }
 
 /// The notification's event as JSON, decrypted where it is encrypted and the
-/// keys are there.
-async fn event_json(
+/// keys are there, and its warning.
+async fn loaded(
     room: &Room,
     notification: &get_notifications::v3::Notification,
-) -> Option<Value> {
-    let event: Value = notification.event.deserialize_as_unchecked().ok()?;
-    if event_type(&event) == "m.room.encrypted"
-        && let Some(decrypted) = decrypt(room, &notification.event).await
-    {
-        return Some(decrypted);
-    }
-    Some(event)
+) -> Option<(Value, Option<TrustWarning>)> {
+    let json: Value = notification.event.deserialize_as_unchecked().ok()?;
+    let decrypted = if event_type(&json) == "m.room.encrypted" {
+        decrypt(room, &notification.event).await
+    } else {
+        None
+    };
+    let (json, event) = decrypted.unwrap_or_else(|| {
+        let event = notification.event.clone();
+        (json, TimelineEvent::from_plaintext(event))
+    });
+    Some((json, trust::of_event(room, &event).await))
 }
 
 fn convert(
@@ -192,8 +203,8 @@ fn convert(
     })
 }
 
-/// The decrypted event as JSON, or `None` without the keys.
-async fn decrypt(room: &Room, raw: &Raw<impl Sized>) -> Option<Value> {
+/// The decrypted event, as JSON too, or `None` without the keys.
+async fn decrypt(room: &Room, raw: &Raw<impl Sized>) -> Option<(Value, TimelineEvent)> {
     let decrypted = room
         .decrypt_event(raw.cast_ref_unchecked(), None)
         .await
@@ -201,7 +212,8 @@ async fn decrypt(room: &Room, raw: &Raw<impl Sized>) -> Option<Value> {
     if decrypted.kind.is_utd() {
         return None;
     }
-    decrypted.raw().deserialize_as_unchecked().ok()
+    let json = decrypted.raw().deserialize_as_unchecked().ok()?;
+    Some((json, decrypted))
 }
 
 struct NotificationParts<'a> {
@@ -238,6 +250,7 @@ fn build_notification(parts: NotificationParts<'_>) -> Option<InboxNotification>
         body: event_text(event, parts.own_user_id.as_deref()),
         is_read: parts.is_read,
         is_highlight: parts.is_highlight,
+        trust: None,
     })
 }
 
@@ -724,6 +737,7 @@ mod tests {
                 body: PreviewText::Written("hi @bob".into()),
                 is_read: false,
                 is_highlight: true,
+                trust: None,
             }
         );
     }

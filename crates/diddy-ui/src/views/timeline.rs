@@ -39,7 +39,7 @@ use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
-    last_editable, message_text, outgoing_text, thread_root_quote_from_event,
+    last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::native::FieldKind;
 
@@ -1760,6 +1760,8 @@ impl TimelineView {
         };
         let quote = quoted.map(|(reply, kind)| {
             let reply = reply.without_expired(self.filter.expired_before_ms);
+            let original = self.index.event_at(&reply.event_id);
+            let trust = quote_warning(&self.items, original, &reply);
             let indent = px(model::body_indent(layout, columns));
             let avatar = if shape.avatar_column {
                 px(columns.avatar)
@@ -1769,6 +1771,7 @@ impl TimelineView {
             actions::reply_quote(
                 ix,
                 &reply,
+                trust,
                 kind,
                 indent,
                 avatar,

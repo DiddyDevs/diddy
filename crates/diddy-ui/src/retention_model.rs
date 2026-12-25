@@ -187,6 +187,7 @@ pub(crate) mod tests {
                     sender_avatar: None,
                     snippet: "hi".into(),
                     sent_ms: 100,
+                    trust: None,
                 },
             });
         }
