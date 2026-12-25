@@ -76,7 +76,11 @@ jobs:
         with:
           name: linux-${{ matrix.arch }}
       - name: Build release binary
-        run: cargo build --release --locked -p diddy
+        # `whereat`, below the HEIC decoder, compiles this in: with another commit five crates
+        # would be built again although their build is there.
+        run: |
+          unset GITHUB_SHA
+          cargo build --release --locked -p diddy
       - name: Build .deb
         run: cargo deb -p diddy --no-build
       - name: Build .rpm

@@ -52,7 +52,11 @@ jobs:
           name: ios-arm64
       # packaging/ios/build-ipa.sh builds the binary itself.
       - name: Build and bundle
-        run: packaging/ios/build-ipa.sh
+        # `whereat`, below the HEIC decoder, compiles this in: with another commit five crates
+        # would be built again although their build is there.
+        run: |
+          unset GITHUB_SHA
+          packaging/ios/build-ipa.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
