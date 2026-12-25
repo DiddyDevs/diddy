@@ -25,6 +25,10 @@ The changes, each marked "Diddy patch":
   tells the window while the user is in the app; upstream always answers that there is none.
 - `src/ios/platform.rs`: pictures come from the pasteboard as well.
 - `src/ios/feedback.rs`: `ios::haptic` lets the phone tick, knock or refuse.
+- `src/ios/native_views.rs`, `src/ios/split.rs`: `gpui::NativeView` shows views of UIKit, which
+  upstream only does on macOS and beneath all it draws. Here they lie between what is drawn before
+  and after them, so that UIKit's glass has something to refract. The test is in
+  `crates/diddy/tests/native_views.rs`.
 - `src/ios/rules.rs`: the rules of all this as pure functions with their tests. They run on any
   computer as part of `diddy-ios`, whose `main.rs` includes the file.
 

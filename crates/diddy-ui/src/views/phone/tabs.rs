@@ -2,7 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Entity, FontWeight, Hsla, Pixels, Window, div, point, px,
+    AnyElement, App, BoxShadow, Context, Entity, FontWeight, Hsla, NativeView, Pixels, Window, div,
+    point, px,
 };
 
 use super::{insets, on_root};
@@ -110,38 +111,51 @@ pub fn tab_bar_room(cx: &App) -> Pixels {
     px(TAB_BAR + under_bar(insets().bottom.into()) + 12. + call)
 }
 
-/// Lays what floats over the lists at the bottom of the screen, on a veil that lets the rows
-/// fade out under it.
-pub fn floating(above: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
+/// Lays what floats over the lists at the bottom of the screen. The bar is made of `glass` where
+/// the system has some, which shows the rows under it bent and blurred. Elsewhere they fade out
+/// under it, on a veil.
+pub fn floating(
+    above: Vec<AnyElement>,
+    glass: Option<NativeView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let veil = div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .w_full()
-        .h(tab_bar_room(cx))
-        .bg(gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(theme.window.opacity(0.), 0.),
-            gpui::linear_color_stop(theme.window.opacity(0.92), 1.),
-        ));
+    let veil = glass.is_none().then(|| {
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .h(tab_bar_room(cx))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(theme.window.opacity(0.), 0.),
+                gpui::linear_color_stop(theme.window.opacity(0.92), 1.),
+            ))
+    });
     v_flex()
         .absolute()
         .bottom_0()
         .left_0()
         .w_full()
-        .child(veil)
+        .children(veil)
         .children(above)
-        .child(tab_bar(cx))
+        .child(tab_bar(glass, cx))
 }
 
-/// The tabs in a capsule of dark glass. A room or page covers it.
-fn tab_bar(cx: &App) -> impl IntoElement + use<> {
+/// The tabs in a capsule. A room or page covers it.
+fn tab_bar(glass: Option<NativeView>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme().clone();
     let state = AppState::global(cx);
     let state = state.read(cx);
     let shown = Tab::shown(state);
-    let glass = glass(&theme);
+    let plain = plain_glass(&theme);
+    // Around a count: a gap in the colour of the bar, which glass does not have.
+    let around = if glass.is_some() {
+        theme.primary
+    } else {
+        plain
+    };
     let tabs = Tab::ALL.map(|tab| {
         let selected = tab == shown;
         let glyph = |glyph: Icon| {
@@ -176,12 +190,12 @@ fn tab_bar(cx: &App) -> impl IntoElement + use<> {
                             .absolute()
                             .top(px(-7.))
                             .left(px(14.))
-                            .child(count_badge(count, glass, &theme))
+                            .child(count_badge(count, around, &theme))
                     })),
             )
             .on_click(move |_, window, cx| tab.open(window, cx))
     });
-    h_flex()
+    let bar = div()
         .relative()
         .occlude()
         .child(super::patient())
@@ -189,27 +203,39 @@ fn tab_bar(cx: &App) -> impl IntoElement + use<> {
         .h(px(TAB_BAR))
         .mx(px(SIDE))
         .mb(px(under_bar(insets().bottom.into())))
-        .px(px(10.))
-        .rounded_full()
-        .bg(glass.opacity(0.9))
-        .border_1()
-        .border_color(
-            theme
-                .foreground
-                .opacity(if theme.dark { 0.14 } else { 0.08 }),
-        )
-        .shadow(vec![BoxShadow {
-            color: gpui::black().opacity(if theme.dark { 0.45 } else { 0.14 }),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(24.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
-        .children(tabs)
+        .rounded_full();
+    let bar = match glass {
+        // It has its own shape, edge and shadow.
+        Some(glass) => bar.child(div().absolute().inset_0().child(glass)),
+        None => bar
+            .bg(plain.opacity(0.9))
+            .border_1()
+            .border_color(
+                theme
+                    .foreground
+                    .opacity(if theme.dark { 0.14 } else { 0.08 }),
+            )
+            .shadow(vec![BoxShadow {
+                color: gpui::black().opacity(if theme.dark { 0.45 } else { 0.14 }),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(24.),
+                spread_radius: px(0.),
+                inset: false,
+            }]),
+    };
+    bar.child(
+        h_flex()
+            .relative()
+            .size_full()
+            .px(px(10.))
+            // Or a tap would also give the glass under it the keyboard.
+            .occlude()
+            .children(tabs),
+    )
 }
 
-/// What the bar is made of: a little lighter than the lists under it.
-fn glass(theme: &Theme) -> Hsla {
+/// What the bar is made of where the system has no glass: a little lighter than the lists under it.
+fn plain_glass(theme: &Theme) -> Hsla {
     if theme.dark {
         theme.window.blend(theme.foreground.opacity(0.09))
     } else {

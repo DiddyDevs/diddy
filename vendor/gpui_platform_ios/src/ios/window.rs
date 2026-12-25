@@ -10,6 +10,7 @@
 //! whose view hosts a CAMetalLayer.
 
 use super::events::*;
+use super::native_views::WindowRenderer;
 use super::rules;
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
@@ -21,10 +22,7 @@ use gpui::{
     TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowInsets, WindowParams, WindowVisibility, px, size,
 };
-use gpui_platform_apple::{
-    main_thread_marker,
-    metal_renderer::{Context as MetalContext, MetalRenderer},
-};
+use gpui_platform_apple::main_thread_marker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
@@ -319,7 +317,7 @@ pub(crate) struct IosWindowState {
     mouse_position: Cell<Point<Pixels>>,
     /// Current modifiers
     modifiers: Cell<Modifiers>,
-    renderer: Mutex<MetalRenderer>,
+    renderer: Mutex<WindowRenderer>,
 }
 
 impl IosWindow {
@@ -356,12 +354,12 @@ impl IosWindow {
 
         let layer = view.layer();
         layer.setContentsScale(scale);
-        let mut renderer = MetalRenderer::from_layer(
-            MetalContext::default(),
+        // Diddy patch: native views, see native_views.rs.
+        let mut renderer = WindowRenderer::new(
+            view.clone().into_super(),
             layer
-                .downcast_ref::<CAMetalLayer>()
-                .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
-            false,
+                .downcast::<CAMetalLayer>()
+                .map_err(|_| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
         )?;
         let pixel_w = (screen_bounds_cg.size.width * scale) as i32;
         let pixel_h = (screen_bounds_cg.size.height * scale) as i32;
@@ -1128,12 +1126,23 @@ impl PlatformWindow for IosWindow {
         self.appearance_changed_callback.set(callback);
     }
 
+    /// Diddy patch: see native_views.rs.
+    unsafe fn attach_native_view(
+        &self,
+        id: gpui::NativeViewId,
+        view: NonNull<c_void>,
+    ) -> Option<Box<dyn std::any::Any>> {
+        // SAFETY: The caller passes a live `UIView`, and windows are only used on the main thread.
+        let view = unsafe { Retained::retain(view.cast::<UIView>().as_ptr()) }?;
+        Some(self.renderer.lock().attach(id, view))
+    }
+
     fn draw(&self, scene: &Scene) {
         self.renderer.lock().draw(scene);
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        self.renderer.lock().sprite_atlas().clone()
+        self.renderer.lock().sprite_atlas()
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {

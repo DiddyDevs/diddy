@@ -2,7 +2,7 @@ use diddy_core::{AppPaths, Core};
 use gpui::AppLifecyclePhase;
 use gpui_platform_ios::StatusBarContentStyle;
 
-use crate::{background, form_fields, system};
+use crate::{background, form_fields, glass, system};
 
 /// Where a test wants the log, whose app has no console.
 fn test_log() -> Option<std::fs::File> {
@@ -100,6 +100,7 @@ pub fn run() {
             background::init(cx);
             diddy_ui::open_main_window(cx);
             diddy_ui::follow_theme(cx, |dark| {
+                glass::set_dark(dark);
                 gpui_platform_ios::ios::set_status_bar_style(if dark {
                     StatusBarContentStyle::Light
                 } else {

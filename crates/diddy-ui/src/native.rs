@@ -6,9 +6,9 @@ use std::path::Path;
 use std::pin::Pin;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Focusable as _, Global, IntoElement, Pixels, Point,
-    SharedString, Styled as _, SystemNotification, TextInputAction, WeakEntity, Window, canvas,
-    deferred,
+    AnyWindowHandle, App, Bounds, Context, Focusable as _, Global, IntoElement, NativeView, Pixels,
+    Point, SharedString, Styled as _, SystemNotification, TextInputAction, WeakEntity, Window,
+    canvas, deferred,
 };
 
 use crate::components::TextInput;
@@ -141,9 +141,27 @@ pub struct Native {
     /// Changes the app icon on the home screen by the ID of [`crate::app_icon`], `None` back to
     /// the one the app came with, and tells what came of it.
     pub set_app_icon: fn(Option<&'static str>, IconAnswer),
+    /// A capsule of the system's own glass, in the look of the theme, to lay under something in
+    /// this window. `None` where the system has no such glass.
+    pub glass: fn(&mut Window, &mut App) -> Option<NativeView>,
 }
 
 impl Global for Native {}
+
+/// The glass of the tab bar, made once.
+struct Glass(Option<NativeView>);
+
+impl Global for Glass {}
+
+pub(crate) fn glass(window: &mut Window, cx: &mut App) -> Option<NativeView> {
+    let make = native(cx)?.glass;
+    if let Some(Glass(made)) = cx.try_global() {
+        return made.clone();
+    }
+    let made = make(window, cx);
+    cx.set_global(Glass(made.clone()));
+    made
+}
 
 /// What came of handing a file to the system.
 pub type Handed = std::pin::Pin<Box<dyn Future<Output = Result<(), Refused>>>>;

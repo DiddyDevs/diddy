@@ -92,7 +92,7 @@ impl Workspace {
         }
         if lists_shown {
             let left = if open.is_empty() { 0. } else { under_left };
-            let lists = self.phone_lists(cx);
+            let lists = self.phone_lists(window, cx);
             layers.push(phone::layer(left).child(lists));
         }
         if let [.., under, _] = open[..]
@@ -141,7 +141,8 @@ impl Workspace {
     }
 
     /// The first screens of the tabs, with the bar under them.
-    fn phone_lists(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn phone_lists(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let glass = crate::native::glass(window, cx);
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let no_space = matches!(state.rail, RailSelection::Space(_)) && state.spaces.is_empty();
@@ -163,7 +164,7 @@ impl Workspace {
             .size_full()
             .bg(theme.window)
             .child(div().relative().flex().flex_1().min_h_0().child(tab))
-            .child(phone::floating(above, cx))
+            .child(phone::floating(above, glass, cx))
     }
 
     fn phone_screen(
