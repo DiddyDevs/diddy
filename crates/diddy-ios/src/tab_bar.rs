@@ -10,7 +10,9 @@ use diddy_ui::native::{self, SystemTab, TabBar, TabPicture};
 use gpui::{App, AsyncApp, Hsla, NativeView, Rgba, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{
+    AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSAttributedStringKey, NSData, NSDictionary, NSString};
 use objc2_ui_kit::{
@@ -102,7 +104,7 @@ pub fn show(wanted: &TabBar, window: &mut Window, cx: &mut App) -> Option<Native
             *shown = Shown::new(main, wanted.tabs.len(), window, cx);
         }
         let shown = shown.as_mut()?;
-        shown.update(wanted, main);
+        shown.update(wanted);
         Some(shown.view.clone())
     })
 }
@@ -146,7 +148,7 @@ impl Shown {
         })
     }
 
-    fn update(&mut self, wanted: &TabBar, main: MainThreadMarker) {
+    fn update(&mut self, wanted: &TabBar) {
         let before = self.drawn.as_ref();
         if before == Some(wanted) {
             return;
@@ -154,11 +156,12 @@ impl Shown {
         let PlaceState { bar, side, under } = self.place.ivars();
         for (index, (item, tab)) in self.items.iter().zip(&wanted.tabs).enumerate() {
             if before.and_then(|before| before.tabs.get(index)) != Some(tab) {
-                fill(item, tab, wanted, main);
+                fill(item, tab, wanted);
             }
             item.setBadgeColor(Some(&color(wanted.badge)));
         }
-        bar.setTintColor(Some(&color(wanted.tint)));
+        // SAFETY: a colour, which the bar keeps itself.
+        unsafe { bar.setTintColor(Some(&color(wanted.tint))) };
         self.place.setOverrideUserInterfaceStyle(if wanted.dark {
             UIUserInterfaceStyle::Dark
         } else {
@@ -176,9 +179,9 @@ impl Shown {
     }
 }
 
-fn fill(item: &UITabBarItem, tab: &SystemTab, bar: &TabBar, main: MainThreadMarker) {
-    item.setImage(picture(&tab.picture, bar, main).as_deref());
-    item.setSelectedImage(picture(&tab.selected, bar, main).as_deref());
+fn fill(item: &UITabBarItem, tab: &SystemTab, bar: &TabBar) {
+    item.setImage(picture(&tab.picture, bar).as_deref());
+    item.setSelectedImage(picture(&tab.selected, bar).as_deref());
     let badge = tab.badge.as_ref().map(|badge| NSString::from_str(badge));
     item.setBadgeValue(badge.as_deref());
     let label = NSString::from_str(&tab.label);
@@ -186,11 +189,7 @@ fn fill(item: &UITabBarItem, tab: &SystemTab, bar: &TabBar, main: MainThreadMark
     let () = unsafe { msg_send![item, setAccessibilityLabel: &*label] };
 }
 
-fn picture(
-    picture: &TabPicture,
-    bar: &TabBar,
-    main: MainThreadMarker,
-) -> Option<Retained<UIImage>> {
+fn picture(picture: &TabPicture, bar: &TabBar) -> Option<Retained<UIImage>> {
     let read =
         |png: &[u8]| UIImage::imageWithData_scale(&NSData::with_bytes(png), bar.scale.into());
     let (image, mode) = match picture {
@@ -201,7 +200,7 @@ fn picture(
             disc,
             color: ink,
         } => (
-            letters(text, color(*disc), color(*ink), bar.picture.into(), main),
+            letters(text, color(*disc), color(*ink), bar.picture.into()),
             UIImageRenderingMode::AlwaysOriginal,
         ),
     };
@@ -214,7 +213,6 @@ fn letters(
     disc: Retained<UIColor>,
     ink: Retained<UIColor>,
     side: f64,
-    main: MainThreadMarker,
 ) -> Retained<UIImage> {
     let text = NSString::from_str(text);
     // SAFETY: constants of UIKit; the values have the classes that belong to the keys.
@@ -236,7 +234,6 @@ fn letters(
             text.drawAtPoint_withAttributes(at, Some(&look));
         }
     });
-    let _ = main;
     let renderer =
         UIGraphicsImageRenderer::initWithSize(UIGraphicsImageRenderer::alloc(), square.size);
     // SAFETY: the block takes the context the renderer hands it, and is only run before it returns.
