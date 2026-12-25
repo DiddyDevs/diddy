@@ -1,0 +1,147 @@
+//! What the composer of a thread panel is writing: a message, a reply or the
+//! new text of a message. An edit borrows the composer; what was being written
+//! before comes back after it, however it ends.
+
+use diddy_core::Mention;
+
+use crate::message_model::ComposerMode;
+
+#[derive(Debug, Default)]
+pub struct ThreadComposer {
+    mode: ComposerMode,
+    /// The mentions and custom emoji of the message being edited.
+    edit_mentions: Vec<Mention>,
+    /// What was being written when the edit took the composer.
+    before_edit: (ComposerMode, String),
+}
+
+impl ThreadComposer {
+    pub fn mode(&self) -> &ComposerMode {
+        &self.mode
+    }
+
+    pub fn is_editing(&self) -> bool {
+        matches!(self.mode, ComposerMode::Edit { .. })
+    }
+
+    /// What the edit keeps of the message; nothing outside of an edit.
+    pub fn edit_mentions(&self) -> &[Mention] {
+        &self.edit_mentions
+    }
+
+    /// An edit takes the composer, which holds `typed`.
+    pub fn begin_edit(&mut self, mode: ComposerMode, mentions: Vec<Mention>, typed: &str) {
+        if !self.is_editing() {
+            self.before_edit = (std::mem::take(&mut self.mode), typed.to_owned());
+        }
+        self.mode = mode;
+        self.edit_mentions = mentions;
+    }
+
+    /// The next message answers the one in `mode`. Returns the text for the
+    /// composer if an edit ends here: its text is not the reply.
+    pub fn begin_reply(&mut self, mode: ComposerMode) -> Option<String> {
+        let text = self.end_edit();
+        self.mode = mode;
+        text
+    }
+
+    /// Escape or the bar's cross: ends the edit, or the reply without its
+    /// text. Returns the text for the composer if it changes.
+    pub fn cancel(&mut self) -> Option<String> {
+        let text = self.end_edit();
+        if text.is_none() {
+            self.mode = ComposerMode::Send;
+        }
+        text
+    }
+
+    /// The text was sent. Returns what the composer holds next.
+    pub fn sent(&mut self) -> String {
+        self.cancel().unwrap_or_default()
+    }
+
+    fn end_edit(&mut self) -> Option<String> {
+        if !self.is_editing() {
+            return None;
+        }
+        let (mode, text) = std::mem::take(&mut self.before_edit);
+        self.mode = mode;
+        self.edit_mentions.clear();
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(id: &str) -> ComposerMode {
+        ComposerMode::Edit {
+            event_id: id.into(),
+            original: "old".into(),
+        }
+    }
+
+    fn reply(id: &str) -> ComposerMode {
+        ComposerMode::Reply {
+            event_id: id.into(),
+            sender: "Al".into(),
+            sender_id: "@al:x".into(),
+            snippet: "hey".into(),
+        }
+    }
+
+    fn named() -> Vec<Mention> {
+        vec![Mention {
+            label: "Al".into(),
+            target: "@al:x".into(),
+        }]
+    }
+
+    #[test]
+    fn a_reply_does_not_send_the_text_of_the_edit() {
+        let mut composer = ThreadComposer::default();
+        composer.begin_edit(edit("$1"), named(), "half a thought");
+        assert_eq!(composer.edit_mentions(), named());
+        assert_eq!(
+            composer.begin_reply(reply("$2")),
+            Some("half a thought".into())
+        );
+        assert_eq!(composer.mode(), &reply("$2"));
+        assert!(composer.edit_mentions().is_empty());
+        // The draft came back once, not again after the reply.
+        assert_eq!(composer.sent(), "");
+        assert!(composer.mode().is_send());
+
+        // Without a draft the composer is empty, not left with the edit.
+        composer.begin_edit(edit("$1"), Vec::new(), "");
+        assert_eq!(composer.begin_reply(reply("$2")), Some(String::new()));
+    }
+
+    #[test]
+    fn a_reply_keeps_what_is_being_typed() {
+        let mut composer = ThreadComposer::default();
+        assert_eq!(composer.begin_reply(reply("$1")), None);
+        assert_eq!(composer.begin_reply(reply("$2")), None);
+        assert_eq!(composer.mode(), &reply("$2"));
+        assert_eq!(composer.cancel(), None);
+        assert!(composer.mode().is_send());
+    }
+
+    #[test]
+    fn a_half_written_reply_waits_for_the_edit() {
+        let ends: [fn(&mut ThreadComposer) -> String; 2] = [ThreadComposer::sent, |composer| {
+            composer.cancel().expect("the edit ends")
+        }];
+        for end in ends {
+            let mut composer = ThreadComposer::default();
+            composer.begin_reply(reply("$1"));
+            composer.begin_edit(edit("$2"), named(), "I think");
+            // Another message is edited instead: the reply still waits.
+            composer.begin_edit(edit("$3"), Vec::new(), "old");
+            assert_eq!(end(&mut composer), "I think");
+            assert_eq!(composer.mode(), &reply("$1"));
+        }
+    }
+}

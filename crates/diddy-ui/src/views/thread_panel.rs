@@ -52,6 +52,7 @@ use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::thread_composer_model::ThreadComposer;
 use crate::timeline_model::{
     self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
     is_group_start, is_shown, neighbours,
@@ -92,11 +93,8 @@ pub struct ThreadPanel {
     revealed: bool,
     last_read_event: Option<String>,
     composer: Entity<TextInput>,
-    mode: ComposerMode,
-    /// What was typed before Edit took the composer, given back after it.
-    draft_before_edit: Option<String>,
-    /// The mentions of the message being edited, kept by the edit.
-    edit_mentions: Vec<diddy_core::Mention>,
+    /// Whether the composer writes a message, a reply or an edit.
+    writing: ThreadComposer,
     /// Why the last edit failed, above the composer until the next send.
     error: Option<SharedString>,
     permissions: RoomPermissions,
@@ -267,9 +265,7 @@ impl ThreadPanel {
             revealed: false,
             last_read_event: None,
             composer,
-            mode: ComposerMode::Send,
-            draft_before_edit: None,
-            edit_mentions: Vec::new(),
+            writing: ThreadComposer::default(),
             error: None,
             permissions,
             senders: RoomSenders::default(),
@@ -613,7 +609,7 @@ impl ThreadPanel {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let original = match &self.mode {
+        let original = match self.writing.mode() {
             ComposerMode::Edit { original, .. } => Some(original.clone()),
             _ => None,
         };
@@ -626,10 +622,7 @@ impl ThreadPanel {
             return;
         };
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let mentions = match &self.mode {
-            ComposerMode::Edit { .. } => std::mem::take(&mut self.edit_mentions),
-            _ => Vec::new(),
-        };
+        let mentions = self.writing.edit_mentions().to_vec();
         let body = emoji::replace_shortcodes(&text, &mentions);
         let message = Outgoing {
             body: body.clone(),
@@ -638,7 +631,7 @@ impl ThreadPanel {
         };
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
         self.error = None;
-        match self.mode.clone() {
+        match self.writing.mode().clone() {
             ComposerMode::Send => {
                 Self::detach(cx, self.core.send_in_thread(room, root, message), "sending");
             }
@@ -666,10 +659,9 @@ impl ThreadPanel {
                 .detach();
             }
         }
-        self.mode = ComposerMode::Send;
-        let draft = self.draft_before_edit.take().unwrap_or_default();
+        let next = self.writing.sent();
         self.composer
-            .update(cx, |input, cx| input.set_value(&draft, window, cx));
+            .update(cx, |input, cx| input.set_value(next, window, cx));
         self.list.set_follow_mode(FollowMode::Tail);
         self.at_bottom = true;
         cx.notify();
@@ -780,7 +772,7 @@ impl ThreadPanel {
 
     /// Up in an empty composer edits our last message of the thread.
     fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.mode.is_send() || !self.composer.read(cx).value().is_empty() {
+        if !self.writing.mode().is_send() || !self.composer.read(cx).value().is_empty() {
             return;
         }
         if let Some(event) = last_editable(&self.items, self.filter.expired_before_ms).cloned() {
@@ -800,11 +792,9 @@ impl ThreadPanel {
         cx: &mut Context<Self>,
     ) {
         self.error = Some(edit_failed_text(&format!("{err:#}")).into());
-        if self.mode.is_send() {
-            let draft = self.composer.read(cx).value().to_owned();
-            self.draft_before_edit = (!draft.is_empty()).then_some(draft);
-            self.mode = mode;
-            self.edit_mentions = mentions;
+        if !self.writing.is_editing() {
+            self.writing
+                .begin_edit(mode, mentions, self.composer.read(cx).value());
             self.composer
                 .update(cx, |input, cx| input.set_value(&text, window, cx));
         }
@@ -816,13 +806,9 @@ impl ThreadPanel {
             return;
         };
         // What was being typed waits until the edit is done.
-        if self.mode.is_send() {
-            let draft = self.composer.read(cx).value().to_owned();
-            self.draft_before_edit = (!draft.is_empty()).then_some(draft);
-        }
-        self.edit_mentions = edit_mentions(event);
+        self.writing
+            .begin_edit(mode, edit_mentions(event), self.composer.read(cx).value());
         self.error = None;
-        self.mode = mode;
         self.composer
             .update(cx, |input, cx| input.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
@@ -831,7 +817,10 @@ impl ThreadPanel {
 
     fn begin_reply(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mode) = ComposerMode::reply_to(event) {
-            self.mode = mode;
+            if let Some(text) = self.writing.begin_reply(mode) {
+                self.composer
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
             self.composer.focus_handle(cx).focus(window, cx);
             cx.notify();
         }
@@ -851,16 +840,13 @@ impl ThreadPanel {
     }
 
     fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode.is_send() {
+        if self.writing.mode().is_send() {
             return;
         }
-        if matches!(self.mode, ComposerMode::Edit { .. }) {
-            let draft = self.draft_before_edit.take().unwrap_or_default();
+        if let Some(text) = self.writing.cancel() {
             self.composer
-                .update(cx, |input, cx| input.set_value(&draft, window, cx));
-            self.edit_mentions.clear();
+                .update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        self.mode = ComposerMode::Send;
         self.error = None;
         cx.notify();
     }
@@ -1517,7 +1503,7 @@ impl Render for ThreadPanel {
             picker.render(close, cx)
         });
 
-        let mode_bar = match &self.mode {
+        let mode_bar = match self.writing.mode() {
             ComposerMode::Send => None,
             ComposerMode::Reply {
                 sender,
