@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Not,
     sync::Arc,
 };
@@ -545,27 +545,39 @@ impl Caches {
         Ok(state.store.get_room_events(self.room.room_id(), None, None).await?)
     }
 
-    /// Get all encrypted events from all the event caches managed by this
-    /// [`Caches`].
-    ///
-    /// The `event_type` represents the type of the event to filter by. The
-    /// `session_id` represents the unique ID of the room key that was used to
-    /// encrypt the event
+    // Diddy patch: many sessions share one query and one lock of the state.
+    /// Get all the events of this room that were encrypted with one of the
+    /// given sessions, optionally only those of one event type.
     ///
     /// Events can be duplicated if present in different event caches.
     #[cfg(feature = "e2e-encryption")]
-    pub async fn all_events_of_type(
+    pub async fn all_events_of_sessions(
         &self,
         event_type: Option<&str>,
-        session_id: Option<&str>,
+        session_ids: &BTreeSet<&str>,
     ) -> Result<impl Iterator<Item = Event>> {
+        // Every lookup locks the store, which writes to it, and the IndexedDB
+        // store reads every event of the room for each of them. A few sessions
+        // are still cheapest one by one, as SQLite has an index for them.
+        const ONE_BY_ONE: usize = 8;
+
+        let queries: Vec<Option<&str>> = if session_ids.len() <= ONE_BY_ONE {
+            session_ids.iter().copied().map(Some).collect()
+        } else {
+            vec![None]
+        };
+        let wanted =
+            |event: &Event| event.kind.session_id().is_some_and(|s| session_ids.contains(s));
+
         // All caches store their events in the store except one. Let's start by
         // looking inside the store.
-        let mut events = {
+        let mut events = Vec::new();
+        for query in queries {
             let state = self.internals.state.read().await?;
+            let found = state.store.get_room_events(self.room.room_id(), event_type, query).await?;
 
-            state.store.get_room_events(self.room.room_id(), event_type, session_id).await?
-        };
+            events.extend(found.into_iter().filter(wanted));
+        }
 
         // The only cache to not store its events is the event-focused cache.
         // Its events only live in memory.
@@ -579,7 +591,7 @@ impl Caches {
                         .await?
                         .into_iter()
                         .filter(|event| event_type == event.kind.event_type().as_deref())
-                        .filter(|event| session_id == event.kind.session_id()),
+                        .filter(wanted),
                 );
             }
         }

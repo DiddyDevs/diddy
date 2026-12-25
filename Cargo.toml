@@ -43,6 +43,8 @@ unicode-segmentation = "1"
 matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["bundled-sqlite", "markdown", "qrcode"] }
 # Only for `RoomInfoNotableUpdateReasons`, which matrix-sdk does not re-export.
 matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
+# Builds the sync responses of tests.
+matrix-sdk-test = { git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
 # `unstable-msc4354` makes sliding sync request sticky events, which carry MatrixRTC memberships.
 matrix-sdk-ui = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["unstable-msc4354"] }
 # Element's MatrixRTC SDK (matrix-rust-rtc, AGPL-3.0-only OR commercial): MSC4143

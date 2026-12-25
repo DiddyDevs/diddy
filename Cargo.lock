@@ -2323,6 +2323,7 @@ dependencies = [
  "matrix-sdk 0.20.0",
  "matrix-sdk-base",
  "matrix-sdk-common",
+ "matrix-sdk-test",
  "matrix-sdk-ui 0.20.0",
  "mime",
  "mime_guess",

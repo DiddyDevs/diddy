@@ -377,17 +377,17 @@ impl EventCacheInner {
     /// # Arguments
     ///
     /// - `room_id` - The ID of the room where the events were sent to.
-    /// - `session_id` - The unique ID of the room key that was used to encrypt
-    ///   the event.
+    /// - `session_ids` - The unique IDs of the room keys that were used to
+    ///   encrypt the events.
     async fn all_encrypted_events(
         &self,
         room_id: &RoomId,
-        session_id: SessionId<'_>,
+        session_ids: &BTreeSet<SessionId<'_>>,
     ) -> Result<Vec<EventIdAndUtd>, EventCacheError> {
         let caches = self.all_caches_for_room(room_id).await?;
 
         Ok(caches
-            .all_events_of_type(Some("m.room.encrypted"), Some(session_id))
+            .all_events_of_sessions(Some("m.room.encrypted"), session_ids)
             .await?
             .filter_map(filter_timeline_event_to_utd)
             .collect())
@@ -416,12 +416,12 @@ impl EventCacheInner {
     async fn all_decrypted_events(
         &self,
         room_id: &RoomId,
-        session_id: SessionId<'_>,
+        session_ids: &BTreeSet<SessionId<'_>>,
     ) -> Result<Vec<EventIdAndEvent>, EventCacheError> {
         let caches = self.all_caches_for_room(room_id).await?;
 
         Ok(caches
-            .all_events_of_type(None, Some(session_id))
+            .all_events_of_sessions(None, session_ids)
             .await?
             .filter_map(filter_timeline_event_to_decrypted)
             .collect())
@@ -672,16 +672,20 @@ impl EventCacheInner {
         }
     }
 
-    /// Attempt to redecrypt events after a room key with the given session ID
-    /// has been received.
-    #[instrument(skip_all, fields(room_id, session_id))]
+    /// Attempt to redecrypt events after room keys with the given session IDs
+    /// have been received.
+    #[instrument(skip_all, fields(room_id))]
     async fn retry_decryption(
         &self,
         room_id: &RoomId,
-        session_id: SessionId<'_>,
+        session_ids: &BTreeSet<SessionId<'_>>,
     ) -> Result<(), EventCacheError> {
+        if session_ids.is_empty() {
+            return Ok(());
+        }
+
         // Get all the relevant UTDs.
-        let events = self.all_encrypted_events(room_id, session_id).await?;
+        let events = self.all_encrypted_events(room_id, session_ids).await?;
         self.retry_decryption_for_events(room_id, events).await
     }
 
@@ -803,12 +807,16 @@ impl EventCacheInner {
         self.on_resolved_utds(room.room_id(), updated_events).await
     }
 
-    #[instrument(skip_all, fields(room_id, session_id))]
+    #[instrument(skip_all, fields(room_id))]
     async fn update_encryption_info(
         &self,
         room_id: &RoomId,
-        session_id: SessionId<'_>,
+        session_ids: &BTreeSet<SessionId<'_>>,
     ) -> Result<(), EventCacheError> {
+        if session_ids.is_empty() {
+            return Ok(());
+        }
+
         trace!("Updating encryption info");
 
         let Ok(client) = self.client() else {
@@ -820,7 +828,7 @@ impl EventCacheInner {
         };
 
         // Get all the relevant events.
-        let events = self.all_decrypted_events(room_id, session_id).await?;
+        let events = self.all_decrypted_events(room_id, session_ids).await?;
 
         if events.is_empty() {
             trace!("No relevant events found.");
@@ -1028,6 +1036,20 @@ impl RoomKeyCollator {
     }
 }
 
+// Diddy patch.
+/// The sessions of each room, without duplicates.
+fn sessions_by_room<'a>(
+    keys: impl Iterator<Item = (&'a RoomId, SessionId<'a>)>,
+) -> BTreeMap<&'a RoomId, BTreeSet<SessionId<'a>>> {
+    let mut rooms: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+
+    for (room_id, session_id) in keys {
+        rooms.entry(room_id).or_default().insert(session_id);
+    }
+
+    rooms
+}
+
 async fn send_report_and_retry_memory_events(
     cache: &Weak<EventCacheInner>,
     report: RedecryptorReport,
@@ -1170,21 +1192,18 @@ impl Redecryptor {
 
                         trace!(?request, "Received a redecryption request");
 
-                        for session_id in request.utd_session_ids {
-                            let _ = cache
-                                .retry_decryption(&request.room_id, &session_id)
-                                .await
-                                .inspect_err(|e| warn!("Error redecrypting after an explicit request was received {e:?}"));
-                        }
+                        let sessions = request.utd_session_ids.iter().map(String::as_str).collect();
+                        let _ = cache
+                            .retry_decryption(&request.room_id, &sessions)
+                            .await
+                            .inspect_err(|e| warn!("Error redecrypting after an explicit request was received {e:?}"));
 
-                        for session_id in request.refresh_info_session_ids {
-                            let _ = cache.update_encryption_info(&request.room_id, &session_id).await.inspect_err(|e|
-                                warn!(
-                                    room_id = %request.room_id,
-                                    session_id = session_id,
-                                    "Unable to update the encryption info {e:?}",
-                            ));
-                        }
+                        let sessions = request.refresh_info_session_ids.iter().map(String::as_str).collect();
+                        let _ = cache.update_encryption_info(&request.room_id, &sessions).await.inspect_err(|e|
+                            warn!(
+                                room_id = %request.room_id,
+                                "Unable to update the encryption info {e:?}",
+                        ));
                 }
 
                 // The room key collation task has notified us we have room
@@ -1224,31 +1243,39 @@ impl Redecryptor {
                     if !collator.room_keys.is_empty() {
                         trace!(?collator.room_keys, "Received new room keys");
 
-                        for key in collator.room_keys_iter() {
+                        // Diddy patch: room by room, not key by key. A key
+                        // backup brings thousands of keys at once.
+                        let rooms = sessions_by_room(
+                            collator.room_keys_iter().map(|key| (&*key.room_id, &*key.session_id)),
+                        );
+
+                        for (room_id, sessions) in &rooms {
                             let _ = cache
-                                .retry_decryption(&key.room_id, &key.session_id)
+                                .retry_decryption(room_id, sessions)
                                 .await
-                                .inspect_err(|e| warn!("Error redecrypting {e:?}"));
+                                .inspect_err(|e| warn!(%room_id, "Error redecrypting {e:?}"));
                         }
 
-                        for key in collator.room_keys_iter() {
-                            let _ = cache.update_encryption_info(&key.room_id, &key.session_id).await.inspect_err(|e|
+                        for (room_id, sessions) in &rooms {
+                            let _ = cache.update_encryption_info(room_id, sessions).await.inspect_err(|e|
                                 warn!(
-                                    room_id = %key.room_id,
-                                    session_id = key.session_id,
+                                    room_id = %room_id,
                                     "Unable to update the encryption info {e:?}",
                                 ));
-                            }
+                        }
                     }
 
                     if !collator.withheld.is_empty() {
                         trace!(?collator.withheld, "Received new withheld infos");
 
-                        for RoomKeyWithheldInfo { room_id, session_id, .. } in collator.withheld_iter() {
-                            let _ = cache.update_encryption_info(room_id, session_id).await.inspect_err(|e|
+                        let rooms = sessions_by_room(
+                            collator.withheld_iter().map(|info| (&*info.room_id, &*info.session_id)),
+                        );
+
+                        for (room_id, sessions) in &rooms {
+                            let _ = cache.update_encryption_info(room_id, sessions).await.inspect_err(|e|
                                 warn!(
                                     room_id = %room_id,
-                                    session_id = session_id,
                                     "Unable to update the encryption info {e:?}",
                                 ));
                         }
