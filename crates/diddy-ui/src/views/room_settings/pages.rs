@@ -149,9 +149,9 @@ impl GeneralPart {
 }
 
 /// The parts of the "General" page, in order. A space has no messages of
-/// its own to be notified about or to expire. A direct chat shows the other
-/// person instead of a room profile, and keeps only notifications, encryption
-/// and message retention:
+/// its own to be notified about, to encrypt or to expire, and no calls. A
+/// direct chat shows the other person instead of a room profile, and keeps
+/// only notifications, encryption and message retention:
 /// who may join, what new members see, the directory, call rights and
 /// addresses are for rooms with more people.
 pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
@@ -171,7 +171,7 @@ pub fn general_parts(kind: RoomKind) -> Vec<GeneralPart> {
             Upgrade,
         ],
         RoomKind::Space => vec![
-            Profile, JoinRule, Encryption, History, Directory, Calls, Addresses, RoomId, Upgrade,
+            Profile, JoinRule, History, Directory, Addresses, RoomId, Upgrade,
         ],
         RoomKind::Direct => vec![Partner, Notifications, Encryption, Retention, RoomId],
     }
@@ -322,10 +322,17 @@ mod tests {
                 Upgrade
             ]
         );
-        assert!(!general_parts(RoomKind::Space).contains(&Notifications));
-        assert!(!general_parts(RoomKind::Space).contains(&Retention));
-        assert!(general_parts(RoomKind::Space).contains(&Upgrade));
-        assert!(general_parts(RoomKind::Space).contains(&Profile));
+    }
+
+    #[test]
+    fn a_space_has_no_messages_or_calls_to_set() {
+        use GeneralPart::*;
+        assert_eq!(
+            general_parts(RoomKind::Space),
+            [
+                Profile, JoinRule, History, Directory, Addresses, RoomId, Upgrade
+            ]
+        );
     }
 
     #[test]
