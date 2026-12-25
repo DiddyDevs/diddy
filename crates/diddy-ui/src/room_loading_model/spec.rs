@@ -39,6 +39,8 @@ struct State {
     failures: u8,
     /// An answer to an earlier visit changed what is shown.
     mixed_up: bool,
+    /// The last jump failed, and the user has not gone elsewhere since.
+    jump_failed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +100,7 @@ impl Model for Room {
             clicks: 0,
             failures: 0,
             mixed_up: false,
+            jump_failed: false,
         }
     }
 
@@ -134,6 +137,7 @@ impl Model for Room {
         match action {
             Action::Open { at_event, kept } => {
                 state.clicks += 1;
+                state.jump_failed = false;
                 // A jump within the open room leaves everything else as it is.
                 if !(*at_event && state.is_open()) {
                     state.loading.close();
@@ -151,6 +155,7 @@ impl Model for Room {
             Action::Leave => {
                 state.clicks += 1;
                 state.loading.close();
+                state.jump_failed = false;
                 (state.rows, state.newest, state.sends) = (0, 0, false);
             }
             Action::Again => {
@@ -176,7 +181,12 @@ impl Model for Room {
                         state.loading.open_failed(Visit(*id), "offline".to_owned());
                     }
                     Asked::Around(id) => {
-                        let again = state.loading.around_failed(Visit(*id));
+                        let jump = MissedJump {
+                            event_id: "$event".to_owned(),
+                            why: "offline".to_owned(),
+                        };
+                        let again = state.loading.around_failed(Visit(*id), jump);
+                        state.jump_failed |= current;
                         state.follow(again);
                     }
                     Asked::Older(id) => {
@@ -237,6 +247,11 @@ impl Model for Room {
                 "an answer to an earlier visit changes nothing",
                 "□ ¬mixed_up",
                 |_, s: &State| !s.mixed_up,
+            ),
+            Rule::always(
+                "a jump that failed is told until the user goes on",
+                "□ (jump_failed ⇔ missed ≠ ∅)",
+                |_, s: &State| s.jump_failed == s.loading.missed().is_some(),
             ),
             Rule::possible(
                 "a room that failed shows its start after trying again",

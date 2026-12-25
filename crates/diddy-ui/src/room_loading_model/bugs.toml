@@ -30,3 +30,11 @@ file = "room_loading_model.rs"
 find = "self.stage = Stage::Failed(why)"
 plant = "drop(why)"
 rule = "the room shows its messages in the end, or that they did not come"
+
+# The newest messages open instead of the one jumped to: without a word that looks like a mistake.
+[[bug]]
+name = "room-loading-missed-jump-is-silent"
+file = "room_loading_model.rs"
+find = "self.missed = missed"
+plant = "drop(missed)"
+rule = "a jump that failed is told until the user goes on"

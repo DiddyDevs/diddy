@@ -70,7 +70,7 @@ mod state_rows;
 mod typing;
 mod warm;
 
-use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, Visit};
+use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Visit};
 use crate::warm_rooms_model::WarmRooms;
 use left_rooms::LeftRooms;
 use opening::Opening;
@@ -509,6 +509,7 @@ impl TimelineView {
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.index.event_at(event_id) {
+            self.load.dismiss_missed();
             self.open_run_at(ix);
             self.reveal(ix);
             self.highlight(event_id.to_owned(), cx);
@@ -585,11 +586,19 @@ impl TimelineView {
                 return;
             };
             tracing::warn!("loading the messages around {event_id} failed: {err:#}");
+            let why = format!("{err:#}");
             this.update(cx, |this, cx| {
-                // The room keeps showing what it showed before, if it did.
-                let again = this.load.around_failed(visit);
+                // The room keeps showing what it showed before, if it did. A
+                // notice tells about the message.
+                let jump = MissedJump { event_id, why };
+                let again = this.load.around_failed(visit, jump);
                 if again == Again::Open || this.load.is_open() {
                     this.jump_target = None;
+                }
+                if this.load.is_open() && !this.load.is_around() {
+                    // New messages are read again as they come.
+                    this.at_bottom = this.list.is_following_tail();
+                    this.look_below();
                 }
                 this.load_again(again, cx);
             })
@@ -1084,6 +1093,7 @@ impl TimelineView {
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.load.dismiss_missed();
         if self.load.is_around() {
             self.back_to_live(cx);
         }
@@ -2037,13 +2047,17 @@ fn italic_line(text: String, color: gpui::Hsla) -> AnyElement {
         .into_any_element()
 }
 
+type NoticeHandler = Box<dyn Fn(&mut Window, &mut App)>;
+
 /// "Could not load …" with the reason and Retry, floating at the top of a
-/// timeline (the room's or a thread's) where loading failed.
+/// timeline (the room's or a thread's) where loading failed. It can be closed
+/// if there is an `on_close`.
 pub(super) fn load_failure_notice(
     id: &'static str,
     text: &'static str,
     detail: Option<String>,
     on_retry: impl Fn(&mut Window, &mut App) + 'static,
+    on_close: Option<NoticeHandler>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -2091,7 +2105,15 @@ pub(super) fn load_failure_notice(
                     )
                     .secondary()
                     .on_click(move |_, window, cx| on_retry(window, cx)),
-                ),
+                )
+                .children(on_close.map(|on_close| {
+                    IconButton::new(
+                        SharedString::from(format!("{id}-close")),
+                        Icon::Cross,
+                        diddy_i18n::t!("Close"),
+                    )
+                    .on_click(move |_, window, cx| on_close(window, cx))
+                })),
         )
         .into_any_element()
 }
@@ -2150,6 +2172,34 @@ impl TimelineView {
     }
 }
 
+impl TimelineView {
+    /// Tells that the message the user jumped to did not come, with Retry.
+    fn render_missed_jump(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let jump = self.load.missed()?;
+        let event_id = jump.event_id.clone();
+        let (retry, close) = (cx.weak_entity(), cx.weak_entity());
+        Some(load_failure_notice(
+            "timeline-jump-failed",
+            model::load_failure_text(LoadFailure::Message, false),
+            Some(jump.why.clone()),
+            move |_, cx| {
+                retry
+                    .update(cx, |this, cx| this.scroll_to_event(&event_id, cx))
+                    .ok();
+            },
+            Some(Box::new(move |_, cx| {
+                close
+                    .update(cx, |this, cx| {
+                        this.load.dismiss_missed();
+                        cx.notify();
+                    })
+                    .ok();
+            })),
+            cx,
+        ))
+    }
+}
+
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
@@ -2189,20 +2239,27 @@ impl Render for TimelineView {
             Body::Failed => Some(self.render_not_opened(cx)),
             Body::Rows | Body::Placeholders => None,
         };
-        let failure = failure.filter(|_| visible).map(|failure| {
-            let view = cx.weak_entity();
-            load_failure_notice(
-                "timeline-load-failed",
-                model::load_failure_text(failure, false),
-                self.load
-                    .failure()
-                    .and_then(|(_, why)| why.map(str::to_owned)),
-                move |_, cx| {
-                    view.update(cx, |this, cx| this.retry_load(cx)).ok();
-                },
-                cx,
-            )
-        });
+        let missed = (body != Body::Failed)
+            .then(|| self.render_missed_jump(cx))
+            .flatten();
+        let failure = failure
+            .filter(|_| visible && missed.is_none())
+            .map(|failure| {
+                let view = cx.weak_entity();
+                load_failure_notice(
+                    "timeline-load-failed",
+                    model::load_failure_text(failure, false),
+                    self.load
+                        .failure()
+                        .and_then(|(_, why)| why.map(str::to_owned)),
+                    move |_, cx| {
+                        view.update(cx, |this, cx| this.retry_load(cx)).ok();
+                    },
+                    None,
+                    cx,
+                )
+            })
+            .or(missed);
         let unread_chips = visible
             && unread_chips_visible(
                 self.has_unread(cx),
