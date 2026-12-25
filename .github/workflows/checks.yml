@@ -15,7 +15,7 @@ on:
       runners:
         description: The runners of the OS checks, as a JSON list (ci.yml's `changes` picks them)
         type: string
-        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+        default: '["ubuntu-latest", "macos-26", "windows-latest"]'
       ios:
         description: Whether to check the code for iPhone and iPad, which needs a macOS runner
         type: boolean
@@ -110,6 +110,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+          # What was built against the SDK of one macOS is no use on another.
+          key: ${{ runner.os == 'macOS' && matrix.os || '' }}
           # For the vendored crates; .github/scripts/rust_cache.py drops our own ones again.
           cache-workspace-crates: true
           cache-directories: ${{ env.SOURCES }}
@@ -133,15 +135,13 @@ jobs:
       - run: cargo test --workspace --locked --profile ci
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
       # The code for iPhone and iPad compiles nowhere else, and one mistake in it would stop every
-      # release. With a target directory of its own, outside of what rust-cache keeps: the caches
-      # are close to the limit of the repository.
+      # release. In this job, as a second one would need a second macOS runner.
       - name: Clippy for iOS (macOS)
         if: runner.os == 'macOS' && inputs.ios
         run: |
           rustup target add aarch64-apple-ios
           cargo clippy -p diddy-ios --target aarch64-apple-ios --locked --profile ci -- -D warnings
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/ios
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
       # Whether the specs (crates/diddy-spec) notice bugs: the same on every platform, so one is
       # enough. Compiles our crates once more, from a copy with the bugs in it (target/planted).
