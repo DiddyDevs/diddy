@@ -69,6 +69,8 @@ pub(crate) struct Plugins {
     manager: PluginManager,
     /// What the settings view shows.
     summaries: Vec<PluginSummary>,
+    /// Why the settings view cannot say which plugins are on.
+    state_problem: Option<String>,
     feed: MessageFeed,
     queue: async_channel::Sender<MessageEvent>,
     /// Unloads the plugins that nothing needs any more.
@@ -126,6 +128,7 @@ impl Plugins {
 
         Self {
             summaries: manager.summaries(),
+            state_problem: manager.state_problem(),
             manager,
             feed: MessageFeed::new(now_ms()),
             queue,
@@ -149,6 +152,10 @@ impl Plugins {
 
     pub(crate) fn summaries(&self) -> &[PluginSummary] {
         &self.summaries
+    }
+
+    pub(crate) fn state_problem(&self) -> Option<&str> {
+        self.state_problem.as_deref()
     }
 
     /// Picks up changes to the plugins, e.g. one that crashed.
@@ -178,8 +185,10 @@ impl Plugins {
             }));
         }
         let summaries = self.manager.summaries();
-        if summaries != self.summaries {
+        let state_problem = self.manager.state_problem();
+        if summaries != self.summaries || state_problem != self.state_problem {
             self.summaries = summaries;
+            self.state_problem = state_problem;
             cx.notify();
         }
     }

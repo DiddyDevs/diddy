@@ -171,8 +171,15 @@ impl SettingsView {
             )];
         };
         let installed = plugins.read(cx).summaries().to_vec();
+        let problem = plugins.read(cx).state_problem().map(|reason| {
+            diddy_i18n::t!(
+                "Diddy cannot tell which plugins were on, so those you installed are off. They can be switched on again once this is solved: {{reason}}",
+                reason = reason
+            )
+        });
 
         let mut sections = Vec::new();
+        sections.extend(problem.map(|problem| error_line(cx, problem)));
         let installed_section = if installed.is_empty() {
             section(
                 diddy_i18n::t!("Installed Plugins"),
@@ -351,6 +358,11 @@ impl SettingsView {
         let description = row_description(plugin.built_in, &plugin.author, &plugin.description);
         let below = v_flex()
             .gap(px(8.))
+            .children(plugin.needs_consent.then(|| {
+                div().text_size(fs(12.)).text_color(theme.warning).child(diddy_i18n::t!(
+                    "Diddy does not know what you allowed this plugin. Switching it on allows it this:"
+                ))
+            }))
             // What a broken one may do is unknown, which is not "no permissions".
             .children((!broken).then(|| {
                 permission_list(

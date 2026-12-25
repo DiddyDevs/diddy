@@ -134,6 +134,16 @@ impl InstalledPlugin {
             .collect()
     }
 
+    /// It asks for permissions and nothing says that the user granted any: `state.json` was
+    /// damaged, or the folder was put there by hand. It is off, and switching it on grants what
+    /// its manifest lists; the caller shows that first, as for an install.
+    pub fn needs_consent(&self) -> bool {
+        self.builtin.is_none()
+            && self.broken.is_none()
+            && self.state.granted.is_empty()
+            && !self.manifest.permissions.is_empty()
+    }
+
     pub fn entry_path(&self) -> PathBuf {
         self.dir
             .join(self.manifest.entry.split('/').collect::<PathBuf>())
@@ -183,6 +193,11 @@ impl PluginStore {
             .unwrap_or_default())
     }
 
+    /// Why nothing is known about the plugins and nothing about them can be changed.
+    pub fn state_problem(&self) -> Option<String> {
+        self.load_state().err().map(|err| format!("{err:#}"))
+    }
+
     fn save_state(&self, state: &StateFile) -> Result<()> {
         write_atomic(&self.state_path(), &serde_json::to_vec_pretty(state)?)
             .context("could not save the plugin state")
@@ -222,26 +237,22 @@ impl PluginStore {
                     return None;
                 }
                 let (manifest, broken) = read_installed_manifest(&dir, &id);
-                let mut plugin_state = state
-                    .plugins
-                    .get(&id)
-                    .cloned()
-                    // Present on disk but never granted anything:
-                    // listed so it can be removed, but off.
-                    .unwrap_or(PluginState {
+                let mut plugin = InstalledPlugin {
+                    manifest,
+                    state: state.plugins.get(&id).cloned().unwrap_or(PluginState {
                         enabled: false,
                         granted: Vec::new(),
                         settings: BTreeMap::new(),
-                    });
-                // Only as listed: the saved choice stays, for an update that fixes it.
-                plugin_state.enabled &= broken.is_none();
-                Some(InstalledPlugin {
-                    manifest,
-                    state: plugin_state,
+                    }),
                     dir,
                     builtin: None,
                     broken,
-                })
+                };
+                // Only as listed: the saved choice stays, for an update that fixes it.
+                if plugin.broken.is_some() || plugin.needs_consent() {
+                    plugin.state.enabled = false;
+                }
+                Some(plugin)
             })
             .collect();
         plugins.extend(self.builtins.iter().map(|builtin| {
@@ -338,6 +349,7 @@ impl PluginStore {
         })
     }
 
+    /// Switching a plugin on that [needs consent](InstalledPlugin::needs_consent) gives it.
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
         let plugin = self
             .get(id)
@@ -355,6 +367,9 @@ impl PluginStore {
                 settings: BTreeMap::new(),
             });
         entry.enabled = enabled;
+        if enabled && plugin.needs_consent() {
+            entry.granted = plugin.manifest.permissions;
+        }
         self.save_state(&state)
     }
 
@@ -655,6 +670,51 @@ mod tests {
         fs::create_dir(root.join(STATE_FILE)).expect("directory");
         assert!(store.set_enabled("clock", false).is_err());
         assert_eq!(store.list().len(), 1);
+        assert!(store.state_problem().is_some());
+    }
+
+    #[test]
+    fn a_plugin_whose_permissions_were_lost_gets_them_back_when_switched_on() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("plugins");
+        let store = PluginStore::new(&root);
+        for (id, permissions) in [("hello", r#""storage""#), ("plain", "")] {
+            let source = write_folder(tmp.path(), id, permissions);
+            store
+                .install(&store.inspect(&source).expect("inspect"))
+                .expect("install");
+        }
+        let consent = || {
+            let listed = store.list();
+            listed.iter().map(|p| p.needs_consent()).collect::<Vec<_>>()
+        };
+        assert_eq!(consent(), [false, false]);
+        // Switched off is not forgotten.
+        store.set_enabled("hello", false).expect("off");
+        assert_eq!(consent(), [false, false]);
+
+        for lost in [
+            "not json",
+            // What switching it on left behind before it granted anything.
+            r#"{"plugins":{"hello":{"enabled":true,"granted":[]}}}"#,
+        ] {
+            fs::write(root.join(STATE_FILE), lost).expect("write");
+            assert_eq!(consent(), [true, false], "{lost}");
+            assert!(!store.get("hello").expect("installed").state.enabled);
+
+            // Neither of these is a consent.
+            store
+                .set_setting("hello", "on", serde_json::json!(true))
+                .expect("set");
+            store.set_enabled("hello", false).expect("off");
+            assert_eq!(consent(), [true, false], "{lost}");
+
+            store.set_enabled("hello", true).expect("on");
+            let hello = store.get("hello").expect("installed");
+            assert!(hello.state.enabled && !hello.needs_consent());
+            assert_eq!(hello.effective_permissions(), [Permission::Storage]);
+        }
+        assert_eq!(store.state_problem(), None);
     }
 
     #[test]

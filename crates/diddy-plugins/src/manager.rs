@@ -108,8 +108,11 @@ pub struct PluginSummary {
     pub version: String,
     pub author: String,
     pub description: String,
-    /// What the plugin may do: what it asked for and the user granted.
+    /// What the plugin may do: what it asked for and the user granted. If it needs consent,
+    /// what it may do once it is switched on.
     pub permissions: Vec<Permission>,
+    /// See [`InstalledPlugin::needs_consent`].
+    pub needs_consent: bool,
     pub enabled: bool,
     /// Ships with Diddy: it can be switched off but not removed.
     pub built_in: bool,
@@ -246,7 +249,12 @@ impl Entry {
             (None, None, true) => PluginStatus::Enabled,
             (None, None, false) => PluginStatus::Disabled,
         };
-        let permissions = info.plugin.effective_permissions();
+        let needs_consent = info.plugin.needs_consent();
+        let permissions = if needs_consent {
+            manifest.permissions.clone()
+        } else {
+            info.plugin.effective_permissions()
+        };
         let listed = |permission, list: &Vec<String>| {
             if permissions.contains(&permission) {
                 list.clone()
@@ -272,6 +280,7 @@ impl Entry {
                 })
                 .collect(),
             permissions,
+            needs_consent,
             enabled,
             built_in: info.plugin.builtin.is_some(),
             status,
@@ -302,6 +311,8 @@ struct Inner {
     runtime: Mutex<Weak<Runtime>>,
     user_id: Arc<Mutex<Option<String>>>,
     entries: Mutex<BTreeMap<String, Arc<Entry>>>,
+    /// See [`PluginStore::state_problem`], as of the last refresh.
+    state_problem: Mutex<Option<String>>,
     /// The user's call, shared with every instance's host state.
     call: Arc<Mutex<Option<CallInfo>>>,
     /// Names and keys of the people in it, shared the same way.
@@ -330,6 +341,7 @@ impl PluginManager {
                 runtime: Mutex::new(Weak::new()),
                 user_id: Arc::new(Mutex::new(None)),
                 entries: Mutex::new(BTreeMap::new()),
+                state_problem: Mutex::new(None),
                 call: Arc::new(Mutex::new(None)),
                 people: Arc::new(Mutex::new(CallPeople::default())),
             }),
@@ -406,6 +418,7 @@ impl PluginManager {
             // Not while an install has the old folder removed and the new one
             // not yet in place.
             let _store = lock(&self.inner.store_lock);
+            *lock(&self.inner.state_problem) = self.inner.store.state_problem();
             self.inner.store.list()
         };
         let mut updated = Vec::new();
@@ -463,6 +476,11 @@ impl PluginManager {
                 self.record_fault(&entry, &mut instance, format!("{err:#}"));
             }
         }
+    }
+
+    /// Why nothing is known about the installed plugins and nothing can be changed.
+    pub fn state_problem(&self) -> Option<String> {
+        lock(&self.inner.state_problem).clone()
     }
 
     pub fn summaries(&self) -> Vec<PluginSummary> {
