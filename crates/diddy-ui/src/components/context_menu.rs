@@ -369,8 +369,9 @@ thread_local! {
     static OPEN: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether a menu is open somewhere; tooltips stay away from it then.
-pub(super) fn any_open() -> bool {
+/// Whether a menu is open somewhere; tooltips stay away from it then, and what
+/// is typed is not for the view behind it.
+pub(crate) fn any_open() -> bool {
     OPEN.get() > 0
 }
 
