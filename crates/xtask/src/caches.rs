@@ -62,7 +62,7 @@ pub fn superseded<'a>(caches: &'a [Cache], git_ref: &str) -> Vec<&'a Cache> {
     stale
 }
 
-fn gigabytes(bytes: u64) -> String {
+pub fn gigabytes(bytes: u64) -> String {
     format!("{:.2} GB", bytes as f64 / 1e9)
 }
 

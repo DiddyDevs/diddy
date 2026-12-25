@@ -15,6 +15,10 @@
 //!                                  PR_NUMBER, writes $GITHUB_OUTPUT)
 //! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
 //!                                  superseded (reads GH_REPO, GIT_REF)
+//! cargo xtask prune-target [--dry-run]
+//!                                  delete the builds in the target directory that nothing has
+//!                                  used since the last call, which must be 12 hours ago or
+//!                                  more (Linux only)
 //! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
 //!                                  assets/plugins, or check that the committed ones are
 //!                                  what the sources build (needs the wasm32-wasip2 target)
@@ -42,6 +46,7 @@ mod notices;
 mod plan;
 mod plant_bugs;
 mod plugins;
+mod prune_target;
 mod retry;
 mod run_tests;
 mod time;
@@ -70,6 +75,11 @@ fn main() -> Result<()> {
             let changed = files::set_version(Path::new("."), &version, flag.is_some())?;
             plan::output(&[("changed", changed.to_string())])
         }
+        (Some("prune-target"), flag @ (None | Some(_)), None, None)
+            if flag.as_deref().is_none_or(|flag| flag == "--dry-run") =>
+        {
+            prune_target::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
+        }
         (Some("plugins"), flag @ (None | Some(_)), None, None)
             if flag.as_deref().is_none_or(|flag| flag == "--check") =>
         {
@@ -92,7 +102,8 @@ fn main() -> Result<()> {
         ),
         _ => bail!(
             "Usage: cargo xtask plan | cargo xtask set-version <version> [--if-newer] | \
-             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | cargo xtask ci-scope | \
+             cargo xtask notices [<file>] | cargo xtask retry | cargo xtask prune-caches | \
+             cargo xtask prune-target [--dry-run] | cargo xtask ci-scope | \
              cargo xtask claim | cargo xtask claim-sweep | \
              cargo xtask plugins [--check] | cargo xtask i18n [--check] | \
              cargo xtask plant-bugs [<name>] | cargo xtask test"
