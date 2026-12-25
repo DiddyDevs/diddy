@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -49,6 +49,7 @@ use crate::rtc_requests;
 use matrix_sdk_base::crypto::{CollectStrategy, OlmError, SessionRecipientCollectionError};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 // The sticky duration for `m.rtc.member` comes from the core
@@ -111,6 +112,52 @@ pub fn media_key_trust() -> MediaKeyTrust {
         MediaKeyTrust::VerifiedOnly
     } else {
         MediaKeyTrust::AllDevices
+    }
+}
+
+/// Diddy: decides what a call hears of the pre-2026 memberships in its room's
+/// state, which do not say why they ended (#909).
+pub trait MembershipFilter: Send + Sync {
+    /// `events`, the memberships in the state of `room_id`, as the core is to
+    /// see them, and how long that holds if they do not change.
+    fn filter(&self, room_id: &str, events: Vec<EventIn>) -> (Vec<EventIn>, Option<Duration>);
+}
+
+/// Diddy: process-wide like [`VERIFIED_ONLY`], for the same reasons.
+static MEMBERSHIP_FILTER: RwLock<Option<Arc<dyn MembershipFilter>>> = RwLock::new(None);
+/// Diddy: the room for which the filter would answer differently now.
+static REFILTER: LazyLock<watch::Sender<String>> = LazyLock::new(|| watch::Sender::new(String::new()));
+
+/// Diddy: sets the filter of the call about to run, in place of the one before.
+pub fn set_membership_filter(filter: Arc<dyn MembershipFilter>) {
+    *MEMBERSHIP_FILTER
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(filter);
+}
+
+/// Diddy: removes `filter`, unless a newer call has set its own.
+pub fn remove_membership_filter(filter: &Arc<dyn MembershipFilter>) {
+    MEMBERSHIP_FILTER
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take_if(|current| std::ptr::addr_eq(Arc::as_ptr(current), Arc::as_ptr(filter)));
+}
+
+/// Diddy: has the memberships of `room_id` filtered again although the room did
+/// not change.
+pub fn refilter_memberships(room_id: &str) {
+    REFILTER.send_replace(room_id.to_owned());
+}
+
+/// Diddy: resolves once `room_id` is to be filtered again.
+async fn refilter(asked: &mut watch::Receiver<String>, room_id: &str) {
+    loop {
+        if asked.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+        if *asked.borrow() == room_id {
+            return;
+        }
     }
 }
 
@@ -1108,14 +1155,20 @@ async fn feed_room_subjects(room: Room, subjects: RoomSubjects, sink: Arc<dyn Ro
 
     let mut sticky = room.sticky_events().subscribe();
     let mut updates = room.subscribe_to_updates();
+    let mut refilters = REFILTER.subscribe();
 
     loop {
-        let all_read = emit_room_subjects(&room, &subjects, &sink).await;
+        let Emitted {
+            all_read,
+            filter_again,
+        } = emit_room_subjects(&room, &subjects, &sink).await;
 
         let woken = tokio::select! {
             result = sticky.recv() => keep_going(result),
             result = updates.recv() => keep_going(result),
             _ = tokio::time::sleep(RETRY_AFTER), if !all_read => true,
+            () = refilter(&mut refilters, &room_id) => true,
+            _ = tokio::time::sleep(filter_again.unwrap_or_default()), if filter_again.is_some() => true,
         };
         if !woken {
             break;
@@ -1126,15 +1179,24 @@ async fn feed_room_subjects(room: Room, subjects: RoomSubjects, sink: Arc<dyn Ro
     log::info!("[{room_id}] room subscription stopped");
 }
 
+/// Diddy: what came of [`emit_room_subjects`].
+struct Emitted {
+    /// Whether every read succeeded.
+    all_read: bool,
+    /// When the [`MembershipFilter`] wants to be asked again.
+    filter_again: Option<Duration>,
+}
+
 /// One delivery of every subject, in the order the feeder wants them:
-/// encryption, state, members, sticky. Returns whether every read succeeded.
+/// encryption, state, members, sticky.
 async fn emit_room_subjects(
     room: &Room,
     subjects: &RoomSubjects,
     sink: &Arc<dyn RoomSink>,
-) -> bool {
+) -> Emitted {
     let room_id = room.room_id().to_string();
     let mut all_read = true;
+    let mut filter_again = None;
 
     match room.latest_encryption_state().await {
         Ok(state) => sink.on_encryption(state.is_encrypted()),
@@ -1149,10 +1211,20 @@ async fn emit_room_subjects(
     // library tells the spellings apart, not us.
     for event_type in &subjects.state_event_types {
         if held_by_store(event_type) {
-            sink.on_state_events(
-                event_type.clone(),
-                store_state_snapshot(room, event_type).await,
-            );
+            // Diddy: a failed read must not read as "nobody is in the call",
+            // which ends a one-to-one call (#909).
+            let Some(mut events) = store_state_snapshot(room, event_type).await else {
+                all_read = false;
+                continue;
+            };
+            let filter = MEMBERSHIP_FILTER
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(filter) = filter {
+                (events, filter_again) = filter.filter(&room_id, events);
+            }
+            sink.on_state_events(event_type.clone(), events);
         }
     }
     let fetched: Vec<&String> = subjects
@@ -1191,7 +1263,10 @@ async fn emit_room_subjects(
 
     sink.on_sticky_events(sticky_snapshot(room));
 
-    all_read
+    Emitted {
+        all_read,
+        filter_again,
+    }
 }
 
 /// The room's live sticky events, raw. The sticky map only files plaintext
@@ -1296,8 +1371,8 @@ fn held_by_store(event_type: &str) -> bool {
 
 /// The room's state of `event_type`, raw, from the SDK store. Stripped state
 /// belongs to a room we are only invited to and carries no `origin_server_ts`,
-/// so it is skipped.
-async fn store_state_snapshot(room: &Room, event_type: &str) -> Vec<EventIn> {
+/// so it is skipped. Diddy: `None` when it could not be read.
+async fn store_state_snapshot(room: &Room, event_type: &str) -> Option<Vec<EventIn>> {
     let room_id = room.room_id().to_string();
     let raw = match room
         .get_state_events(StateEventType::from(event_type))
@@ -1306,10 +1381,11 @@ async fn store_state_snapshot(room: &Room, event_type: &str) -> Vec<EventIn> {
         Ok(raw) => raw,
         Err(error) => {
             log::warn!("[{room_id}] could not read {event_type} state: {error}");
-            return Vec::new();
+            return None;
         }
     };
-    raw.into_iter()
+    let events = raw
+        .into_iter()
         .filter_map(|state| {
             let RawAnySyncOrStrippedState::Sync(raw) = state else {
                 return None;
@@ -1324,7 +1400,8 @@ async fn store_state_snapshot(room: &Room, event_type: &str) -> Vec<EventIn> {
                 encryption: EventEncryption::Cleartext,
             })
         })
-        .collect()
+        .collect();
+    Some(events)
 }
 
 /// A timeline event as the feeder takes it, or a redaction.

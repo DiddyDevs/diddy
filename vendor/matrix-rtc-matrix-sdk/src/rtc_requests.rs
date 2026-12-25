@@ -37,15 +37,16 @@ pub async fn transports(client: &Client) -> Result<Option<Value>, BackendError> 
 }
 
 async fn get(client: &Client, path: &str, field: &str) -> Result<Option<Value>, BackendError> {
-    let url = client.homeserver().join(path).map_err(error)?;
-    let mut request = client.http_client().raw().get(url);
-    if let Some(token) = client.access_token() {
-        request = request.bearer_auth(token);
+    let token = client.access_token();
+    let (mut status, mut body) = fetch(client, path, token.as_deref()).await?;
+    // Diddy: this goes around the SDK's token refresh. An ordinary request
+    // renews a token that the server rejected (#909).
+    if status == 401 && client.whoami().await.is_ok() {
+        let renewed = client.access_token();
+        if renewed != token {
+            (status, body) = fetch(client, path, renewed.as_deref()).await?;
+        }
     }
-    let response = request.send().await.map_err(error)?;
-    let status = response.status().as_u16();
-    let body: Value =
-        serde_json::from_str(&response.text().await.map_err(error)?).unwrap_or(Value::Null);
     let errcode = body.get("errcode").and_then(Value::as_str);
     if status == 404 || errcode == Some("M_UNRECOGNIZED") {
         return Ok(None);
@@ -62,6 +63,23 @@ async fn get(client: &Client, path: &str, field: &str) -> Result<Option<Value>, 
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new())),
     ))
+}
+
+/// One request: its status and the JSON body, `Null` if it is none.
+async fn fetch(
+    client: &Client,
+    path: &str,
+    token: Option<&str>,
+) -> Result<(u16, Value), BackendError> {
+    let url = client.homeserver().join(path).map_err(error)?;
+    let mut request = client.http_client().raw().get(url);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.map_err(error)?;
+    let status = response.status().as_u16();
+    let body = serde_json::from_str(&response.text().await.map_err(error)?).unwrap_or(Value::Null);
+    Ok((status, body))
 }
 
 fn error(error: impl std::fmt::Display) -> BackendError {
