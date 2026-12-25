@@ -92,16 +92,17 @@ pub(crate) fn problem(
 }
 
 /// A microphone that delivers nothing, not even silence, for this long is
-/// opened again.
+/// opened again, and so are speakers that ask for nothing.
 const QUIET_BEFORE_REOPEN: Duration = Duration::from_secs(3);
 /// Opening it again waits longer each time that did not help, up to this.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
-/// Notices a microphone that has stopped delivering.
+/// Notices a microphone that has stopped delivering, or speakers that have
+/// stopped playing.
 pub(crate) struct Watchdog {
-    /// When it last delivered, or was last opened.
+    /// When it last worked, or was last opened.
     since: Instant,
-    /// Times it was opened again without a frame since.
+    /// Times it was opened again and has not worked since.
     attempts: u32,
 }
 
@@ -113,14 +114,13 @@ impl Watchdog {
         }
     }
 
-    /// Frames arrived.
+    /// Frames arrived, or were asked for.
     pub(crate) fn heard(&mut self, now: Instant) {
         self.since = now;
         self.attempts = 0;
     }
 
-    /// Whether to open the microphone again now. Saying yes counts as doing
-    /// it.
+    /// Whether to open the device again now. Saying yes counts as doing it.
     pub(crate) fn reopen_due(&mut self, now: Instant) -> bool {
         let wait = (QUIET_BEFORE_REOPEN * (1 << self.attempts.min(4))).min(LONGEST_WAIT);
         if now.duration_since(self.since) < wait {

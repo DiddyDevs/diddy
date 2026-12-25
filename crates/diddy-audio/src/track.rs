@@ -731,6 +731,12 @@ impl WeakTrack {
             .upgrade()
             .is_some_and(|shared| !TrackHandle(shared).finished())
     }
+
+    pub(crate) fn fail(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            TrackHandle(shared).fail();
+        }
+    }
 }
 
 impl TrackHandle {

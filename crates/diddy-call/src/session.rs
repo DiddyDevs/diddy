@@ -57,9 +57,9 @@ pub type EventSink = async_channel::Sender<CallEvent>;
 /// refuses anything else; in the pre-2026 format it sends this slot as Element
 /// Call's `m.call#ROOM` by itself.
 pub(crate) const SLOT_ID: &str = "m.call#room";
-/// How often the microphone is checked on: whether it still delivers, and
-/// whether the system still lets us use it.
-const MIC_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// How often the microphone and the speakers are checked on: whether they
+/// still work, and whether the system still lets us use the microphone.
+const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -477,6 +477,7 @@ pub async fn join(
         mic_access: microphone::access::current(),
         mic_watchdog: Watchdog::new(Instant::now()),
         playback,
+        speaker_watchdog: Watchdog::new(Instant::now()),
         volumes: HashMap::new(),
         shares: ShareWatch::default(),
         share_requests: HashMap::new(),
@@ -661,6 +662,7 @@ struct Actor {
     mic_access: MicAccess,
     mic_watchdog: Watchdog,
     playback: Option<Playback>,
+    speaker_watchdog: Watchdog,
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
     volumes: HashMap<(String, bool), f32>,
@@ -698,8 +700,8 @@ impl Actor {
         self.note_lingering();
         self.publish();
 
-        let mut mic_check = tokio::time::interval(MIC_CHECK_EVERY);
-        mic_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut device_check = tokio::time::interval(DEVICE_CHECK_EVERY);
+        device_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut ping_due = tokio::time::interval(ping::EVERY);
         ping_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -742,7 +744,10 @@ impl Actor {
                     self.publish();
                 }
                 () = video_changed.notified() => self.ask_for_video(),
-                _ = mic_check.tick() => self.check_microphone(),
+                _ = device_check.tick() => {
+                    self.check_microphone();
+                    self.check_speakers();
+                }
                 _ = ping_due.tick(), if self.ping.is_none() => self.measure_ping(),
                 measured = async {
                     match self.ping.as_mut() {
@@ -866,6 +871,34 @@ impl Actor {
                 self.mic_failure = Some(audio::why_it_failed(&err));
             }
         }
+    }
+
+    /// The speakers may be unplugged, or there were none when the call
+    /// started.
+    fn check_speakers(&mut self) {
+        let now = Instant::now();
+        if self.playback.as_ref().is_some_and(Playback::take_asked) {
+            self.speaker_watchdog.heard(now);
+        }
+        if !self.speaker_watchdog.reopen_due(now) {
+            return;
+        }
+        info!("opening the speakers again");
+        self.playback = None;
+        match Playback::start(self.output_device.as_deref(), self.processing.clone(), true) {
+            Ok(playback) => {
+                self.playback = Some(playback);
+                if self.notice == Some(CallNotice::NoSpeakers) {
+                    self.notice = None;
+                }
+            }
+            Err(err) => {
+                debug!("the speakers do not open: {err:#}");
+                self.notice.get_or_insert(CallNotice::NoSpeakers);
+            }
+        }
+        self.move_to_playback();
+        self.publish();
     }
 
     /// Asks the connection for the round trip to the call server, without
@@ -1111,6 +1144,13 @@ impl Actor {
                 Err(err)
             }
         };
+        self.speaker_watchdog = Watchdog::new(Instant::now());
+        self.move_to_playback();
+        result
+    }
+
+    /// Plays everything on the speakers that are open now.
+    fn move_to_playback(&mut self) {
         if let Some(playback) = &self.playback {
             playback.set_deafened(self.local.deafened || self.agent.deafened);
         }
@@ -1135,7 +1175,6 @@ impl Actor {
             self.stop_receiving(&member, kind);
         }
         self.sync_streams();
-        result
     }
 
     async fn set_camera(&mut self, on: bool) -> Result<()> {
