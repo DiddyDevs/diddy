@@ -2,7 +2,7 @@ name: Release
 
 # Runbook:
 #   gh workflow run release.yml --ref <branch> -f channel=preview   whole pipeline, draft release
-#   gh workflow run release.yml -f channel=nightly                  nightly now, skips the 6 h gate
+#   gh workflow run release.yml -f channel=nightly                  nightly now, skips the 24 h gate
 #   gh workflow run release.yml -f channel=stable [-f version=X.Y.Z]  promote the latest nightly
 #   git tag vX.Y.Z <sha> && git push origin vX.Y.Z                  stable from that exact commit
 # GitHub lets no workflow create a tag or branch at a commit whose workflows differ from main's.
@@ -15,7 +15,7 @@ name: Release
 #   nightly  automatic: whenever CI passed on main and on a schedule (the catch-up, GitHub
 #            delivers scheduled runs best effort and may drop them). Publishes when something in
 #            an app or installer changed since the last nightly (crates/xtask/src/gate.rs) and
-#            that one is at least 6 h old. Version `<next stable>-nightly<N>`, e.g.
+#            that one is at least 24 h old. Version `<next stable>-nightly<N>`, e.g.
 #            0.1.0-nightly1: N counts the nightlies of the stable version they preview and
 #            starts at 1. GitHub prerelease.
 #   preview  manual (`channel=preview`, any branch): the whole pipeline for a commit nobody
@@ -46,8 +46,8 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    # Catch-up for a main that moved while the last nightly was younger than 6 h: hourly is
-    # plenty against a 6 h gap. Avoids minute 0, GitHub's busiest. Best effort: GitHub delays
+    # Catch-up for a main that moved while the last nightly was younger than 24 h: hourly is
+    # plenty against a 24 h gap. Avoids minute 0, GitHub's busiest. Best effort: GitHub delays
     # or drops scheduled runs.
     - cron: '38 * * * *'
   workflow_dispatch:

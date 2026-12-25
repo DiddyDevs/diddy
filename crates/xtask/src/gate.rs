@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::version::Channel;
 
 /// Minimum time between two nightlies.
-pub const NIGHTLY_GAP_SECS: i64 = 6 * 60 * 60;
+pub const NIGHTLY_GAP_SECS: i64 = 24 * 60 * 60;
 
 /// Events that start an automatic nightly check: the completion of a `ci.yml` run on main
 /// (`workflow_run`) and the schedule. Both go through [`nightly_gate`]; a dispatched nightly
@@ -69,9 +69,9 @@ pub struct Gate {
 }
 
 /// Whether an automatic run publishes a nightly: only when `main` moved since the last one by
-/// something in the app or its installers, and that one is at least six hours old. `compare` compares the
-/// last nightly's tag with the candidate commit; it is only asked for when the age allows a
-/// release.
+/// something in the app or its installers, and that one is at least [`NIGHTLY_GAP_SECS`] old.
+/// `compare` compares the last nightly's tag with the candidate commit; it is only asked for
+/// when the age allows a release.
 pub fn nightly_gate(
     last: Option<&LastNightly>,
     now: i64,
@@ -84,11 +84,12 @@ pub fn nightly_gate(
         });
     };
     let age = now - last.published_at;
+    let gap = NIGHTLY_GAP_SECS / 3600;
     if age < NIGHTLY_GAP_SECS {
         let hours = age as f64 / 3600.0;
         return Ok(Gate {
             release: false,
-            reason: format!("{} is only {hours:.1} h old (gap: 6 h).", last.tag),
+            reason: format!("{} is only {hours:.1} h old (gap: {gap} h).", last.tag),
         });
     }
     let Comparison { status, files } = compare()?;
@@ -108,7 +109,10 @@ pub fn nightly_gate(
     } else {
         Gate {
             release: true,
-            reason: format!("New commits since {}, and it is older than 6 h.", last.tag),
+            reason: format!(
+                "New commits since {}, and it is at least {gap} h old.",
+                last.tag
+            ),
         }
     })
 }
@@ -248,10 +252,10 @@ mod tests {
 
     const HOUR: i64 = 3600;
 
-    fn last(age_hours: i64) -> LastNightly {
+    fn last(age_secs: i64) -> LastNightly {
         LastNightly {
             tag: "v0.1.0-nightly4".into(),
-            published_at: 1_000_000 - age_hours * HOUR,
+            published_at: 1_000_000 - age_secs,
         }
     }
 
@@ -277,21 +281,23 @@ mod tests {
 
     #[test]
     fn a_young_nightly_blocks_without_asking_github() {
-        let young = last(5);
+        let young = last(NIGHTLY_GAP_SECS - 1);
         let result = nightly_gate(Some(&young), 1_000_000, || panic!("no compare needed"));
         assert!(!result.unwrap().release);
     }
 
     #[test]
     fn an_old_nightly_needs_new_commits() {
-        assert!(gate(Some(&last(6)), "ahead").release);
-        assert!(!gate(Some(&last(7)), "identical").release);
-        assert!(!gate(Some(&last(7)), "behind").release);
+        assert!(gate(Some(&last(NIGHTLY_GAP_SECS)), "ahead").release);
+        let old = last(NIGHTLY_GAP_SECS + HOUR);
+        assert!(gate(Some(&old), "ahead").release);
+        assert!(!gate(Some(&old), "identical").release);
+        assert!(!gate(Some(&old), "behind").release);
     }
 
     #[test]
     fn documentation_alone_makes_no_nightly() {
-        let old = last(7);
+        let old = last(NIGHTLY_GAP_SECS + HOUR);
         let docs = [
             "README.md",
             "docs/RELEASING.md",
@@ -309,7 +315,7 @@ mod tests {
 
     #[test]
     fn what_no_app_contains_makes_no_nightly() {
-        let old = last(7);
+        let old = last(NIGHTLY_GAP_SECS + HOUR);
         let beside = [
             "crates/diddy-web/src/main.rs",
             "crates/diddy-ui/src/phone_model/nav/spec.rs",

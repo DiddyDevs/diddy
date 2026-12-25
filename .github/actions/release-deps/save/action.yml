@@ -21,7 +21,7 @@ runs:
         name: release-deps-${{ inputs.name }}-${{ inputs.key }}
         path: ${{ runner.temp }}/release-deps.tar.zst
         if-no-files-found: ignore # too large to keep
-        # A nightly is at least 6 hours after the last one, and often a day.
+        # A nightly is at least a day after the last one.
         retention-days: 5
         compression-level: 0
         overwrite: true
