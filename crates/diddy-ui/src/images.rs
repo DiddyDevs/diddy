@@ -113,9 +113,9 @@ pub fn banner(mxc_uri: &str, view: Option<EntityId>, cx: &mut App) -> Option<Arc
     load(mxc_uri, Variant::Banner, view, cx)
 }
 
-/// [`banner`], moving if the picture does: the frame to show now, and the still
-/// one until the file is there. Servers scale a GIF down to its first frame, so
-/// it takes the file itself.
+/// The frame to show now of a [`banner`] that moves. Servers scale a GIF down to
+/// its first frame, so it takes the file itself: `None` until that is there and
+/// for a picture that stands still.
 pub fn moving_banner(
     mxc_uri: &str,
     view: Option<EntityId>,
@@ -124,7 +124,7 @@ pub fn moving_banner(
     let film = Reel::Banner(mxc_uri.to_owned());
     match animations::moving(&film, BANNER_SIZE.0, view, cx) {
         Moving::Ready(frame) => Some(frame),
-        Moving::Loading | Moving::Failed => banner(mxc_uri, view, cx),
+        Moving::Loading | Moving::Failed => None,
     }
 }
 
