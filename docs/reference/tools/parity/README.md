@@ -93,5 +93,4 @@ Diddy after changing it.
 
 ## 4. Screenshots
 
-Open the same room in both clients, then `./pair.sh OUT_DIR room-light`. The repository's own
-pairs live on the branch `t3/parity-screens`.
+Open the same room in both clients, then `./pair.sh OUT_DIR room-light`.
