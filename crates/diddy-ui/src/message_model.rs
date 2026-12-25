@@ -3,8 +3,8 @@
 
 use diddy_core::{
     EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, ReactionGroup,
-    ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, UserRef,
-    can_delete_message, media_summary, strip_reply_fallback,
+    ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, TrustWarning, UserRef,
+    can_delete_message, media_summary, strip_reply_fallback, warning_at,
 };
 
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
@@ -292,6 +292,19 @@ pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> 
     summary.max(loaded)
 }
 
+/// The warning of a quoted message. If `items` has it, at `original`, that is
+/// the one drawn there, which also knows the messages around it.
+pub fn quote_warning(
+    items: &[TimelineItem],
+    original: Option<usize>,
+    quote: &ReplyPreview,
+) -> Option<TrustWarning> {
+    let ReplyState::Ready { trust, .. } = &quote.state else {
+        return None;
+    };
+    original.map_or(*trust, |ix| warning_at(items, ix))
+}
+
 pub fn thread_root_quote(
     items: &[TimelineItem],
     root_event_id: &str,
@@ -325,6 +338,7 @@ pub fn thread_root_quote_from_event(
                 })
                 .unwrap_or_default(),
             sent_ms: root.timestamp_ms,
+            trust: root.trust,
         },
         (None, Some(reply)) if reply.event_id == root_event_id => reply.state.clone(),
         (None, _) => ReplyState::Loading,
@@ -584,7 +598,9 @@ pub fn is_for_me(event: &EventItem, own_user: Option<&str>, pills_me: bool) -> b
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use diddy_core::{MessageRelations, SendState, ThreadSummary, UserRef};
+    use diddy_core::{
+        MessageRelations, SendState, ThreadSummary, TrustReason, TrustSeverity, UserRef,
+    };
 
     #[test]
     fn an_edit_keeps_mentions_and_the_markdown_setting() {
@@ -646,6 +662,7 @@ pub(crate) mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
                 relations: MessageRelations {
                     can_edit: editable,
                     ..MessageRelations::default()
@@ -751,6 +768,7 @@ pub(crate) mod tests {
                 sender_avatar: None,
                 snippet: "hi".into(),
                 sent_ms: 0,
+                trust: None,
             },
         });
         assert!(is_for_me(&message, me, false));
@@ -1130,8 +1148,49 @@ pub(crate) mod tests {
                 sender_avatar: None,
                 snippet: "root".into(),
                 sent_ms: 0,
+                trust: None,
             }
         );
+    }
+
+    #[test]
+    fn a_quote_has_the_mark_its_original_has_in_the_list() {
+        let warning = |reason| TrustWarning {
+            severity: TrustSeverity::Red,
+            reason,
+        };
+        let loaded = warning(TrustReason::UnsignedDevice);
+        let quote = |state| ReplyPreview {
+            event_id: "$root".into(),
+            state,
+        };
+        let ready = quote(ReplyState::Ready {
+            sender: "Bob".into(),
+            sender_id: "@b:example.org".into(),
+            sender_avatar: None,
+            snippet: "hi".into(),
+            sent_ms: 0,
+            trust: Some(loaded),
+        });
+        assert_eq!(quote_warning(&[], None, &ready), Some(loaded));
+        assert_eq!(quote_warning(&[], None, &quote(ReplyState::Loading)), None);
+
+        let mut items = vec![event("root", false, false), event("r", false, false)];
+        assert_eq!(quote_warning(&items, Some(0), &ready), None);
+        let clear = warning(TrustReason::SentInClear);
+        let ItemKind::Event(root) = &mut items[0].kind else {
+            unreachable!()
+        };
+        root.trust = Some(clear);
+        assert_eq!(quote_warning(&items, Some(0), &ready), Some(clear));
+        let deleted = quote(ReplyState::Unavailable);
+        assert_eq!(quote_warning(&items, Some(0), &deleted), None);
+        // From before the room was encrypted, which only the list can tell.
+        let ItemKind::Event(reply) = &mut items[1].kind else {
+            unreachable!()
+        };
+        reply.turns_on_encryption = true;
+        assert_eq!(quote_warning(&items, Some(0), &ready), None);
     }
 
     #[test]
@@ -1145,6 +1204,7 @@ pub(crate) mod tests {
                 sender_avatar: None,
                 snippet: "hi".into(),
                 sent_ms: 0,
+                trust: None,
             },
         };
         assert_eq!(thread_root_quote(&items, "$root", Some(&root)), root);

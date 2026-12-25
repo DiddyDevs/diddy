@@ -454,6 +454,7 @@ mod tests {
             body: diddy_core::PreviewText::Written("hi".into()),
             is_read: read,
             is_highlight: false,
+            trust: None,
         }
     }
 

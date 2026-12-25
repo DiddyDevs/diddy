@@ -6,12 +6,14 @@
 //! mapping rules can be unit-tested without a homeserver.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::incoming_call::is_notification_event;
-use crate::message_actions::{self, MessageRelations};
+use crate::message_actions::{self, MessageRelations, ReplyState};
+use crate::quotes::{Original, Originals};
 use crate::state_text;
-use crate::trust::{self, TrustWarning};
+use crate::trust::refresh::{Changed, Key, Marks};
+use crate::trust::{self, TrustReason, TrustWarning};
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::call::member::CallMemberEventContent;
 use matrix_sdk::ruma::events::relation::RelationType;
@@ -28,9 +30,10 @@ use matrix_sdk_base::store::QueueWedgeError;
 use matrix_sdk_ui::eyeball_im::{Vector, VectorDiff};
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EncryptedMessage, EventSendState, EventTimelineItem,
-    MsgLikeKind, PollState, TimelineDetails, TimelineItem as SdkItem, TimelineItemContent,
-    VirtualTimelineItem,
+    MsgLikeKind, PollState, Timeline, TimelineDetails, TimelineItem as SdkItem,
+    TimelineItemContent, VirtualTimelineItem,
 };
+use tokio::sync::broadcast;
 
 /// A user as shown next to messages and receipts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +199,8 @@ pub struct EventItem {
     pub trust: Option<TrustWarning>,
     /// The state event that first turned on the room's encryption.
     pub turns_on_encryption: bool,
+    /// The message was sent encrypted, whether it can be read or not.
+    pub encrypted: bool,
     /// Reactions, the quoted message and thread information.
     pub relations: MessageRelations,
 }
@@ -320,12 +325,12 @@ pub(crate) struct NameCache {
     names: HashMap<OwnedUserId, String>,
     /// MXC avatars of those users, where they have one.
     avatars: HashMap<OwnedUserId, String>,
-    /// Events whose replied-to message still has to be fetched, and those that
-    /// were already asked for, so each is requested once. An event leaves the
-    /// second set when its quote has arrived, so it is requested again if the
-    /// timeline is rebuilt and loses it.
-    wanted_replies: Vec<OwnedEventId>,
-    requested_replies: HashSet<OwnedEventId>,
+    /// The messages quoted here that the timeline does not have: what was
+    /// loaded of them, those still to load, and all that were asked for, so
+    /// each is requested once.
+    originals: Originals,
+    wanted_originals: Vec<OwnedEventId>,
+    requested_originals: HashSet<OwnedEventId>,
     /// Ended polls, checked against MSC3381's rule on who may end them, which
     /// the SDK does not apply: the end the SDK took, and the poll counted
     /// again where that end does not count.
@@ -344,6 +349,14 @@ pub(crate) struct NameCache {
     /// Stable polls whose count changed since the last batch of diffs; their
     /// items are drawn again by [`Self::refresh_stable_polls`].
     changed_polls: Vec<OwnedEventId>,
+    /// The room's main timeline, if this one has only a part of the history,
+    /// and what is known of when its messages without encryption were sent;
+    /// see [`trust`].
+    main: Option<Weak<Timeline>>,
+    encrypted_since: Option<u64>,
+    clear: HashMap<OwnedEventId, trust::Sent>,
+    /// What the SDK says by now about the messages with a mark.
+    marks: Marks,
 }
 
 /// The users of `wanted` whose name is not cached yet, each once, in order.
@@ -429,18 +442,84 @@ impl NameCache {
             room,
             names: HashMap::new(),
             avatars: HashMap::new(),
-            wanted_replies: Vec::new(),
-            requested_replies: HashSet::new(),
+            originals: Originals::default(),
+            wanted_originals: Vec::new(),
+            requested_originals: HashSet::new(),
             polls: HashMap::new(),
             stable_polls: HashMap::new(),
             changed_polls: Vec::new(),
+            main: None,
+            encrypted_since: None,
+            clear: HashMap::new(),
+            marks: Marks::default(),
         }
     }
 
-    /// Events (the replies, not the originals) whose quoted message the SDK has
-    /// not looked up. Pass each to `Timeline::fetch_details_for_event`.
-    pub(crate) fn take_wanted_replies(&mut self) -> Vec<OwnedEventId> {
-        std::mem::take(&mut self.wanted_replies)
+    /// For a timeline that has only a part of the history: a thread, or the
+    /// view around a linked message.
+    pub(crate) fn for_part(room: Room, main: &Arc<Timeline>) -> Self {
+        Self {
+            main: Some(Arc::downgrade(main)),
+            ..Self::new(room)
+        }
+    }
+
+    pub(crate) fn room(&self) -> &Room {
+        &self.room
+    }
+
+    /// With the quoted messages that were loaded for this timeline before.
+    pub(crate) fn with_originals(self, originals: Originals) -> Self {
+        Self { originals, ..self }
+    }
+
+    /// Quoted messages that get deleted from now on. Tell
+    /// [`Self::show_original`] of each.
+    pub(crate) fn deleted_originals(&self) -> broadcast::Receiver<OwnedEventId> {
+        self.originals.deletions()
+    }
+
+    /// The quoted messages to load, and where to put them. Tell
+    /// [`Self::show_original`] of each.
+    pub(crate) fn take_wanted_originals(&mut self) -> (Vec<OwnedEventId>, Originals) {
+        let wanted = std::mem::take(&mut self.wanted_originals);
+        if !wanted.is_empty() {
+            self.originals.watch(&self.room);
+        }
+        (wanted, self.originals.clone())
+    }
+
+    /// What was loaded of the message `event` quotes.
+    fn original(&self, event: &EventTimelineItem) -> Option<Option<Original>> {
+        self.originals
+            .get(message_actions::missing_original(event)?)
+    }
+
+    /// The keys to ask about the marks of `event` with: its own, and that of
+    /// the message it quotes.
+    fn mark_keys(&self, event: &EventTimelineItem) -> impl Iterator<Item = Key> + use<> {
+        let quoted = match self.original(event).flatten().map(|quoted| quoted.trust) {
+            Some(trust::Known::Marked(key)) => Some(key),
+            _ => None,
+        };
+        mark_key(event).into_iter().chain(quoted)
+    }
+
+    /// What stands above a reply whose original is not in the timeline.
+    fn quote_of(&self, event: &EventTimelineItem) -> Option<ReplyState> {
+        let Some(original) = self.original(event)? else {
+            return Some(ReplyState::Unavailable);
+        };
+        let trust = match &original.trust {
+            trust::Known::Marked(key) => self.marks.warning(key),
+            trust::Known::Fixed(warning) => *warning,
+        };
+        Some(message_actions::quoted(
+            &original.event,
+            trust,
+            &|user| self.cached(user).name,
+            &|user| self.cached(user).avatar_url,
+        ))
     }
 
     pub(crate) async fn resolve(&mut self, user_id: &UserId) -> String {
@@ -489,6 +568,16 @@ impl NameCache {
         }
     }
 
+    fn related_users(&self, event: &EventTimelineItem) -> Vec<OwnedUserId> {
+        let mut users = message_actions::related_users(event);
+        users.extend(
+            self.original(event)
+                .flatten()
+                .map(|quoted| quoted.event.sender),
+        );
+        users
+    }
+
     /// Collects user IDs referenced by `items` that are not yet in `self.names`.
     fn collect_missing_users<'a>(
         &self,
@@ -506,7 +595,7 @@ impl NameCache {
                     wanted.push(user_id.clone());
                 }
             }
-            for user_id in message_actions::related_users(event) {
+            for user_id in self.related_users(event) {
                 if !self.names.contains_key(&user_id) {
                     wanted.push(user_id);
                 }
@@ -523,6 +612,12 @@ impl NameCache {
         if !wanted.is_empty() {
             self.prefetch(&wanted).await;
         }
+        self.date_clear_messages(&items).await;
+        let events = items.iter().filter_map(|item| item.as_event());
+        let marked: Vec<_> = events.flat_map(|event| self.mark_keys(event)).collect();
+        for key in self.marks.unknown(marked) {
+            self.ask_about(&key).await;
+        }
         for item in items {
             if let Some(event) = item.as_event() {
                 if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
@@ -535,7 +630,7 @@ impl NameCache {
                         let _ = self.resolve(user_id).await;
                     }
                 }
-                for user_id in message_actions::related_users(event) {
+                for user_id in self.related_users(event) {
                     if !self.names.contains_key(&user_id) {
                         let _ = self.resolve(&user_id).await;
                     }
@@ -556,15 +651,115 @@ impl NameCache {
                 } else if let Some(poll_id) = stable_poll_relation_target(event) {
                     self.recount_stable_poll(&poll_id).await;
                 }
-                if let Some(event_id) = event.event_id() {
-                    if !message_actions::needs_reply_details(event) {
-                        self.requested_replies.remove(event_id);
-                    } else if self.requested_replies.insert(event_id.to_owned()) {
-                        self.wanted_replies.push(event_id.to_owned());
-                    }
+                if let Some(quoted) = message_actions::missing_original(event)
+                    && self.original(event).is_none()
+                    && self.requested_originals.insert(quoted.to_owned())
+                {
+                    self.wanted_originals.push(quoted.to_owned());
                 }
             }
         }
+    }
+
+    /// Finds out when the messages without encryption among `items` were sent,
+    /// as far as a part of the history can tell.
+    async fn date_clear_messages(&mut self, items: &[&Arc<SdkItem>]) {
+        let Some(main) = &self.main else {
+            return;
+        };
+        let clear: Vec<_> = items
+            .iter()
+            .filter_map(|item| item.as_event())
+            .filter(|event| !is_state_content(event.content()))
+            .filter(|event| trust::is_clear(event.get_shield(false)))
+            .filter_map(|event| Some((event.event_id()?, u64::from(event.timestamp().0))))
+            .collect();
+        if clear.is_empty() {
+            return;
+        }
+        if self.encrypted_since.is_none() {
+            self.encrypted_since = trust::encrypted_since(&self.room).await;
+        }
+        let places = match main.upgrade() {
+            Some(main) => trust::places(main.items().await.iter().rev().filter_map(|item| {
+                let event = item.as_event()?;
+                Some((event.event_id()?, turns_on_encryption(event.content())))
+            })),
+            None => HashMap::new(),
+        };
+        for (id, sent_ms) in clear {
+            let sent = places
+                .get(id)
+                .copied()
+                .unwrap_or_else(|| trust::sent_by_time(sent_ms, self.encrypted_since));
+            self.clear.insert(id.to_owned(), sent);
+        }
+    }
+
+    /// Asks the SDK what it says about a mark by now. Returns whether the
+    /// messages of `key` have to be drawn again.
+    async fn ask_about(&mut self, key: &Key) -> bool {
+        // Without an answer, the room key is gone, what was said before stands.
+        match trust::refresh::ask(&self.room, key).await {
+            Some(says) => self.marks.note(key, says),
+            None => false,
+        }
+    }
+
+    /// `Set` diffs for the messages in `items` that get another mark, or none,
+    /// now that something `changed`: the SDK does not update all their items.
+    pub(crate) async fn refresh_marks(
+        &mut self,
+        items: &Vector<Arc<SdkItem>>,
+        changed: &Changed,
+    ) -> Vec<TimelineDiff> {
+        let mut redraw = Vec::new();
+        for key in self.marks.concerned(changed) {
+            if self.ask_about(&key).await {
+                redraw.push(key);
+            }
+        }
+        if redraw.is_empty() {
+            return Vec::new();
+        }
+        self.draw_again(items, |event| {
+            self.mark_keys(event).any(|key| redraw.contains(&key))
+        })
+    }
+
+    /// `Set` diffs for the replies in `items` to the message `id`, which was
+    /// loaded for them.
+    pub(crate) async fn show_original(
+        &mut self,
+        items: &Vector<Arc<SdkItem>>,
+        id: &EventId,
+    ) -> Vec<TimelineDiff> {
+        let quotes = |event: &EventTimelineItem| {
+            message_actions::missing_original(event).is_some_and(|quoted| quoted == id)
+        };
+        let replies: Vec<_> = items
+            .iter()
+            .filter(|item| item.as_event().is_some_and(quotes))
+            .cloned()
+            .collect();
+        self.warm_up(&replies).await;
+        self.draw_again(items, quotes)
+    }
+
+    fn draw_again(
+        &self,
+        items: &Vector<Arc<SdkItem>>,
+        concerned: impl Fn(&EventTimelineItem) -> bool,
+    ) -> Vec<TimelineDiff> {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.as_event().is_some_and(&concerned))
+            .map(|(index, item)| TimelineDiff::Set {
+                index,
+                item: self.map_item(item),
+            })
+            .collect()
     }
 
     /// Checks an ended poll's end against the room: only the earliest end
@@ -778,6 +973,22 @@ impl NameCache {
         }
     }
 
+    /// The warning for a message the SDK has `warning` for.
+    fn warning_by_now(
+        &self,
+        event: &EventTimelineItem,
+        warning: TrustWarning,
+    ) -> Option<TrustWarning> {
+        if warning.reason == TrustReason::SentInClear && self.main.is_some() {
+            let sent = event.event_id().and_then(|id| self.clear.get(id));
+            return trust::clear_warning(sent.copied().unwrap_or(trust::Sent::Unknown));
+        }
+        match mark_key(event) {
+            Some(key) => self.marks.warning(&key),
+            None => Some(warning),
+        }
+    }
+
     fn map_event(&self, event: &EventTimelineItem) -> EventItem {
         let sender_id = event.sender();
         let (sender_name, sender_avatar) = match event.sender_profile() {
@@ -851,8 +1062,17 @@ impl NameCache {
         }
 
         let is_state = call_membership.is_some() || is_state_content(event.content());
-        // Lax mode: no warning for people we never tried to verify.
-        let trust = trust::warning(event.get_shield(false), is_state, &content);
+        let trust = trust::warning(event.get_shield(false), is_state, &content)
+            .and_then(|warning| self.warning_by_now(event, warning));
+        let mut relations = message_actions::map_relations(
+            event,
+            &self.own_user_id,
+            &|user| self.cached(user).name,
+            &|user| self.cached(user).avatar_url,
+        );
+        if let (Some(reply), Some(quote)) = (&mut relations.in_reply_to, self.quote_of(event)) {
+            reply.state = quote;
+        }
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -882,14 +1102,25 @@ impl NameCache {
             card_action,
             trust,
             turns_on_encryption: turns_on_encryption(event.content()),
-            relations: message_actions::map_relations(
-                event,
-                &self.own_user_id,
-                &|user| self.cached(user).name,
-                &|user| self.cached(user).avatar_url,
-            ),
+            encrypted: sent_encrypted(event),
+            relations,
         }
     }
+}
+
+/// The key to ask about a message with, if it has a mark that can change.
+fn mark_key(event: &EventTimelineItem) -> Option<Key> {
+    let came_with = trust::of_shield(event.get_shield(false)).filter(|w| w.marks_message())?;
+    // As `get_shield` does: a live location is as good as its last update.
+    let info = match event.content().as_live_location_state() {
+        Some(live) => live.latest_location()?.encryption_info(),
+        None => event.encryption_info(),
+    }?;
+    Some(Key {
+        sender: event.sender().to_owned(),
+        session: info.session_id()?.to_owned(),
+        came_with,
+    })
 }
 
 /// The poll an event shows, if it is one.
@@ -1045,6 +1276,13 @@ fn turns_on_encryption(content: &TimelineItemContent) -> bool {
             })
         )
     )
+}
+
+/// Whether the message itself was sent encrypted. An edited one has the
+/// encryption of its last edit, so that one does not tell.
+fn sent_encrypted(event: &EventTimelineItem) -> bool {
+    event.content().is_unable_to_decrypt()
+        || (event.encryption_info().is_some() && event.latest_edit_json().is_none())
 }
 
 fn category_of(content: &TimelineItemContent) -> EventCategory {
@@ -1453,6 +1691,7 @@ mod tests {
             card_action: false,
             trust: None,
             turns_on_encryption: false,
+            encrypted: false,
             relations: Default::default(),
         };
         let state = |category| event(category, EventContent::State(state_text::call_started("x")));
@@ -1518,6 +1757,7 @@ mod tests {
             card_action: false,
             trust: None,
             turns_on_encryption: false,
+            encrypted: false,
             relations: Default::default(),
         };
         let filter = TimelineFilter {

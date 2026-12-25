@@ -2,7 +2,7 @@ use diddy_i18n::t;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedTimelineEvent;
+use matrix_sdk::deserialized_responses::{EncryptionInfo, RawAnySyncOrStrippedTimelineEvent};
 use matrix_sdk::ruma::{
     MilliSecondsSinceUnixEpoch, OwnedEventId, UserId,
     events::{
@@ -21,6 +21,7 @@ use crate::events::{ReadMark, ReadThread};
 use crate::retention::is_expired;
 use crate::service::known_cutoff;
 use crate::settings::NotificationContent;
+use crate::trust::{self, TrustWarning};
 
 const RECENT_EVENTS: usize = 512;
 pub(crate) const NAME_LIMIT: usize = 60;
@@ -95,6 +96,7 @@ impl Notifications {
         events: async_channel::Sender<CoreEvent>,
     ) {
         watch_seen(client, events.clone());
+        let marked = watch_marks(client);
         let notifications = self.clone();
         let recent = Arc::new(Mutex::new(VecDeque::new()));
         // Sliding sync evaluates push rules on the decrypted event when keys
@@ -104,6 +106,7 @@ impl Notifications {
                 let notifications = notifications.clone();
                 let events = events.clone();
                 let recent = recent.clone();
+                let marked = marked.clone();
                 async move {
                     // The actions come from the push rules, so a muted or
                     // mentions-only room is already filtered here.
@@ -160,11 +163,17 @@ impl Notifications {
                                 .map_or_else(|_| room_id.to_owned(), |name| name.to_string()),
                         )
                     };
+                    let is_marked = marked
+                        .lock()
+                        .expect("marked messages")
+                        .iter()
+                        .any(|id| id == event.event_id());
                     let (title, body) = notification_text(
                         notifications.content(),
                         name,
                         room_name.as_deref(),
                         preview,
+                        is_marked,
                     );
                     if notifications.allows_room(room_id) {
                         let _ = events.try_send(CoreEvent::Notification {
@@ -181,6 +190,29 @@ impl Notifications {
             })
             .await;
     }
+}
+
+/// The messages that came in last with a mark (see `trust`). A notification
+/// handler does not hear how its message was encrypted. Event handlers do, and
+/// the SDK runs them first.
+fn watch_marks(client: &Client) -> Arc<Mutex<VecDeque<OwnedEventId>>> {
+    let marked = Arc::new(Mutex::new(VecDeque::new()));
+    let seen = marked.clone();
+    client.add_event_handler(
+        move |event: OriginalSyncRoomMessageEvent, room: Room, info: Option<EncryptionInfo>| {
+            let seen = seen.clone();
+            async move {
+                let warning = match info {
+                    Some(info) => trust::of_encryption(&info),
+                    None => trust::of_clear(&room, event.origin_server_ts.get().into()).await,
+                };
+                if warning.is_some_and(TrustWarning::marks_message) {
+                    remember(&seen, event.event_id);
+                }
+            }
+        },
+    );
+    marked
 }
 
 /// Reports what shows that the user has seen a room: their own read receipts
@@ -298,12 +330,14 @@ fn message_preview(event: &AnySyncTimelineEvent) -> Option<&str> {
 }
 
 /// The title and body of the notification about a message, with as much of it
-/// as `content` allows. The room is left out for a direct message (`None`).
+/// as `content` allows. The room is left out for a direct message (`None`). If
+/// the message is `marked`, the notification that names its sender is as well.
 fn notification_text(
     content: NotificationContent,
     sender: &str,
     room: Option<&str>,
     preview: &str,
+    marked: bool,
 ) -> (String, String) {
     if content == NotificationContent::Minimal {
         // No name at all: the title is the app's.
@@ -323,6 +357,7 @@ fn notification_text(
     } else {
         body
     };
+    let body = if marked { format!("⚠ {body}") } else { body };
     (title, body)
 }
 
@@ -479,15 +514,21 @@ mod tests {
     #[test]
     fn text_for_rooms_and_direct_messages() {
         assert_eq!(
-            notification_text(FULL, " Alice ", Some("Project\n chat"), "Hello\tworld"),
+            notification_text(
+                FULL,
+                " Alice ",
+                Some("Project\n chat"),
+                "Hello\tworld",
+                false
+            ),
             ("Alice — Project chat".into(), "Hello world".into()),
         );
         assert_eq!(
-            notification_text(FULL, "Alice", None, "Encrypted message"),
+            notification_text(FULL, "Alice", None, "Encrypted message", false),
             ("Alice".into(), "Encrypted message".into()),
         );
         assert_eq!(
-            notification_text(FULL, "Alice", None, " \n ").1,
+            notification_text(FULL, "Alice", None, " \n ", false).1,
             "New message"
         );
     }
@@ -496,18 +537,26 @@ mod tests {
     fn sender_and_room_leave_the_message_out() {
         let level = NotificationContent::SenderAndRoom;
         assert_eq!(
-            notification_text(level, "Alice", Some("Project"), "the secret plan"),
+            notification_text(level, "Alice", Some("Project"), "the secret plan", false),
             ("Alice — Project".into(), "New message".into()),
         );
         assert_eq!(
-            notification_text(level, "Alice", None, "the secret plan"),
+            notification_text(level, "Alice", None, "the secret plan", false),
             ("Alice".into(), "New message".into()),
         );
         // A name still cannot turn the title around.
         assert_eq!(
-            notification_text(level, "Mallory\u{202E}x", Some("R"), "hi").0,
+            notification_text(level, "Mallory\u{202E}x", Some("R"), "hi", false).0,
             "Malloryx — R",
         );
+    }
+
+    #[test]
+    fn a_marked_message_has_its_mark_next_to_its_sender() {
+        let body = |level| notification_text(level, "Alice", None, "Send money", true).1;
+        assert_eq!(body(FULL), "⚠ Send money");
+        assert_eq!(body(NotificationContent::SenderAndRoom), "⚠ New message");
+        assert_eq!(body(NotificationContent::Minimal), "New message");
     }
 
     #[test]
@@ -517,7 +566,7 @@ mod tests {
             (None, "Encrypted message"),
         ] {
             let (title, body) =
-                notification_text(NotificationContent::Minimal, "Alice", room, preview);
+                notification_text(NotificationContent::Minimal, "Alice", room, preview, true);
             assert_eq!(body, "New message");
             for secret in ["Alice", "Project", "secret", "Encrypted"] {
                 assert!(
@@ -639,8 +688,13 @@ mod tests {
 
     #[test]
     fn names_cannot_turn_the_title_around() {
-        let (title, _) =
-            notification_text(FULL, "Mallory\u{202E}ecilA", Some("Room\u{200F}"), "hi");
+        let (title, _) = notification_text(
+            FULL,
+            "Mallory\u{202E}ecilA",
+            Some("Room\u{200F}"),
+            "hi",
+            false,
+        );
         assert_eq!(title, "MalloryecilA — Room");
         assert_eq!(single_line("abc\u{2067}def\u{2069}", 4), "abc…");
     }

@@ -1124,6 +1124,7 @@ mod tests {
                             sender_avatar: None,
                             snippet: "hi".into(),
                             sent_ms: 0,
+                            trust: None,
                         },
                     }),
                     ..Default::default()
@@ -1134,6 +1135,7 @@ mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
             };
             let _ = &mut event;
             TimelineItem {
@@ -1364,6 +1366,7 @@ mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
                 relations: Default::default(),
             }),
         }

@@ -133,6 +133,7 @@ pub(crate) mod tests {
                 card_action: false,
                 trust: None,
                 turns_on_encryption: false,
+                encrypted: false,
                 relations: MessageRelations::default(),
             }),
         }
@@ -186,6 +187,7 @@ pub(crate) mod tests {
                     sender_avatar: None,
                     snippet: "hi".into(),
                     sent_ms: 100,
+                    trust: None,
                 },
             });
         }

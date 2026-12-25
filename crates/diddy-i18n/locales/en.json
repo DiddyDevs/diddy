@@ -753,6 +753,7 @@
     "The sender's identity changed after you verified them": "The sender's identity changed after you verified them",
     "The sender does not match the device that encrypted this message, so it may be forged": "The sender does not match the device that encrypted this message, so it may be forged",
     "Not encrypted, although this room is": "Not encrypted, although this room is",
+    "Not encrypted. It may be from before this room was encrypted, which can't be checked here": "Not encrypted. It may be from before this room was encrypted, which can't be checked here",
     "The shortcode is empty.": "The shortcode is empty.",
     "A shortcode cannot contain a colon.": "A shortcode cannot contain a colon.",
     "A shortcode cannot contain spaces.": "A shortcode cannot contain spaces.",

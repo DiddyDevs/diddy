@@ -37,8 +37,8 @@ use crate::icons::Icon;
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
-    last_editable, message_text, newest_reply, outgoing_text, thread_panel_reply_count,
-    thread_reply_count_label,
+    last_editable, message_text, newest_reply, outgoing_text, quote_warning,
+    thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
@@ -1050,9 +1050,12 @@ impl ThreadPanel {
             .filter(|_| group_start)
             .map(|reply| {
                 let reply = reply.clone().without_expired(self.filter.expired_before_ms);
+                let original = self.index.event_at(&reply.event_id);
+                let trust = quote_warning(&self.items, original, &reply);
                 actions::reply_quote(
                     ix,
                     &reply,
+                    trust,
                     actions::QuoteKind::Reply,
                     px(36.),
                     AVATAR_SIZE,
@@ -1300,7 +1303,11 @@ impl Render for ThreadPanel {
                 available,
                 MenuSubject {
                     has_reactions: !event.relations.reactions.is_empty(),
-                    trust: event.trust,
+                    trust: event
+                        .event_id
+                        .as_deref()
+                        .and_then(|id| self.index.event_at(id))
+                        .and_then(|ix| diddy_core::warning_at(&self.items, ix)),
                 },
                 &self.menu_recents,
                 &handler,

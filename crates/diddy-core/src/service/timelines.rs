@@ -23,9 +23,11 @@ use tracing::debug;
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::events::RoomSummary;
+use crate::quotes::Originals;
 use crate::timeline::{
     NameCache, TimelineUpdate, is_stable_poll_event, is_unknown_message_type, shows_in_timeline,
 };
+use crate::trust;
 
 /// Built timelines kept alive: the open room and those left or prepared last,
 /// so that going back to them needs no build. Others are dropped. A live
@@ -131,6 +133,8 @@ struct Entry {
     /// Items of the live timeline when the UI last heard of it; 0 if the room
     /// was only prepared.
     items: Arc<AtomicUsize>,
+    /// The messages quoted in the live timeline that it does not have itself.
+    originals: Originals,
 }
 
 /// One batch per room. Take the target *before* starting the request so a
@@ -250,6 +254,7 @@ impl Timelines {
                 tasks: Vec::new(),
                 reads: Arc::default(),
                 items: Arc::default(),
+                originals: Originals::default(),
             })
             .timeline
             .clone();
@@ -351,6 +356,13 @@ impl Timelines {
     /// The counter of the room's items, if its timeline is cached.
     fn item_counter(&self, room_id: &RoomId) -> Option<Arc<AtomicUsize>> {
         Some(self.lock().entries.get(room_id)?.items.clone())
+    }
+
+    /// The quoted messages that were loaded for the room's live timeline.
+    fn originals(&self, room_id: &RoomId) -> Originals {
+        let cache = self.lock();
+        let entry = cache.entries.get(room_id);
+        entry.map_or_else(Originals::default, |entry| entry.originals.clone())
     }
 
     /// The rooms with a live timeline, and the items of all of them.
@@ -749,14 +761,21 @@ impl Core {
             debug!(%room_id, "a newer request to show the room came first");
             return Ok(());
         }
+        let names = match &focused {
+            Some(_) => NameCache::for_part(room.clone(), &timeline),
+            None => NameCache::new(room.clone())
+                .with_originals(self.inner.timelines.originals(&room_id)),
+        };
         let shown = focused.unwrap_or_else(|| timeline.clone());
         self.inner.timelines.start_tasks(&room_id, seq, || {
             vec![
                 self.watch_threads(room.clone(), timeline),
-                self.spawn(
-                    self.clone()
-                        .forward_timeline(room_id.clone(), shown, room.clone()),
-                ),
+                self.spawn(self.clone().forward_timeline(
+                    room_id.clone(),
+                    shown,
+                    names,
+                    room.clone(),
+                )),
                 self.spawn(self.clone().forward_senders(room.clone())),
                 self.spawn(self.clone().forward_typing(room_id.clone(), room)),
             ]
@@ -777,7 +796,13 @@ impl Core {
         Ok(())
     }
 
-    async fn forward_timeline(self, room_id: OwnedRoomId, timeline: Arc<Timeline>, room: Room) {
+    async fn forward_timeline(
+        self,
+        room_id: OwnedRoomId,
+        timeline: Arc<Timeline>,
+        mut names: NameCache,
+        room: Room,
+    ) {
         // `None` for a timeline opened at an event: only the live one is restored.
         let counter = self
             .inner
@@ -798,10 +823,13 @@ impl Core {
         };
         let (mut items, stream) = timeline.subscribe().await;
         count(items.len());
-        let mut retention = self.watch_retention(room.clone()).await;
-        let mut names = NameCache::new(room);
+        // Before the first look at the marks, or a change in between is lost.
+        let mut trust_changes = std::pin::pin!(trust::refresh::changes(&room.client()).await);
+        let (on_loaded, loaded) = async_channel::unbounded();
+        let mut deleted = names.deleted_originals();
+        let mut retention = self.watch_retention(room).await;
         let snapshot = names.map_items(items.iter()).await;
-        self.fetch_reply_details(&timeline, &mut names);
+        self.load_originals(&mut names, &on_loaded);
         let room = room_id.to_string();
         let hide_after = *retention.borrow_and_update();
         for update in [
@@ -825,7 +853,28 @@ impl Core {
                     count(items.len());
                     let mut diffs = names.map_diffs(diffs).await;
                     diffs.extend(names.refresh_stable_polls(&items));
-                    self.fetch_reply_details(&timeline, &mut names);
+                    self.load_originals(&mut names, &on_loaded);
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Ok(id) = loaded.recv() => {
+                    let diffs = names.show_original(&items, &id).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Ok(id) = deleted.recv() => {
+                    let diffs = names.show_original(&items, &id).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
+                    TimelineUpdate::Diffs(diffs)
+                }
+                Some(changed) = trust_changes.next() => {
+                    let diffs = names.refresh_marks(&items, &changed).await;
+                    if diffs.is_empty() {
+                        continue;
+                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 changed = retention.changed(), if watching => {

@@ -72,6 +72,7 @@ pub mod private_file;
 pub mod profile;
 pub mod profile_decor;
 pub mod profile_layout;
+mod quotes;
 pub mod retention;
 pub mod room_access;
 pub mod room_address;

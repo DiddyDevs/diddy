@@ -44,6 +44,25 @@ pub fn mark(
     Some(focus::control(button, theme).into_any_element())
 }
 
+/// The mark of a message that is shown away from its timeline: in a quote, a
+/// search result, …. A click there leads to the message, so this only names the
+/// reason to a mouse and to a screen reader.
+pub fn sign(id: ElementId, warning: Option<TrustWarning>, theme: &Theme) -> Option<AnyElement> {
+    let warning = warning.filter(|warning| warning.marks_message())?;
+    let text = SharedString::from(warning.reason.text());
+    let tip = text.clone();
+    Some(
+        div()
+            .id(id)
+            .flex_none()
+            .role(Role::Image)
+            .aria_label(text)
+            .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
+            .child(icon(Icon::Warning, px(14.)).color(theme.danger))
+            .into_any_element(),
+    )
+}
+
 /// `body` with the mark right after it.
 pub fn beside(body: AnyElement, mark: Option<AnyElement>) -> AnyElement {
     let Some(mark) = mark else {
