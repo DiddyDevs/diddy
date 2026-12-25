@@ -11,8 +11,9 @@
 //!                                  curl and unzip)
 //! cargo xtask retry                re-run the failed jobs of a CI or release run that failed
 //!                                  for want of a runner (reads GH_REPO, RUN_ID, RUN_ATTEMPT)
-//! cargo xtask ci-scope             decide which checks a pull request needs (reads GH_REPO,
-//!                                  PR_NUMBER, writes $GITHUB_OUTPUT)
+//! cargo xtask ci-scope             decide which checks a run of ci.yml needs (reads GH_REPO,
+//!                                  PR_NUMBER, without one GITHUB_EVENT_NAME and GITHUB_SHA,
+//!                                  writes $GITHUB_OUTPUT)
 //! cargo xtask prune-caches         delete the Rust caches of a branch that newer ones
 //!                                  superseded (reads GH_REPO, GIT_REF)
 //! cargo xtask plugins [--check]    build the plugins that ship with Diddy into
@@ -32,6 +33,7 @@
 //! ```
 
 mod caches;
+mod ci_reuse;
 mod ci_scope;
 mod claims;
 mod files;
