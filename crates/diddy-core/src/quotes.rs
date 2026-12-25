@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use matrix_sdk::Room;
+use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::event_handler::EventHandlerDropGuard;
 use matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent;
 use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId};
@@ -29,13 +30,23 @@ pub(crate) struct Original {
     pub(crate) trust: trust::Known,
 }
 
-/// What was loaded for one timeline; `None` for what cannot be shown. It is
-/// kept as long as the timeline is, for when its room is opened again.
+/// What became of loading one.
+#[derive(Clone, Debug)]
+pub(crate) enum Loaded {
+    Ready(Box<Original>),
+    /// It is deleted, the server does not have it, or it cannot be shown.
+    Gone,
+    /// No answer, or none that means anything. Worth asking again.
+    Failed,
+}
+
+/// What was loaded for one timeline. It is kept as long as the timeline is,
+/// for when its room is opened again.
 #[derive(Clone, Default)]
 pub(crate) struct Originals(Arc<Store>);
 
 struct Store {
-    loaded: Mutex<HashMap<OwnedEventId, Option<Original>>>,
+    loaded: Mutex<HashMap<OwnedEventId, Loaded>>,
     deleted: broadcast::Sender<OwnedEventId>,
     watch: OnceLock<EventHandlerDropGuard>,
 }
@@ -51,19 +62,34 @@ impl Default for Store {
 }
 
 impl Originals {
-    fn loaded(&self) -> MutexGuard<'_, HashMap<OwnedEventId, Option<Original>>> {
+    fn loaded(&self) -> MutexGuard<'_, HashMap<OwnedEventId, Loaded>> {
         self.0.loaded.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `None` if `id` was neither loaded nor deleted.
+    /// `None` if `id` was neither loaded nor deleted, `Some(None)` if there is
+    /// nothing to show of it, or not yet.
     pub(crate) fn get(&self, id: &EventId) -> Option<Option<Original>> {
-        self.loaded().get(id).cloned()
+        self.loaded().get(id).map(|loaded| match loaded {
+            Loaded::Ready(original) => Some(Original::clone(original)),
+            Loaded::Gone | Loaded::Failed => None,
+        })
     }
 
     /// Takes down what was loaded. A message that was deleted meanwhile stays
     /// deleted, whatever a slow load brings.
-    pub(crate) fn add(&self, id: OwnedEventId, original: Option<Original>) {
-        self.loaded().entry(id).or_insert(original);
+    pub(crate) fn add(&self, id: OwnedEventId, loaded: Loaded) {
+        let mut all = self.loaded();
+        if !matches!(all.get(&id), Some(Loaded::Ready(_) | Loaded::Gone)) {
+            all.insert(id, loaded);
+        }
+    }
+
+    /// The ones that failed to load.
+    pub(crate) fn failed(&self) -> Vec<OwnedEventId> {
+        let failed = |(id, loaded): (&OwnedEventId, &Loaded)| {
+            matches!(loaded, Loaded::Failed).then(|| id.clone())
+        };
+        self.loaded().iter().filter_map(failed).collect()
     }
 
     /// The messages that get deleted from now on. Draw their quotes again.
@@ -84,7 +110,7 @@ impl Originals {
                     async move {
                         let id = event.redacts.or(event.content.redacts);
                         if let (Some(originals), Some(id)) = (store, id) {
-                            originals.loaded().insert(id.clone(), None);
+                            originals.loaded().insert(id.clone(), Loaded::Gone);
                             // An error means no timeline is open.
                             let _ = originals.0.deleted.send(id);
                         }
@@ -97,12 +123,32 @@ impl Originals {
 }
 
 /// Loads a message from the local cache if it is there, else from the server.
-pub(crate) async fn load(room: &Room, id: &EventId) -> Option<Original> {
-    let event = room
-        .load_or_fetch_event(id, None)
-        .await
-        .inspect_err(|err| warn!(%id, "loading the quoted message failed: {err:#}"))
-        .ok()?;
+pub(crate) async fn load(room: &Room, id: &EventId) -> Loaded {
+    let event = match room.load_or_fetch_event(id, None).await {
+        Ok(event) => event,
+        Err(err) => {
+            warn!(%id, "loading the quoted message failed: {err:#}");
+            return if is_final(&err) {
+                Loaded::Gone
+            } else {
+                Loaded::Failed
+            };
+        }
+    };
+    match original(room, id, event).await {
+        Some(original) => Loaded::Ready(Box::new(original)),
+        None => Loaded::Gone,
+    }
+}
+
+/// Whether the server has said that it does not have the message or does not
+/// hand it out.
+fn is_final(err: &matrix_sdk::Error) -> bool {
+    err.as_client_api_error()
+        .is_some_and(|err| matches!(err.status_code.as_u16(), 403 | 404 | 410))
+}
+
+async fn original(room: &Room, id: &EventId, event: TimelineEvent) -> Option<Original> {
     let sender: OwnedUserId = event.raw().get_field("sender").ok()??;
     let timestamp: MilliSecondsSinceUnixEpoch =
         event.raw().get_field("origin_server_ts").ok()??;

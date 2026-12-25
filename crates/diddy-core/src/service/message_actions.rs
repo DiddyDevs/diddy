@@ -29,7 +29,7 @@ use tracing::{debug, warn};
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
 use crate::outgoing::{Outgoing, text_content};
-use crate::quotes;
+use crate::quotes::{self, Loaded};
 use crate::timeline::{NameCache, TimelineUpdate};
 use crate::trust;
 
@@ -521,6 +521,7 @@ impl Core {
         let (on_loaded, loaded) = async_channel::unbounded();
         let mut deleted = names.deleted_originals();
         let mut retention = self.watch_retention(room).await;
+        let mut connected = self.inner.connected.subscribe();
         let snapshot = names.map_items(items.iter()).await;
         self.load_originals(&mut names, &on_loaded);
         let (room, root) = (room_id.to_string(), root.to_string());
@@ -555,6 +556,11 @@ impl Core {
                         continue;
                     }
                     TimelineUpdate::Diffs(diffs)
+                }
+                Ok(()) = connected.changed() => {
+                    names.want_failed_originals();
+                    self.load_originals(&mut names, &on_loaded);
+                    continue;
                 }
                 Ok(id) = deleted.recv() => {
                     let diffs = names.show_original(&items, &id).await;
@@ -602,16 +608,27 @@ impl Core {
         let room = names.room().clone();
         let semaphore = self.inner.reply_fetches.clone();
         let loaded = loaded.clone();
+        let connected = self.inner.connected.subscribe();
         self.spawn(async move {
             futures_util::stream::iter(wanted)
                 .for_each_concurrent(4, |id| {
                     let (room, originals) = (room.clone(), originals.clone());
                     let (semaphore, loaded) = (semaphore.clone(), loaded.clone());
+                    let mut connected = connected.clone();
                     async move {
                         let Ok(_permit) = semaphore.acquire_owned().await else {
                             return;
                         };
-                        let original = quotes::load(&room, &id).await;
+                        let original = loop {
+                            connected.mark_unchanged();
+                            let original = quotes::load(&room, &id).await;
+                            // Over a connection that was lost, while there is a new one already.
+                            let again = matches!(original, Loaded::Failed)
+                                && connected.has_changed().unwrap_or(false);
+                            if !again {
+                                break original;
+                            }
+                        };
                         originals.add(id.clone(), original);
                         let _ = loaded.try_send(id);
                     }

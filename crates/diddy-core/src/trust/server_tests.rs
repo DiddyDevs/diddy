@@ -548,6 +548,56 @@ async fn a_quote_is_emptied_when_its_original_is_deleted() {
     assert!(originals.get(&id).unwrap().is_none());
 }
 
+/// The connection was gone when the room was opened: the quote comes once it is back.
+#[tokio::test]
+async fn a_quote_that_failed_to_load_is_asked_for_again() {
+    let talk = Talk::new().await;
+    let mut replies = Vec::new();
+    for id in ["later", "gone"] {
+        let mut reply = message(&format!("$reply-to-{id}:example.org"), 5_000);
+        let original = json!({ "event_id": format!("${id}:example.org") });
+        reply["content"]["m.relates_to"] = json!({ "m.in_reply_to": original });
+        replies.push(reply);
+    }
+    sync_room(&talk.server, &talk.bob, "1", &replies).await;
+    let room = joined_room(&talk.bob);
+    let timeline = room.timeline().await.unwrap();
+    let mut names = NameCache::new(room.clone());
+    let items = timeline.items().await;
+    let mut shown = names.map_items(items.iter()).await;
+
+    let not_found = json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." });
+    Mock::given(path_regex("/rooms/.*/event/.*gone"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(not_found))
+        .mount(talk.server.server())
+        .await;
+    let busy = Mock::given(path_regex("/rooms/.*/event/.*later"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount_as_scoped(talk.server.server())
+        .await;
+    let (wanted, originals) = names.take_wanted_originals();
+    assert_eq!(wanted.len(), 2);
+    for id in wanted {
+        originals.add(id.clone(), quotes::load(&room, &id).await);
+        replace(&mut shown, names.show_original(&items, &id).await);
+    }
+    assert_eq!(quote_marks(&shown), [None, None]);
+    drop(busy);
+
+    let original = message("$later:example.org", ENCRYPTED_SINCE + 1);
+    answer(&talk.server, "/rooms/.*/event/.*later", original).await;
+    names.want_failed_originals();
+    // Not the one the server does not have.
+    let (wanted, originals) = names.take_wanted_originals();
+    assert_eq!(wanted, ["$later:example.org"]);
+    originals.add(wanted[0].clone(), quotes::load(&room, &wanted[0]).await);
+    replace(&mut shown, names.show_original(&items, &wanted[0]).await);
+    let clear = Some(TrustReason::SentInClear);
+    assert_eq!(quote_marks(&shown), [Some(clear), None]);
+    names.want_failed_originals();
+    assert!(names.take_wanted_originals().0.is_empty());
+}
+
 #[tokio::test]
 async fn a_notification_has_the_mark_of_its_message() {
     let talk = Talk::new().await;
