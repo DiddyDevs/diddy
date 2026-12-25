@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "settings-the-left-page-stays-under-the-next"
+file = "views/settings/stack.rs"
+find = "self.leaves()"
+plant = "false"
+rule = "the page the user went to last is on top, over the way there"
+
+[[bug]]
+name = "settings-a-double-tap-opens-two-pages"
+file = "views/settings/stack.rs"
+find = "self.top() != Some(&page)"
+plant = "true"
+rule = "a page never lies directly on itself"
+
+[[bug]]
+name = "settings-an-old-slide-closes-the-new-page"
+file = "views/settings/stack.rs"
+find = "!self.nav.is_over(leaving)"
+plant = "self.open.is_empty()"
+rule = "the page the user went to last is on top, over the way there"

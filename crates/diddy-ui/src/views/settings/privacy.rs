@@ -8,7 +8,9 @@ use diddy_core::settings_sync::is_synced;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
+use super::cells::{Cell, Cells, End};
 use super::kit::{Tone, button, card, fs, hint, row_with, section};
+use super::layout::Screen;
 use super::{Page, SettingsView};
 use crate::components::v_flex;
 use crate::theme::ActiveTheme as _;
@@ -326,6 +328,91 @@ impl SettingsView {
     }
 }
 
+/// The page of a phone that has the control. `None` for what a phone's store does.
+pub fn screen_for(id: &str) -> Option<Screen> {
+    Some(match id {
+        "privacy-link-previews" => Screen::Chats,
+        "privacy-activity" => Screen::Privacy,
+        "privacy-notifications" => Screen::Notifications,
+        "privacy-message-keys" | "privacy-call-keys" => Screen::Trust,
+        "privacy-sounds" => Screen::Soundboard,
+        "privacy-diagnostics" => Screen::Diagnostics,
+        "privacy-local-data" => Screen::Storage,
+        "privacy-profile" => Screen::Profile,
+        _ => return None,
+    })
+}
+
+/// The overview on a phone: a list, and a page for each fact.
+impl SettingsView {
+    fn privacy_items(&self, cx: &gpui::App) -> Vec<Item> {
+        let settings = crate::settings::current(cx);
+        let state = self.state.read(cx);
+        items(
+            &settings,
+            state.core().message_verified_devices_only_in_force(),
+            state.message_trust_pending(settings.message_verified_devices_only),
+        )
+    }
+
+    pub(super) fn overview_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let items = self.privacy_items(cx);
+        GROUPS
+            .iter()
+            .map(|(title, ids)| {
+                let facts = ids
+                    .iter()
+                    .filter(|id| screen_for(id).is_some())
+                    .filter_map(|id| items.iter().find(|item| item.id == *id))
+                    .map(|item| {
+                        let id = item.id;
+                        Cell::new(id, item.title)
+                            .detail(Some(item.value.clone().into()))
+                            .end(End::Chevron)
+                            .on_press(cx.listener(move |this, _, window, cx| {
+                                this.push(Screen::Fact(id), window, cx)
+                            }))
+                    });
+                Cells::titled(diddy_i18n::text(title)).cells(facts.collect::<Vec<_>>())
+            })
+            .collect()
+    }
+
+    pub(super) fn fact_title(&self, id: &str, cx: &gpui::App) -> Option<&'static str> {
+        let items = self.privacy_items(cx);
+        items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.title)
+    }
+
+    pub(super) fn fact_cells(&self, id: &'static str, cx: &mut Context<Self>) -> Vec<Cells> {
+        let items = self.privacy_items(cx);
+        let Some(item) = items.into_iter().find(|item| item.id == id) else {
+            return Vec::new();
+        };
+        let mut groups = vec![
+            Cells::new()
+                .cell(Cell::new("fact", item.value))
+                .note(item.detail)
+                .note(item.scope),
+        ];
+        groups.extend(screen_for(id).map(|screen| {
+            Cells::new().cell(
+                Cell::new(
+                    "fact-page",
+                    diddy_i18n::t!("Open {{name}}", name = screen.title()),
+                )
+                .color(cx.theme().primary)
+                .on_press(
+                    cx.listener(move |this, _, window, cx| this.push(screen.clone(), window, cx)),
+                ),
+            )
+        }));
+        groups
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use diddy_core::settings::NotificationContent;
@@ -457,6 +544,18 @@ mod tests {
         grouped.sort_unstable();
         all.sort_unstable();
         assert_eq!(grouped, all);
+    }
+
+    #[test]
+    fn a_phone_leaves_out_only_the_updates() {
+        for item in items(&Settings::default(), false, false) {
+            assert_eq!(
+                screen_for(item.id).is_none(),
+                item.id == "privacy-updates",
+                "{}",
+                item.id
+            );
+        }
     }
 
     #[test]

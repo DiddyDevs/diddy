@@ -113,6 +113,38 @@ pub fn choose(
     );
 }
 
+/// Which icon has the mark in the picker. A phone's system changes it only once the user has
+/// closed its message, so the choice is marked at once and goes back if the system refuses.
+#[derive(Clone, Debug, Default)]
+pub struct IconChoice {
+    asked: Option<&'static str>,
+    /// Counts the choices, so that the answer to an earlier one does not end a later one.
+    turn: u64,
+}
+
+impl IconChoice {
+    /// The mark goes to `id`. Hand the turn to [`Self::answered`].
+    pub fn choose(&mut self, id: &'static str) -> u64 {
+        self.asked = Some(id);
+        self.turn += 1;
+        self.turn
+    }
+
+    /// The system has changed the icon or refused to. Whether the choice was the latest.
+    pub fn answered(&mut self, turn: u64) -> bool {
+        let latest = turn == self.turn;
+        if latest {
+            self.asked = None;
+        }
+        latest
+    }
+
+    /// The marked icon while the system shows `current`.
+    pub fn shown(&self, current: &'static str) -> &'static str {
+        self.asked.unwrap_or(current)
+    }
+}
+
 /// Calls `apply` with the chosen icon now and whenever the choice changes.
 pub fn observe(cx: &mut App, mut apply: impl FnMut(&'static AppIcon, bool, &mut App) + 'static) {
     let mut chosen = current(cx);
@@ -135,8 +167,11 @@ pub fn previews() -> Vec<Arc<RenderImage>> {
         .collect()
 }
 
-/// 44 logical pixels, sharp on a 2× screen.
-const PREVIEW_SIDE: u32 = 88;
+/// 44 logical pixels on a 2× screen, and 60 on the 3× screen of a phone.
+const PREVIEW_SIDE: u32 = if cfg!(target_os = "ios") { 180 } else { 88 };
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {

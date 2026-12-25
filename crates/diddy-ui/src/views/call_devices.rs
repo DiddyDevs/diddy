@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{AudioDevices, CAMERA_CAPTURE_AVAILABLE, MediaDevice};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Window, div, px};
+use gpui::{AnyElement, App, Context, Window, div, px};
 
 use crate::components::{Button, h_flex, v_flex};
 use crate::settings as prefs;
@@ -111,7 +111,7 @@ impl DevicePicker {
         cx.notify();
     }
 
-    fn select(&mut self, kind: CallDeviceKind, id: Option<String>, cx: &mut Context<Self>) {
+    pub fn select(&mut self, kind: CallDeviceKind, id: Option<String>, cx: &mut Context<Self>) {
         self.expanded = None;
         if self.switching || prefs::get(cx).call_devices.device(kind) == id.as_deref() {
             cx.notify();
@@ -257,7 +257,43 @@ impl DevicePicker {
     }
 }
 
+/// The devices of one kind as a choice.
+pub(super) struct DeviceChoice {
+    /// The ID, `None` for what the system uses, and the name.
+    pub choices: Vec<(Option<String>, String)>,
+    pub selected: Option<usize>,
+    pub error: Option<String>,
+}
+
 impl DevicePicker {
+    /// What the settings of a phone offer, which draw it themselves.
+    pub fn options(&self, kind: CallDeviceKind, cx: &App) -> DeviceChoice {
+        let default = KINDS
+            .iter()
+            .find(|(of, _, _)| *of == kind)
+            .map_or("", |(_, _, default)| default);
+        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
+        let available = match list {
+            Some(Ok(devices)) => devices,
+            _ => &[],
+        };
+        let options = device_options(available, default);
+        let set = prefs::get(cx).call_devices.device(kind);
+        DeviceChoice {
+            selected: options
+                .iter()
+                .position(|option| option.id.as_deref() == set),
+            choices: options
+                .into_iter()
+                .map(|option| (option.id, option.label))
+                .collect(),
+            error: match list {
+                Some(Err(error)) => Some(error.to_owned()),
+                _ => self.error.clone(),
+            },
+        }
+    }
+
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected_of = |kind| prefs::get(cx).call_devices.device(kind).map(str::to_owned);

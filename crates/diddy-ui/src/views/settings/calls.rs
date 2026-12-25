@@ -4,15 +4,19 @@
 use diddy_audio::AppSound;
 use diddy_core::settings::{AgentMute, InputMode, NoiseSuppressionLevel};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, PathPromptOptions, Window, div, px};
+use gpui::{AnyElement, Context, PathPromptOptions, SharedString, Window, div, px};
 
 use super::SettingsView;
+use super::cells::{self, Cell, Cells};
 use super::kit::{self, Tone, button, card, hint, row, section, segmented, switch, switch_row};
+use super::layout::Setting;
+use super::rows::{Look, Row, switch_cell};
 use crate::audio::Audio;
-use crate::components::{IconButton, Toggle, h_flex};
+use crate::components::{IconButton, h_flex, icon};
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::soundboard_hotkeys_model::hotkey_from_press;
+use crate::theme::ActiveTheme as _;
 
 /// A sound of the settings list with its title and description.
 struct SoundRow {
@@ -146,9 +150,6 @@ const CONTROLS: [SoundRow; 11] = [
     },
 ];
 
-/// The switch for MSC4153's strict key exchange in calls.
-pub const VERIFIED_ONLY_TITLE: &str = diddy_i18n::t_mark!("Only verified devices");
-
 /// The description of the calls switch; `forced` by the same switch for
 /// messages, which also drops keys from unverified devices.
 pub fn calls_verified_description(on: bool, forced: bool) -> String {
@@ -187,87 +188,195 @@ pub enum HotkeyTarget {
 }
 
 impl SettingsView {
+    pub(super) fn calls_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let s = prefs::current(cx);
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::NoiseSuppression => row
+                .note(diddy_i18n::t!(
+                    "Removes background noise such as keyboard, fan and room noise from your microphone."
+                ))
+                .switch("noise-suppression", s.noise_suppression, |v, _, cx| {
+                    prefs::edit(cx, |s| s.noise_suppression = v)
+                }),
+            Setting::VoiceProcessing => row
+                .note(diddy_i18n::t!(
+                    "Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones."
+                ))
+                .switch("voice-processing", s.voice_processing, |v, _, cx| {
+                    prefs::edit(cx, |s| s.voice_processing = v)
+                }),
+            Setting::NoiseStrength => row
+                .note(diddy_i18n::t!(
+                    "Strong also removes keyboard clicks, music and loud room noise, but can make your voice sound less natural."
+                ))
+                .choice(
+                    "noise-suppression-level",
+                    Look::Segments,
+                    [diddy_i18n::t!("Standard"), diddy_i18n::t!("Strong")],
+                    Some(usize::from(
+                        s.noise_suppression_level == NoiseSuppressionLevel::Strong,
+                    )),
+                    |index, _, cx| {
+                        prefs::edit(cx, |s| {
+                            s.noise_suppression_level = if index == 1 {
+                                NoiseSuppressionLevel::Strong
+                            } else {
+                                NoiseSuppressionLevel::Standard
+                            }
+                        })
+                    },
+                ),
+            Setting::EchoCancellation => row
+                .note(diddy_i18n::t!(
+                    "Stops others from hearing their own voice back when you use speakers instead of headphones."
+                ))
+                .switch("echo-cancellation", s.echo_cancellation, |v, _, cx| {
+                    prefs::edit(cx, |s| s.echo_cancellation = v)
+                }),
+            Setting::AutoMicVolume => row
+                .note(diddy_i18n::t!(
+                    "Raises a quiet microphone to a normal speaking level."
+                ))
+                .switch("auto-mic-volume", s.automatic_mic_volume, |v, _, cx| {
+                    prefs::edit(cx, |s| s.automatic_mic_volume = v)
+                }),
+            Setting::CallTrust => {
+                let forced = self
+                    .state
+                    .read(cx)
+                    .core()
+                    .message_verified_devices_only_in_force();
+                let on = s.call_verified_devices_only || forced;
+                row.note(calls_verified_description(on, forced)).switch_unless(
+                    forced,
+                    "call-verified-devices-only",
+                    on,
+                    |v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v),
+                )
+            }
+            Setting::Device(kind) => {
+                let options = self.devices.read(cx).options(kind, cx);
+                let picker = self.devices.clone();
+                let ids: Vec<_> = options.choices.iter().map(|(id, _)| id.clone()).collect();
+                row.choice(
+                    "call-device",
+                    Look::Menu,
+                    options.choices.into_iter().map(|(_, label)| label),
+                    options.selected,
+                    move |index, _, cx| {
+                        if let Some(id) = ids.get(index).cloned() {
+                            picker.update(cx, |picker, cx| picker.select(kind, id, cx));
+                        }
+                    },
+                )
+                .error(options.error.map(Into::into))
+            }
+            Setting::SoundVolume => row
+                .note(diddy_i18n::t!(
+                    "App sounds and the soundboard, as you hear them."
+                ))
+                .own(volume_control(s.sound_volume)),
+            _ => return None,
+        })
+    }
+
+    /// The volume of the app's sounds on a phone.
+    pub(super) fn volume_cell(&self, window: &mut Window, cx: &mut Context<Self>) -> Cell {
+        let end = |glyph| Some(icon(glyph, px(20.)).into_any_element());
+        let volume = f32::from(prefs::get(cx).sound_volume);
+        Cell::own(
+            "sound-volume",
+            cells::slider(
+                cx,
+                window,
+                "sound-volume-slider",
+                volume,
+                (0., 100., 5.),
+                end(Icon::VolumeMute),
+                end(Icon::VolumeHigh),
+                None,
+                |value, _, cx| prefs::edit(cx, |s| s.sound_volume = value as u8),
+            ),
+        )
+    }
+
+    /// What a phone shows of a sound in the list: its own file, or that it is off.
+    pub(super) fn sound_value(&self, sound: AppSound, cx: &gpui::App) -> SharedString {
+        let custom = cx
+            .try_global::<Audio>()
+            .and_then(|audio| audio.custom_sounds.name(sound));
+        if !prefs::get(cx).sound_enabled(sound.id()) {
+            diddy_i18n::t!("Off").into()
+        } else {
+            custom.map_or_else(|| diddy_i18n::t!("Standard").into(), Into::into)
+        }
+    }
+
+    /// One sound on a phone: whether it plays, how it sounds, and an own file for it.
+    pub(super) fn sound_cells(&self, sound: AppSound, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let custom = cx
+            .try_global::<Audio>()
+            .and_then(|audio| audio.custom_sounds.name(sound));
+        let description = MESSAGES
+            .iter()
+            .chain(&CALLS)
+            .chain(&CONTROLS)
+            .find(|row| row.sound == sound)
+            .map_or("", |row| row.description);
+        let play = Cells::new()
+            .cell(switch_cell(
+                "sound-enabled",
+                diddy_i18n::t!("Play this sound"),
+                prefs::get(cx).sound_enabled(sound.id()),
+                false,
+                move |on, _, cx| prefs::edit(cx, |s| s.set_sound_enabled(sound.id(), on)),
+            ))
+            .cell(
+                Cell::new("sound-play", diddy_i18n::t!("Listen"))
+                    .color(theme.primary)
+                    .on_press(move |_, _, cx| {
+                        if let Some(audio) = cx.try_global::<Audio>() {
+                            audio.player.audition(sound);
+                        }
+                    }),
+            )
+            .note(diddy_i18n::text(description));
+        let mut own = Cells::titled(diddy_i18n::t!("Tone")).cell(
+            Cell::new("sound-replace", diddy_i18n::t!("Choose an own sound…"))
+                .color(theme.primary)
+                .detail(custom.clone().map(Into::into))
+                .on_press(cx.listener(move |this, _, _, cx| this.replace_sound(sound, cx))),
+        );
+        if custom.is_some() {
+            own = own.cell(
+                Cell::new("sound-reset", diddy_i18n::t!("Use the standard sound"))
+                    .color(theme.primary)
+                    .on_press(cx.listener(move |this, _, _, cx| this.reset_sound(sound, cx))),
+            );
+        }
+        vec![play, own.error(self.sound_errors.get(&sound).cloned())]
+    }
+
     pub(super) fn calls_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let s = prefs::current(cx);
 
-        let mut rows = vec![
-            switch_row(
-                cx,
-                "noise-suppression",
-                diddy_i18n::t!("Noise suppression"),
-                Some(diddy_i18n::t!(
-                    "Removes background noise such as keyboard, fan and room noise from your microphone."
-                )),
-                s.noise_suppression,
-                |v, _, cx| prefs::edit(cx, |s| s.noise_suppression = v),
-            ),
-            switch_row(
-                cx,
-                "voice-processing",
-                diddy_i18n::t!("Voice processing"),
-                Some(diddy_i18n::t!(
-                    "Echo cancellation, noise suppression and auto gain, for calls on speakers instead of headphones."
-                )),
-                s.voice_processing,
-                |v, _, cx| prefs::edit(cx, |s| s.voice_processing = v),
-            ),
-        ];
-        // The strength only matters while some noise suppression runs.
-        if s.voice().suppresses_noise() {
-            let strong = s.noise_suppression_level == NoiseSuppressionLevel::Strong;
-            let level = segmented(
-                cx,
-                "noise-suppression-level",
-                &[diddy_i18n::t!("Standard"), diddy_i18n::t!("Strong")],
-                usize::from(strong),
-                |index, _, cx| {
-                    prefs::edit(cx, |s| {
-                        s.noise_suppression_level = if index == 1 {
-                            NoiseSuppressionLevel::Strong
-                        } else {
-                            NoiseSuppressionLevel::Standard
-                        }
-                    })
-                },
-            );
-            rows.push(row(
-                cx,
-                diddy_i18n::t!("Noise suppression strength"),
-                Some(
-                    diddy_i18n::t!("Strong also removes keyboard clicks, music and loud room noise, but can make your voice sound less natural.")
-                        .into(),
-                ),
-                Some(level),
-            ));
-        }
-        // Voice processing includes echo cancellation and automatic gain, so
-        // their switches only show while it is off.
-        if !s.voice_processing {
-            rows.push(switch_row(
-                cx,
-                "echo-cancellation",
-                diddy_i18n::t!("Echo cancellation"),
-                Some(
-                    diddy_i18n::t!("Stops others from hearing their own voice back when you use speakers instead of headphones."),
-                ),
-                s.echo_cancellation,
-                |v, _, cx| prefs::edit(cx, |s| s.echo_cancellation = v),
-            ));
-            rows.push(switch_row(
-                cx,
-                "auto-mic-volume",
-                diddy_i18n::t!("Automatic mic volume"),
-                Some(diddy_i18n::t!(
-                    "Raises a quiet microphone to a normal speaking level."
-                )),
-                s.automatic_mic_volume,
-                |v, _, cx| prefs::edit(cx, |s| s.automatic_mic_volume = v),
-            ));
-        }
+        let rows = self.desktop_rows(
+            &[
+                Setting::NoiseSuppression,
+                Setting::VoiceProcessing,
+                Setting::NoiseStrength,
+                Setting::EchoCancellation,
+                Setting::AutoMicVolume,
+            ],
+            window,
+            cx,
+        );
         let calls = section(diddy_i18n::t!("Calls"), vec![card(cx, rows)]);
         let devices = section(
             diddy_i18n::t!("Microphone, speakers & camera"),
@@ -279,39 +388,15 @@ impl SettingsView {
                         cx,
                         diddy_i18n::t!("Volumes of people"),
                         Some(
-                            if crate::state::on_phone(cx) {
-                                diddy_i18n::t!("Hold a finger on a person in a call to set how loud they are for you. It lasts until you leave the call.")
-                            } else {
-                                diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.")
-                            }
-                            .into(),
+                            diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.").into(),
                         ),
                         None,
                     ),
                 ],
             )],
         );
-        let forced = self
-            .state
-            .read(cx)
-            .core()
-            .message_verified_devices_only_in_force();
-        let verified_only = s.call_verified_devices_only || forced;
-        let switch = Toggle::new("call-verified-devices-only", verified_only)
-            .disabled(forced)
-            .on_change(|v, _, cx| prefs::edit(cx, |s| s.call_verified_devices_only = v));
-        let encryption = section(
-            diddy_i18n::t!("Encryption"),
-            vec![card(
-                cx,
-                vec![row(
-                    cx,
-                    diddy_i18n::text(VERIFIED_ONLY_TITLE),
-                    Some(calls_verified_description(verified_only, forced).into()),
-                    Some(switch.into_any_element()),
-                )],
-            )],
-        );
+        let encryption = self.desktop_rows(&[Setting::CallTrust], window, cx);
+        let encryption = section(diddy_i18n::t!("Encryption"), vec![card(cx, encryption)]);
 
         // Push to talk.
         let ptt = s.input_mode == InputMode::PushToTalk;
@@ -442,10 +527,8 @@ impl SettingsView {
             section(title, vec![card(cx, rows)])
         };
         let soundboard = self.soundboard_section(cx);
-        let volume = section(
-            diddy_i18n::t!("Sounds"),
-            vec![card(cx, vec![volume_row(cx, prefs::get(cx).sound_volume)])],
-        );
+        let volume = self.desktop_rows(&[Setting::SoundVolume], window, cx);
+        let volume = section(diddy_i18n::t!("Sounds"), vec![card(cx, volume)]);
         let sounds_messages = sounds(
             self,
             diddy_i18n::t!("Sounds: Messages"),
@@ -750,13 +833,13 @@ pub fn format_hotkey(key: &str) -> String {
 }
 
 /// How loud the app sounds and the soundboard are to us.
-fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
+fn volume_control(volume: u8) -> gpui::Div {
     let step = |key: &'static str, glyph: Icon, label: &'static str, next: u8| {
         IconButton::new(key, glyph, label)
             .disabled(next == volume)
             .on_click(move |_, _, cx| prefs::edit(cx, |s| s.sound_volume = next))
     };
-    let controls = h_flex()
+    h_flex()
         .gap(px(4.))
         .child(step(
             "sound-quieter",
@@ -776,13 +859,7 @@ fn volume_row(cx: &gpui::App, volume: u8) -> AnyElement {
             Icon::Plus,
             diddy_i18n::t!("Louder"),
             volume.saturating_add(10).min(100),
-        ));
-    row(
-        cx,
-        diddy_i18n::t!("Sound volume"),
-        Some(diddy_i18n::t!("App sounds and the soundboard, as you hear them.").into()),
-        Some(controls.into_any_element()),
-    )
+        ))
 }
 
 /// A row's description: the error of the last replacement, else the sound's

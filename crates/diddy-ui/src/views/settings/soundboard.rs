@@ -9,9 +9,13 @@ use std::collections::HashMap;
 
 use super::SettingsView;
 use super::calls::{HotkeyTarget, format_hotkey};
+use super::cells::{self, Cell, Cells, End};
 use super::kit::{
     self, Tone, button, card, error_line, field, row, row_with, section_with, switch_row,
 };
+use super::layout::Screen;
+use super::phone::Ask;
+use super::rows::switch_cell;
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{IconButton, InputEvent, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{EmojiPicker, EmojiPickerEvent};
@@ -214,7 +218,7 @@ impl SettingsView {
             TextInput::new(window, cx)
                 .kind(FieldKind::Name)
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         input.update(cx, |input, cx| input.set_value(name, window, cx));
         cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
@@ -444,10 +448,7 @@ impl SettingsView {
             Icon::Play,
             diddy_i18n::t!("Play"),
         )
-        .on_click(move |_, _, cx| {
-            let audio = cx.global::<Audio>();
-            audio.player.play_clip(&audio.soundboard, id);
-        });
+        .on_click(move |_, _, cx| play_clip(id, cx));
         let step = |cx: &mut Context<Self>,
                     key: &'static str,
                     glyph: Icon,
@@ -682,4 +683,284 @@ impl SettingsView {
             _ => return None,
         })
     }
+}
+
+/// The soundboard on a phone: a list of the sounds, and a page for each.
+impl SettingsView {
+    fn known_clip(&self, id: ClipId) -> Option<&Clip> {
+        self.soundboard
+            .clips
+            .as_ref()?
+            .iter()
+            .find(|clip| clip.id == id)
+    }
+
+    pub(super) fn clip_count(&self) -> Option<usize> {
+        self.soundboard.clips.as_ref().map(Vec::len)
+    }
+
+    pub(super) fn clip_name(&self, id: ClipId) -> Option<String> {
+        self.known_clip(id).map(|clip| clip.name.clone())
+    }
+
+    pub(super) fn soundboard_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let missing = soundboard_sync::missing(cx);
+        let mut list = Cells::new();
+        match &self.soundboard.clips {
+            None => {
+                list = list.cell(
+                    Cell::new("clips-loading", diddy_i18n::t!("Loading sounds…")).end(End::Busy),
+                )
+            }
+            Some(clips) if clips.is_empty() && missing.is_empty() => {
+                list = list
+                    .cell(Cell::new("clips-none", diddy_i18n::t!("No sounds yet")))
+                    .note(diddy_i18n::t!(
+                        "Add short clips and play them for everyone from a call."
+                    ))
+            }
+            Some(clips) => {
+                let clips: Vec<_> = clips.iter().map(|clip| self.clip_cell(clip, cx)).collect();
+                list = list.cells(clips);
+            }
+        }
+        for sound in &missing {
+            let download = if soundboard_sync::is_downloading(&sound.path, cx) {
+                End::Busy
+            } else {
+                let path = sound.path.clone();
+                End::Own(cells::word(
+                    "clip-download",
+                    diddy_i18n::t!("Download"),
+                    true,
+                    &theme,
+                    move |_, _, cx| soundboard_sync::download(vec![path.clone()], cx),
+                ))
+            };
+            list = list.cell(
+                Cell::new(
+                    SharedString::from(format!("clip-missing-{}", sound.path)),
+                    sound.name.clone(),
+                )
+                .detail(Some(diddy_i18n::t!("Not downloaded").into()))
+                .end(download),
+            );
+        }
+        let add = Cell::new("clip-add", diddy_i18n::t!("Add sound"));
+        let mut more = Cells::new().cell(if self.soundboard.busy {
+            add.end(End::Busy)
+        } else {
+            add.color(theme.primary)
+                .on_press(cx.listener(|this, _, _, cx| this.add_clips(cx)))
+        });
+        more = more.cell(
+            Cell::new("clip-myinstants", diddy_i18n::t!("Import from MyInstants"))
+                .color(theme.primary)
+                .on_press(|_, window, cx| {
+                    window.dispatch_action(Box::new(OpenMyInstantsImport), cx)
+                }),
+        );
+        if missing.len() > 1 {
+            let paths: Vec<String> = missing.iter().map(|sound| sound.path.clone()).collect();
+            more = more.cell(
+                Cell::new(
+                    "clip-download-all",
+                    diddy_i18n::t!("Download all ({{count}})", count = missing.len()),
+                )
+                .color(theme.primary)
+                .on_press(move |_, _, cx| soundboard_sync::download(paths.clone(), cx)),
+            );
+        }
+        let more = more
+            .note(diddy_i18n::text(CLIP_FORMATS))
+            .error(self.soundboard.error.clone());
+        vec![list, more, self.auto_download_cells(cx)]
+    }
+
+    fn clip_cell(&self, clip: &Clip, cx: &mut Context<Self>) -> Cell {
+        let id = clip.id;
+        let play = IconButton::new(
+            ("clip-play", id.as_u128() as u64),
+            Icon::Play,
+            diddy_i18n::t!("Play"),
+        )
+        .on_click(move |_, _, cx| play_clip(id, cx));
+        let sign = div()
+            .text_size(px(24.))
+            .line_height(px(29.))
+            .children(clip.emoji.clone())
+            .when(clip.emoji.is_none(), |el| {
+                el.child(icon(Icon::VolumeHigh, px(22.)).color(cx.theme().muted_foreground))
+            });
+        Cell::new(("clip", id.as_u128() as u64), clip.name.clone())
+            .picture(sign, 29.)
+            .detail(Some(duration_label(clip).into()))
+            .end(End::Own(
+                h_flex()
+                    .child(play)
+                    .child(cells::chevron(cx.theme()))
+                    .into_any_element(),
+            ))
+            .on_press(
+                cx.listener(move |this, _, window, cx| this.push(Screen::Clip(id), window, cx)),
+            )
+    }
+
+    /// Downloading by itself makes this device contact MyInstants: that is asked first.
+    fn auto_download_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let on = prefs::get(cx).soundboard_auto_download;
+        let view = cx.weak_entity();
+        Cells::new()
+            .cell(switch_cell(
+                "soundboard-auto-download",
+                diddy_i18n::t!("Download synced sounds automatically"),
+                on,
+                false,
+                move |on, _, cx| {
+                    let set = move |on: bool, cx: &mut gpui::App| {
+                        prefs::edit(cx, |s| s.soundboard_auto_download = on);
+                        soundboard_sync::auto_download_changed(cx);
+                    };
+                    if !on {
+                        return set(false, cx);
+                    }
+                    view.update(cx, |this, cx| {
+                        this.ask(
+                            Ask::new(diddy_i18n::t!("Turn on"), move |_, _, cx| set(true, cx))
+                                .harmless()
+                                .title(diddy_i18n::t!("Connect to MyInstants by itself?"))
+                                .text(diddy_i18n::text(AUTO_DOWNLOAD_WARNING)),
+                            cx,
+                        )
+                    })
+                    .ok();
+                },
+            ))
+            .note(diddy_i18n::text(if on {
+                AUTO_DOWNLOAD_WARNING
+            } else {
+                AUTO_DOWNLOAD_OFF
+            }))
+            .error(soundboard_sync::download_error(cx).map(Into::into))
+    }
+
+    pub(super) fn clip_cells(
+        &self,
+        id: ClipId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let Some(clip) = self.known_clip(id).cloned() else {
+            return vec![Cells::new().note(diddy_i18n::t!("This sound is gone."))];
+        };
+        let name = clip.name.clone();
+        let name_cell = match &self.soundboard.edit {
+            Some(Edit::Rename(target, input)) if *target == id => {
+                let value = input.clone();
+                let save = cells::word(
+                    "clip-rename-save",
+                    diddy_i18n::t!("Save"),
+                    !self.soundboard.busy,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| {
+                        let name = value.read(cx).value().to_owned();
+                        this.change_clips(move |library| library.rename(id, &name), cx);
+                    }),
+                );
+                cells::field("clip-name", None, input.clone(), End::Own(save), &theme)
+            }
+            _ => Cell::new("clip-name", diddy_i18n::t!("Name"))
+                .value(Some(name.clone().into()))
+                .end(End::Chevron)
+                .on_press(cx.listener({
+                    let name = name.clone();
+                    move |this, _, window, cx| this.start_rename(id, name.clone(), window, cx)
+                })),
+        };
+        let mut look = Cells::new().cell(name_cell).cell(
+            Cell::new("clip-emoji", diddy_i18n::t!("Emoji"))
+                .value(Some(
+                    clip.emoji
+                        .clone()
+                        .unwrap_or_else(|| diddy_i18n::t!("None").to_owned())
+                        .into(),
+                ))
+                .end(End::Chevron)
+                .on_press(cx.listener(move |this, _, window, cx| this.pick_emoji(id, window, cx))),
+        );
+        if let Some(Edit::Emoji(target, picker)) = &self.soundboard.edit
+            && *target == id
+        {
+            look = look.cell(Cell::own("clip-emoji-picker", picker.clone()));
+        }
+        if clip.emoji.is_some() {
+            look = look.cell(
+                Cell::new("clip-emoji-remove", diddy_i18n::t!("Remove emoji"))
+                    .color(theme.danger)
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        this.change_clips(move |library| library.set_emoji(id, None), cx)
+                    })),
+            );
+        }
+        let end = |glyph| Some(icon(glyph, px(20.)).into_any_element());
+        let view = cx.weak_entity();
+        let volume = cells::slider(
+            cx,
+            window,
+            "clip-volume",
+            f32::from(clip.volume.min(100)),
+            (0., 100., f32::from(VOLUME_STEP)),
+            end(Icon::VolumeMute),
+            end(Icon::VolumeHigh),
+            None,
+            move |value, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.change_clips(move |library| library.set_volume(id, value as u8), cx)
+                })
+                .ok();
+            },
+        );
+        let source = clip.myinstants.clone();
+        let delete = Cell::new("clip-delete", diddy_i18n::t!("Delete"))
+            .color(theme.danger)
+            .on_press(cx.listener(move |this, _, _, cx| {
+                let source = source.clone();
+                this.ask(
+                    Ask::new(diddy_i18n::t!("Delete"), move |this, window, cx| {
+                        if this.soundboard.busy {
+                            return;
+                        }
+                        this.change_clips(move |library| library.delete(id), cx);
+                        // Gone on the other devices too.
+                        if let Some(source) = &source {
+                            soundboard_sync::sound_removed(source, cx);
+                        }
+                        this.go_back(window, cx);
+                    })
+                    .title(diddy_i18n::t!("Delete “{{name}}”?", name = name)),
+                    cx,
+                );
+            }));
+        vec![
+            Cells::new()
+                .cell(
+                    Cell::new("clip-listen", diddy_i18n::t!("Listen"))
+                        .color(theme.primary)
+                        .value(Some(duration_label(&clip).into()))
+                        .on_press(move |_, _, cx| play_clip(id, cx)),
+                )
+                .cell(Cell::own("clip-volume-cell", volume)),
+            look,
+            Cells::new()
+                .cell(delete)
+                .error(self.soundboard.error.clone()),
+        ]
+    }
+}
+
+fn play_clip(id: ClipId, cx: &mut gpui::App) {
+    let audio = cx.global::<Audio>();
+    audio.player.play_clip(&audio.soundboard, id);
 }

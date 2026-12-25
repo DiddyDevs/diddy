@@ -11,6 +11,7 @@ use gpui::{
     SharedString, Stateful, Window, canvas, div, point, px,
 };
 
+use super::cells::{self, pt};
 use super::search::text_matches;
 use crate::components::press::rounded_press_mark;
 use crate::components::{
@@ -62,6 +63,15 @@ pub fn card_fill(theme: &Theme) -> Hsla {
     blend(theme.background, theme.foreground, CARD_TINT)
 }
 
+/// The text size of a field in the settings, for [`TextInput::text_size`]: 17 points on a phone.
+pub fn field_size(cx: &App) -> f32 {
+    if crate::state::on_phone(cx) {
+        17. * 15. / 16.
+    } else {
+        13.
+    }
+}
+
 /// Text colour of a row's description.
 pub fn description_color(theme: &Theme) -> Hsla {
     theme.foreground.opacity(DESCRIPTION_OPACITY)
@@ -103,13 +113,27 @@ pub fn centered(column: gpui::Div) -> gpui::Div {
         .child(column.w(px(COLUMN_WIDTH)).min_w_0().mx(px(COLUMN_MARGIN)))
 }
 
-fn section_heading(title: SharedString) -> gpui::Div {
-    div()
-        .px(px(2.))
-        .text_size(fs(15.))
-        .line_height(fs(20.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(title)
+/// The title over a card: grey and small on a phone, as in the system's settings.
+#[derive(IntoElement)]
+struct Heading(SharedString);
+
+impl RenderOnce for Heading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if crate::state::on_phone(cx) {
+            return div()
+                .px(px(cells::MARGIN))
+                .text_size(pt(13.))
+                .line_height(pt(18.))
+                .text_color(cx.theme().muted_foreground)
+                .child(self.0);
+        }
+        div()
+            .px(px(2.))
+            .text_size(fs(15.))
+            .line_height(fs(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.0)
+    }
 }
 
 /// A title and, below it, the given elements (usually [`card`]s and
@@ -117,7 +141,7 @@ fn section_heading(title: SharedString) -> gpui::Div {
 pub fn section(title: impl Into<SharedString>, children: Vec<AnyElement>) -> AnyElement {
     v_flex()
         .gap(px(8.))
-        .child(section_heading(title.into()))
+        .child(Heading(title.into()))
         .children(children)
         .into_any_element()
 }
@@ -136,7 +160,7 @@ pub fn section_with(
                 .justify_between()
                 .gap(px(8.))
                 .pr(px(2.))
-                .child(section_heading(title.into()))
+                .child(Heading(title.into()))
                 .child(after),
         )
         .children(children)
@@ -149,7 +173,7 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     let mut group = v_flex()
         .w_full()
         .rounded(if theme.cell.is_some() {
-            radius::PANEL
+            px(cells::RADIUS)
         } else {
             radius::ROW
         })
@@ -179,10 +203,11 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
 
 /// Small grey text under a card.
 pub fn hint(cx: &App, text: impl Into<SharedString>) -> AnyElement {
+    let phone = crate::state::on_phone(cx);
     div()
-        .px(px(2.))
-        .text_size(fs(12.))
-        .line_height(fs(16.))
+        .px(px(if phone { cells::MARGIN } else { 2. }))
+        .text_size(if phone { pt(13.) } else { fs(12.) })
+        .line_height(if phone { pt(18.) } else { fs(16.) })
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
@@ -191,6 +216,7 @@ pub fn hint(cx: &App, text: impl Into<SharedString>) -> AnyElement {
 /// The title of a row over its description.
 fn row_text(cx: &App, title: SharedString, description: Option<SharedString>) -> gpui::Div {
     let theme = cx.theme();
+    let phone = crate::state::on_phone(cx);
     let searched = is_searched(&title);
     v_flex()
         .flex_1()
@@ -198,17 +224,23 @@ fn row_text(cx: &App, title: SharedString, description: Option<SharedString>) ->
         .gap(px(2.))
         .child(
             div()
-                .text_size(fs(13.))
-                .line_height(fs(18.))
-                .font_weight(FontWeight::MEDIUM)
+                .map(|el| {
+                    if phone {
+                        el.text_size(pt(17.)).line_height(pt(22.))
+                    } else {
+                        el.text_size(fs(13.))
+                            .line_height(fs(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                    }
+                })
                 .when(searched, |el| el.text_color(theme.primary))
                 .child(title),
         )
         .when_some(description, |el, description| {
             el.child(
                 div()
-                    .text_size(fs(12.))
-                    .line_height(fs(16.))
+                    .text_size(if phone { pt(13.) } else { fs(12.) })
+                    .line_height(if phone { pt(18.) } else { fs(16.) })
                     .text_color(description_color(theme))
                     .child(description),
             )
@@ -289,9 +321,14 @@ pub fn row_between(
     let row = v_flex()
         .w_full()
         .justify_center()
-        .min_h(fs(56.))
+        .map(|el| {
+            if crate::state::on_phone(cx) {
+                el.min_h(px(TOUCH_TARGET)).py(px(11.))
+            } else {
+                el.min_h(fs(56.)).py(px(12.))
+            }
+        })
         .px(px(16.))
-        .py(px(12.))
         .child(row_head(cx, before, title.clone(), description, after));
     marked(cx, &title, row).into_any_element()
 }
@@ -520,13 +557,20 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
     let theme = cx.theme();
     let row = h_flex()
         .w_full()
-        .h(fs(32.))
+        .h(if crate::state::on_phone(cx) {
+            gpui::Length::from(px(TOUCH_TARGET))
+        } else {
+            fs(32.).into()
+        })
         .px(px(10.))
         .rounded(radius::CONTROL)
         .overflow_hidden()
         .bg(theme.secondary)
         .text_size(fs(13.))
         .child(content);
+    let row = row.relative().when(crate::state::on_phone(cx), |el| {
+        el.child(cells::field_place(&input))
+    });
     FieldFrame::new(input, row).into_any_element()
 }
 
@@ -592,41 +636,6 @@ pub fn nav_group(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
     card(cx, rows)
 }
 
-/// The bar of a phone's sheet: the way back, the title in the middle, and "Done".
-pub fn sheet_bar(
-    back: Option<IconButton>,
-    title: impl Into<SharedString>,
-    actions: Vec<AnyElement>,
-    theme: &Theme,
-) -> gpui::Div {
-    const SIDE: f32 = 84.;
-    h_flex()
-        .flex_none()
-        .w_full()
-        .h(px(46.))
-        .px(px(6.))
-        .bg(theme.window)
-        .child(h_flex().flex_none().w(px(SIDE)).children(back))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_center()
-                .text_size(px(17.))
-                .line_height(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
-        )
-        .child(
-            h_flex()
-                .flex_none()
-                .w(px(SIDE))
-                .justify_end()
-                .children(actions),
-        )
-}
-
 /// A button that is only a word, in the bar of a sheet.
 pub fn text_button(
     id: &'static str,
@@ -654,29 +663,6 @@ pub fn sign(glyph: Icon, color: u32) -> gpui::Div {
         .rounded(px(7.))
         .bg(gpui::rgb(color))
         .child(icon(glyph, px(18.)).filled(true).color(gpui::white()))
-}
-
-/// The rows of a phone's list on one round card, with hairlines from where the text starts.
-pub fn sign_card(theme: &Theme, rows: Vec<AnyElement>) -> AnyElement {
-    v_flex()
-        .w_full()
-        .rounded(px(16.))
-        .overflow_hidden()
-        .bg(card_fill(theme))
-        .children(rows.into_iter().enumerate().map(|(index, row)| {
-            div().relative().child(row).when(index > 0, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(57.))
-                        .right_0()
-                        .h(px(1.))
-                        .bg(theme.border),
-                )
-            })
-        }))
-        .into_any_element()
 }
 
 /// Height of a sheet's header.
@@ -726,11 +712,12 @@ pub fn sheet_header(
 /// An error next to what caused it.
 pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
     let color = cx.theme().danger;
+    let phone = crate::state::on_phone(cx);
     h_flex()
         .items_start()
         .gap(px(6.))
-        .text_size(fs(12.))
-        .line_height(fs(16.))
+        .text_size(if phone { pt(13.) } else { fs(12.) })
+        .line_height(if phone { pt(18.) } else { fs(16.) })
         .text_color(color)
         .child(
             h_flex()

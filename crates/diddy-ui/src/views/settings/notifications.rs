@@ -3,17 +3,21 @@
 //! device.
 
 use diddy_core::settings::NotificationContent;
-use diddy_core::{CoreFuture, NotificationDefaults, NotifyMode, NotifyModes, NotifyTarget};
+use diddy_core::{CoreFuture, NotificationDefaults, NotifyMode, NotifyTarget};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
+use super::cells::{self, Cell, Cells, End};
 use super::kit::{
     self, Tone, button, card, error_line, fs, row, row_between, row_with, section_with, segmented,
     switch_row,
 };
+use super::layout::{Screen, Setting};
+use super::rows::{Look, Row, switch_cell};
 use super::{Page, SettingsView};
 use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_flex};
 use crate::icons::Icon;
+use crate::native::{Haptic, haptic};
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
@@ -29,40 +33,6 @@ fn mode_index(mode: NotifyMode) -> usize {
         .iter()
         .position(|candidate| *candidate == mode)
         .unwrap_or(usize::MAX)
-}
-
-/// How much of a message the notifications show, on this device.
-fn content_row(cx: &App, current: NotificationContent) -> AnyElement {
-    let labels = NotificationContent::ALL.map(|content| match content {
-        NotificationContent::Full => diddy_i18n::t!("Full preview"),
-        NotificationContent::SenderAndRoom => diddy_i18n::t!("Sender and room"),
-        NotificationContent::Minimal => diddy_i18n::t!("New message"),
-    });
-    let selected = NotificationContent::ALL
-        .iter()
-        .position(|content| *content == current)
-        .unwrap_or(0);
-    row(
-        cx,
-        diddy_i18n::t!("Notification Content"),
-        Some(
-            diddy_i18n::t!(
-                "{{description}} On this device only, for system and in-app notifications.",
-                description = current.description()
-            )
-            .into(),
-        ),
-        Some(segmented(
-            cx,
-            "notification-content",
-            &labels,
-            selected,
-            |index, _, cx| {
-                let content = NotificationContent::ALL[index];
-                prefs::edit(cx, move |s| s.notification_content = content);
-            },
-        )),
-    )
 }
 
 /// What the email notification row shows.
@@ -113,7 +83,17 @@ impl NotificationsState {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let keyword = cx.new(|cx| TextInput::new(window, cx).bare(true).text_size(13.));
+        let keyword = cx.new(|cx| {
+            let input = TextInput::new(window, cx)
+                .bare(true)
+                .text_size(kit::field_size(cx));
+            // On a phone there is no title over the field.
+            if crate::state::on_phone(cx) {
+                input.placeholder(diddy_i18n::t!("Add Keyword"))
+            } else {
+                input
+            }
+        });
         cx.subscribe_in(
             &keyword,
             window,
@@ -324,133 +304,152 @@ impl SettingsView {
         )
     }
 
-    /// A Sound / Silent / Off row for one push rule, showing its mode.
-    fn mode_row(
-        &self,
-        cx: &mut Context<Self>,
-        id: &'static str,
-        title: &'static str,
-        description: Option<SharedString>,
-        target: NotifyTarget,
-        modes: &NotifyModes,
-    ) -> AnyElement {
-        let switcher = self.mode_switcher(
-            cx,
-            id,
-            modes.get(target).map(mode_index),
-            move |this, index, cx| {
-                let mode = NotifyMode::ALL[index];
-                this.notification_change(
-                    Area::of(target),
-                    move |core| core.set_notify_mode(target, mode),
-                    cx,
-                );
-            },
-        );
-        row(cx, title, description, Some(switcher))
+    pub(super) fn notification_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let s = prefs::current(cx);
+        let phone = crate::state::on_phone(cx);
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::ShowNotifications => {
+                let (title, note) = if phone {
+                    (
+                        diddy_i18n::t!("Notifications"),
+                        diddy_i18n::t!("Messages, their sounds and call ringing on this device."),
+                    )
+                } else {
+                    (
+                        setting.title(),
+                        diddy_i18n::t!(
+                            "Desktop notifications, their sounds and call ringing on this device."
+                        ),
+                    )
+                };
+                Row::new(title).note(note).switch(
+                    "desktop-notifications",
+                    s.show_notifications,
+                    |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
+                )
+            }
+            // The page is about notifications already, and a long German word needs the room.
+            Setting::NotificationSound if phone => Row::new(diddy_i18n::t!("Sound")).switch(
+                "notification-sound",
+                s.notification_sounds,
+                |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
+            ),
+            Setting::NotificationSound => row
+                .note(diddy_i18n::t!("Play a sound when new messages arrive."))
+                .switch("notification-sound", s.notification_sounds, |v, _, cx| {
+                    prefs::edit(cx, |s| s.notification_sounds = v)
+                }),
+            // How much of a message the notifications show, on this device.
+            Setting::NotificationContent => row
+                .note(diddy_i18n::t!(
+                    "{{description}} On this device only, for system and in-app notifications.",
+                    description = s.notification_content.description()
+                ))
+                .choice(
+                    "notification-content",
+                    Look::Segments,
+                    NotificationContent::ALL.map(|content| match content {
+                        NotificationContent::Full => diddy_i18n::t!("Full preview"),
+                        NotificationContent::SenderAndRoom => diddy_i18n::t!("Sender and room"),
+                        NotificationContent::Minimal => diddy_i18n::t!("New message"),
+                    }),
+                    NotificationContent::ALL
+                        .iter()
+                        .position(|content| *content == s.notification_content),
+                    |index, _, cx| {
+                        let content = NotificationContent::ALL[index];
+                        prefs::edit(cx, move |s| s.notification_content = content);
+                    },
+                ),
+            Setting::Notify(target) => {
+                let state = self.state.read(cx);
+                let mode = state.notification_defaults.as_ref()?.modes.get(target);
+                let user_id = state.own_user_id().unwrap_or_default();
+                let fact = match target {
+                    NotifyTarget::MentionUserId => Some(user_id.to_owned()),
+                    NotifyTarget::ContainsDisplayName => state
+                        .profile(user_id)
+                        .map(|profile| format!("\"{}\"", profile.name())),
+                    NotifyTarget::ContainsUsername => Some(format!("\"{}\"", local_part(user_id))),
+                    _ => None,
+                };
+                let view = cx.weak_entity();
+                row.fact(fact.map(Into::into)).choice(
+                    notify_id(target),
+                    Look::Segments,
+                    MODES.map(diddy_i18n::text),
+                    mode.map(mode_index),
+                    move |index, _, cx| {
+                        view.update(cx, |this, cx| {
+                            let mode = NotifyMode::ALL[index];
+                            this.notification_change(
+                                Area::of(target),
+                                move |core| core.set_notify_mode(target, mode),
+                                cx,
+                            );
+                        })
+                        .ok();
+                    },
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    /// What decides whether anything arrives at all, at the top of the page.
+    pub(super) fn notifications_top(&mut self, _cx: &mut Context<Self>) -> Vec<AnyElement> {
+        Vec::new()
     }
 
     pub(super) fn notifications_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let s = prefs::current(cx);
         let defaults: Option<NotificationDefaults> =
             self.state.read(cx).notification_defaults.clone();
 
         // System.
-        let email_row = self.email_row(cx);
-        let mut system = vec![card(
-            cx,
-            vec![
-                switch_row(
-                    cx,
-                    "desktop-notifications",
-                    if crate::state::on_phone(cx) {
-                        diddy_i18n::t!("Notifications")
-                    } else {
-                        diddy_i18n::t!("Desktop Notifications")
-                    },
-                    Some(if crate::state::on_phone(cx) {
-                        diddy_i18n::t!("Messages, their sounds and call ringing on this device.")
-                    } else {
-                        diddy_i18n::t!(
-                            "Desktop notifications, their sounds and call ringing on this device."
-                        )
-                    }),
-                    s.show_notifications,
-                    |v, _, cx| prefs::edit(cx, |s| s.show_notifications = v),
-                ),
-                switch_row(
-                    cx,
-                    "notification-sound",
-                    diddy_i18n::t!("Notification Sound"),
-                    Some(diddy_i18n::t!("Play a sound when new messages arrive.")),
-                    s.notification_sounds,
-                    |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
-                ),
-                content_row(cx, s.notification_content),
-                email_row,
+        let mut rows = self.desktop_rows(
+            &[
+                Setting::ShowNotifications,
+                Setting::NotificationSound,
+                Setting::NotificationContent,
             ],
-        )];
+            window,
+            cx,
+        );
+        rows.push(self.email_row(cx));
+        let mut system = vec![card(cx, rows)];
         system.extend(self.area_error(Area::System, cx));
-        let system = kit::section(diddy_i18n::t!("System"), system);
+        let mut sections = self.notifications_top(cx);
+        sections.push(kit::section(diddy_i18n::t!("System"), system));
 
         let Some(defaults) = defaults else {
-            return vec![
-                system,
-                kit::hint(cx, diddy_i18n::t!("Sign in to choose what notifies you.")),
-            ];
+            sections.push(kit::hint(
+                cx,
+                diddy_i18n::t!("Sign in to choose what notifies you."),
+            ));
+            return sections;
         };
 
-        let modes = &defaults.modes;
-        let overrides = row(
+        let mut default_rows = self.desktop_rows(
+            &[
+                Setting::Notify(NotifyTarget::DirectChats),
+                Setting::Notify(NotifyTarget::DirectChatsEncrypted),
+                Setting::Notify(NotifyTarget::Rooms),
+                Setting::Notify(NotifyTarget::RoomsEncrypted),
+            ],
+            window,
+            cx,
+        );
+        default_rows.push(row(
             cx,
             diddy_i18n::t!("Per-room overrides"),
-            Some(
-                diddy_i18n::t!(
-                    "Room notification modes can be changed in each room's General settings."
-                )
-                .into(),
-            ),
+            Some(diddy_i18n::text(OVERRIDES).into()),
             Some(count_badge(cx, defaults.room_overrides)),
-        );
-        let default_rows = vec![
-            self.mode_row(
-                cx,
-                "default-direct",
-                diddy_i18n::t!("1-to-1 Chats"),
-                None,
-                NotifyTarget::DirectChats,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "default-direct-encrypted",
-                diddy_i18n::t!("1-to-1 Chats (Encrypted)"),
-                None,
-                NotifyTarget::DirectChatsEncrypted,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "default-group",
-                diddy_i18n::t!("Rooms"),
-                None,
-                NotifyTarget::Rooms,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "default-group-encrypted",
-                diddy_i18n::t!("Rooms (Encrypted)"),
-                None,
-                NotifyTarget::RoomsEncrypted,
-                modes,
-            ),
-            overrides,
-        ];
+        ));
         let mut all_messages = vec![card(cx, default_rows)];
         all_messages.extend(self.area_error(Area::Defaults, cx));
         let all_messages = section_with(
@@ -459,63 +458,17 @@ impl SettingsView {
             all_messages,
         );
 
-        let user_id = match &self.state.read(cx).session {
-            diddy_core::SessionState::LoggedIn { user_id, .. } => user_id.clone(),
-            _ => String::new(),
-        };
-        let display_name = self
-            .state
-            .read(cx)
-            .profile(&user_id)
-            .map(|profile| profile.name().to_owned());
-        let local_part = user_id
-            .trim_start_matches('@')
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        let mention_rows = vec![
-            self.mode_row(
-                cx,
-                "mention-user-id",
-                diddy_i18n::t!("Mention User ID"),
-                Some(user_id.clone().into()),
-                NotifyTarget::MentionUserId,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "mention-display-name",
-                diddy_i18n::t!("Contains Display Name"),
-                display_name.map(|name| format!("\"{name}\"").into()),
-                NotifyTarget::ContainsDisplayName,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "mention-username",
-                diddy_i18n::t!("Contains Username"),
-                Some(format!("\"{local_part}\"").into()),
-                NotifyTarget::ContainsUsername,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "mention-room",
-                diddy_i18n::t!("Mention @room"),
-                None,
-                NotifyTarget::MentionRoom,
-                modes,
-            ),
-            self.mode_row(
-                cx,
-                "contains-room",
-                diddy_i18n::t!("Contains @room"),
-                None,
-                NotifyTarget::ContainsRoom,
-                modes,
-            ),
-        ];
+        let mention_rows = self.desktop_rows(
+            &[
+                Setting::Notify(NotifyTarget::MentionUserId),
+                Setting::Notify(NotifyTarget::ContainsDisplayName),
+                Setting::Notify(NotifyTarget::ContainsUsername),
+                Setting::Notify(NotifyTarget::MentionRoom),
+                Setting::Notify(NotifyTarget::ContainsRoom),
+            ],
+            window,
+            cx,
+        );
         let mut mentions = vec![card(cx, mention_rows)];
         mentions.extend(self.area_error(Area::Mentions, cx));
         let mentions = section_with(diddy_i18n::t!("Mentions"), badge_legend(cx, true), mentions);
@@ -618,7 +571,202 @@ impl SettingsView {
             )],
         );
 
-        vec![system, all_messages, mentions, keywords, block]
+        sections.extend([all_messages, mentions, keywords, block]);
+        sections
+    }
+
+    /// The error of the last change about messages or mentions, on a phone.
+    pub(super) fn notify_error_cells(&self) -> Cells {
+        let error = self.notifications.error.as_ref();
+        Cells::new().error(
+            error
+                .filter(|(area, _)| matches!(area, Area::Defaults | Area::Mentions))
+                .map(|(_, error)| error.clone()),
+        )
+    }
+
+    /// How many rooms go their own way, on a phone.
+    pub(super) fn override_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let defaults = self.state.read(cx).notification_defaults.as_ref();
+        let cells = self.notify_error_cells();
+        let Some(defaults) = defaults else {
+            return cells.note(diddy_i18n::t!("Sign in to choose what notifies you."));
+        };
+        cells
+            .cell(
+                Cell::new("room-overrides", diddy_i18n::t!("Per-room overrides"))
+                    .value(Some(defaults.room_overrides.to_string().into())),
+            )
+            .note(diddy_i18n::text(OVERRIDES))
+    }
+
+    /// Notifications by mail, on a phone.
+    pub(super) fn email_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let title = diddy_i18n::t!("Email Notification");
+        let error = self
+            .notifications
+            .error
+            .as_ref()
+            .filter(|(area, _)| *area == Area::System)
+            .map(|(_, error)| error.clone());
+        let cell = Cell::new("email-notifications", title);
+        let cells = match &self.notifications.email {
+            Email::On(on) => {
+                let view = cx.weak_entity();
+                Cells::new()
+                    .cell(switch_cell(
+                        "email-notifications",
+                        title,
+                        *on,
+                        self.notifications.busy,
+                        move |on, _, cx| {
+                            view.update(cx, |this, cx| this.set_email_notifications(on, cx))
+                                .ok();
+                        },
+                    ))
+                    .note(diddy_i18n::t!("Send notification to your email."))
+            }
+            Email::Loading => Cells::new().cell(cell.end(End::Busy)),
+            Email::None => Cells::new()
+                .cell(cell.value(Some(diddy_i18n::t!("Off").into())))
+                .note(diddy_i18n::t!(
+                    "Your account does not have any email attached."
+                )),
+            Email::Unavailable(error) => Cells::new()
+                .cell(
+                    Cell::new("email-retry", title)
+                        .value(Some(diddy_i18n::t!("Retry").into()))
+                        .on_press(cx.listener(|this, _, _, cx| {
+                            this.notifications.refresh(&this.state, cx);
+                            cx.notify();
+                        })),
+                )
+                .error(Some(error.clone())),
+        };
+        cells.error(error)
+    }
+
+    pub(super) fn keyword_count(&self, cx: &App) -> Option<usize> {
+        let defaults = self.state.read(cx).notification_defaults.as_ref()?;
+        Some(defaults.keywords.len())
+    }
+
+    /// The keywords, each with its mode, and the field for another, on a phone.
+    pub(super) fn keywords_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let typed = !self
+            .notifications
+            .keyword
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
+        let add = cells::word(
+            "add-keyword",
+            diddy_i18n::t!("Add"),
+            typed && !self.notifications.busy,
+            &theme,
+            cx.listener(|this, _, window, cx| this.add_keyword(window, cx)),
+        );
+        let error = self.notifications.error.as_ref();
+        let field = Cells::new()
+            .cell(cells::field(
+                "keyword",
+                None,
+                self.notifications.keyword.clone(),
+                End::Own(add),
+                &theme,
+            ))
+            .note(diddy_i18n::t!(
+                "Set a notification preference for messages containing the given keyword."
+            ))
+            .error(
+                error
+                    .filter(|(area, _)| *area == Area::Keywords)
+                    .map(|(_, error)| error.clone()),
+            );
+        let defaults = self.state.read(cx).notification_defaults.clone();
+        let known = defaults.into_iter().flat_map(|defaults| {
+            defaults
+                .keywords
+                .iter()
+                .map(|keyword| (keyword.clone(), defaults.modes.keyword(keyword)))
+                .collect::<Vec<_>>()
+        });
+        let known = known.enumerate().map(|(index, (keyword, mode))| {
+            let open = keyword.clone();
+            Cell::new(("keyword", index), keyword)
+                .value(mode.map(|mode| diddy_i18n::text(MODES[mode_index(mode)]).into()))
+                .end(End::Chevron)
+                .on_press(cx.listener(move |this, _, window, cx| {
+                    this.push(Screen::Keyword(open.clone()), window, cx)
+                }))
+        });
+        let known: Vec<_> = known.collect();
+        vec![field, Cells::new().cells(known)]
+    }
+
+    /// What a message with `keyword` does, on a phone.
+    pub(super) fn keyword_cells(&self, keyword: &str, cx: &mut Context<Self>) -> Vec<Cells> {
+        let defaults = self.state.read(cx).notification_defaults.as_ref();
+        let mode = defaults.and_then(|defaults| defaults.modes.keyword(keyword));
+        let modes = NotifyMode::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let keyword = keyword.to_owned();
+                Cell::new(("keyword-mode", index), diddy_i18n::text(MODES[index]))
+                    .end(End::Check(mode == Some(option)))
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        let keyword = keyword.clone();
+                        haptic(Haptic::Selection, cx);
+                        this.notification_change(
+                            Area::Keywords,
+                            move |core| core.set_keyword_notify_mode(keyword, option),
+                            cx,
+                        );
+                    }))
+            });
+        let modes: Vec<_> = modes.collect();
+        let removed = keyword.to_owned();
+        let remove = Cell::new("keyword-remove", diddy_i18n::t!("Remove"))
+            .color(cx.theme().danger)
+            .on_press(cx.listener(move |this, _, window, cx| {
+                let keyword = removed.clone();
+                this.notification_change(
+                    Area::Keywords,
+                    |core| core.remove_notification_keyword(keyword),
+                    cx,
+                );
+                this.go_back(window, cx);
+            }));
+        vec![
+            Cells::titled(format!("\u{201c}{keyword}\u{201d}")).cells(modes),
+            Cells::new().cell(remove),
+        ]
+    }
+}
+
+const OVERRIDES: &str =
+    diddy_i18n::t_mark!("Room notification modes can be changed in each room's General settings.");
+
+/// The name in a user ID, without the server.
+fn local_part(user_id: &str) -> &str {
+    let name = user_id.trim_start_matches('@');
+    name.split(':').next().unwrap_or_default()
+}
+
+fn notify_id(target: NotifyTarget) -> &'static str {
+    match target {
+        NotifyTarget::DirectChats => "default-direct",
+        NotifyTarget::DirectChatsEncrypted => "default-direct-encrypted",
+        NotifyTarget::Rooms => "default-group",
+        NotifyTarget::RoomsEncrypted => "default-group-encrypted",
+        NotifyTarget::MentionUserId => "mention-user-id",
+        NotifyTarget::ContainsDisplayName => "mention-display-name",
+        NotifyTarget::ContainsUsername => "mention-username",
+        NotifyTarget::MentionRoom => "mention-room",
+        NotifyTarget::ContainsRoom => "contains-room",
     }
 }
 
@@ -673,4 +821,16 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
                 .child("1"),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_in_a_user_id() {
+        assert_eq!(local_part("@ava:example.org"), "ava");
+        assert_eq!(local_part("ava"), "ava");
+        assert_eq!(local_part(""), "");
+    }
 }

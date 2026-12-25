@@ -7,7 +7,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
-use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section, switch_row};
+use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section};
+use super::layout::Setting;
+use super::rows::Row;
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -41,7 +43,7 @@ impl DeveloperState {
             TextInput::new(window, cx)
                 .placeholder("m.push_rules")
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe_in(
             &event_type,
@@ -214,55 +216,61 @@ impl SettingsView {
         .detach();
     }
 
+    pub(super) fn developer_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let s = prefs::current(cx);
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::DeveloperTools => row
+                .note(diddy_i18n::t!(
+                    "Adds event and account data tools, also in the room settings."
+                ))
+                .switch("developer-tools", s.developer_tools, |v, _, cx| {
+                    prefs::edit(cx, |s| s.developer_tools = v)
+                }),
+            Setting::StartupStats => row
+                .note(diddy_i18n::t!(
+                    "Show how fast Diddy started and how much memory it uses in the bottom-right corner."
+                ))
+                .switch("startup-stats", s.show_startup_stats, |v, _, cx| {
+                    prefs::edit(cx, |s| s.show_startup_stats = v)
+                }),
+            Setting::AccessToken => row
+                .note(diddy_i18n::t!("Copy access token to clipboard."))
+                .button(
+                    "copy-access-token",
+                    diddy_i18n::t!("Copy"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.copy_access_token(cx)),
+                )
+                .action(diddy_i18n::t!("Copy Access Token"))
+                .error(self.developer.token_error.clone()),
+            _ => return None,
+        })
+    }
+
     pub(super) fn developer_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let s = prefs::current(cx);
-        let mut options = vec![switch_row(
+        let options = self.desktop_rows(
+            &[
+                Setting::DeveloperTools,
+                Setting::StartupStats,
+                Setting::AccessToken,
+            ],
+            window,
             cx,
-            "developer-tools",
-            diddy_i18n::t!("Enable Developer Tools"),
-            Some(diddy_i18n::t!(
-                "Adds event and account data tools, also in the room settings."
-            )),
-            s.developer_tools,
-            |v, _, cx| prefs::edit(cx, |s| s.developer_tools = v),
-        )];
-        if s.developer_tools {
-            options.push(switch_row(
-                cx,
-                "startup-stats",
-                diddy_i18n::t!("Startup Time & Memory"),
-                Some(diddy_i18n::t!(
-                    "Show how fast Diddy started and how much memory it uses in the bottom-right corner."
-                )),
-                s.show_startup_stats,
-                |v, _, cx| prefs::edit(cx, |s| s.show_startup_stats = v),
-            ));
-            let copy = button(
-                cx,
-                "copy-access-token",
-                diddy_i18n::t!("Copy"),
-                Tone::Secondary,
-                cx.listener(|this, _, _, cx| this.copy_access_token(cx)),
-            )
-            .into_any_element();
-            let description = Some(diddy_i18n::t!("Copy access token to clipboard.").into());
-            options.push(match &self.developer.token_error {
-                Some(error) => row_with(
-                    cx,
-                    diddy_i18n::t!("Access Token"),
-                    description,
-                    Some(copy),
-                    error_line(cx, error.clone()),
-                ),
-                None => row(cx, diddy_i18n::t!("Access Token"), description, Some(copy)),
-            });
-        }
+        );
         let mut sections = vec![section(diddy_i18n::t!("Options"), vec![card(cx, options)])];
-        if s.developer_tools {
+        sections.extend(self.account_data_sections(cx));
+        sections
+    }
+
+    /// The editor of the account's data, with the developer tools on.
+    pub(super) fn account_data_sections(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut sections = Vec::new();
+        if prefs::get(cx).developer_tools {
             let read = button(
                 cx,
                 "read-account-data",

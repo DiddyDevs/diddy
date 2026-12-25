@@ -12,9 +12,12 @@ use gpui::{
 };
 
 use super::SettingsView;
+use super::cells::{Cell, Cells, End, pt};
 use super::kit::{
     self, Tone, button, card, disabled_button, error_line, fs, hint, row, section, switch_row,
 };
+use super::layout::Setting;
+use super::rows::Row;
 use crate::components::{Alert, Button, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::settings as prefs;
@@ -169,11 +172,6 @@ impl AboutState {
     }
 }
 
-/// An error under the row that caused it, or nothing.
-fn inline_error(cx: &gpui::App, error: Option<SharedString>) -> Option<AnyElement> {
-    error.map(|error| kit::padded(error_line(cx, error)))
-}
-
 /// What to store for a typed update repository: `None` while it is not a valid
 /// `owner/name`, an empty string for Diddy's own (the default).
 fn repository_setting(typed: &str) -> Option<String> {
@@ -325,6 +323,7 @@ impl SettingsView {
         }
         Some(
             Alert::new("clear-cache-confirm", t!("Clear Cache & Reload?"))
+                .from_below()
                 .text(t!(
                     "Diddy deletes this account's cached rooms and messages and syncs again, which can take a while. You stay signed in and keep your encryption keys."
                 ))
@@ -384,7 +383,7 @@ impl SettingsView {
 
     pub(super) fn about_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut sections = vec![self.about_header(cx)];
@@ -393,10 +392,10 @@ impl SettingsView {
             sections.push(self.updates_section(cx));
         }
         sections.extend([
-            self.diddy_section(cx),
-            self.storage_section(cx),
-            self.diagnostics_section(cx),
-            self.credits_section(cx),
+            self.diddy_section(window, cx),
+            self.storage_section(window, cx),
+            self.diagnostics_section(window, cx),
+            self.credits_section(window, cx),
         ]);
         if let Some(notice) = self.about.notice.clone() {
             sections.push(hint(cx, notice));
@@ -562,101 +561,163 @@ impl SettingsView {
         )
     }
 
-    fn diddy_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let s = prefs::current(cx);
-        let welcome = button(
-            cx,
-            "welcome-guide",
-            t!("Show again"),
-            Tone::Secondary,
-            |_, window, cx| window.dispatch_action(Box::new(crate::views::intro::OpenIntro), cx),
-        );
-        section(
-            t!("Diddy"),
-            vec![card(
-                cx,
-                vec![
-                    switch_row(
-                        cx,
-                        "sync-settings",
-                        t!("Sync settings between devices"),
-                        Some(t!(
-                            "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device."
-                        )),
-                        s.sync_settings,
-                        |v, _, cx| prefs::edit(cx, |s| s.sync_settings = v),
-                    ),
-                    row(
-                        cx,
-                        t!("Welcome guide"),
-                        Some(diddy_i18n::text(crate::views::intro::TITLE).into()),
-                        Some(welcome.into_any_element()),
-                    ),
-                ],
-            )],
+    pub(super) fn about_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::SyncSettings => row
+                .note(t!(
+                    "Theme, message layout, editor, timeline and date settings follow your account to every Diddy device. Zoom and notifications stay per device."
+                ))
+                .switch("sync-settings", prefs::get(cx).sync_settings, |v, _, cx| {
+                    prefs::edit(cx, |s| s.sync_settings = v)
+                }),
+            Setting::WelcomeGuide => row
+                .note(diddy_i18n::text(crate::views::intro::TITLE))
+                .button(
+                    "welcome-guide",
+                    t!("Show again"),
+                    Tone::Secondary,
+                    |_, window, cx| {
+                        window.dispatch_action(Box::new(crate::views::intro::OpenIntro), cx)
+                    },
+                )
+                .leads(),
+            Setting::ClearCache => row
+                .note(diddy_i18n::text(CLEAR_CACHE_TEXT))
+                .button(
+                    "clear-cache",
+                    clear_cache_label(self.about.clearing_cache),
+                    Tone::CriticalSoft,
+                    cx.listener(|this, _, _, cx| this.ask_clear_cache(cx)),
+                )
+                .busy(self.about.clearing_cache)
+                .error(self.about.cache_error.clone()),
+            Setting::ClearPlayback => row
+                .note(playback_cache_text(self.about.playback_cache))
+                .button(
+                    "clear-playback-cache",
+                    t!("Clear"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.clear_playback_cache(cx)),
+                )
+                .busy(self.about.clearing_playback)
+                .error(self.about.playback_error.clone()),
+            Setting::Licenses => row
+                .note(t!(
+                    "Diddy comes with no warranty. It includes third-party software."
+                ))
+                .button("open-licenses", t!("Open"), Tone::Secondary, |_, _, cx| {
+                    crate::licenses::open(cx)
+                })
+                .leads(),
+            Setting::Report => row
+                .note(t!(
+                    "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved."
+                ))
+                .button(
+                    "save-report",
+                    t!("Save diagnostic report…"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.open_report(cx)),
+                )
+                .action(t!("Save diagnostic report…"))
+                .error(self.about.error.clone()),
+            _ => return None,
+        })
+    }
+
+    /// The app at the top of the page about it, on a phone.
+    pub(super) fn about_cells(&self, cx: &mut Context<Self>) -> (AnyElement, Cells) {
+        let theme = cx.theme();
+        let head = v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(4.))
+            .pt(px(8.))
+            .child(crate::theme::img(crate::assets::APP_ICON).size(px(88.)))
+            .child(
+                div()
+                    .pt(px(8.))
+                    .text_size(pt(22.))
+                    .line_height(pt(28.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(t!("Diddy")),
+            )
+            .child(
+                div()
+                    .text_size(pt(15.))
+                    .line_height(pt(20.))
+                    .text_color(theme.muted_foreground)
+                    .child(t!(
+                        "Version {{version}}",
+                        version = env!("CARGO_PKG_VERSION")
+                    )),
+            )
+            .child(
+                div()
+                    .text_center()
+                    .text_size(pt(15.))
+                    .line_height(pt(20.))
+                    .text_color(theme.muted_foreground)
+                    .child(diddy_i18n::text(TAGLINE)),
+            )
+            .into_any_element();
+        let links = Cells::new()
+            .cell(
+                Cell::new("releases", t!("What's New"))
+                    .end(End::Chevron)
+                    .on_press(|_, _, cx| cx.open_url(&releases_url())),
+            )
+            .cell(
+                Cell::new("source-code", t!("Source Code"))
+                    .end(End::Chevron)
+                    .on_press(|_, _, cx| cx.open_url(REPO_URL)),
+            );
+        (head, links)
+    }
+
+    /// Whose work Diddy is built on, on a phone.
+    pub(super) fn credits_cells(&self) -> Cells {
+        let links = CREDITS
+            .iter()
+            .flat_map(|credit| credit.parts)
+            .enumerate()
+            .filter_map(|(index, (text, link))| {
+                let link = (*link)?;
+                Some(
+                    Cell::new(("credit", index), diddy_i18n::text(text))
+                        .end(End::Chevron)
+                        .on_press(move |_, _, cx| cx.open_url(link)),
+                )
+            });
+        let sentence = |credit: &Credit| {
+            credit
+                .parts
+                .iter()
+                .map(|(text, _)| diddy_i18n::text(text))
+                .collect::<String>()
+        };
+        CREDITS.iter().fold(
+            Cells::titled(t!("Credits")).cells(links).note(t!(
+                "Diddy comes with no warranty. It includes third-party software."
+            )),
+            |cells, credit| cells.note(sentence(credit)),
         )
+    }
+
+    fn diddy_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.desktop_rows(&[Setting::SyncSettings, Setting::WelcomeGuide], window, cx);
+        section(t!("Diddy"), vec![card(cx, rows)])
     }
 
     /// Clearing what is cached.
-    fn storage_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let clear = if self.about.clearing_cache {
-            disabled_button(
-                cx,
-                "clear-cache",
-                clear_cache_label(true),
-                Tone::CriticalSoft,
-            )
-        } else {
-            button(
-                cx,
-                "clear-cache",
-                clear_cache_label(false),
-                Tone::CriticalSoft,
-                cx.listener(|this, _, _, cx| this.ask_clear_cache(cx)),
-            )
-        };
-        let playback = if self.about.clearing_playback {
-            disabled_button(cx, "clear-playback-cache", t!("Clear"), Tone::Secondary)
-        } else {
-            button(
-                cx,
-                "clear-playback-cache",
-                t!("Clear"),
-                Tone::Secondary,
-                cx.listener(|this, _, _, cx| this.clear_playback_cache(cx)),
-            )
-        };
-        let rows = [
-            Some(row(
-                cx,
-                t!("Clear Cache & Reload"),
-                Some(diddy_i18n::text(CLEAR_CACHE_TEXT).into()),
-                Some(clear.into_any_element()),
-            )),
-            inline_error(cx, self.about.cache_error.clone()),
-            Some(row(
-                cx,
-                t!("Clear playback cache"),
-                Some(playback_cache_text(self.about.playback_cache).into()),
-                Some(playback.into_any_element()),
-            )),
-            inline_error(cx, self.about.playback_error.clone()),
-        ];
-        section(
-            t!("Options"),
-            vec![card(cx, rows.into_iter().flatten().collect())],
-        )
+    fn storage_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.desktop_rows(&[Setting::ClearCache, Setting::ClearPlayback], window, cx);
+        section(t!("Options"), vec![card(cx, rows)])
     }
 
-    fn credits_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn credits_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let licenses = button(
-            cx,
-            "open-licenses",
-            t!("Open"),
-            Tone::Secondary,
-            |_, _, cx| crate::licenses::open(cx),
-        );
         let credits = v_flex()
             .w_full()
             .px(px(16.))
@@ -686,30 +747,15 @@ impl SettingsView {
                 )
             }))
             .into_any_element();
-        section(
-            t!("Credits"),
-            vec![card(
-                cx,
-                vec![
-                    row(
-                        cx,
-                        t!("Open-source licenses"),
-                        Some(
-                            t!("Diddy comes with no warranty. It includes third-party software.")
-                                .into(),
-                        ),
-                        Some(licenses.into_any_element()),
-                    ),
-                    credits,
-                ],
-            )],
-        )
+        let mut rows = self.desktop_rows(&[Setting::Licenses], window, cx);
+        rows.push(credits);
+        section(t!("Credits"), vec![card(cx, rows)])
     }
 }
 
 impl SettingsView {
     /// "Diagnostics": where the log file is, to attach it to a bug report.
-    fn diagnostics_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn diagnostics_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let path = diddy_core::log_file::log_file();
         let shown: SharedString = path.as_ref().map_or_else(
             || t!("Not available").into(),
@@ -754,43 +800,27 @@ impl SettingsView {
             ),
             None => disabled_button(cx, "log-copy-path", copy_label, Tone::Secondary),
         };
-        let report = button(
+        let log = row(
             cx,
-            "save-report",
-            t!("Save diagnostic report…"),
-            Tone::Secondary,
-            cx.listener(|this, _, _, cx| this.open_report(cx)),
+            t!("Log file"),
+            Some(shown),
+            Some(
+                h_flex()
+                    .gap(px(8.))
+                    .child(open)
+                    .child(copy)
+                    .into_any_element(),
+            ),
         );
+        let mut rows = vec![log];
+        if let Some(report) = self.row(Setting::Report, cx) {
+            // Its error is at the end of the page here.
+            rows.extend(report.error(None).on_desktop(window, cx));
+        }
         section(
             t!("Diagnostics"),
             vec![
-                card(
-                    cx,
-                    vec![
-                        row(
-                            cx,
-                            t!("Log file"),
-                            Some(shown),
-                            Some(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .child(open)
-                                    .child(copy)
-                                    .into_any_element(),
-                            ),
-                        ),
-                        row(
-                            cx,
-                            t!("Diagnostic report"),
-                            Some(
-                                t!(
-                                "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved.")
-                                    .into(),
-                            ),
-                            Some(report.into_any_element()),
-                        ),
-                    ],
-                ),
+                card(cx, rows),
                 hint(cx, diddy_i18n::text(super::diagnostics::HELP)),
             ],
         )

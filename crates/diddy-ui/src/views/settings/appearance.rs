@@ -19,12 +19,15 @@ use std::ffi::OsString;
 use std::sync::Arc;
 
 use super::SettingsView;
+use super::cells::{self, Cell, Cells, End};
 use super::controls::{
     self, color_well, gradient_segments, hue_segments, picker_column, picker_row,
 };
 use super::kit::{
     self, Tone, button, card, disabled_button, fs, row, row_with, section, switch_row,
 };
+use super::layout::Setting;
+use super::rows::Row;
 use crate::app_icon;
 use crate::background_model::{file_hint, is_video};
 use crate::components::{IconButton, InputEvent, TextInput, focus, h_flex, icon, v_flex};
@@ -94,6 +97,8 @@ pub struct AppearanceState {
     emoji_font: Option<&'static str>,
     /// The pictures of the app icon picker.
     icon_previews: Vec<Arc<RenderImage>>,
+    /// The icon a phone was asked for and has not changed to yet.
+    icon: app_icon::IconChoice,
     /// Why the system of a phone did not take an icon.
     icon_error: Option<String>,
     /// The last error of a language file button.
@@ -111,7 +116,7 @@ impl AppearanceState {
         let hex = cx.new(|cx| {
             TextInput::new(window, cx)
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
                 .placeholder("#RRGGBB")
         });
         cx.subscribe_in(
@@ -141,6 +146,7 @@ impl AppearanceState {
             picker: None,
             emoji_font: emoji_font_model::font_in_use(&cx.text_system().all_font_names()),
             icon_previews: app_icon::previews(),
+            icon: app_icon::IconChoice::default(),
             icon_error: None,
             error: None,
             removing: None,
@@ -171,6 +177,21 @@ const PLACES: [(&str, &str); 5] = [
     ("calls", diddy_i18n::t_mark!("Calls")),
 ];
 
+const PLACES_TEXT: &str =
+    diddy_i18n::t_mark!("Where animated profile pictures play. Elsewhere they stand still.");
+
+/// Lets animated pictures play in `place`, or no more.
+fn toggle_place(settings: &mut Settings, place: &str) {
+    let places = &mut settings.animated_avatars;
+    if let Some(index) = places.iter().position(|known| known == place) {
+        places.remove(index);
+    } else {
+        places.push(place.to_owned());
+        // Keep the order of the chips.
+        places.sort_by_key(|place| ANIMATED_AVATAR_PLACES.iter().position(|p| p == place));
+    }
+}
+
 impl SettingsView {
     pub(super) fn appearance_page(
         &mut self,
@@ -178,72 +199,137 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = prefs::current(cx);
-        let mut sections = vec![self.theme_section(cx)];
+        let mut sections = vec![self.theme_section(window, cx)];
         if choice::uses_custom(&settings) {
             sections.push(self.custom_theme_section(window, cx));
         }
-        sections.push(self.display_section(&settings, cx));
-        // The screens of a phone slide over each other, so nothing shows through them.
-        if !crate::state::on_phone(cx) {
-            sections.push(self.background_section(&settings, window, cx));
-        }
-        sections.push(self.pictures_section(&settings, cx));
+        sections.push(self.display_section(&settings, window, cx));
+        sections.push(self.background_section(&settings, window, cx));
+        sections.push(self.pictures_section(&settings, window, cx));
         sections.push(self.app_icon_section(cx));
-        sections.push(self.emoji_section(cx));
+        sections.push(self.emoji_section(window, cx));
         sections.push(self.language_section(window, cx));
         sections
     }
 
-    /// Text size, motion and what the window and the room list show.
-    fn display_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
-        let mut display = vec![
-            text_size_row(cx, settings.font_scale),
-            switch_row(
-                cx,
-                "reduce-motion",
-                diddy_i18n::t!("Reduce Motion"),
-                Some(diddy_i18n::t!(
+    pub(super) fn appearance_row(&self, setting: Setting, cx: &mut Context<Self>) -> Option<Row> {
+        let s = prefs::current(cx);
+        let row = Row::new(setting.title());
+        Some(match setting {
+            Setting::MatchSystem => row
+                .note(diddy_i18n::t!(
+                    "Switch between a light and a dark theme together with your system."
+                ))
+                .switch(
+                    "match-system",
+                    s.theme_mode == ThemeMode::System,
+                    |value, window, cx| {
+                        let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
+                        prefs::edit(cx, |s| {
+                            if value {
+                                follow_system(s);
+                            } else {
+                                stop_following_system(s, system_dark);
+                            }
+                        })
+                    },
+                ),
+            Setting::ReduceMotion => row
+                .note(diddy_i18n::t!(
                     "Menus and dialogs appear without moving, and GIFs stand still."
-                )),
-                settings.reduce_motion,
-                |value, _, cx| prefs::edit(cx, |s| s.reduce_motion = value),
-            ),
-            switch_row(
-                cx,
-                "monochrome",
-                diddy_i18n::t!("Monochrome Mode"),
-                Some(diddy_i18n::t!("Draws the whole app in shades of grey.")),
-                settings.monochrome_mode,
-                |value, _, cx| prefs::edit(cx, |s| s.monochrome_mode = value),
-            ),
-            switch_row(
-                cx,
-                "dms-in-spaces",
-                diddy_i18n::t!("Direct Messages in Spaces"),
-                Some(diddy_i18n::t!(
+                ))
+                .switch("reduce-motion", s.reduce_motion, |value, _, cx| {
+                    prefs::edit(cx, |s| s.reduce_motion = value)
+                }),
+            Setting::Monochrome => row
+                .note(diddy_i18n::t!("Draws the whole app in shades of grey."))
+                .switch("monochrome", s.monochrome_mode, |value, _, cx| {
+                    prefs::edit(cx, |s| s.monochrome_mode = value)
+                }),
+            Setting::DmsInSpaces => row
+                .note(diddy_i18n::t!(
                     "List your direct messages at the bottom of every space's room list."
-                )),
-                settings.direct_messages_in_spaces,
-                |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
-            ),
-        ];
-        // The window of a phone has no title.
-        if !crate::state::on_phone(cx) {
-            display.push(switch_row(
-                cx,
-                "dynamic-title",
-                diddy_i18n::t!("Dynamic Page Title"),
-                Some(diddy_i18n::t!(
+                ))
+                .switch(
+                    "dms-in-spaces",
+                    s.direct_messages_in_spaces,
+                    |value, _, cx| prefs::edit(cx, |s| s.direct_messages_in_spaces = value),
+                ),
+            Setting::DynamicTitle => row
+                .note(diddy_i18n::t!(
                     "Display your current room and space in the window title."
-                )),
-                settings.dynamic_page_title,
-                |value, _, cx| prefs::edit(cx, |s| s.dynamic_page_title = value),
-            ));
-        }
+                ))
+                .switch("dynamic-title", s.dynamic_page_title, |value, _, cx| {
+                    prefs::edit(cx, |s| s.dynamic_page_title = value)
+                }),
+            Setting::OnlySpeaking => row
+                .note(diddy_i18n::t!(
+                    "Pictures stand still and move only while the person speaks in your call."
+                ))
+                .switch(
+                    "avatars-speaking",
+                    s.avatars_only_while_speaking,
+                    |value, _, cx| prefs::edit(cx, |s| s.avatars_only_while_speaking = value),
+                ),
+            Setting::Nameplates => row
+                .note(diddy_i18n::t!(
+                    "Moving backgrounds behind names in the member and DM lists."
+                ))
+                .switch("nameplates", s.show_nameplates, |value, _, cx| {
+                    prefs::edit(cx, |s| s.show_nameplates = value)
+                }),
+            Setting::ProfileEffects => row
+                .note(diddy_i18n::t!(
+                    "Animated overlays other people put on their profile card."
+                ))
+                .switch("profile-effects", s.show_profile_effects, |value, _, cx| {
+                    prefs::edit(cx, |s| s.show_profile_effects = value)
+                }),
+            Setting::ProfileFrames => row
+                .note(diddy_i18n::t!(
+                    "Decorative frames other people put around their profile card."
+                ))
+                .switch("profile-frames", s.show_profile_frames, |value, _, cx| {
+                    prefs::edit(cx, |s| s.show_profile_frames = value)
+                }),
+            Setting::EmojiFont => {
+                let (title, line) = emoji_font_model::row(
+                    self.appearance.emoji_font,
+                    emoji_font_model::System::current(),
+                );
+                Row::new(title).note(line)
+            }
+            _ => return None,
+        })
+    }
+
+    /// Text size, motion and what the window and the room list show.
+    fn display_section(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut display = vec![text_size_row(cx, settings.font_scale)];
+        display.extend(self.desktop_rows(
+            &[
+                Setting::ReduceMotion,
+                Setting::Monochrome,
+                Setting::DmsInSpaces,
+                Setting::DynamicTitle,
+            ],
+            window,
+            cx,
+        ));
         section(diddy_i18n::t!("Display"), vec![card(cx, display)])
     }
 
-    fn pictures_section(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    fn pictures_section(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let chips = h_flex()
             .flex_wrap()
             .gap(px(8.))
@@ -251,75 +337,32 @@ impl SettingsView {
                 let on = settings.animated_avatars.iter().any(|place| place == id);
                 place_chip(cx, id, label, on)
             }));
-        let pictures = card(
+        let mut pictures = vec![row_with(
             cx,
-            vec![
-                row_with(
-                    cx,
-                    diddy_i18n::t!("Pictures move in"),
-                    Some(
-                        diddy_i18n::t!(
-                            "Where animated profile pictures play. Elsewhere they stand still."
-                        )
-                        .into(),
-                    ),
-                    None,
-                    chips.into_any_element(),
-                ),
-                switch_row(
-                    cx,
-                    "avatars-speaking",
-                    diddy_i18n::t!("Only while speaking"),
-                    Some(diddy_i18n::t!(
-                        "Pictures stand still and move only while the person speaks in your call."
-                    )),
-                    settings.avatars_only_while_speaking,
-                    |value, _, cx| prefs::edit(cx, |s| s.avatars_only_while_speaking = value),
-                ),
-                switch_row(
-                    cx,
-                    "nameplates",
-                    diddy_i18n::t!("Nameplates"),
-                    Some(diddy_i18n::t!(
-                        "Moving backgrounds behind names in the member and DM lists."
-                    )),
-                    settings.show_nameplates,
-                    |value, _, cx| prefs::edit(cx, |s| s.show_nameplates = value),
-                ),
-                switch_row(
-                    cx,
-                    "profile-effects",
-                    diddy_i18n::t!("Profile effects"),
-                    Some(diddy_i18n::t!(
-                        "Animated overlays other people put on their profile card."
-                    )),
-                    settings.show_profile_effects,
-                    |value, _, cx| prefs::edit(cx, |s| s.show_profile_effects = value),
-                ),
-                switch_row(
-                    cx,
-                    "profile-frames",
-                    diddy_i18n::t!("Profile frames"),
-                    Some(diddy_i18n::t!(
-                        "Decorative frames other people put around their profile card."
-                    )),
-                    settings.show_profile_frames,
-                    |value, _, cx| prefs::edit(cx, |s| s.show_profile_frames = value),
-                ),
+            diddy_i18n::t!("Pictures move in"),
+            Some(diddy_i18n::text(PLACES_TEXT).into()),
+            None,
+            chips.into_any_element(),
+        )];
+        pictures.extend(self.desktop_rows(
+            &[
+                Setting::OnlySpeaking,
+                Setting::Nameplates,
+                Setting::ProfileEffects,
+                Setting::ProfileFrames,
             ],
-        );
-        section(diddy_i18n::t!("Animated profile pictures"), vec![pictures])
+            window,
+            cx,
+        ));
+        section(
+            diddy_i18n::t!("Animated profile pictures"),
+            vec![card(cx, pictures)],
+        )
     }
 
-    fn emoji_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (title, line) = emoji_font_model::row(
-            self.appearance.emoji_font,
-            emoji_font_model::System::current(),
-        );
-        section(
-            diddy_i18n::t!("Emoji"),
-            vec![card(cx, vec![row(cx, title, Some(line.into()), None)])],
-        )
+    fn emoji_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.desktop_rows(&[Setting::EmojiFont], window, cx);
+        section(diddy_i18n::t!("Emoji"), vec![card(cx, rows)])
     }
 
     /// The five colours and the occasion icons, with a ring on the chosen
@@ -327,7 +370,7 @@ impl SettingsView {
     /// the desktop integration.
     fn app_icon_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let chosen = app_icon::current(cx).id;
+        let chosen = self.shown_icon(cx);
         let error = self.appearance.icon_error.clone().map(|error| {
             kit::error_line(
                 cx,
@@ -368,31 +411,7 @@ impl SettingsView {
                                 .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .child(diddy_i18n::text(icon.label)),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.appearance.icon_error = None;
-                            let this = cx.weak_entity();
-                            app_icon::choose(
-                                icon,
-                                move |result, cx| {
-                                    let failed = result.is_err();
-                                    native::haptic(
-                                        if failed {
-                                            Haptic::Failure
-                                        } else {
-                                            Haptic::Success
-                                        },
-                                        cx,
-                                    );
-                                    this.update(cx, |this, cx| {
-                                        this.appearance.icon_error = result.err();
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                },
-                                cx,
-                            );
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose_icon(icon, cx)))
                 }),
         );
         section(
@@ -408,6 +427,40 @@ impl SettingsView {
             .chain(error)
             .collect(),
         )
+    }
+
+    /// The icon that has the mark: the one just chosen, or what the system shows.
+    pub(super) fn shown_icon(&self, cx: &gpui::App) -> &'static str {
+        self.appearance.icon.shown(app_icon::current(cx).id)
+    }
+
+    pub(super) fn choose_icon(&mut self, icon: &'static app_icon::AppIcon, cx: &mut Context<Self>) {
+        self.appearance.icon_error = None;
+        // Only the system of a phone takes its time and may refuse.
+        let turn = native::native(cx)
+            .is_some()
+            .then(|| self.appearance.icon.choose(icon.id));
+        native::haptic(Haptic::Selection, cx);
+        let this = cx.weak_entity();
+        app_icon::choose(
+            icon,
+            move |result, cx| {
+                this.update(cx, |this, cx| {
+                    let latest = turn.is_some_and(|turn| this.appearance.icon.answered(turn));
+                    // Who chose another one in the meantime does not wait for this any more.
+                    if latest {
+                        if result.is_err() {
+                            native::haptic(Haptic::Failure, cx);
+                        }
+                        this.appearance.icon_error = result.err();
+                    }
+                    cx.notify();
+                })
+                .ok();
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     fn language_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -658,30 +711,12 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn theme_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn theme_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let settings = prefs::current(cx);
         let follows_system = settings.theme_mode == ThemeMode::System;
         let system_dark = theme::is_dark(ThemeMode::System, cx.window_appearance());
 
-        let mut rows = vec![switch_row(
-            cx,
-            "match-system",
-            diddy_i18n::t!("Match System Appearance"),
-            Some(diddy_i18n::t!(
-                "Switch between a light and a dark theme together with your system."
-            )),
-            follows_system,
-            |value, window, cx| {
-                let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
-                prefs::edit(cx, |s| {
-                    if value {
-                        follow_system(s);
-                    } else {
-                        stop_following_system(s, system_dark);
-                    }
-                })
-            },
-        )];
+        let mut rows = self.desktop_rows(&[Setting::MatchSystem], window, cx);
         if follows_system {
             rows.extend(Slot::ALL.map(|slot| slot_row(cx, &settings, slot, system_dark)));
         } else {
@@ -746,7 +781,6 @@ impl SettingsView {
             rows.push(self.color_row(&settings, target, id, title, None, cx));
             rows.extend(self.picker_below(target, window, cx));
         }
-        let view = cx.weak_entity();
         rows.push(row(
             cx,
             diddy_i18n::t!("Reset Colors"),
@@ -757,18 +791,7 @@ impl SettingsView {
                     "custom-reset",
                     diddy_i18n::t!("Reset"),
                     Tone::Secondary,
-                    move |_, _, cx| {
-                        view.update(cx, |this, cx| {
-                            this.appearance.picker = None;
-                            prefs::edit(cx, |s| {
-                                s.custom_accent = CUSTOM_ACCENT_DEFAULT.into();
-                                s.custom_background = CUSTOM_BACKGROUND_DEFAULT.into();
-                                s.custom_text = CUSTOM_TEXT_DEFAULT.into();
-                            });
-                            cx.notify();
-                        })
-                        .ok();
-                    },
+                    cx.listener(|this, _, _, cx| this.reset_custom_colors(cx)),
                 )
                 .into_any_element(),
             ),
@@ -780,6 +803,16 @@ impl SettingsView {
                 kit::hint(cx, diddy_i18n::t!("Colors of the Custom theme.")),
             ],
         )
+    }
+
+    fn reset_custom_colors(&mut self, cx: &mut Context<Self>) {
+        self.appearance.picker = None;
+        prefs::edit(cx, |s| {
+            s.custom_accent = CUSTOM_ACCENT_DEFAULT.into();
+            s.custom_background = CUSTOM_BACKGROUND_DEFAULT.into();
+            s.custom_text = CUSTOM_TEXT_DEFAULT.into();
+        });
+        cx.notify();
     }
 
     /// A row with a colour well; a click opens the picker below it.
@@ -1123,6 +1156,476 @@ impl SettingsView {
     }
 }
 
+/// How many icons are beside each other: fewer once their names need more room.
+fn icon_columns(font_scale: u16) -> usize {
+    if font_scale > 115 { 3 } else { 4 }
+}
+
+/// The pages of a phone about the look of the app.
+impl SettingsView {
+    /// The name of the theme chosen for `slot`, or of the one theme.
+    pub(super) fn theme_name(&self, slot: Option<Slot>, cx: &gpui::App) -> &'static str {
+        let settings = prefs::get(cx);
+        let id = slot.map_or(settings.theme.as_str(), |slot| slot.theme_id(settings));
+        diddy_i18n::text(theme_def(settings, id).name)
+    }
+
+    /// The themes as small pictures of the app, for `slot` or all of them.
+    pub(super) fn themes_cells(&self, slot: Option<Slot>, cx: &mut Context<Self>) -> Vec<Cells> {
+        let settings = prefs::current(cx);
+        let system_dark = theme::is_dark(ThemeMode::System, cx.window_appearance());
+        let grid = |id: &'static str, title, defs: Vec<ThemeDef>, cx: &gpui::App| {
+            let tiles = defs.into_iter().map(|def| {
+                let state = match slot {
+                    Some(slot) => choice::tile_state(&settings, slot, def.id, system_dark),
+                    None if def.id == settings.theme => TileState::InUse,
+                    None => TileState::Plain,
+                };
+                // The one saved for the other appearance is the chosen one of this page.
+                let state = match state {
+                    TileState::Saved => TileState::InUse,
+                    state => state,
+                };
+                theme_tile(cx, id, &def, state, move |id, cx| {
+                    native::haptic(Haptic::Selection, cx);
+                    prefs::edit(cx, |s| match slot {
+                        Some(slot) => choose_for_slot(s, slot, id),
+                        None => choose_fixed(s, id),
+                    })
+                })
+            });
+            let grid = div().mx(px(-8.)).child(tile_grid(tiles));
+            Cells::new().title(title).cell(Cell::own(id, grid))
+        };
+        match slot {
+            Some(slot) => {
+                let offered: Vec<_> = all_themes(&settings)
+                    .into_iter()
+                    .filter(|def| slot.offers(def))
+                    .collect();
+                let name = self.theme_name(Some(slot), cx);
+                vec![
+                    grid("themes", None, offered, cx).note(choice::slot_description(
+                        slot,
+                        system_dark,
+                        name,
+                    )),
+                ]
+            }
+            None => {
+                let (light, dark): (Vec<_>, Vec<_>) =
+                    all_themes(&settings).into_iter().partition(|def| !def.dark);
+                vec![
+                    grid(
+                        "light-themes",
+                        Some(diddy_i18n::t_mark!("Light themes")),
+                        light,
+                        cx,
+                    ),
+                    grid(
+                        "dark-themes",
+                        Some(diddy_i18n::t_mark!("Dark themes")),
+                        dark,
+                        cx,
+                    ),
+                ]
+            }
+        }
+    }
+
+    /// The colours of the Custom theme; a tap opens the picker under one.
+    pub(super) fn custom_theme_cells(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Cells> {
+        let settings = prefs::current(cx);
+        let mut colors = Cells::new();
+        for (target, id, title) in [
+            (
+                ColorTarget::Accent,
+                "custom-accent",
+                diddy_i18n::t!("Accent"),
+            ),
+            (
+                ColorTarget::Background,
+                "custom-background",
+                diddy_i18n::t!("Background"),
+            ),
+            (ColorTarget::Text, "custom-text", diddy_i18n::t!("Text")),
+        ] {
+            let color = target.get(&settings);
+            let swatch = div()
+                .size(px(30.))
+                .rounded_full()
+                .border_2()
+                .border_color(cx.theme().foreground.opacity(0.18))
+                .bg(gpui::rgb(color));
+            colors = colors.cell(
+                Cell::new(id, title)
+                    .value(Some(format_hex_color(color).into()))
+                    .end(End::Own(swatch.into_any_element()))
+                    .on_press(cx.listener(move |this, _, window, cx| {
+                        this.toggle_picker(target, window, cx)
+                    })),
+            );
+            colors = colors.cells(self.picker_cell(target, window, cx));
+        }
+        let reset = Cell::new("custom-reset", diddy_i18n::t!("Reset Colors"))
+            .color(cx.theme().primary)
+            .on_press(cx.listener(|this, _, _, cx| this.reset_custom_colors(cx)));
+        vec![
+            colors.note(diddy_i18n::t!("Colors of the Custom theme.")),
+            Cells::new().cell(reset),
+        ]
+    }
+
+    fn picker_cell(
+        &mut self,
+        target: ColorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Cell> {
+        let picker = self.appearance.picker.filter(|p| p.target == target)?;
+        let (hue, saturation, lightness) = picker.hsl;
+        let parts = [
+            (hue, 360., hue_segments()),
+            (
+                saturation * 100.,
+                100.,
+                gradient_segments(&[from_hsl(hue, 0., lightness), from_hsl(hue, 1., lightness)]),
+            ),
+            (
+                lightness * 100.,
+                100.,
+                gradient_segments(&[0x000000, from_hsl(hue, saturation, 0.5), 0xffffff]),
+            ),
+        ];
+        let mut column = v_flex().w_full().gap(px(24.)).py(px(4.));
+        for (index, (value, most, track)) in parts.into_iter().enumerate() {
+            let view = cx.weak_entity();
+            column = column.child(cells::slider(
+                cx,
+                window,
+                ("picker", index),
+                value,
+                (0., most, 1.),
+                None,
+                None,
+                Some(track),
+                move |value, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.picker_component(index, value, window, cx)
+                    })
+                    .ok();
+                },
+            ));
+        }
+        let typed = self.appearance.hex.read(cx).value().trim().to_owned();
+        let invalid = parse_hex_color(&typed).is_none();
+        let column = column.child(
+            div()
+                .relative()
+                .child(cells::field_place(&self.appearance.hex))
+                .text_color(if invalid {
+                    cx.theme().danger
+                } else {
+                    cx.theme().foreground
+                })
+                .child(self.appearance.hex.clone()),
+        );
+        Some(Cell::own("picker", column))
+    }
+
+    /// The text size: a slider, and what messages look like with it.
+    pub(super) fn text_size_cells(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Cells> {
+        let scale = prefs::get(cx).font_scale;
+        let letter = |size: f32| {
+            // They stand for the ends, so they stay as they are.
+            Some(
+                div()
+                    .text_size(px(size))
+                    .line_height(px(26.))
+                    .child("A")
+                    .into_any_element(),
+            )
+        };
+        let slider = cells::slider(
+            cx,
+            window,
+            "text-size",
+            f32::from(scale),
+            (
+                f32::from(FONT_SCALE_MIN),
+                f32::from(FONT_SCALE_MAX),
+                f32::from(FONT_SCALE_STEP),
+            ),
+            letter(15.),
+            letter(25.),
+            None,
+            |value, _, cx| prefs::edit(cx, |s| s.font_scale = clamp_font_scale(value as i32)),
+        );
+        let theme = cx.theme();
+        let bubble = |own: bool, text: &'static str| {
+            h_flex().when(own, |el| el.justify_end()).child(
+                div()
+                    .max_w(gpui::relative(0.85))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .rounded(px(18.))
+                    .map(|el| {
+                        if own {
+                            el.bg(theme.primary).text_color(theme.primary_foreground)
+                        } else {
+                            el.bg(theme.foreground.opacity(0.09))
+                        }
+                    })
+                    // As the messages of a phone.
+                    .text_size(fs(15.))
+                    .line_height(fs(20.))
+                    .child(text),
+            )
+        };
+        let sample = v_flex()
+            .w_full()
+            .gap(px(8.))
+            .child(bubble(
+                false,
+                diddy_i18n::t!("This is how messages look at this size."),
+            ))
+            .child(bubble(true, diddy_i18n::t!("Easy to read!")));
+        let mut groups = vec![
+            Cells::new()
+                .cell(Cell::own("text-size-slider", slider))
+                .note(diddy_i18n::t!("Makes all text in Diddy larger or smaller.")),
+            Cells::titled(diddy_i18n::t!("Preview")).cell(Cell::own("text-size-sample", sample)),
+        ];
+        if scale != FONT_SCALE_DEFAULT {
+            groups.push(
+                Cells::new().cell(
+                    Cell::new("text-size-reset", diddy_i18n::t!("Reset"))
+                        .color(theme.primary)
+                        .on_press(|_, _, cx| {
+                            prefs::edit(cx, |s| s.font_scale = FONT_SCALE_DEFAULT)
+                        }),
+                ),
+            );
+        }
+        groups
+    }
+
+    /// The icons for the home screen in columns of the same width.
+    pub(super) fn icon_cells(&self, cx: &mut Context<Self>) -> Cells {
+        const SIDE: f32 = 60.;
+        const CORNER: f32 = 13.5;
+        const GAP: f32 = 3.;
+        const RING: f32 = 3.;
+        let theme = cx.theme().clone();
+        let chosen = self.shown_icon(cx);
+        let columns = icon_columns(prefs::get(cx).font_scale);
+        let caption = cells::caption_size(prefs::get(cx).font_scale);
+        let icons: Vec<_> = app_icon::ALL
+            .iter()
+            .zip(&self.appearance.icon_previews)
+            .collect();
+        let tile = |icon: &'static app_icon::AppIcon, picture: &Arc<RenderImage>| {
+            let on = icon.id == chosen;
+            let picture = div()
+                .relative()
+                .p(px(GAP))
+                .rounded(px(CORNER + GAP + RING))
+                .border(px(RING))
+                .border_color(if on {
+                    theme.primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(
+                    crate::theme::img(picture.clone())
+                        .size(px(SIDE))
+                        .rounded(px(CORNER))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .when(on, |el| el.child(chosen_mark(&theme)));
+            v_flex()
+                .id(SharedString::from(format!("app-icon-{}", icon.id)))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(4.))
+                .child(picture)
+                .child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .text_size(px(caption))
+                        .line_height(px(caption + 5.))
+                        .text_color(if on {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(diddy_i18n::text(icon.label)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_icon(icon, cx)))
+        };
+        let rows = icons.chunks(columns).map(|row| {
+            let empty = columns - row.len();
+            h_flex()
+                .w_full()
+                .items_start()
+                .children(row.iter().map(|(icon, picture)| tile(icon, picture)))
+                .children((0..empty).map(|_| div().flex_1()))
+        });
+        let grid = v_flex()
+            .w_full()
+            .gap(px(16.))
+            .py(px(5.))
+            .children(rows.collect::<Vec<_>>());
+        Cells::new()
+            .cell(Cell::own("app-icons", grid))
+            .note(app_icon::footer(false, true))
+            .error(self.appearance.icon_error.clone().map(|error| {
+                diddy_i18n::t!("The icon could not be changed: {{error}}", error = error).into()
+            }))
+    }
+
+    /// Where animated pictures play.
+    pub(super) fn places_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let places = &prefs::get(cx).animated_avatars;
+        let rows = PLACES.map(|(id, label)| {
+            Cell::new(
+                SharedString::from(format!("place-{id}")),
+                diddy_i18n::text(label),
+            )
+            .end(End::Check(places.iter().any(|place| place == id)))
+            .on_press(move |_, _, cx| {
+                native::haptic(Haptic::Selection, cx);
+                prefs::edit(cx, |s| toggle_place(s, id))
+            })
+        });
+        Cells::titled(diddy_i18n::t!("Pictures move in"))
+            .cells(rows)
+            .note(diddy_i18n::text(PLACES_TEXT))
+    }
+
+    /// The languages, the one on screen with a check mark.
+    pub(super) fn language_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let picker = language_model::picker(
+            &diddy_i18n::languages(),
+            &diddy_i18n::active_language(),
+            &prefs::get(cx).language,
+        );
+        let rows = picker.labels.into_iter().zip(picker.prefs).enumerate();
+        let rows = rows.map(|(index, (label, pref))| {
+            Cell::new(("language", index), label)
+                .end(End::Check(index == picker.selected))
+                .on_press(move |_, _, cx| {
+                    native::haptic(Haptic::Selection, cx);
+                    let pref = pref.clone();
+                    prefs::edit(cx, |s| s.language = pref)
+                })
+        });
+        Cells::new().cells(rows).note(t!(
+            "Language of the Diddy interface. Messages and names stay as they are."
+        ))
+    }
+
+    /// The language files that could not be loaded, each with why and a way to remove it.
+    pub(super) fn broken_language_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let danger = cx.theme().danger;
+        let files = languages::broken_files().into_iter().enumerate();
+        files
+            .map(|(index, broken)| {
+                let file = broken.file;
+                let asked = self.appearance.removing.as_ref() == Some(&file);
+                let label = if asked {
+                    t!("Remove Diddy's copy of this file?")
+                } else {
+                    t!("Remove language file")
+                };
+                let remove = Cell::new(("broken-language-remove", index), label)
+                    .color(danger)
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        if asked {
+                            this.appearance.removing = None;
+                            this.remove_broken_language_file(file.clone(), cx);
+                        } else {
+                            this.appearance.removing = Some(file.clone());
+                        }
+                        cx.notify();
+                    }));
+                Cells::new()
+                    .cell(
+                        Cell::new(("broken-language", index), broken.title)
+                            .detail(Some(broken.reason.into())),
+                    )
+                    .cell(remove)
+                    .note(t!(
+                        "This language file cannot be used. Load a corrected one, or remove it."
+                    ))
+            })
+            .collect()
+    }
+
+    /// Translating Diddy oneself.
+    pub(super) fn translate_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let theme = cx.theme().clone();
+        let languages = diddy_i18n::languages();
+        let remove =
+            language_model::removable(&languages, &diddy_i18n::active_language()).map(|language| {
+                let code = language.code.clone();
+                Cell::new("translation-remove", t!("Remove language file"))
+                    .color(theme.danger)
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        this.remove_language_file(code.clone(), cx)
+                    }))
+            });
+        let cells = Cells::titled(t!("Translate Diddy"))
+            .cell(
+                Cell::new("translation-export", t!("Export template"))
+                    .color(theme.primary)
+                    .on_press(cx.listener(|this, _, _, cx| this.export_template(cx))),
+            )
+            .cell(
+                Cell::new("translation-load", t!("Load language file…"))
+                    .color(theme.primary)
+                    .on_press(cx.listener(|this, _, _, cx| this.load_language_file(cx))),
+            )
+            .cells(remove)
+            .error(self.appearance.error.clone())
+            .note(t!(
+                "Export a file with every text, translate it and load it here. How it works: docs/translating.md."
+            ));
+        match &self.appearance.language_notice {
+            Some(notice) => cells.note(notice.clone()),
+            None => cells,
+        }
+    }
+}
+
+/// The check mark at the corner of the chosen picture.
+fn chosen_mark(theme: &crate::theme::Theme) -> gpui::Div {
+    div()
+        .absolute()
+        .right(px(-5.))
+        .bottom(px(-5.))
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_2()
+        .border_color(kit::card_fill(theme))
+        .bg(theme.primary)
+        .child(icon(Icon::Check, px(14.)).color(theme.primary_foreground))
+}
+
 /// One of the five chips of "Pictures move in".
 fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -> AnyElement {
     let theme = cx.theme();
@@ -1148,19 +1651,7 @@ fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -
         })
         .when(on, |el| el.child(icon(Icon::Check, px(14.))))
         .child(diddy_i18n::text(label))
-        .on_click(move |_, _, cx| {
-            prefs::edit(cx, |s| {
-                if let Some(index) = s.animated_avatars.iter().position(|place| place == id) {
-                    s.animated_avatars.remove(index);
-                } else {
-                    s.animated_avatars.push(id.to_owned());
-                    // Keep the order of the chips.
-                    s.animated_avatars.sort_by_key(|place| {
-                        ANIMATED_AVATAR_PLACES.iter().position(|p| p == place)
-                    });
-                }
-            })
-        })
+        .on_click(move |_, _, cx| prefs::edit(cx, |s| toggle_place(s, id)))
         .into_any_element()
 }
 
@@ -1400,8 +1891,14 @@ fn theme_tile(
             div()
                 .max_w_full()
                 .text_center()
-                .text_size(fs(12.))
-                .line_height(fs(15.))
+                .map(|el| {
+                    if theme.cell.is_some() {
+                        let caption = cells::caption_size(prefs::get(cx).font_scale);
+                        el.text_size(px(caption)).line_height(px(caption + 3.))
+                    } else {
+                        el.text_size(fs(12.)).line_height(fs(15.))
+                    }
+                })
                 .when(chosen, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .child(name),
         )
@@ -1412,6 +1909,28 @@ fn theme_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_text_leaves_room_for_the_names_of_the_icons() {
+        assert_eq!(icon_columns(FONT_SCALE_DEFAULT), 4);
+        assert_eq!(icon_columns(FONT_SCALE_MAX), 3);
+        // Three rows either way, so nothing is far down.
+        for scale in [FONT_SCALE_MIN, FONT_SCALE_MAX] {
+            assert!(app_icon::ALL.len().div_ceil(icon_columns(scale)) <= 4);
+        }
+    }
+
+    #[test]
+    fn places_keep_their_order() {
+        let mut settings = Settings {
+            animated_avatars: vec!["profile-card".into(), "calls".into()],
+            ..Settings::default()
+        };
+        toggle_place(&mut settings, "chat");
+        assert_eq!(settings.animated_avatars, ["profile-card", "chat", "calls"]);
+        toggle_place(&mut settings, "profile-card");
+        assert_eq!(settings.animated_avatars, ["chat", "calls"]);
+    }
 
     #[test]
     fn the_text_size_steps_between_its_limits() {

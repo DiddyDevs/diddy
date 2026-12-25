@@ -6,10 +6,14 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
 
 use super::SettingsView;
+use super::cells::{self, Cell, Cells, End};
 use super::kit::{self, Tone, button, card, error_line, row, row_between, row_with, section};
-use crate::components::{Avatar, InputEvent, TextInput, h_flex};
-use crate::native::FieldKind;
+use super::phone::Ask;
+use crate::components::{Avatar, IconButton, InputEvent, TextInput, h_flex, icon};
+use crate::icons::Icon;
+use crate::native::{FieldKind, Haptic, haptic};
 use crate::state::AppState;
+use crate::theme::ActiveTheme as _;
 
 /// The card a change was made in, where its error shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +49,7 @@ impl AccountState {
             TextInput::new(window, cx)
                 .kind(FieldKind::Name)
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe_in(
             &name,
@@ -61,7 +65,7 @@ impl AccountState {
             TextInput::new(window, cx)
                 .placeholder("@user:server")
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe_in(
             &block,
@@ -622,6 +626,195 @@ impl SettingsView {
             None => {}
         }
         section(diddy_i18n::t!("Blocked Users"), vec![card(cx, rows)])
+    }
+}
+
+/// What a phone calls a server's answer about the addresses of the account.
+fn email_value(contact: Option<&Result<Vec<ThirdPartyId>, SharedString>>) -> SharedString {
+    match contact {
+        Some(Ok(ids)) => {
+            let emails: Vec<_> = ids
+                .iter()
+                .filter(|id| id.medium == "email")
+                .map(|id| id.address.as_str())
+                .collect();
+            if emails.is_empty() {
+                diddy_i18n::t!("None").into()
+            } else {
+                emails.join(", ").into()
+            }
+        }
+        Some(Err(_)) => diddy_i18n::t!("Unknown").into(),
+        None => diddy_i18n::t!("Loading…").into(),
+    }
+}
+
+/// The account's pages of a phone.
+impl SettingsView {
+    pub(super) fn account_count(&self) -> Option<usize> {
+        self.account.accounts.as_ref().map(Vec::len)
+    }
+
+    pub(super) fn blocked_count(&self) -> Option<usize> {
+        let blocked = self.account.blocked.as_ref()?;
+        blocked.as_ref().ok().map(Vec::len)
+    }
+
+    /// The accounts of this app, the one in use with a check mark, and the way to another.
+    pub(super) fn accounts_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let theme = cx.theme().clone();
+        let state = self.state.read(cx);
+        let own = (
+            state.own_user_id().unwrap_or_default().to_owned(),
+            state.own_avatar_url.clone(),
+        );
+        let accounts = self.account.accounts.clone().unwrap_or_default();
+        let rows = accounts.into_iter().map(|account| {
+            let title = account_title(&account).to_owned();
+            let picture = Avatar::new(title.clone())
+                .seed(if account.current {
+                    own.0.clone()
+                } else {
+                    title.clone()
+                })
+                .image(account.current.then(|| own.1.clone()).flatten())
+                .size(px(38.));
+            let detail = (account.name == title).then(|| account.server.clone());
+            let cell = Cell::new(
+                SharedString::from(format!("account-{}", account.id)),
+                title.clone(),
+            )
+            .picture(picture, 38.)
+            .detail(Some(detail.unwrap_or(account.name).into()));
+            if account.current {
+                return cell.end(End::Check(true));
+            }
+            let id = account.id.clone();
+            let cell = if account.original {
+                cell
+            } else {
+                let removed = account.id.clone();
+                cell.end(End::Own(
+                    IconButton::new(
+                        SharedString::from(format!("account-more-{}", account.id)),
+                        Icon::HorizontalDots,
+                        diddy_i18n::t!("Remove"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let id = removed.clone();
+                        this.ask(
+                            Ask::new(diddy_i18n::t!("Remove Account"), move |this, _, cx| {
+                                this.account.confirm_remove = Some(id.clone());
+                                this.remove_account(id.clone(), cx);
+                            })
+                            .title(title.clone())
+                            .text(diddy_i18n::t!(
+                                "This deletes the saved login and the keys of this account from this device."
+                            )),
+                            cx,
+                        )
+                    }))
+                    .into_any_element(),
+                ))
+            };
+            cell.on_press(cx.listener(move |this, _, _, cx| this.open_account(id.clone(), cx)))
+        });
+        let rows: Vec<_> = rows.collect();
+        let add = Cell::new("account-add", diddy_i18n::t!("Add an account or server"))
+            .color(theme.primary)
+            .picture(
+                icon(Icon::PlusCircle, px(26.))
+                    .filled(true)
+                    .color(theme.primary),
+                38.,
+            )
+            .on_press(cx.listener(|this, _, window, cx| {
+                this.close(cx);
+                window.dispatch_action(Box::new(crate::views::OpenConnections), cx);
+            }));
+        Cells::new()
+            .cells(rows)
+            .cell(add)
+            .error(self.account.accounts_error.clone())
+    }
+
+    /// The addresses of the account in use.
+    pub(super) fn address_cells(&self, cx: &mut Context<Self>) -> Cells {
+        let user_id = self.state.read(cx).own_user_id().unwrap_or_default();
+        let user_id = user_id.to_owned();
+        let copied = user_id.clone();
+        let failed = match &self.account.contact {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        Cells::titled(diddy_i18n::t!("This account"))
+            .cell(
+                Cell::new("copy-matrix-id", diddy_i18n::t!("Matrix ID"))
+                    .value(Some(if self.account.copied {
+                        diddy_i18n::t!("Copied").into()
+                    } else {
+                        user_id.into()
+                    }))
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        haptic(Haptic::Success, cx);
+                        this.account.copied = true;
+                        cx.notify();
+                    })),
+            )
+            .cell(
+                Cell::new("email-address", diddy_i18n::t!("Email Address"))
+                    .value(Some(email_value(self.account.contact.as_ref()))),
+            )
+            .note(diddy_i18n::t!("Tap the Matrix ID to copy it."))
+            .error(failed)
+    }
+
+    /// Who is blocked, and the field for another.
+    pub(super) fn blocked_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let typed = !self.account.block.read(cx).value().trim().is_empty();
+        let block = cells::word(
+            "block-user",
+            diddy_i18n::t!("Block"),
+            typed && !self.account.busy,
+            &theme,
+            cx.listener(|this, _, _, cx| this.block_user(cx)),
+        );
+        let add = Cells::new()
+            .cell(cells::field(
+                "block-user-field",
+                None,
+                self.account.block.clone(),
+                End::Own(block),
+                &theme,
+            ))
+            .note(diddy_i18n::t!(
+                "Prevent receiving messages or invites from a user by adding their user ID."
+            ))
+            .error(self.account_error(Area::Blocked));
+        let blocked = match &self.account.blocked {
+            Some(Ok(users)) => {
+                let users = users.iter().enumerate().map(|(index, user)| {
+                    let unblocked = user.clone();
+                    let unblock = cells::word(
+                        ("unblock", index),
+                        diddy_i18n::t!("Unblock"),
+                        !self.account.busy,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            let user = unblocked.clone();
+                            this.account_change(Area::Blocked, |core| core.unignore_user(user), cx);
+                        }),
+                    );
+                    Cell::new(("blocked", index), user.clone()).end(End::Own(unblock))
+                });
+                Cells::new().cells(users.collect::<Vec<_>>())
+            }
+            Some(Err(error)) => Cells::new().error(Some(error.clone())),
+            None => Cells::new(),
+        };
+        vec![add, blocked]
     }
 }
 
