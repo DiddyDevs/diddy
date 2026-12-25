@@ -255,7 +255,7 @@ async fn share_memory() {
     );
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    let encoding = share_quality::share_encoding();
+    let encoding = share_quality::share_encoding(false);
     let mut options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         simulcast: false,
@@ -275,7 +275,7 @@ async fn share_memory() {
     options.simulcast = match std::env::var("LK_SIMULCAST").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
-        _ => share_quality::share_publish_options().simulcast,
+        _ => share_quality::share_publish_options(false).simulcast,
     };
     publisher
         .local_participant()

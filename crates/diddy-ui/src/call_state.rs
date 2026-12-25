@@ -531,6 +531,15 @@ impl CallUiState {
             .is_some_and(|s| s.video.iter().any(|v| !preview_hidden || !is_preview(v)))
     }
 
+    /// Whether a frame has come for the video on screen that is not painted yet.
+    pub fn video_news(&self, preview_hidden: bool) -> bool {
+        let shown = self.session.iter().flat_map(|session| &session.video);
+        shown
+            .filter(|video| !preview_hidden || !is_preview(video))
+            // Every one is asked, as that is what makes its frame old.
+            .fold(false, |news, video| video.slot.take_news() | news)
+    }
+
     pub fn incoming(&self) -> &[IncomingCall] {
         &self.incoming
     }

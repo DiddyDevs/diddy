@@ -753,6 +753,17 @@ impl CallView {
                 )
                 .checked(on);
         }
+        // A running share keeps the rate it was started with, and a phone has one of its own.
+        if !sharing && !cfg!(target_os = "ios") {
+            let on = crate::settings::get(cx).share_smooth;
+            menu = menu
+                .item_with_icon(
+                    diddy_i18n::t!("Smooth motion (30 fps)"),
+                    Icon::Play,
+                    move |_, _, cx| crate::settings::edit(cx, |s| s.share_smooth = !on),
+                )
+                .checked(on);
+        }
         if sharing {
             menu = menu.item_with_icon(
                 if self.preview_hidden {
