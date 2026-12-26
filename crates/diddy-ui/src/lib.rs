@@ -505,9 +505,10 @@ fn apply_settings_to_audio(settings: &diddy_core::settings::Settings, cx: &App) 
     }
 }
 
-/// Asks the user to have the whole screen recorded, where only the system can start that (iOS). Set
-/// by the app; without it sharing the screen starts by itself.
-pub struct AskForScreen(pub fn());
+/// Asks the user to have the whole screen recorded, where only the system can start that (iOS), and
+/// answers whether there is anything that could record it. Set by the app; without it sharing the
+/// screen starts by itself.
+pub struct AskForScreen(pub fn() -> bool);
 impl gpui::Global for AskForScreen {}
 
 /// What a dialog for files answers: the paths, or `None` when nothing was chosen.

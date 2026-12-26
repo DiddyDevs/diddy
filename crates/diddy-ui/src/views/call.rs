@@ -17,7 +17,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
-use crate::call_state::{self, CallPrefs, CallUiState};
+use crate::call_state::{self, CallPrefs, CallUiState, SharePress};
 use crate::call_volume_model::Sound;
 use crate::companion_model::press_phone_microphone;
 use crate::components::v_flex;
@@ -106,6 +106,12 @@ async fn report(
     })
 }
 
+/// The room whose call the commands act on: the one we are in.
+fn command_room(state: &AppState) -> String {
+    let room_id = state.calls.active_room().or_else(|| state.call_room());
+    room_id.unwrap_or_default().to_owned()
+}
+
 /// Runs a call command and shows its failure above the control bar.
 pub(super) fn run_command(
     state: &Entity<AppState>,
@@ -113,16 +119,7 @@ pub(super) fn run_command(
     command: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
 ) {
     let future = command(state.read(cx).core());
-    // The commands act on the call we are in.
-    let room_id = {
-        let state = state.read(cx);
-        state
-            .calls
-            .active_room()
-            .map(str::to_owned)
-            .or_else(|| state.call_room().map(str::to_owned))
-            .unwrap_or_default()
-    };
+    let room_id = command_room(state.read(cx));
     state.update(cx, |state, cx| {
         state.calls.clear_error();
         cx.notify();
@@ -174,13 +171,16 @@ pub(super) fn set_camera(state: &Entity<AppState>, on: bool, cx: &mut App) {
 
 /// Starts or stops sharing the screen.
 fn toggle_share(state: &Entity<AppState>, sharing: bool, cx: &mut App) {
-    if sharing {
-        run_command(state, cx, |core| core.stop_call_screen_share());
-    } else {
-        run_command(state, cx, |core| core.start_call_screen_share(None));
-        if let Some(ask) = cx.try_global::<crate::AskForScreen>() {
-            (ask.0)();
-        }
+    let ask = cx.try_global::<crate::AskForScreen>().map(|ask| ask.0);
+    match call_state::press_share(sharing, ask) {
+        SharePress::Stop => run_command(state, cx, |core| core.stop_call_screen_share()),
+        SharePress::Start => run_command(state, cx, |core| core.start_call_screen_share(None)),
+        SharePress::NoRecorder => state.update(cx, |state, cx| {
+            let room_id = command_room(state);
+            let message = call_state::no_recorder_text().to_owned();
+            state.calls.fail(&room_id, message);
+            cx.notify();
+        }),
     }
 }
 

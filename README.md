@@ -50,7 +50,7 @@ Every [release](https://github.com/DiddyDevs/diddy/releases) has installers for:
 
 [`release.yml`](.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
-The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
+The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. Keep the extension of the app if the tool asks: it records the screen when you share it in a call. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
 
 ## In the browser
 
