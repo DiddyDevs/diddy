@@ -13,9 +13,9 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, Focusable, FollowMode,
-    FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
-    Point, SharedString, StyleRefinement, Task, Window, div, list, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, StyleRefinement, Task, Window, div, list, px,
 };
 
 use super::media_message::render_media;
@@ -125,6 +125,8 @@ pub struct ThreadPanel {
     hide_after: Option<u64>,
     /// Wakes when the next message is that old.
     expiry_timer: Option<Task<()>>,
+    /// Has the focus after a click between the messages.
+    focus_handle: FocusHandle,
 }
 
 impl EventEmitter<ThreadPanelEvent> for ThreadPanel {}
@@ -283,6 +285,7 @@ impl ThreadPanel {
             filter: TimelineFilter::SHOW_ALL,
             hide_after: None,
             expiry_timer: None,
+            focus_handle: cx.focus_handle(),
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
             let spacing = crate::settings::get(cx).message_spacing;
@@ -434,6 +437,12 @@ impl ThreadPanel {
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         focus::offer(&self.composer.focus_handle(cx), window, cx);
+    }
+
+    /// The field for what is typed while the keyboard is in the thread, but in no field.
+    pub fn composer_with_keyboard(&self, window: &Window, cx: &App) -> Option<Entity<TextInput>> {
+        let here = self.focus_handle.contains_focused(window, cx);
+        here.then(|| self.composer.clone())
     }
 
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
@@ -1536,6 +1545,7 @@ impl Render for ThreadPanel {
         let view = cx.weak_entity();
         v_flex()
             .id("thread-panel")
+            .track_focus(&self.focus_handle)
             .relative()
             .w(drawer_width(
                 window.viewport_size().width.into(),
