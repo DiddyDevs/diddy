@@ -6,6 +6,7 @@ use matrix_sdk::ruma::{EventId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 
 use crate::media_message::{MediaKind, check_upload_size, kind_for_mime};
+use crate::service::message_actions::look_up;
 use crate::service::{Core, CoreFuture};
 
 /// Largest waveform value (MSC1767 amplitudes run from 0 to 1024).
@@ -206,6 +207,10 @@ impl Core {
             check_clip(&clip)?;
             let max = core.max_upload_size().await.ok().flatten();
             check_upload_size(clip.bytes.len() as u64, max)?;
+            let (timeline, _) = core.timeline_for(&room_id).await?;
+            if let Some(event_id) = &in_reply_to {
+                look_up(timeline.room(), event_id).await?;
+            }
             let mime: mime::Mime = clip
                 .mime_type
                 .parse()
@@ -219,7 +224,6 @@ impl Core {
                 in_reply_to,
                 ..Default::default()
             };
-            let (timeline, _) = core.timeline_for(&room_id).await?;
             timeline
                 .send_attachment(
                     AttachmentSource::Data {

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use diddy_core::ScheduledDraft;
 use diddy_core::private_file::{self, Stored};
+use diddy_core::{CoreFuture, ScheduledDraft};
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::Workspace;
 use crate::components::InputEvent;
 use crate::message_model::ComposerMode;
+use crate::unsent_model::{self, Place, Unsent};
+
+#[cfg(test)]
+mod spec;
 
 /// The most rooms that keep a draft; the oldest are forgotten beyond that.
 const MAX_DRAFTS: usize = 200;
@@ -54,14 +58,50 @@ impl Draft {
 
     /// Both drafts, `more` on a line of its own after what is there.
     fn and(mut self, more: Draft) -> Draft {
-        if self.text.trim().is_empty() {
-            self.text = more.text;
-        } else {
-            self.text = format!("{}\n{}", self.text.trim_end(), more.text);
-        }
+        self.text = unsent_model::joined(&self.text, &more.text);
         self.mentions.extend(more.mentions);
         self.reply = self.reply.or(more.reply);
         self
+    }
+
+    /// The mode the composer is in with this draft.
+    fn mode(&self) -> ComposerMode {
+        match self.reply.clone() {
+            Some(reply) => ComposerMode::Reply {
+                event_id: reply.event_id,
+                sender: reply.sender,
+                sender_id: reply.sender_id,
+                snippet: reply.snippet,
+            },
+            None => ComposerMode::Send,
+        }
+    }
+}
+
+impl From<Unsent> for Draft {
+    fn from(message: Unsent) -> Self {
+        Self {
+            text: message.text,
+            mentions: message
+                .mentions
+                .into_iter()
+                .map(|mention| (mention.label, mention.target))
+                .collect(),
+            reply: match message.mode {
+                ComposerMode::Reply {
+                    event_id,
+                    sender,
+                    sender_id,
+                    snippet,
+                } => Some(DraftReply {
+                    event_id,
+                    sender,
+                    sender_id,
+                    snippet,
+                }),
+                ComposerMode::Send | ComposerMode::Edit { .. } => None,
+            },
+        }
     }
 }
 
@@ -85,7 +125,7 @@ impl From<ScheduledDraft> for Draft {
 }
 
 /// Drafts by room ID, in the order they were last changed.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Drafts {
     map: BTreeMap<String, (u64, Draft)>,
     clock: u64,
@@ -131,6 +171,13 @@ impl Drafts {
             Some(rest) => self.set(room_id, rest),
             None => false,
         }
+    }
+
+    /// Whether a message of `room_id` that could not be sent can be its draft
+    /// again. Files (`staged`: there are some by now) only wait in an open
+    /// composer.
+    pub fn takes(&self, room_id: &str, message: &Unsent, open: bool, staged: bool) -> bool {
+        self.get(room_id).is_none() && !staged && (open || message.files.is_empty())
     }
 
     /// Adds `draft` to what `room_id` has.
@@ -232,29 +279,18 @@ impl Workspace {
         }
     }
 
-    /// What the composer holds.
+    /// What the composer holds, for its room.
     pub(super) fn composer_draft(&self, cx: &Context<Self>) -> Draft {
-        Draft {
+        self.written(cx).into()
+    }
+
+    /// What the composer holds, to be sent.
+    pub(super) fn written(&self, cx: &Context<Self>) -> Unsent {
+        Unsent {
             text: self.composer.read(cx).value().to_owned(),
-            mentions: self
-                .mentions
-                .iter()
-                .map(|mention| (mention.label.clone(), mention.target.clone()))
-                .collect(),
-            reply: match self.composer_mode() {
-                ComposerMode::Reply {
-                    event_id,
-                    sender,
-                    sender_id,
-                    snippet,
-                } => Some(DraftReply {
-                    event_id: event_id.clone(),
-                    sender: sender.clone(),
-                    sender_id: sender_id.clone(),
-                    snippet: snippet.clone(),
-                }),
-                _ => None,
-            },
+            mentions: self.mentions.clone(),
+            mode: self.composer_mode().clone(),
+            ..Unsent::default()
         }
     }
 
@@ -295,10 +331,85 @@ impl Workspace {
         self.write_drafts_soon(cx);
         if self.composer_room() == Some(room_id) {
             self.restore_draft(Some(room_id), window, cx);
-            use gpui::Focusable as _;
-            self.composer.focus_handle(cx).focus(window, cx);
             cx.notify();
         }
+    }
+
+    /// Empties the composer for `request`, which sends what was `written` in
+    /// it. If it fails, that comes back.
+    pub(super) fn send_written(
+        &mut self,
+        room_id: &str,
+        written: Unsent,
+        request: CoreFuture<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        self.clear_mentions();
+        self.set_composer_mode(ComposerMode::Send);
+        self.composer
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.stop_typing(cx);
+        self.timeline
+            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+        let place = Place::new(room_id, None, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("sending failed: {err:#}");
+            let message = Unsent {
+                error: format!("{err:#}"),
+                ..written
+            };
+            unsent_model::give_back(&this, place, message, cx, Self::not_sent);
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// `message` was not sent and has no place in the timeline: it goes back
+    /// into the composer or the draft of its room. If something else is being
+    /// written there, it waits above the composer.
+    pub(super) fn not_sent(
+        &mut self,
+        place: Place,
+        message: Unsent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_draft(cx);
+        let open = self.composer_room() == Some(&place.room_id);
+        if open {
+            self.set_notice(message.error_text(), false, cx);
+        } else {
+            self.state
+                .update(cx, |state, cx| state.tell_not_sent(&place, &message, cx));
+        }
+        let staged = open && self.attachments.read(cx).has_staged();
+        if self.drafts.takes(&place.room_id, &message, open, staged) {
+            self.put_back(&place.room_id, message, window, cx);
+        } else {
+            unsent_model::keep(place, message, cx);
+        }
+    }
+
+    /// Adds a message that was not sent to what is being written in `room_id`,
+    /// which is open if the message has files.
+    pub(super) fn put_back(
+        &mut self,
+        room_id: &str,
+        mut message: Unsent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = std::mem::take(&mut message.files);
+        if !files.is_empty() {
+            self.attachments
+                .update(cx, |attachments, cx| attachments.stage_again(files, cx));
+        }
+        self.add_to_draft(room_id, message.into(), window, cx);
     }
 
     fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
@@ -354,15 +465,7 @@ impl Workspace {
                 target: target.clone(),
             })
             .collect();
-        self.set_composer_mode(match draft.reply {
-            Some(reply) => ComposerMode::Reply {
-                event_id: reply.event_id,
-                sender: reply.sender,
-                sender_id: reply.sender_id,
-                snippet: reply.snippet,
-            },
-            None => ComposerMode::Send,
-        });
+        self.set_composer_mode(draft.mode());
         self.composer
             .update(cx, |input, cx| input.set_value(draft.text, window, cx));
     }

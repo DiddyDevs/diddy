@@ -148,6 +148,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod unseen_model;
+mod unsent_model;
 mod unwatched;
 mod update_model;
 mod verification_model;

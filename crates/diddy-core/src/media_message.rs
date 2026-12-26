@@ -25,6 +25,7 @@ use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
 use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
+use crate::service::message_actions::look_up;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 use crate::visible_text;
@@ -1123,6 +1124,9 @@ impl Core {
             let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
             let (timeline, _) = core.timeline_for(&room_id).await?;
+            if let Some(event_id) = &in_reply_to {
+                look_up(timeline.room(), event_id).await?;
+            }
             let (caption, mentions) = match request
                 .caption
                 .map(|c| c.trim().to_owned())

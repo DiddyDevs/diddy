@@ -1470,6 +1470,7 @@
       "one": "You have {{count}} new invitation request.",
       "other": "You have {{count}} new invitation requests."
     },
+    "Not sent": "Not sent",
     "{{joined}} joined": "{{joined}} joined",
     "{{invited}} invited": "{{invited}} invited",
     "{{asked}} asked to join": "{{asked}} asked to join",
@@ -1940,7 +1941,6 @@
     "React with :{{code}}:": "React with :{{code}}:",
     "Copy text": "Copy text",
     "Last reply {{time}}": "Last reply {{time}}",
-    "Not sent": "Not sent",
     "Verify": "Verify",
     "Loading…": "Loading…",
     "Thread": "Thread",
