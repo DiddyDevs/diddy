@@ -235,7 +235,10 @@ const CONFIG_MAX: usize = 128 * 1024;
 fn limited(reader: impl Read, max: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(max as u64 + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max, "The decoration exceeds the size limit.");
+    ensure!(
+        bytes.len() <= max,
+        diddy_i18n::t!("The decoration exceeds the size limit.")
+    );
     Ok(bytes)
 }
 
@@ -291,7 +294,10 @@ fn layer_plan(
     config: &Value,
     meta: &Value,
 ) -> Result<Vec<(usize, Value)>> {
-    ensure!(!images.is_empty(), "This ZIP contains no usable images.");
+    ensure!(
+        !images.is_empty(),
+        diddy_i18n::t!("This ZIP contains no usable images.")
+    );
     if slot == Slot::Nameplate {
         return Ok(vec![(0, json!({}))]);
     }
@@ -306,10 +312,16 @@ fn layer_plan(
         .and_then(Value::as_array)
         .filter(|v| !v.is_empty())
     {
-        ensure!(layers.len() <= max, "Only {max} layers are supported.");
+        ensure!(
+            layers.len() <= max,
+            diddy_i18n::t!("Only {{max}} layers are supported.", max = max)
+        );
         let mut plan = Vec::new();
         for (index, layer) in layers.iter().enumerate() {
-            ensure!(layer.is_object(), "Invalid layer configuration.");
+            ensure!(
+                layer.is_object(),
+                diddy_i18n::t!("Invalid layer configuration.")
+            );
             let role = if slot == Slot::Frame {
                 format!("layers[{index}]")
             } else {
@@ -337,7 +349,7 @@ fn layer_plan(
             let i = named
                 .or(by_id)
                 .or_else(|| (0..images.len()).find(|n| !plan.iter().any(|(i, _)| i == n)))
-                .context("A layer image is missing.")?;
+                .context(diddy_i18n::t!("A layer image is missing."))?;
             let mut spec = layer.clone();
             if slot == Slot::Frame && !spec["anchor"].is_string() {
                 spec["anchor"] = json!("top");
@@ -389,7 +401,10 @@ impl Pack {
             });
         }
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-        ensure!(archive.len() <= 256, "Too many entries in the ZIP.");
+        ensure!(
+            archive.len() <= 256,
+            diddy_i18n::t!("Too many entries in the ZIP.")
+        );
         let mut images = Vec::new();
         let mut videos = Vec::new();
         let mut config = Value::Null;
@@ -491,7 +506,10 @@ impl Pack {
     /// The parser clamps geometry and timings and drops unrelated pack data.
     /// `uris` are those of the pictures, `video` that of the video.
     fn payload(mut self, slot: Slot, uris: Vec<String>, video: Option<String>) -> Result<Value> {
-        ensure!(self.layers.len() == uris.len(), "Missing decoration layer.");
+        ensure!(
+            self.layers.len() == uris.len(),
+            diddy_i18n::t!("Missing decoration layer.")
+        );
         if slot == Slot::Nameplate {
             let mut value = json!({});
             if let Some(image) = uris.first() {
@@ -503,7 +521,10 @@ impl Pack {
             if let Some(color) = self.config["color"].as_str().and_then(safe_color) {
                 value["color"] = json!(color);
             }
-            ensure!(parse_nameplate(&value).is_some(), "Invalid nameplate.");
+            ensure!(
+                parse_nameplate(&value).is_some(),
+                diddy_i18n::t!("Invalid nameplate.")
+            );
             return Ok(value);
         }
         for (layer, uri) in self.layers.iter_mut().zip(uris) {
@@ -514,14 +535,14 @@ impl Pack {
         let raw = Value::Object(raw);
         if slot == Slot::Frame {
             let Some(ProfileFrame::Layers { layers, geometry }) = parse_frame(&raw) else {
-                anyhow::bail!("Invalid frame.")
+                anyhow::bail!(diddy_i18n::t!("Invalid frame."))
             };
             let mut value = json!(geometry);
             value["layers"] = json!(layers);
             Ok(value)
         } else {
             let Some(ProfileEffect::Layers { layers, .. }) = parse_effect(&raw) else {
-                anyhow::bail!("Invalid effect.")
+                anyhow::bail!(diddy_i18n::t!("Invalid effect."))
             };
             Ok(json!({"layers": layers}))
         }

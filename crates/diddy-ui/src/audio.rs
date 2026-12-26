@@ -4,7 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow};
 pub use diddy_audio::{
-    AppSound, AudioConfig, AudioPlayer, Clip, ClipId, CustomSounds, PcmClip, Soundboard,
+    AppSound, AudioConfig, AudioFailure, AudioPlayer, Clip, ClipId, CustomSounds, PcmClip,
+    Soundboard,
 };
 use diddy_core::ClipAudio;
 use diddy_core::settings::{CallDeviceKind, Settings};
@@ -67,13 +68,66 @@ pub fn import_clips(soundboard: Soundboard, cx: &mut App) -> Task<Result<()>> {
                 for path in paths {
                     if let Err(error) = soundboard.import(&path) {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        failed.get_or_insert_with(|| anyhow!("{name}: {error:#}"));
+                        failed.get_or_insert_with(|| anyhow!("{name}: {}", error_text(&error)));
                     }
                 }
                 failed.map_or(Ok(()), Err)
             })
             .await
     })
+}
+
+/// What a sound or a recording could not do, for the user.
+pub fn failure_text(failure: &AudioFailure) -> String {
+    use AudioFailure as F;
+    let text = match failure {
+        F::SoundFormat => diddy_i18n::t!("Please choose an audio file (MP3, WAV, OGG, FLAC)."),
+        F::SoundTooLarge { kilobytes } => {
+            return diddy_i18n::t!(
+                "File too large (max {{kb}} KB). Use a short sound.",
+                kb = kilobytes
+            );
+        }
+        F::Unusable => diddy_i18n::t!("This file cannot be used."),
+        F::Damaged => diddy_i18n::t!("The file is damaged."),
+        F::Unreadable => diddy_i18n::t!("The file could not be read."),
+        F::NoSpace => diddy_i18n::t!("Not enough space to store this sound."),
+        F::PreviousSoundStays => diddy_i18n::t!("Could not remove the previous own sound."),
+        F::ClipFormat => diddy_i18n::t!("Please choose a WAV, MP3, FLAC or Ogg file."),
+        F::ClipTooLarge { megabytes } => {
+            return diddy_i18n::t!("File too large (max {{mb}} MB).", mb = megabytes);
+        }
+        F::TooLong { seconds } => {
+            return diddy_i18n::t!(
+                "The sound is too long (max {{seconds}} seconds).",
+                seconds = seconds
+            );
+        }
+        F::NoMicrophone => diddy_i18n::t!("No microphone found."),
+        F::RecordingFailed => diddy_i18n::t!("The recording failed."),
+    };
+    text.to_owned()
+}
+
+/// What to show when a sound or a recording failed. What the system or the
+/// decoder said about it stands behind in brackets.
+pub fn error_text(error: &anyhow::Error) -> String {
+    let Some(failure) = error.downcast_ref::<AudioFailure>() else {
+        return format!("{error:#}");
+    };
+    let text = failure_text(failure);
+    let ours = failure.to_string();
+    let causes: Vec<String> = error
+        .chain()
+        .map(ToString::to_string)
+        .skip_while(|cause| *cause != ours)
+        .skip(1)
+        .collect();
+    if causes.is_empty() {
+        text
+    } else {
+        format!("{text} ({})", causes.join(": "))
+    }
 }
 
 /// Tells whoever shows the soundboard (observers of [`Audio`]) to read the
@@ -118,6 +172,24 @@ impl Global for Audio {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_sound_is_worded_with_what_was_behind_it() {
+        let plain = anyhow!(AudioFailure::TooLong { seconds: 20 });
+        assert_eq!(
+            error_text(&plain),
+            "The sound is too long (max 20 seconds)."
+        );
+        let cause = anyhow!("no audio track")
+            .context("probe")
+            .context(AudioFailure::Unusable)
+            .context("import");
+        assert_eq!(
+            error_text(&cause),
+            "This file cannot be used. (probe: no audio track)"
+        );
+        assert_eq!(error_text(&anyhow!("b").context("a")), "a: b");
+    }
 
     #[test]
     fn sounds_follow_their_switches_and_the_notification_sound() {

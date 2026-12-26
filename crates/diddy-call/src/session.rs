@@ -825,12 +825,13 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let reason = result.unwrap_or_else(|err| err.to_string());
+                    let (reason, failure) =
+                        result.unwrap_or_else(|err| (err.to_string(), None));
                     warn!("sharing the system sound stopped: {reason}");
                     if let Some(sound) = self.system_sound.take() {
                         sound.finish(self.call.as_ref()).await;
                     }
-                    self.system_sound_error = Some((reason, None));
+                    self.system_sound_error = Some((reason, failure));
                     self.publish();
                 }
                 result = async {

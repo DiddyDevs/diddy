@@ -810,6 +810,9 @@ pub fn failure_text(failure: &CallFailure) -> String {
         }
         F::PublishMicrophone => diddy_i18n::t!("could not publish the microphone"),
         F::PublishScreenShare => diddy_i18n::t!("could not publish the screen share"),
+        F::ScreenCaptureUnavailable => diddy_i18n::t!(
+            "Screen capture is not available here (missing permission or display server support)."
+        ),
         F::SoundboardDeafened => diddy_i18n::t!("Undeafen to use the soundboard."),
         F::ClipEmpty => diddy_i18n::t!("The clip has no audio."),
         F::ClipPlaying => diddy_i18n::t!("A soundboard clip is already playing."),
@@ -828,6 +831,7 @@ pub fn failure_text(failure: &CallFailure) -> String {
         F::AudioDeviceGone => {
             diddy_i18n::t!("The selected audio device is no longer available.")
         }
+        F::SystemSoundStopped => diddy_i18n::t!("The sound capture stopped."),
         F::SystemSoundUnsupported => {
             diddy_i18n::t!("Sharing the system sound is not available on this system.")
         }

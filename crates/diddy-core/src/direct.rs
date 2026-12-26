@@ -95,8 +95,9 @@ pub fn dm_invitees(users: &[String], own: &str) -> Vec<String> {
 /// server must not stop the chat.
 pub fn unknown_user_error(lookup_error: Option<&ErrorKind>, user_id: &str) -> Option<String> {
     match lookup_error {
-        Some(ErrorKind::NotFound) => Some(format!(
-            "User not found: {user_id}. Check the ID and try again."
+        Some(ErrorKind::NotFound) => Some(diddy_i18n::t!(
+            "User not found: {{user}}. Check the ID and try again.",
+            user = user_id
         )),
         _ => None,
     }

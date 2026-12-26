@@ -305,7 +305,7 @@ impl MyInstantsImport {
                     }
                     Err(error) => {
                         this.preview = None;
-                        this.error = Some(model::preview_failed(&format!("{error:#}")).into());
+                        this.error = Some(model::preview_failed(&audio::error_text(&error)).into());
                         None
                     }
                 }

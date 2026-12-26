@@ -151,7 +151,7 @@ impl VoiceRecorderButton {
                         cx.emit(VoiceEvent::Failed(
                             diddy_i18n::t!(
                                 "Could not start the recording: {{error}}",
-                                error = format!("{:#}", err)
+                                error = crate::audio::error_text(&err)
                             )
                             .to_owned(),
                         ));
@@ -255,7 +255,7 @@ impl VoiceRecorderButton {
                         Ok(clip) => cx.emit(VoiceEvent::Recorded { room_id, clip }),
                         Err(why) => cx.emit(VoiceEvent::Failed(why.to_owned())),
                     },
-                    Err(err) => cx.emit(VoiceEvent::Failed(format!("{err:#}"))),
+                    Err(err) => cx.emit(VoiceEvent::Failed(crate::audio::error_text(&err))),
                 }
                 cx.notify();
             })
