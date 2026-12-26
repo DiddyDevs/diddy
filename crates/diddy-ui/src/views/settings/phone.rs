@@ -129,6 +129,7 @@ impl SettingsView {
     fn entered(&mut self, screen: &Screen, window: &mut Window, cx: &mut Context<Self>) {
         match screen {
             Screen::Profile => self.refresh_profile(window, cx),
+            Screen::Devices => self.devices_page.reload(&self.state, cx),
             Screen::Device(_) => self.leave_device(),
             Screen::Clip(_) => {
                 self.soundboard.cancel_edit();
