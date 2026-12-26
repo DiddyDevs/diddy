@@ -15,6 +15,11 @@ The changes, each marked "Diddy patch":
   GPUI's web platform asks for IBM Plex Sans, so text outside the window's root
   style (tooltips, drag previews) and unknown families panicked. The test is in
   `crates/diddy/tests/browser_fonts.rs`.
+- `src/cosmic_text_system.rs`, `is_emoji`: what Unicode wants as a coloured
+  emoji is drawn with the colour font of the fallback list, also where the
+  primary font has a plain sign for it. Upstream asks the primary font first, so
+  ❤️, ☀️, ⚠️, 1️⃣ and ⬜ were Inter's. The test is in
+  `crates/diddy/tests/emoji_font.rs`.
 - `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
   loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
   OpenGL context that is never used costs about 30 MB of Mesa's heap and its
