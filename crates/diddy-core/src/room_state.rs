@@ -159,6 +159,7 @@ pub(crate) async fn load(
             // Set by the core, which keeps the closed direct chats.
             is_closed: false,
             latest: reads.latest(room.room_id(), now_ms).map(Box::new),
+            alias: room.canonical_alias().map(|alias| alias.to_string()),
         });
     }
 

@@ -91,6 +91,8 @@ pub struct RoomSummary {
     pub is_closed: bool,
     /// The last message, if one is known.
     pub latest: Option<Box<LatestMessage>>,
+    /// The room's main address, `#name:example.org`.
+    pub alias: Option<String>,
 }
 
 impl RoomSummary {
@@ -116,6 +118,11 @@ impl RoomSummary {
 
     pub fn is_muted(&self) -> bool {
         self.notification_level == NotificationLevel::Mute
+    }
+
+    /// Whether a mention names the room by `id_or_alias`.
+    pub fn goes_by(&self, id_or_alias: &str) -> bool {
+        self.id == id_or_alias || self.alias.as_deref() == Some(id_or_alias)
     }
 }
 
@@ -297,3 +304,21 @@ pub enum CoreEvent {
     },
 }
 use crate::presence::Presence;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_room_is_known_by_its_id_and_its_address() {
+        let room = RoomSummary {
+            id: "!lounge:example.org".into(),
+            alias: Some("#lounge:example.org".into()),
+            ..RoomSummary::default()
+        };
+        assert!(room.goes_by("!lounge:example.org"));
+        assert!(room.goes_by("#lounge:example.org"));
+        assert!(!room.goes_by("#garden:example.org"));
+        assert!(!RoomSummary::default().goes_by("#lounge:example.org"));
+    }
+}

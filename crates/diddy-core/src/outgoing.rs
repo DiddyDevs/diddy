@@ -11,15 +11,17 @@ use matrix_sdk::ruma::events::room::message::{
     FormattedBody, RoomMessageEventContent, TextMessageEventContent,
 };
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
+use matrix_sdk::{Client, Room};
 
-use crate::service::{Core, CoreFuture};
+use crate::service::{Core, CoreFuture, via_for};
 
 /// A person or room named in a message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mention {
     /// The text in the message, e.g. `@Alice` or `#general`.
     pub label: String,
-    /// A user ID (`@alice:example.org`) or a room ID (`!abc:example.org`).
+    /// A user ID (`@alice:example.org`), or the ID or address of a room
+    /// (`!abc:example.org`), see [`Core::link_rooms`].
     pub target: String,
 }
 
@@ -433,13 +435,61 @@ pub(crate) fn caption_content(
     (content, named)
 }
 
+/// Whether the address of a room can stand in a link as it is. Other clients,
+/// the old Diddy among them, know a mention of a room only by a `#` that is not
+/// percent-encoded, and not all of them decode the rest.
+fn is_plain_address(alias: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"#:._-=+".contains(&byte);
+    alias.bytes().all(plain)
+}
+
+/// The ID of a room with the servers that others can join it through.
+fn with_servers(id: &RoomId, via: &[String]) -> String {
+    let mut target = id.to_string();
+    for (ix, server) in via.iter().enumerate() {
+        target.push_str(if ix == 0 { "?via=" } else { "&via=" });
+        target.push_str(server);
+    }
+    target
+}
+
+/// What a link to `room` names it by: its address, else its ID with servers. An
+/// ID alone tells the server of someone who is not in the room nothing.
+async fn room_target(client: &Client, room: &Room) -> String {
+    if let Some(alias) = room.canonical_alias()
+        && is_plain_address(alias.as_str())
+    {
+        return alias.to_string();
+    }
+    with_servers(room.room_id(), &via_for(client, room.room_id()).await)
+}
+
+async fn link_known_rooms(client: &Client, mentions: &mut [Mention]) {
+    for mention in mentions {
+        if let Ok(id) = RoomId::parse(mention.target.as_str())
+            && let Some(room) = client.get_room(&id)
+        {
+            mention.target = room_target(client, &room).await;
+        }
+    }
+}
+
 impl Core {
+    /// Has the rooms among `mentions` linked so that people on other servers
+    /// can join them. To be called for everything that is sent with mentions.
+    pub(crate) async fn link_rooms(&self, mentions: &mut [Mention]) {
+        if let Ok(client) = self.client().await {
+            link_known_rooms(&client, mentions).await;
+        }
+    }
+
     /// Sends `message` with the people and rooms it names linked. Shows as a
     /// local echo.
-    pub fn send_message(&self, room_id: String, message: Outgoing) -> CoreFuture<()> {
+    pub fn send_message(&self, room_id: String, mut message: Outgoing) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
+            core.link_rooms(&mut message.mentions).await;
             core.send_content(&room_id, text_content(message)).await
         })
     }
@@ -469,6 +519,101 @@ mod tests {
         Mention {
             label: label.into(),
             target: target.into(),
+        }
+    }
+
+    #[test]
+    fn an_address_is_linked_only_if_every_client_can_read_it() {
+        assert!(is_plain_address("#rust-lang.dev:example.org:8448"));
+        for alias in ["#café:x.org", "#a b:x.org", "#a)b:x.org", "#a?b:x.org"] {
+            assert!(!is_plain_address(alias), "{alias}");
+        }
+    }
+
+    /// Someone on another server can only join a room by its address, or by its
+    /// ID and a server that knows it.
+    #[tokio::test]
+    async fn a_mentioned_room_can_be_joined_from_other_servers() {
+        use matrix_sdk::config::SyncSettings;
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let state = |kind: &str, key: &str, content: serde_json::Value| {
+            json!({
+                "type": kind,
+                "state_key": key,
+                "event_id": format!("${kind}{}:example.org", key.replace(['@', ':'], "-")),
+                "sender": "@ava:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            })
+        };
+        let member = |id: &str| state("m.room.member", id, json!({ "membership": "join" }));
+        let alias = |alias: &str| state("m.room.canonical_alias", "", json!({ "alias": alias }));
+        let members = [
+            member("@ava:example.org"),
+            member("@noah:example.org"),
+            member("@mia:other.org"),
+        ];
+        let room = |more: &[serde_json::Value]| {
+            let events = [&members[..], more].concat();
+            json!({ "state": { "events": events } })
+        };
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "1",
+                "rooms": { "join": {
+                    "!named:example.org": room(&[alias("#lounge:example.org")]),
+                    "!odd:example.org": room(&[alias("#café:example.org")]),
+                    "!plain:example.org": room(&[]),
+                } },
+            }))
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+
+        let ids = [
+            "!named:example.org",
+            "!odd:example.org",
+            "!plain:example.org",
+            "!unknown:example.org",
+            "@ava:example.org",
+            "#elsewhere:example.org",
+        ];
+        let mut mentions = ids.map(|id| mention("x", id));
+        link_known_rooms(&client, &mut mentions).await;
+        assert_eq!(
+            mentions.map(|mention| mention.target),
+            [
+                "#lounge:example.org",
+                "!odd:example.org?via=example.org&via=other.org",
+                "!plain:example.org?via=example.org&via=other.org",
+                "!unknown:example.org",
+                "@ava:example.org",
+                "#elsewhere:example.org",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_servers_of_a_room_stay_in_its_link() {
+        let room = mention("#dev", "!d:x.org?via=x.org&via=y.org");
+        let html = "<a href=\"https://matrix.to/#/!d:x.org?via=x.org&amp;via=y.org\">#dev</a>";
+        for plain in [false, true] {
+            let content = text_content(Outgoing {
+                body: "see #dev".into(),
+                mentions: vec![room.clone()],
+                plain,
+                ..Outgoing::default()
+            });
+            let MessageType::Text(text) = content.msgtype else {
+                panic!("not a text message");
+            };
+            let formatted = text.formatted.expect("a link needs HTML").body;
+            assert!(formatted.contains(html), "{formatted}");
         }
     }
 

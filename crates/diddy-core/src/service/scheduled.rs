@@ -448,7 +448,9 @@ impl Core {
             if room.state() != RoomState::Joined {
                 bail!(diddy_i18n::t!("You are not in this room."));
             }
-            let content = message_content(request.message.clone(), request.reply.as_ref())?;
+            let mut message = request.message.clone();
+            core.link_rooms(&mut message.mentions).await;
+            let content = message_content(message, request.reply.as_ref())?;
             let encrypted = room.encryption_state().is_encrypted();
             let delay_ms = request.send_at_ms - now;
             let support = core.server_support(&client).await;
