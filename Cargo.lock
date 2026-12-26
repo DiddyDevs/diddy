@@ -2462,6 +2462,7 @@ dependencies = [
 name = "diddy-ui"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "apple-native-keyring-store",
  "async-channel",
