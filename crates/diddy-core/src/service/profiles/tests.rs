@@ -207,6 +207,48 @@ fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
 }
 
 #[test]
+fn the_user_keeps_their_name_until_the_server_answers() {
+    let server = MockServer::start(RoomKind::default());
+    let named = |name: &str| Some(json!({"displayname": name, "avatar_url": "mxc://mock/a"}));
+    run(&server, async |client| {
+        let shown = Mutex::new(Vec::new());
+        let load = async |user: &UserId| {
+            let profile = name_and_picture(&client, user, |preview| {
+                shown.lock().unwrap().push(preview.name().to_owned());
+            })
+            .await;
+            let previews = std::mem::take(&mut *shown.lock().unwrap());
+            (previews, profile)
+        };
+        let me = user_id!("@me:mock");
+
+        // The first start: nothing is known before the answer.
+        server.set_profile(named("Ava"));
+        assert_eq!(load(me).await.0, ["Ava"]);
+        // Renamed on another device.
+        server.set_profile(named("Ava B."));
+        assert_eq!(load(me).await.0, ["Ava", "Ava B."]);
+
+        server.set_profile(None);
+        let (previews, profile) = load(me).await;
+        assert_eq!(previews, ["Ava B."]);
+        assert_eq!(profile.name(), "Ava B.");
+        assert_eq!(profile.avatar_url.as_deref(), Some("mxc://mock/a"));
+
+        // Only the own profile is kept.
+        let (previews, profile) = load(user_id!("@alice:mock")).await;
+        assert!(previews.is_empty());
+        assert!(!profile.matrix_loaded);
+
+        // A name that was taken back does not come back.
+        server.set_profile(Some(json!({})));
+        load(me).await;
+        server.set_profile(None);
+        assert_eq!(load(me).await.1.name(), "me");
+    });
+}
+
+#[test]
 fn a_new_options_room_is_private_marked_and_tagged() {
     let request = options_room_request("  ").unwrap();
     assert_eq!(request.name.as_deref(), Some(OPTIONS_ROOM_NAME));
@@ -354,6 +396,8 @@ struct ServerState {
     filters: Vec<Value>,
     writes: Vec<String>,
     sent: Value,
+    /// Everybody's Matrix profile; it is refused without one.
+    profile: Option<Value>,
 }
 
 struct MockServer {
@@ -383,6 +427,10 @@ impl MockServer {
 
     fn filters(&self) -> Vec<Value> {
         self.state.lock().unwrap().filters.clone()
+    }
+
+    fn set_profile(&self, profile: Option<Value>) {
+        self.state.lock().unwrap().profile = profile;
     }
 
     /// Changing requests about the profile, without the transaction ids.
@@ -503,8 +551,15 @@ fn answer(
     if let Some((_, field)) = path.split_once("/profile/") {
         if method != "GET" {
             state.writes.push(format!("{method} profile/{field}"));
+            return ok(json!({}));
         }
-        return ok(json!({}));
+        return match &state.profile {
+            Some(profile) => ok(profile.clone()),
+            None => (
+                "403 Forbidden",
+                json!({"errcode": "M_FORBIDDEN", "error": "no"}),
+            ),
+        };
     }
     if path.contains("/account_data/") && method == "GET" {
         return not_found();
