@@ -1791,6 +1791,12 @@
     "From a folder": "Aus einem Ordner",
     "A folder with plugin.json and the plugin's .wasm file.": "Ein Ordner mit plugin.json und der .wasm-Datei des Plugins.",
     "From a zip file": "Aus einer ZIP-Datei",
+    "There were no new keys in the file.": "In der Datei waren keine neuen Schlüssel.",
+    "{{count}} new keys were added.": {
+      "one": "{{count}} neuer Schlüssel wurde hinzugefügt.",
+      "other": "{{count}} neue Schlüssel wurden hinzugefügt."
+    },
+    "Saved as {{file}}.": "Als {{file}} gespeichert.",
     "The same, packed as a .zip.": "Dasselbe, als ZIP-Datei gepackt.",
     "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.": "Ein Plugin ist eine WebAssembly-Komponente. Es läuft isoliert von der App und kann nur tun, was du ihm beim Installieren erlaubst. Installiere Plugins nur von Menschen, denen du vertraust.",
     "Switched off after repeated failures: {{reason}}": "Nach wiederholten Fehlschlägen abgeschaltet: {{reason}}",
