@@ -306,7 +306,7 @@ pub(crate) fn raw_quote_text(
 }
 
 /// Tags that end a line of text.
-const LINE_TAGS: [&str; 17] = [
+const LINE_TAGS: [&str; 19] = [
     "br",
     "p",
     "div",
@@ -324,6 +324,8 @@ const LINE_TAGS: [&str; 17] = [
     "h4",
     "h5",
     "h6",
+    "details",
+    "summary",
 ];
 
 /// Message HTML as plain text: tags dropped, entities decoded, line breaks and
@@ -766,6 +768,14 @@ mod tests {
             ),
             "one two"
         );
+    }
+
+    #[test]
+    fn quote_text_keeps_a_summary_apart() {
+        let html = "<details><summary>The log</summary>pump on</details>after";
+        let quoted = quote_text("fallback", Some(html));
+        let lines: Vec<_> = quoted.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines, ["The log", "pump on", "after"]);
     }
 
     #[test]

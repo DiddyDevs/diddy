@@ -40,6 +40,8 @@ pub struct RichText {
     /// [`Self::mentions`], collected once.
     mentions: Rc<OnceCell<Vec<Mention>>>,
     revealed_spoilers: Rc<RefCell<HashSet<String>>>,
+    /// The `<details>` the reader opened, or closed if they were open, by scope.
+    toggled_details: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
     /// Which text of the message can be selected, and where.
     selection: SelectionHandle,
@@ -95,10 +97,11 @@ impl RichText {
         &self.selection
     }
 
-    /// Whether the reader changed how the text shows: opened a spoiler or a
-    /// long code block, or selected something.
+    /// Whether the reader changed how the text shows: opened a spoiler, details
+    /// or a long code block, or selected something.
     pub fn touched(&self) -> bool {
         !self.revealed_spoilers.borrow().is_empty()
+            || !self.toggled_details.borrow().is_empty()
             || !self.code.borrow().expanded.is_empty()
             || self.selection.has_selection()
     }
@@ -119,6 +122,12 @@ impl RichText {
                 Block::Table(rows) => rows.iter().flatten().for_each(|cell| take(cell)),
                 Block::BlockQuote(blocks) => blocks.iter().for_each(|b| runs_of(b, take)),
                 Block::List { items, .. } => items.iter().flatten().for_each(|b| runs_of(b, take)),
+                Block::Details {
+                    summary, content, ..
+                } => {
+                    take(summary);
+                    content.iter().for_each(|b| runs_of(b, take));
+                }
                 Block::CodeBlock { .. } | Block::HorizontalRule => {}
             }
         }
@@ -207,6 +216,7 @@ pub fn rich_text_element_in(
             revealed: rich_text.revealed_spoilers.clone(),
             selection: rich_text.selection.clone(),
         },
+        toggled_details: rich_text.toggled_details.clone(),
         code: rich_text.code.clone(),
         units: Cell::new(0),
     };
@@ -222,6 +232,7 @@ struct Ctx<'a> {
     theme: &'a Theme,
     palette: Palette,
     env: Env,
+    toggled_details: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
     /// The text units drawn so far, which numbers the next one in document order.
     units: Cell<usize>,
@@ -377,7 +388,80 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
             }
             table.into_any_element()
         }
+        Block::Details {
+            summary,
+            open,
+            content,
+        } => details(summary, *open, content, ctx, path),
     }
+}
+
+/// A line with a chevron, and below it, while it is open, the rest.
+fn details(
+    summary: &[InlineRun],
+    open: bool,
+    content: &[Block],
+    ctx: &Ctx,
+    path: &[usize],
+) -> gpui::AnyElement {
+    let key = scope(path);
+    let open = open != ctx.toggled_details.borrow().contains(&key);
+    let inside = |part: usize| [path, &[part]].concat();
+    let head = div()
+        .id(ElementId::Name(format!("details-{key}").into()))
+        .flex()
+        .items_start()
+        .cursor_pointer()
+        .child(
+            div()
+                .w(fs(LIST_INDENT))
+                .h(fs(LINE_HEIGHT))
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(icon(
+                    if open {
+                        Icon::ChevronBottom
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    px(14.),
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_weight(FontWeight::MEDIUM)
+                .child(if summary.is_empty() {
+                    diddy_i18n::t!("Details").into_any_element()
+                } else {
+                    paragraph(summary, ctx, &inside(0))
+                }),
+        );
+    let toggled = ctx.toggled_details.clone();
+    let selection = ctx.env.selection.clone();
+    let head = head.on_click(move |_, window, _| {
+        // The end of a drag over the text.
+        if selection.has_selection() {
+            return;
+        }
+        let mut toggled = toggled.borrow_mut();
+        if !toggled.remove(&key) {
+            toggled.insert(key.clone());
+        }
+        selection.forget_units();
+        window.refresh();
+    });
+    div()
+        .flex()
+        .flex_col()
+        .child(head)
+        .when(open, |el| {
+            let content = column(content, ctx, &inside(1));
+            el.child(div().mt(px(4.)).pl(fs(LIST_INDENT)).child(content))
+        })
+        .into_any_element()
 }
 
 /// Highlights the block `key` in the background and redraws `view` with it.
