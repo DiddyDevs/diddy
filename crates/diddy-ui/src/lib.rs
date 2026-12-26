@@ -529,16 +529,24 @@ pub(crate) fn choose_place(
 pub(crate) fn choose_picture(
     cx: &App,
 ) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
+    choose_pictures(false, cx)
+}
+
+/// Like [`choose_picture`], for one picture or for `several`.
+pub(crate) fn choose_pictures(
+    several: bool,
+    cx: &App,
+) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
     let photo = cx
         .try_global::<PhotoLibrary>()
-        .map(|library| (library.0)(false));
+        .map(|library| (library.0)(several));
     let file = photo.is_none().then(|| {
         choose_files(
             cx,
             gpui::PathPromptOptions {
                 files: true,
                 directories: false,
-                multiple: false,
+                multiple: several,
                 prompt: Some(diddy_i18n::t!("Choose picture").into()),
             },
         )
