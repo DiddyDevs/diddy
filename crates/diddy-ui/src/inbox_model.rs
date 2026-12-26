@@ -1,10 +1,11 @@
 //! The rules of the inbox pages (Notifications, Invites, Saved) as plain data
 //! and functions, so they can be tested without GPUI.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use diddy_core::{InboxNotification, InviteDetails, InviteKind, InviteSummary, NotificationFeed};
 
 // --- Notifications ----------------------------------------------------------
@@ -268,16 +269,20 @@ static BAD_WORDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         .collect()
 });
 
+/// All of [`BAD_WORDS`] at once: one pass over a text, not one for each word.
+static BAD_WORD_SEARCH: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    AhoCorasick::new(BAD_WORDS.iter()).expect("the list is far below the limits of the search")
+});
+
 pub fn has_bad_words(text: &str) -> bool {
     let lower = text.to_lowercase();
-    BAD_WORDS.iter().any(|word| {
-        lower.match_indices(word).any(|(start, _)| {
-            let before = lower[..start].chars().next_back();
-            let after = lower[start + word.len()..].chars().next();
-            let first = word.chars().next();
-            let last = word.chars().next_back();
-            at_edge(before, first) && at_edge(after, last)
-        })
+    // Overlapping: a place that fails the edges must not hide a word that
+    // starts or ends inside it.
+    BAD_WORD_SEARCH.find_overlapping_iter(&lower).any(|found| {
+        let word = &lower[found.range()];
+        let before = lower[..found.start()].chars().next_back();
+        let after = lower[found.end()..].chars().next();
+        at_edge(before, word.chars().next()) && at_edge(after, word.chars().next_back())
     })
 }
 
@@ -307,19 +312,78 @@ pub fn invite_group(invite: &InviteSummary, details: Option<&InviteDetails>) -> 
     InviteGroup::Primary
 }
 
-/// The invites of `group`, in the order given.
-pub fn invites_in<'a>(
-    group: InviteGroup,
-    invites: &'a [InviteSummary],
-    details: &[InviteDetails],
-) -> Vec<&'a InviteSummary> {
-    invites
-        .iter()
-        .filter(|invite| {
-            let found = details.iter().find(|d| d.room_id == invite.room_id);
-            invite_group(invite, found) == group
+/// The pending invites, their details and the tab of each. Telling spam apart
+/// reads every text of an invite, so that happens when an invite or its details
+/// change, not on every redraw.
+#[derive(Clone, Debug, Default)]
+pub struct SortedInvites {
+    invites: Vec<InviteSummary>,
+    /// By room ID.
+    details: BTreeMap<String, InviteDetails>,
+    /// The tab of each of `invites`.
+    groups: Vec<InviteGroup>,
+}
+
+impl SortedInvites {
+    /// Takes over the pending invites. When other rooms invite now, returns
+    /// them: their details are to be asked for.
+    pub fn set_invites(&mut self, invites: &[InviteSummary]) -> Option<Vec<String>> {
+        if self.invites == invites {
+            return None;
+        }
+        let other_rooms = !self.is_for(invites.iter().map(|invite| &invite.room_id));
+        self.invites = invites.to_vec();
+        self.sort();
+        other_rooms.then(|| {
+            invites
+                .iter()
+                .map(|invite| invite.room_id.clone())
+                .collect()
         })
-        .collect()
+    }
+
+    /// Takes over the details that were asked for `rooms`. An answer for rooms
+    /// that changed meanwhile is dropped: the newer request brings its own.
+    pub fn set_details(&mut self, rooms: &[String], details: Vec<InviteDetails>) -> bool {
+        if !self.is_for(rooms.iter()) {
+            return false;
+        }
+        self.details = details
+            .into_iter()
+            .map(|details| (details.room_id.clone(), details))
+            .collect();
+        self.sort();
+        true
+    }
+
+    /// The invites of one tab.
+    pub fn in_group(&self, group: InviteGroup) -> Vec<&InviteSummary> {
+        self.invites
+            .iter()
+            .zip(&self.groups)
+            .filter_map(|(invite, found)| (*found == group).then_some(invite))
+            .collect()
+    }
+
+    pub fn count(&self, group: InviteGroup) -> usize {
+        self.groups.iter().filter(|found| **found == group).count()
+    }
+
+    pub fn details(&self, room_id: &str) -> Option<&InviteDetails> {
+        self.details.get(room_id)
+    }
+
+    fn is_for<'a>(&self, rooms: impl Iterator<Item = &'a String>) -> bool {
+        self.invites.iter().map(|invite| &invite.room_id).eq(rooms)
+    }
+
+    fn sort(&mut self) {
+        self.groups = self
+            .invites
+            .iter()
+            .map(|invite| invite_group(invite, self.details.get(&invite.room_id)))
+            .collect();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -438,6 +502,9 @@ pub const SPAM_WARNING: &str = diddy_i18n::t_mark!(
 );
 /// The reason sent with "Report All".
 pub const SPAM_REPORT_REASON: &str = "Spam Invite";
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {
@@ -582,6 +649,98 @@ mod tests {
         assert!(!has_bad_words(""));
     }
 
+    /// The search as it was, one word after the other: the answers to keep.
+    fn has_bad_words_word_by_word(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        BAD_WORDS.iter().any(|word| {
+            lower.match_indices(word).any(|(start, _)| {
+                let before = lower[..start].chars().next_back();
+                let after = lower[start + word.len()..].chars().next();
+                at_edge(before, word.chars().next()) && at_edge(after, word.chars().next_back())
+            })
+        })
+    }
+
+    fn same_answer(text: &str) {
+        assert_eq!(
+            has_bad_words(text),
+            has_bad_words_word_by_word(text),
+            "{text:?}"
+        );
+    }
+
+    /// What a word can have next to it.
+    const AROUND: [&str; 16] = [
+        "", " ", "_", "-", ".", "!", "*", "+", "a", "S", "1", "é", "ß", "İ", "界", "🦀",
+    ];
+
+    #[test]
+    fn one_pass_answers_like_word_by_word() {
+        for text in [
+            "",
+            "Shitake mushrooms",
+            "Classic assignment",
+            "xxxx xxx_ _xxx",
+            "a bitch_",
+            "ASSHOLE",
+            "İass",
+            "assé",
+            "éass",
+        ] {
+            same_answer(text);
+        }
+        // Every word, at both ends of a text and next to everything.
+        for word in BAD_WORDS.iter() {
+            for around in AROUND {
+                same_answer(&format!("{around}{word}"));
+                same_answer(&format!("{word}{around}"));
+                same_answer(&format!("{around}{}{around}", word.to_uppercase()));
+            }
+            // A word that overlaps itself, and one that ends short.
+            for (at, _) in word.char_indices().skip(1) {
+                same_answer(&format!("{}{word}", &word[..at]));
+                same_answer(&word[..at]);
+                same_answer(&word[at..]);
+            }
+        }
+    }
+
+    #[test]
+    fn one_pass_answers_like_word_by_word_on_made_up_texts() {
+        // Xorshift with a fixed seed: the same texts on every run.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut found = 0;
+        for _ in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..below(8) {
+                let word = BAD_WORDS[below(BAD_WORDS.len())];
+                let mut cut = below(word.len() + 1);
+                while !word.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                text.push_str(match below(4) {
+                    0 => &word[..cut],
+                    1 => &word[cut..],
+                    2 => AROUND[below(AROUND.len())],
+                    _ => word,
+                });
+                if below(2) == 0 {
+                    text.push_str(AROUND[below(AROUND.len())]);
+                }
+            }
+            found += usize::from(has_bad_words(&text));
+            same_answer(&text);
+        }
+        // Both answers come up often.
+        assert!((500..2500).contains(&found), "{found}");
+    }
+
     #[test]
     fn every_listed_word_can_match() {
         // The text is lowercased, so a word with a capital letter never would.
@@ -617,12 +776,33 @@ mod tests {
         let mut with_reason = details("!Friends", true, false);
         with_reason.reason = Some("you ass".into());
         assert_eq!(invite_group(&friend, Some(&with_reason)), InviteGroup::Spam);
+    }
 
-        let invites = [friend.clone(), rude.clone()];
-        let all = [details("!Friends", true, false)];
-        assert_eq!(invites_in(InviteGroup::Primary, &invites, &all).len(), 1);
-        assert_eq!(invites_in(InviteGroup::Spam, &invites, &all).len(), 1);
-        assert!(invites_in(InviteGroup::Public, &invites, &all).is_empty());
+    #[test]
+    fn an_invite_moves_when_it_or_its_details_change() {
+        let friend = invite("Friends", InviteKind::Room, Some("@f:x"));
+        let tabs = |sorted: &SortedInvites| InviteGroup::ALL.map(|group| sorted.count(group));
+        let mut sorted = SortedInvites::default();
+        assert_eq!(sorted.set_invites(&[]), None);
+        let rooms = sorted.set_invites(std::slice::from_ref(&friend)).unwrap();
+        assert_eq!(rooms, ["!Friends"]);
+        assert_eq!(tabs(&sorted), [0, 1, 0]);
+        assert!(sorted.set_details(&rooms, vec![details("!Friends", true, false)]));
+        assert_eq!(tabs(&sorted), [1, 0, 0]);
+        assert_eq!(sorted.in_group(InviteGroup::Primary), [&friend]);
+        // The sender got banned.
+        assert!(sorted.set_details(&rooms, vec![details("!Friends", true, true)]));
+        assert_eq!(tabs(&sorted), [0, 0, 1]);
+        assert!(sorted.set_details(&rooms, vec![details("!Friends", true, false)]));
+        // The same room under another name: no new request, another tab.
+        let renamed = InviteSummary {
+            name: "shit posting".into(),
+            ..friend.clone()
+        };
+        assert_eq!(sorted.set_invites(std::slice::from_ref(&renamed)), None);
+        assert_eq!(tabs(&sorted), [0, 0, 1]);
+        assert!(!sorted.set_details(&[], Vec::new()));
+        assert_eq!(tabs(&sorted), [0, 0, 1]);
     }
 
     #[test]
