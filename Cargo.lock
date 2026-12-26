@@ -2238,7 +2238,9 @@ version = "0.1.0"
 dependencies = [
  "diddy-core",
  "diddy-ui",
+ "gpui",
  "gpui_platform",
+ "gpui_platform_web",
  "wasm-bindgen",
 ]
 
