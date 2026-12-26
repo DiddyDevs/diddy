@@ -46,16 +46,13 @@ impl Sidebar {
             self.build_list(cx);
         }
         let selected = self.state.read(cx).selected_room.clone();
-        let found = rows::step_room(&self.list_rows, selected.as_deref(), step).map(str::to_owned);
-        if let Some(room_id) = found {
-            let row = self
-                .list_rows
-                .iter()
-                .position(|row| matches!(row, Row::Room { room, .. } if room.id == room_id));
-            if let Some(ix) = row {
-                self.cursor = Some(ix);
-                self.list.scroll_to_reveal_item(ix);
-            }
+        let found = rows::step_room(&self.list_rows, selected.as_deref(), self.cursor, step);
+        if let Some(ix) = found
+            && let Row::Room { room, .. } = &self.list_rows[ix]
+        {
+            let room_id = room.id.clone();
+            self.cursor = Some(ix);
+            self.list.scroll_to_reveal_item(ix);
             self.state
                 .update(cx, |state, cx| state.select_room(room_id, cx));
             return;
