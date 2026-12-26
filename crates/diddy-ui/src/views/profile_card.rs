@@ -14,6 +14,8 @@ mod dialogs;
 mod modules;
 mod phone;
 
+pub(super) use modules::activity_icon;
+
 use std::rc::Rc;
 use std::sync::Arc;
 use web_time::{Duration, Instant};
@@ -77,7 +79,8 @@ pub struct CardData<'a> {
     pub status_message: Option<&'a str>,
     /// Pictures that are picked but not uploaded yet.
     pub avatar_preview: Option<Arc<RenderImage>>,
-    pub banner_preview: Option<Arc<RenderImage>>,
+    /// A picked banner and its visible part.
+    pub banner_preview: Option<(Arc<RenderImage>, Option<ImagePos>)>,
 }
 
 /// Runs on a click on the card's avatar.
@@ -335,7 +338,7 @@ impl RenderOnce for CardPicture {
 /// colour.
 fn banner(
     profile: Option<&UserProfile>,
-    preview: Option<Arc<RenderImage>>,
+    preview: Option<(Arc<RenderImage>, Option<ImagePos>)>,
     name: Hsla,
     (height, plain): (f32, f32),
     corner: Pixels,
@@ -345,16 +348,11 @@ fn banner(
     let diddy = profile.and_then(|p| p.diddy.as_ref());
     let picked = preview.is_some();
     let picture = preview.or_else(|| {
-        diddy
-            .and_then(|d| d.banner_mxc())
-            .and_then(|uri| images::banner(uri, Some(view), cx))
+        let diddy = diddy?;
+        let picture = images::banner(diddy.banner_mxc()?, Some(view), cx)?;
+        Some((picture, diddy.banner_pos()))
     });
-    if let Some(picture) = picture {
-        // A picture that is only picked has no position yet.
-        let pos = diddy
-            .and_then(|d| d.card.as_ref())
-            .and_then(|card| card.banner_pos)
-            .filter(|_| !picked);
+    if let Some((picture, pos)) = picture {
         let top = Corners {
             top_left: corner,
             top_right: corner,

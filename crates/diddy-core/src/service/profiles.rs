@@ -685,9 +685,9 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not upload the banner."))?;
-            diddy
-                .get_or_insert_with(DiddyProfile::default)
-                .set_banner(Some(uploaded.content_uri.as_str()));
+            let diddy = diddy.get_or_insert_with(DiddyProfile::default);
+            diddy.set_banner(Some(uploaded.content_uri.as_str()));
+            diddy.set_banner_pos(update.banner_pos);
         }
         let Some(mut diddy) = diddy else {
             return Ok(SaveOutcome { shared_rooms: 0 });

@@ -473,6 +473,7 @@ impl OnboardingGuide {
             display_name: None,
             avatar: None,
             banner: None,
+            banner_pos: None,
             diddy: Some(diddy),
         };
         let request = self.state.read(cx).core().update_own_profile(update);
