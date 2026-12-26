@@ -175,7 +175,7 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
 
 /// Lookups over a timeline's items, kept in sync with [`apply_diff`] and
 /// snapshots so rendering never scans all rows per message.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct TimelineIndex {
     event_index: HashMap<String, usize>,
     sender_names: HashMap<String, String>,
@@ -219,6 +219,35 @@ pub struct ThreadLine {
     pub last_ms: Option<u64>,
 }
 
+/// What the changes of one batch leave to do for a [`TimelineIndex`]. Collected
+/// rather than done one by one: a page of history is over a hundred changes, and
+/// each that is not at the end makes the index read every row again.
+#[derive(Debug, Default)]
+pub struct IndexBatch {
+    appended_from: Option<usize>,
+    rebuild: bool,
+}
+
+impl IndexBatch {
+    /// Takes note of `change`, after which there are `len` items.
+    pub fn note(&mut self, change: &RowChange, len: usize) {
+        match change {
+            RowChange::Splice { range, count }
+                if range.start == range.end && range.start + *count == len =>
+            {
+                self.appended_from.get_or_insert(range.start);
+            }
+            _ => self.rebuild = true,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has read a whole timeline into an index.
+    static REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl TimelineIndex {
     pub fn clear(&mut self) {
         self.event_index.clear();
@@ -229,21 +258,20 @@ impl TimelineIndex {
     }
 
     pub fn rebuild(&mut self, items: &[TimelineItem]) {
+        #[cfg(test)]
+        REBUILDS.set(REBUILDS.get() + 1);
         self.clear();
         self.index_range(items, 0);
     }
 
-    /// Keeps the index aligned with `items` after `change` was applied.
-    /// Pure tail appends update incrementally; splices or in-place updates
-    /// rebuild in one pass.
-    pub fn on_change(&mut self, items: &[TimelineItem], change: &RowChange) {
-        match change {
-            RowChange::Splice { range, count }
-                if range.start == range.end && range.start + *count == items.len() =>
-            {
-                self.index_range(items, range.start);
-            }
-            _ => self.rebuild(items),
+    /// Brings the index up to date once the changes noted in `batch` are all
+    /// applied to `items`. Pure tail appends update incrementally; anything else
+    /// rebuilds in one pass.
+    pub fn update(&mut self, items: &[TimelineItem], batch: IndexBatch) {
+        if batch.rebuild {
+            self.rebuild(items);
+        } else if let Some(start) = batch.appended_from {
+            self.index_range(items, start);
         }
     }
 
@@ -1194,14 +1222,18 @@ mod tests {
             TimelineDiff::PushBack(make("$3", "@a:x", "Latest Alice", None)),
         )
         .unwrap();
-        index.on_change(&items, &change);
+        let mut batch = IndexBatch::default();
+        batch.note(&change, items.len());
+        index.update(&items, batch);
         assert_eq!(index.event_at("$3"), Some(3));
         assert_eq!(index.sender_name("@a:x"), Some("Latest Alice"));
         assert_eq!(index.marker_index(), Some(1));
 
         // Removal shifts indices and rebuilds cleanly.
         let change = apply_diff(&mut items, TimelineDiff::Remove { index: 1 }).unwrap();
-        index.on_change(&items, &change);
+        let mut batch = IndexBatch::default();
+        batch.note(&change, items.len());
+        index.update(&items, batch);
         assert_eq!(index.marker_index(), None);
         assert_eq!(index.event_at("$2"), Some(1));
         assert_eq!(index.event_at("$3"), Some(2));
@@ -1455,6 +1487,130 @@ mod tests {
             event.relations.thread_root = Some(root.into());
         }
         item
+    }
+
+    /// One batch as the timeline views apply it.
+    fn apply_batch(
+        items: &mut Vec<TimelineItem>,
+        index: &mut TimelineIndex,
+        diffs: Vec<TimelineDiff>,
+    ) {
+        let mut batch = IndexBatch::default();
+        for diff in diffs {
+            if let Some(change) = apply_diff(items, diff) {
+                batch.note(&change, items.len());
+            }
+        }
+        index.update(items, batch);
+    }
+
+    fn from_scratch(items: &[TimelineItem]) -> TimelineIndex {
+        let mut index = TimelineIndex::default();
+        index.rebuild(items);
+        index
+    }
+
+    #[test]
+    fn the_index_after_a_batch_is_the_one_read_from_scratch() {
+        // Xorshift with a fixed seed: the same sequences on every run.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let mut next = 0;
+        let mut make = |random: &mut dyn FnMut(usize) -> usize| {
+            next += 1;
+            let id = format!("{next}");
+            match random(10) {
+                0 => TimelineItem {
+                    id,
+                    kind: ItemKind::ReadMarker,
+                },
+                1 => TimelineItem {
+                    id,
+                    kind: ItemKind::DateDivider { timestamp_ms: 0 },
+                },
+                kind => {
+                    let sender = ["al", "bea", "cy", "dee", "eve"][random(5)];
+                    let mut item = text(&id, sender, random(1000) as u64);
+                    if let ItemKind::Event(event) = &mut item.kind {
+                        event.sender.name = format!("{sender} {}", random(3));
+                        if kind < 4 {
+                            event.relations.thread_root = Some(format!("$root{}", random(3)));
+                        }
+                    }
+                    item
+                }
+            }
+        };
+        let mut items = Vec::new();
+        let mut index = TimelineIndex::default();
+        for round in 0..2000 {
+            // Every other batch only adds at the end, which is read in part.
+            let tail_only = round % 2 == 0;
+            let diffs = (0..random(8))
+                .map(|changes| {
+                    // Sometimes past the end, which `apply_diff` must stand.
+                    let at = random(items.len() + changes + 2);
+                    let kind = if tail_only { random(2) } else { random(12) };
+                    match kind {
+                        0 => TimelineDiff::PushBack(make(&mut random)),
+                        1 => TimelineDiff::Append(vec![make(&mut random), make(&mut random)]),
+                        2 => TimelineDiff::PushFront(make(&mut random)),
+                        3 | 4 => TimelineDiff::Insert {
+                            index: at,
+                            item: make(&mut random),
+                        },
+                        5 | 6 => TimelineDiff::Set {
+                            index: at,
+                            item: make(&mut random),
+                        },
+                        7 => TimelineDiff::Remove { index: at },
+                        8 => TimelineDiff::PopFront,
+                        9 => TimelineDiff::PopBack,
+                        10 if random(4) == 0 => TimelineDiff::Truncate { length: at },
+                        11 if random(8) == 0 => TimelineDiff::Clear,
+                        11 if random(8) == 0 => TimelineDiff::Reset(vec![make(&mut random)]),
+                        _ => TimelineDiff::PushBack(make(&mut random)),
+                    }
+                })
+                .collect();
+            apply_batch(&mut items, &mut index, diffs);
+            assert_eq!(index, from_scratch(&items), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_batch_reads_the_whole_timeline_once_at_most() {
+        let mut items = vec![text("a", "al", 0), text("b", "al", 1)];
+        let mut index = from_scratch(&items);
+        let mut rebuilds = |diffs| {
+            let before = REBUILDS.get();
+            apply_batch(&mut items, &mut index, diffs);
+            REBUILDS.get() - before
+        };
+        // A page of history: rows put in above, and receipts that move.
+        let mut page: Vec<_> = (0..128)
+            .map(|i| TimelineDiff::Insert {
+                index: 1 + i,
+                item: text(&format!("old{i}"), "bea", 0),
+            })
+            .collect();
+        page.extend((0..68).map(|i| TimelineDiff::Set {
+            index: i,
+            item: text(&format!("set{i}"), "bea", 0),
+        }));
+        assert_eq!(rebuilds(page), 1);
+        // New messages are only added.
+        let new = vec![
+            TimelineDiff::PushBack(text("c", "al", 2)),
+            TimelineDiff::PushBack(text("d", "al", 3)),
+        ];
+        assert_eq!(rebuilds(new), 0);
+        assert_eq!(rebuilds(Vec::new()), 0);
     }
 
     #[test]
