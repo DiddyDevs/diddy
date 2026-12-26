@@ -14,7 +14,7 @@ use gpui::{
 
 use super::grid::{self, Direction, Row};
 use super::{EmojiCategory, cached_recents, group_for_tab, prepare_recents, record_recent};
-use super::{search_with_skin_tone, ui};
+use super::{drawn, search_with_skin_tone, ui};
 use crate::components::{
     Button, EmptyState, IconButton, IconButtonSize, InputDown, InputEvent, InputLeft, InputRight,
     InputUp, TextInput, Tooltip, h_flex, motion, v_flex,
@@ -257,6 +257,7 @@ impl EventEmitter<CustomEmojiPicked> for EmojiPicker {}
 
 impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        drawn::look_at_fonts(window);
         let search_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .kind(FieldKind::Search)
@@ -360,6 +361,7 @@ impl EmojiPicker {
                 let cells = group_for_tab(category)
                     .into_iter()
                     .flat_map(|group| group.emojis())
+                    .filter(|emoji| drawn::is_offered(emoji))
                     .map(toned)
                     .collect();
                 let title = diddy_i18n::text(label).into();

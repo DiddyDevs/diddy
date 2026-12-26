@@ -212,7 +212,7 @@ impl Core {
             )
         );
         let room_name = match client.get_room(&RoomId::parse(&room_id)?) {
-            Some(room) => room.display_name().await?.to_string(),
+            Some(room) => crate::room_state::room_name(&room).await,
             None => String::new(),
         };
         let request = Request {

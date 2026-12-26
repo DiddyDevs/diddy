@@ -597,7 +597,8 @@ pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
 }
 
 /// Why a message could not be sent, in words: the SDK's own text, unless the
-/// homeserver (or a proxy in front of it) refused the upload as too large.
+/// homeserver (or a proxy in front of it) refused the upload as too large, or
+/// there was no answer.
 /// `error` is the SDK error as text; failures read back from the store after a
 /// restart only exist as text, so this works on that alone. `file` is the name
 /// and size of the file, for a media message.
@@ -608,7 +609,7 @@ pub(crate) fn send_failure_text(error: &str, file: Option<(&str, Option<u64>)>) 
     // from a proxy with a lower limit.
     let refused = error.contains("M_TOO_LARGE") || error.contains("[413");
     if !sdk_check && !refused {
-        return error.to_owned();
+        return crate::no_answer::in_the_words_of_diddy(error);
     }
     let Some((name, size)) = file else {
         return t!("The message is larger than your homeserver accepts.").to_owned();
@@ -1418,6 +1419,14 @@ mod tests {
         assert_eq!(
             send_failure_text("Own verification is required", Some(video)),
             "Own verification is required"
+        );
+    }
+
+    #[test]
+    fn a_message_sent_to_a_server_that_is_down_says_so() {
+        assert_eq!(
+            send_failure_text("the server returned an error: [502] <non-json bytes>", None),
+            "The server is not available right now. Try again in a moment."
         );
     }
 

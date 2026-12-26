@@ -28,6 +28,7 @@ mod download_mark;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;
+mod failed_action;
 mod film_model;
 mod hidden_window;
 pub mod home_model;
@@ -452,6 +453,7 @@ pub(crate) fn apply_settings_to_core(
     core.set_show_options_rooms(settings.developer_tools);
     core.set_call_voice_settings(settings.voice());
     core.set_call_volumes(settings.call_volumes.gains());
+    core.set_call_volume(settings.call_volume);
     core.set_call_share_system_sound(settings.share_system_sound);
     core.set_call_share_smooth(settings.share_smooth);
     core.set_call_verified_devices_only(settings.call_verified_devices_only);

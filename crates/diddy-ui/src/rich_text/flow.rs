@@ -13,6 +13,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+use diddy_core::parse_matrix_link;
+
 use super::parse::{InlineImage, InlineRun, LinkTarget, Mention};
 use super::select::{Edit, normalize};
 
@@ -122,6 +124,9 @@ pub struct Flow {
     pub boxes: Vec<BoxSpan>,
     pub targets: Vec<Target>,
     pub slots: Vec<Slot>,
+    /// The links that were written out in the text and are shown as a pill.
+    /// Copied as written, for the label leads nowhere elsewhere.
+    pub written_links: Vec<Edit>,
 }
 
 /// What the flow needs to know besides the runs.
@@ -163,14 +168,17 @@ impl MentionContext {
     pub fn is_own(&self, mention: &Mention) -> bool {
         match mention {
             Mention::User(id) => self.own_user.as_deref() == Some(id),
-            Mention::Room(id) => {
-                self.room.as_deref() == Some(id) || self.room_alias.as_deref() == Some(id)
+            Mention::Room(link) => {
+                let room = Some(link.room.as_str());
+                link.event_id.is_none()
+                    && (self.room.as_deref() == room || self.room_alias.as_deref() == room)
             }
         }
     }
 
     /// The text of a mention pill: "@Display Name" for users, `#name` for rooms,
-    /// else the text the sender's client wrote.
+    /// else the text the sender's client wrote. A link to a message has its own
+    /// text; one written out says less than the room it is in.
     pub fn label_of(&self, mention: &Mention, written: &str) -> String {
         let known = self.label.as_ref().and_then(|label| label(mention));
         match mention {
@@ -185,10 +193,23 @@ impl MentionContext {
                     .unwrap_or_else(|| local_part(id).to_owned());
                 format!("@{name}")
             }
-            Mention::Room(id) => known
-                .filter(|name| !name.is_empty())
-                .or_else(|| (!written.trim().is_empty()).then(|| written.trim().to_owned()))
-                .unwrap_or_else(|| id.clone()),
+            Mention::Room(link) => {
+                let known = known.filter(|name| !name.is_empty());
+                let written = Some(written.trim())
+                    .filter(|text| !text.is_empty() && parse_matrix_link(text).is_none())
+                    .map(str::to_owned);
+                match link.event_id {
+                    None => known.or(written).unwrap_or_else(|| link.room.clone()),
+                    Some(_) => written.unwrap_or_else(|| {
+                        // The ID of a room tells nobody anything.
+                        let address = Some(&link.room).filter(|room| room.starts_with('#'));
+                        match known.as_ref().or(address) {
+                            Some(room) => diddy_i18n::t!("Message in {{room}}", room = room),
+                            None => diddy_i18n::t!("Message in another room").to_owned(),
+                        }
+                    }),
+                }
+            }
         }
     }
 }
@@ -426,6 +447,7 @@ impl Builder<'_> {
                 ..Look::default()
             },
         );
+        let shown = start + PAD.len_utf8()..self.flow.text.len();
         self.pad(kind, group.hidden);
         let range = start..self.flow.text.len();
         self.flow.boxes.push(BoxSpan {
@@ -437,6 +459,12 @@ impl Builder<'_> {
             range,
             action: Action::Mention(mention.clone()),
         });
+        if !group.hidden && parse_matrix_link(&written).as_ref() == Some(mention) {
+            self.flow.written_links.push(Edit {
+                range: shown,
+                with: written,
+            });
+        }
         count
     }
 
@@ -557,8 +585,8 @@ impl Builder<'_> {
 
 /// What to change in the flow's text to copy it as plain text: the padding of
 /// pills, chips and spoilers goes, so does text that is still hidden by a
-/// spoiler and the small notes such as "(edited)", and a custom emoji is
-/// replaced by its alt text.
+/// spoiler and the small notes such as "(edited)", a custom emoji is replaced by
+/// its alt text and the label of a link that was written out by that link.
 pub fn copy_edits(flow: &Flow) -> Vec<Edit> {
     let pad = PAD.len_utf8();
     let nothing = |range: Range<usize>| Edit {
@@ -576,6 +604,7 @@ pub fn copy_edits(flow: &Flow) -> Vec<Edit> {
             .filter(|part| part.look.hidden)
             .map(|part| nothing(part.range.clone())),
     );
+    edits.extend(flow.written_links.iter().cloned());
     for slot in &flow.slots {
         edits.push(Edit {
             range: slot.range.clone(),
@@ -869,6 +898,35 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_a_message_says_so() {
+        let url = "https://matrix.to/#/!room:example.org/$event?via=example.org";
+        let message = parse_matrix_link(url).expect("a link to a message");
+        let unknown = MentionContext::default();
+        assert_eq!(unknown.label_of(&message, "the plan"), "the plan");
+        assert_eq!(unknown.label_of(&message, url), "Message in another room");
+        let by_address = "matrix:r/lounge:example.org/e/event";
+        assert_eq!(
+            unknown.label_of(
+                &parse_matrix_link(by_address).expect("a link to a message"),
+                by_address
+            ),
+            "Message in #lounge:example.org"
+        );
+        let known = MentionContext {
+            label: Some(Rc::new(|_: &Mention| Some("Lounge".to_owned()))),
+            ..MentionContext::default()
+        };
+        assert_eq!(known.label_of(&message, "the plan"), "the plan");
+        assert_eq!(known.label_of(&message, url), "Message in Lounge");
+        // Written out, a link says less than the room.
+        let room = parse_matrix_link("matrix:r/lounge:example.org").expect("a link to a room");
+        assert_eq!(
+            unknown.label_of(&room, "matrix:r/lounge:example.org"),
+            "#lounge:example.org"
+        );
+    }
+
+    #[test]
     fn the_room_being_read_is_an_own_mention() {
         let context = MentionContext {
             room: Some("!room:example.org".into()),
@@ -880,6 +938,8 @@ mod tests {
         assert!(!context.is_own(&Mention::Room("#other:example.org".into())));
         assert!(!context.is_own(&Mention::Room("!other:example.org".into())));
         assert!(!context.is_own(&Mention::User("@ava:example.org".into())));
+        let message = parse_matrix_link("https://matrix.to/#/!room:example.org/$event");
+        assert!(!context.is_own(&message.expect("a link to a message")));
     }
 
     #[test]
@@ -930,6 +990,21 @@ mod tests {
             copied(&shown),
             "hi @Ava Lovelace, see the docs and a+b secret :smile:"
         );
+    }
+
+    #[test]
+    fn a_link_that_is_shown_as_a_pill_is_copied_as_a_link() {
+        let url = "https://matrix.to/#/!room:example.org/$event?via=example.org";
+        let runs = match from_plain(&format!("see {url}, please")).blocks.remove(0) {
+            Block::Paragraph(runs) => runs,
+            other => panic!("expected a paragraph, got {other:?}"),
+        };
+        let flow = flow_with(&runs, &MentionContext::default(), &[]);
+        assert_eq!(
+            flow.text,
+            format!("see {PAD}Message in another room{PAD}, please")
+        );
+        assert_eq!(copied(&flow), format!("see {url}, please"));
     }
 
     #[test]

@@ -49,6 +49,12 @@ impl CallPrefs {
         sound: true,
     };
 
+    /// Answering a video call by its camera button.
+    pub const ANSWER_WITH_CAMERA: Self = Self {
+        video: true,
+        ..Self::ANSWER
+    };
+
     pub fn toggle_microphone(&mut self) {
         self.microphone = !self.microphone;
         self.sound |= self.microphone;
@@ -1359,6 +1365,13 @@ pub fn answer_joins(active_room: Option<&str>, room_id: &str) -> bool {
     active_room.is_none_or(|active| active == room_id)
 }
 
+/// Whether the banner of `call` has a button that answers with the camera on:
+/// only where the caller shows theirs, and where one click joins (`joins`, see
+/// [`answer_joins`]). The usual button never turns the camera on.
+pub fn answers_with_camera(call: &IncomingCall, joins: bool) -> bool {
+    diddy_core::CAMERA_CAPTURE_AVAILABLE && call.video && joins
+}
+
 /// The banner's subtitle while answering would end the call we are in.
 pub const ANSWER_ENDS_CALL: &str = diddy_i18n::t_mark!("Answering ends your current call");
 
@@ -1861,6 +1874,24 @@ pub(crate) mod tests {
         let body = |call| incoming_notification(call, NotificationContent::Full).1;
         assert_eq!(body(&ring), "Incoming video call");
         assert_eq!(body(&group), "Started a video call");
+    }
+
+    #[test]
+    fn only_a_video_call_can_be_answered_with_the_camera() {
+        let voice = incoming("!a:x", IncomingCallKind::Ring);
+        let video = IncomingCall {
+            video: true,
+            ..voice.clone()
+        };
+        assert!(!answers_with_camera(&voice, true));
+        assert_eq!(
+            answers_with_camera(&video, true),
+            diddy_core::CAMERA_CAPTURE_AVAILABLE
+        );
+        // The click only opens the room, where the prescreen has the switch.
+        assert!(!answers_with_camera(&video, false));
+        let answers = [CallPrefs::ANSWER, CallPrefs::ANSWER_WITH_CAMERA];
+        assert_eq!(answers.map(|prefs| prefs.video), [false, true]);
     }
 
     #[test]

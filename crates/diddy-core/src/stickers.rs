@@ -188,7 +188,9 @@ pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
     let pack_usage = PackUsage::parse(meta_field("usage")).unwrap_or_default();
 
     let mut pack = ParsedPack {
-        display_name: string(meta_field("display_name")),
+        display_name: crate::visible_text::clean_name(
+            meta_field("display_name").and_then(Value::as_str),
+        ),
         avatar_url: string(meta_field("avatar_url")),
         attribution: string(meta_field("attribution")),
         ..ParsedPack::default()
@@ -647,6 +649,8 @@ mod tests {
             }
         }));
         assert_eq!(pack.display_name.as_deref(), Some("Cats"));
+        let hidden = parse_pack(&json!({ "pack": { "display_name": "\u{202E}Cats" } }));
+        assert_eq!(hidden.display_name.as_deref(), Some("Cats"));
         assert_eq!(pack.avatar_url.as_deref(), Some("mxc://s/icon"));
         assert_eq!(pack.attribution.as_deref(), Some("by someone"));
         assert_eq!(

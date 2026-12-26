@@ -199,7 +199,7 @@ impl Workspace {
         };
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.mentions.clear();
+        self.clear_mentions();
         self.stop_typing(cx);
         self.notice = None;
         self.execute_slash(command, room_id, window, cx);

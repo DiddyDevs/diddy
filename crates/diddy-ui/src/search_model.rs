@@ -8,6 +8,7 @@ use diddy_core::{
     MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults, SpaceSummary,
 };
 
+use crate::membership_model::searched_id;
 use crate::name_search::{folded, ranges_of};
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 
@@ -80,6 +81,9 @@ pub struct SwitchItem {
     pub username: Option<String>,
     /// Their server, shown at the end of the row.
     pub server: Option<String>,
+    /// The address of the room, when what was typed is only in that and not in
+    /// its name.
+    pub address: Option<String>,
     /// The space that lists the room, shown after its name when it is not
     /// [`Self::top_space`].
     pub parent: Option<String>,
@@ -129,10 +133,14 @@ impl Target<'_> {
                 {
                     return name.max(match_score(split_user_id(id).0, query));
                 }
-                name
+                name.max(address_score(room, query))
             }
         }
     }
+}
+
+fn address_score(room: &RoomSummary, query: &str) -> Option<MatchScore> {
+    match_score(searched_id(room.alias.as_deref()?, query), query)
 }
 
 fn switch_items<'a>(
@@ -176,6 +184,7 @@ fn switch_items<'a>(
                     name: room.title().to_owned(),
                     username,
                     server,
+                    address: None,
                     parent: if room.is_direct {
                         None
                     } else {
@@ -199,6 +208,7 @@ fn switch_items<'a>(
                 name: space.name.clone(),
                 username: None,
                 server: None,
+                address: None,
                 parent: space.parent_ids.iter().find_map(|id| space_name(id)),
                 top_space: top_space(&space.parent_ids),
                 avatar_url: space.avatar_url.clone(),
@@ -248,7 +258,20 @@ pub fn switch_results(
         scored.truncate(RESULT_LIMIT);
     }
     scored.sort_unstable_by(compare);
-    switch_items(scored.into_iter().map(|(_, _, target)| target), spaces)
+    let found_by_address: Vec<_> = scored
+        .iter()
+        .map(|(_, _, target)| match target {
+            Target::Room(room) if match_score(room.title(), &query.text).is_none() => {
+                room.alias.clone().filter(|_| !room.is_direct)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut items = switch_items(scored.into_iter().map(|(_, _, target)| target), spaces);
+    for (item, address) in items.iter_mut().zip(found_by_address) {
+        item.address = address;
+    }
+    items
 }
 
 /// What the quick switcher can do besides opening a room.
@@ -444,7 +467,8 @@ pub fn entry_row(headings: &[(usize, Section)], index: usize) -> usize {
     index + headings.iter().filter(|(at, _)| *at <= index).count()
 }
 
-/// The quiet text after a name: where a room is, or who a person is.
+/// The quiet text after a name: where a room is, or who a person is. For a room
+/// found by its address that address, as nothing else says why it is listed.
 pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
     if item.kind == SwitchKind::Direct {
         let username = item.username.as_ref()?;
@@ -452,6 +476,9 @@ pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
             Some(server) => format!("@{username}:{server}"),
             None => format!("@{username}"),
         });
+    }
+    if item.address.is_some() {
+        return item.address.clone();
     }
     match (&item.top_space, &item.parent) {
         (Some(top), Some(parent)) if top != parent => Some(format!("{top} › {parent}")),
@@ -1143,6 +1170,27 @@ mod tests {
             names(&results),
             ["rust", "The Rust room", "Rustaceans", "Trust and safety"]
         );
+    }
+
+    #[test]
+    fn rooms_are_found_by_their_address_too() {
+        let mut lounge = in_space(room("!1", "Living room"), "!s");
+        lounge.alias = Some("#lounge:example.org".into());
+        let rooms = [lounge, room("!2", "Kitchen")];
+        let spaces = [space("!s", "House", &["!1"])];
+        let subtitles = |typed: &str| -> Vec<Option<String>> {
+            switch_results(&rooms, &spaces, &parse_switch_query(typed))
+                .iter()
+                .map(switch_subtitle)
+                .collect()
+        };
+        let address = Some("#lounge:example.org".to_owned());
+        assert_eq!(subtitles("lounge"), std::slice::from_ref(&address));
+        assert_eq!(subtitles("#lounge:example.org"), [address]);
+        // Found by its name, a room says where it is.
+        assert_eq!(subtitles("living"), [Some("House".to_owned())]);
+        // The server alone would find every room on it.
+        assert!(subtitles("example").is_empty());
     }
 
     #[test]

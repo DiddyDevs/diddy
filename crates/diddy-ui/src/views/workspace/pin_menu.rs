@@ -14,10 +14,10 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, IconButtonSize, h_flex, motion, skeleton, v_flex,
 };
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
-use crate::views::timeline::detach_logged;
 use crate::views::trust_mark;
 
 /// What the header knows about the selected room's pins.
@@ -181,7 +181,12 @@ impl Workspace {
             .core()
             .set_pinned(room_id, event_id, false);
         // The pins after that come as `CoreEvent::Pins`.
-        detach_logged(cx, request, "unpinning a message");
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = request.await {
+                cx.update(|cx| FailedAction::Unpin.tell(&err, cx));
+            }
+        })
+        .detach();
     }
 
     /// The Pin button with the number of pins at its top right, pressed while

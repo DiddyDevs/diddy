@@ -335,8 +335,9 @@ const LINE_TAGS: [&str; 19] = [
 ];
 
 /// Message HTML as plain text: tags dropped, entities decoded, line breaks and
-/// blocks as new lines, an image as its alt text (custom emoji), the
-/// `<mx-reply>` fallback left out and each spoiler as "[Spoiler]".
+/// blocks as new lines, a space between the cells of a table's row, an image as
+/// its alt text (custom emoji), the `<mx-reply>` fallback left out and each
+/// spoiler as "[Spoiler]".
 fn html_plain_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     // The element whose content is skipped, and how deep inside it we are.
@@ -396,6 +397,10 @@ fn html_plain_text(html: &str) -> String {
                 if let Some(alt) = html_attr(tag, "alt") {
                     out.push_str(&crate::link_preview::decode_entities(alt));
                 }
+            }
+            // The cells of a table's row stay on one line.
+            "td" | "th" if !out.is_empty() && !out.ends_with(char::is_whitespace) => {
+                out.push(' ');
             }
             name if LINE_TAGS.contains(&name) => out.push('\n'),
             _ => {}
@@ -782,6 +787,16 @@ mod tests {
         let quoted = quote_text("fallback", Some(html));
         let lines: Vec<_> = quoted.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(lines, ["The log", "pump on", "after"]);
+    }
+
+    #[test]
+    fn quote_text_keeps_the_cells_of_a_table_apart() {
+        let html = "<table><tr><th>Bed</th><th>Plants</th></tr>\
+                    <tr><td>1</td> <td>Beans</td></tr></table>";
+        assert_eq!(
+            quote_snippet(&quote_text("x", Some(html)), 50),
+            "Bed Plants 1 Beans"
+        );
     }
 
     #[test]

@@ -36,6 +36,7 @@ use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::trust_mark;
+use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
@@ -444,7 +445,12 @@ impl TimelineView {
             .core()
             .set_pinned(room_id, event_id, pin);
         // The pins after that come as `CoreEvent::Pins`.
-        detach_logged(cx, request, "changing the pinned messages");
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = request.await {
+                cx.update(|cx| FailedAction::pinning(pin).tell(&err, cx));
+            }
+        })
+        .detach();
     }
 
     /// Whether the composer of `room_id` is there to answer in.
@@ -515,7 +521,12 @@ impl TimelineView {
     fn end_poll(&self, event_id: String, cx: &mut Context<Self>) {
         if let Some(room_id) = self.room_id.clone() {
             let request = self.state.read(cx).core().end_poll(room_id, None, event_id);
-            detach_logged(cx, request, "ending the poll");
+            cx.spawn(async move |_, cx| {
+                if let Err(err) = request.await {
+                    cx.update(|cx| FailedAction::EndPoll.tell(&err, cx));
+                }
+            })
+            .detach();
         }
     }
 

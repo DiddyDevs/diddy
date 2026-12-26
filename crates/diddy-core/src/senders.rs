@@ -112,7 +112,11 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
         .filter_map(|(power, value)| {
             let power = power.parse::<i64>().ok()?;
             let name = value.get("name")?.as_str()?;
-            let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+            let name: String = name
+                .chars()
+                .filter(|c| !c.is_control() && !crate::visible_text::is_hidden_format(*c))
+                .take(40)
+                .collect();
             if name.trim().is_empty() {
                 return None;
             }
@@ -264,6 +268,11 @@ impl RoomSenders {
             .unwrap_or_else(|| fallback_tag(power))
     }
 
+    /// Whether the member has the level that everybody has.
+    pub fn is_ordinary(&self, user_id: &str) -> bool {
+        !self.creators.contains(user_id) && self.power_level(user_id) == self.users_default
+    }
+
     /// The levels the room names or uses, highest first, with their tags:
     /// what the power picker of the profile card offers.
     pub fn levels(&self) -> Vec<(i64, PowerTag)> {
@@ -398,6 +407,9 @@ mod tests {
         let helper = parse_tags(&json!({"50": {"name": "Helper", "color": "red"}}));
         assert_eq!(helper[&50].color, None);
         assert_eq!(parse_tags(&json!({"7": {"name": "  "}})).len(), 0);
+        // It would turn the number behind the name around.
+        let hidden = parse_tags(&json!({"50": {"name": "\u{202E}Helper"}}));
+        assert_eq!(hidden[&50].name, "Helper");
     }
 
     #[test]
