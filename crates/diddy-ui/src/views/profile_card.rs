@@ -14,6 +14,8 @@ mod dialogs;
 mod modules;
 mod phone;
 
+pub(super) use modules::activity_icon;
+
 use std::rc::Rc;
 use std::sync::Arc;
 use web_time::{Duration, Instant};

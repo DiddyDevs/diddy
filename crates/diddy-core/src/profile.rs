@@ -31,7 +31,9 @@ const MAX_KEY_LENGTH: usize = 300;
 const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
 /// At most this many badges are shown next to the name.
 pub const MAX_SHOWN_BADGES: usize = 4;
-const MAX_INTERESTS: usize = 12;
+/// Most interests on a card.
+pub const MAX_INTERESTS: usize = 12;
+const MAX_INTEREST_CHARS: usize = 24;
 pub const MAX_LINKS: usize = 8;
 /// Longest bio and pronouns the format keeps.
 pub const MAX_BIO_CHARS: usize = 160;
@@ -283,6 +285,12 @@ pub struct About {
 }
 
 impl About {
+    /// The facts as they are stored: one line each, cut to its length, and
+    /// `None` for an empty one.
+    pub fn cleaned(&self) -> Self {
+        parse_about(&Value::Object(about_json(self))).unwrap_or_default()
+    }
+
     pub fn facts(&self) -> Vec<(&'static str, &str)> {
         [
             (diddy_i18n::t_mark!("Pronouns"), &self.pronouns),
@@ -329,6 +337,21 @@ pub struct Activity {
     pub kind: String,
     pub text: String,
     pub detail: Option<String>,
+}
+
+impl Activity {
+    pub const KINDS: [&str; 5] = ["music", "game", "working", "learning", "custom"];
+
+    /// An activity as typed. `None` without a text, which nothing would show.
+    pub fn typed(kind: &str, text: &str, detail: &str) -> Option<Self> {
+        parse_activity(&serde_json::json!({ "kind": kind, "text": text, "detail": detail }))
+    }
+}
+
+/// The interests in a list typed with commas: each once, cut to its length,
+/// and no more than fit on a card.
+pub fn typed_interests(list: &str) -> Vec<String> {
+    parse_interests(list.split(',').map(Value::from).collect::<Vec<_>>().iter())
 }
 
 /// `status` of the profile: the Diddy availability other Diddy clients show.
@@ -430,14 +453,7 @@ impl DiddyProfile {
         out.bio = raw.get("bio").and_then(|v| safe_text(v, MAX_BIO_CHARS));
         out.about = raw.get("about").and_then(parse_about);
         if let Some(items) = raw.get("interests").and_then(Value::as_array) {
-            for item in items.iter().take(MAX_INTERESTS * 2) {
-                if let Some(text) = clean_text(item, 24)
-                    && !out.interests.contains(&text)
-                    && out.interests.len() < MAX_INTERESTS
-                {
-                    out.interests.push(text);
-                }
-            }
+            out.interests = parse_interests(items.iter().take(MAX_INTERESTS * 2));
         }
         if let Some(items) = raw.get("links").and_then(Value::as_array) {
             for item in items.iter().take(MAX_LINKS * 2) {
@@ -493,16 +509,7 @@ impl DiddyProfile {
             out.insert("bio".into(), Value::from(bio.clone()));
         }
         if let Some(about) = &self.about {
-            let facts: Map<String, Value> = [
-                ("pronouns", &about.pronouns),
-                ("location", &about.location),
-                ("age", &about.age),
-                ("education", &about.education),
-                ("work", &about.work),
-            ]
-            .into_iter()
-            .filter_map(|(k, v)| v.clone().map(|v| (k.to_owned(), Value::from(v))))
-            .collect();
+            let facts = about_json(about);
             if !facts.is_empty() {
                 out.insert("about".into(), Value::Object(facts));
             }
@@ -570,13 +577,18 @@ impl DiddyProfile {
         self.bio = safe_text(&Value::from(bio), MAX_BIO_CHARS);
     }
 
+    /// Sets the facts; empty ones are cleared.
+    pub fn set_about(&mut self, about: &About) {
+        self.about = Some(about.cleaned()).filter(|about| *about != About::default());
+    }
+
     /// Sets (or clears) the pronouns, keeping the other facts.
     pub fn set_pronouns(&mut self, pronouns: &str) {
-        let about = self.about.get_or_insert_with(About::default);
-        about.pronouns = clean_text(&Value::from(pronouns), MAX_PRONOUNS_CHARS);
-        if *about == About::default() {
-            self.about = None;
-        }
+        let about = self.about.take().unwrap_or_default();
+        self.set_about(&About {
+            pronouns: Some(pronouns.to_owned()),
+            ..about
+        });
     }
 
     /// Stamps the version of this client, like every Diddy client does.
@@ -669,9 +681,32 @@ fn parse_about(raw: &Value) -> Option<About> {
     (out != About::default()).then_some(out)
 }
 
+fn about_json(about: &About) -> Map<String, Value> {
+    [
+        ("pronouns", &about.pronouns),
+        ("location", &about.location),
+        ("age", &about.age),
+        ("education", &about.education),
+        ("work", &about.work),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.clone().map(|v| (k.to_owned(), Value::from(v))))
+    .collect()
+}
+
+fn parse_interests<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut interests: Vec<String> = Vec::new();
+    for text in items.filter_map(|item| clean_text(item, MAX_INTEREST_CHARS)) {
+        if interests.len() < MAX_INTERESTS && !interests.contains(&text) {
+            interests.push(text);
+        }
+    }
+    interests
+}
+
 fn parse_activity(raw: &Value) -> Option<Activity> {
     let kind = raw.get("kind")?.as_str()?;
-    if !["music", "game", "working", "learning", "custom"].contains(&kind) {
+    if !Activity::KINDS.contains(&kind) {
         return None;
     }
     Some(Activity {
@@ -2044,6 +2079,38 @@ mod tests {
         ] {
             assert_eq!(Link::from_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn typed_facts_interests_and_activities_are_stored_like_received_ones() {
+        let mut profile = DiddyProfile::default();
+        profile.set_about(&About {
+            location: Some(" Berlin\nMitte ".into()),
+            age: Some("123456789".into()),
+            work: Some("  ".into()),
+            ..About::default()
+        });
+        profile.interests = typed_interests("music, , games,music,\u{202e}");
+        profile.activity = Activity::typed("game", " Chess ", "");
+        assert_eq!(
+            profile.to_json(),
+            json!({
+                "v": 1,
+                "about": { "location": "Berlin Mitte", "age": "12345678" },
+                "interests": ["music", "games"],
+                "activity": { "kind": "game", "text": "Chess" }
+            })
+        );
+        assert_eq!(
+            DiddyProfile::from_json(&profile.to_json()),
+            Some(profile.clone())
+        );
+        let many: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+        assert_eq!(typed_interests(&many.join(",")).len(), MAX_INTERESTS);
+        assert_eq!(Activity::typed("game", " ", "Blitz"), None);
+        assert_eq!(Activity::typed("flying", "Kite", ""), None);
+        profile.set_about(&About::default());
+        assert_eq!(profile.about, None);
     }
 
     #[test]
