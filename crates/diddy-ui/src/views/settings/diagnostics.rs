@@ -151,8 +151,7 @@ impl SettingsView {
         let name = file_name(dialog.redact);
         dialog.saving = true;
         dialog.error = None;
-        let directory = diddy_core::default_download_dir();
-        let prompt = cx.prompt_for_new_path(&directory, Some(name));
+        let prompt = crate::choose_place(cx, name);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let path = match prompt.await {
@@ -168,7 +167,7 @@ impl SettingsView {
                 Ok(Some(path)) => {
                     let shown = path.clone();
                     cx.background_spawn(async move {
-                        diddy_core::private_file::write(&path, text)
+                        diddy_core::chosen_files::write(&path, text)
                             .map(|()| Some(shown))
                             .map_err(|err| {
                                 t!("The file could not be saved: {{error}}", error = err)

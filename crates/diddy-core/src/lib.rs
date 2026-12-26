@@ -259,4 +259,5 @@ pub fn device_display_name() -> &'static str {
 
 #[cfg(target_family = "wasm")]
 pub mod browser_storage;
+pub mod chosen_files;
 mod tasks;

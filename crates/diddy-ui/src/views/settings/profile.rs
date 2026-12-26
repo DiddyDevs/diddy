@@ -728,8 +728,7 @@ impl SettingsView {
             return;
         };
         let text = export_profile(stored, &self.profile.form(cx));
-        let directory = diddy_core::default_download_dir();
-        let prompt = cx.prompt_for_new_path(&directory, Some(PROFILE_FILE_NAME));
+        let prompt = crate::choose_place(cx, PROFILE_FILE_NAME);
         cx.spawn_in(window, async move |this, cx| {
             let path = match prompt.await {
                 Ok(Ok(Some(path))) => path,
@@ -752,7 +751,7 @@ impl SettingsView {
             };
             let shown = path.clone();
             let written = cx
-                .background_spawn(async move { diddy_core::private_file::write(&path, text) })
+                .background_spawn(async move { diddy_core::chosen_files::write(&path, text) })
                 .await;
             this.update(cx, |this, cx| {
                 this.profile.notice = None;
@@ -780,12 +779,15 @@ impl SettingsView {
     /// "Import": loads a `diddy-profile.json` into the editor. Nothing is
     /// saved until the user presses Save.
     fn import_profile_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Import profile").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Import profile").into()),
+            },
+        );
         cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
@@ -2690,7 +2692,7 @@ fn picked_picture(upload: ImageUpload) -> Result<Picked, String> {
 /// Reads an imported file, without reading more than a profile can be.
 fn read_profile_file(path: &std::path::Path) -> Result<diddy_core::DiddyProfile, String> {
     use std::io::Read as _;
-    let file = std::fs::File::open(path)
+    let file = diddy_core::chosen_files::open(path)
         .map_err(|err| diddy_i18n::t!("The file could not be read: {{error}}", error = err))?;
     let mut bytes = Vec::new();
     // One byte more than allowed tells "too big" without reading all of it.

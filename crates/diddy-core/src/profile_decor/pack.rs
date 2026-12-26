@@ -534,7 +534,7 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let mut pack = crate::tasks::task::spawn_blocking(move || {
-                let bytes = limited(std::fs::File::open(path)?, PACK_MAX)?;
+                let bytes = limited(crate::chosen_files::open(&path)?, PACK_MAX)?;
                 Pack::read(slot, bytes)
             })
             .await

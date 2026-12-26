@@ -12,6 +12,8 @@ mod audio_model;
 mod avatar_film_model;
 pub mod avatar_motion_model;
 pub mod background_model;
+#[cfg(target_family = "wasm")]
+mod browser_drop;
 mod call_people_model;
 mod call_state;
 mod call_volume_model;
@@ -333,6 +335,8 @@ pub fn open_main_window(cx: &mut App) {
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
         window.on_next_frame(|_, cx| startup_stats::first_frame_drawn(cx));
+        #[cfg(target_family = "wasm")]
+        browser_drop::listen(window.window_handle(), cx);
         cx.new(|cx| {
             window_bounds::remember(window, cx);
             views::DiddyRoot::new(window, cx)
@@ -441,6 +445,49 @@ pub struct PhotoLibrary(
 );
 impl gpui::Global for PhotoLibrary {}
 
+/// Opens the dialog for files, in the browser client the one of the browser.
+/// What was chosen there is read with [`diddy_core::chosen_files`].
+pub(crate) fn choose_files(
+    cx: &App,
+    options: gpui::PathPromptOptions,
+) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = cx;
+        let chosen = diddy_core::chosen_files::choose(options.multiple);
+        async move { Ok(chosen.await) }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let chosen = cx.prompt_for_paths(options);
+        async move { chosen.await.map_err(|_| futures_util::future::Aborted) }
+    }
+}
+
+/// Asks where to save a file. The browser client does not ask: the browser puts
+/// it with its downloads, or asks itself. Write it with
+/// [`diddy_core::chosen_files::write`].
+pub(crate) fn choose_place(
+    cx: &App,
+    name: &str,
+) -> impl Future<
+    Output = std::result::Result<
+        anyhow::Result<Option<std::path::PathBuf>>,
+        futures_util::future::Aborted,
+    >,
+> + use<> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = cx;
+        std::future::ready(Ok(Ok(Some(name.into()))))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let place = cx.prompt_for_new_path(&diddy_core::default_download_dir(), Some(name));
+        async move { place.await.map_err(|_| futures_util::future::Aborted) }
+    }
+}
+
 /// Lets the user choose one picture: from the photo library where there is one, else from the
 /// files. Answers as GPUI's dialog for files does.
 pub(crate) fn choose_picture(
@@ -450,17 +497,20 @@ pub(crate) fn choose_picture(
         .try_global::<PhotoLibrary>()
         .map(|library| (library.0)(false));
     let file = photo.is_none().then(|| {
-        cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        })
+        choose_files(
+            cx,
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Choose picture").into()),
+            },
+        )
     });
     async move {
         match (photo, file) {
             (Some(photo), _) => Ok(photo.await),
-            (None, Some(file)) => file.await.map_err(|_| futures_util::future::Aborted),
+            (None, Some(file)) => file.await,
             (None, None) => Err(futures_util::future::Aborted),
         }
     }

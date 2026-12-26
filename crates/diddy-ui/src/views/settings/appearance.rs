@@ -635,7 +635,7 @@ impl SettingsView {
 
     fn export_template(&mut self, cx: &mut Context<Self>) {
         let name = format!("{}.json", diddy_i18n::active_language());
-        let prompt = cx.prompt_for_new_path(&diddy_core::default_download_dir(), Some(&name));
+        let prompt = crate::choose_place(cx, &name);
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
             let result = match prompt.await {

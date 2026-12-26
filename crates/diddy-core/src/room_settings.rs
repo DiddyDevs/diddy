@@ -35,6 +35,7 @@ use tracing::warn;
 use crate::call_permissions::{
     apply_level_changes, call_level_changes, everybody_may_call, level_missing_for,
 };
+use crate::chosen_files;
 use crate::events::CoreEvent;
 use crate::media_message::{check_upload_size, guess_mime};
 use crate::retention::{RETENTION_EVENT, Retention};
@@ -396,9 +397,9 @@ struct Avatar {
 fn read_avatar(path: &Path, max_size: Option<u64>) -> Result<Avatar> {
     let unreadable = || format!("could not read {}", path.display());
     // Checked before reading, so a huge file is never loaded into memory.
-    let size = std::fs::metadata(path).with_context(unreadable)?.len();
+    let size = chosen_files::metadata(path).with_context(unreadable)?.len;
     check_upload_size(size, max_size)?;
-    let bytes = std::fs::read(path).with_context(unreadable)?;
+    let bytes = chosen_files::read(path).with_context(unreadable)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
