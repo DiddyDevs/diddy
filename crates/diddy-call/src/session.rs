@@ -62,6 +62,9 @@ pub(crate) const SLOT_ID: &str = "m.call#room";
 /// How often the microphone and the speakers are checked on: whether they
 /// still work, and whether the system still lets us use the microphone.
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// How long a call that ended by itself may take to leave the room: two requests, each with the
+/// timeouts and the retry the backend gives it.
+const LEAVE_WITHIN: Duration = Duration::from_secs(45);
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -1728,8 +1731,8 @@ impl Actor {
             // Why it ended, unless we are the ones leaving.
             if let RtcStatus::Ended { reason: end } = call.status() {
                 reason = model::end_reason(&end);
-            }
-            if let Err(err) = call.leave().await {
+                tokio::spawn(let_go_once_left(call));
+            } else if let Err(err) = call.leave().await {
                 debug!("leaving the call reported: {err}");
             }
         }
@@ -1746,6 +1749,27 @@ impl Actor {
             let _ = done.send(());
         }
         // Closing the channel marks the handle as no longer running.
+    }
+}
+
+/// Drops a call that ended by itself (declined, unanswered, or the other person hung up) once it
+/// has left the room.
+///
+/// The SDK says that it ended before it sends the leave, and sends it from a task that dies with
+/// the call. Dropped at once, the delayed leave (the homeserver's, for a client that is gone)
+/// stayed armed, and half a minute later took us out of the next call in the same room.
+async fn let_go_once_left(call: LiveKitCall) {
+    // Until that task has the lock of the call, which it keeps for the whole leave. Asking for the
+    // members needs the same lock.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if tokio::time::timeout(LEAVE_WITHIN, call.member_count())
+        .await
+        .is_err()
+    {
+        warn!("the call that ended has not left the room in time");
+    }
+    if let Err(err) = call.leave().await {
+        debug!("letting go of the call reported: {err}");
     }
 }
 
