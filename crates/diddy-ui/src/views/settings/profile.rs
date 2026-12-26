@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::native::FieldKind;
 use crate::theme::img;
-use diddy_core::profile::{MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile::{Activity, MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
 use diddy_core::profile_decor::{Decorations, fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
@@ -33,16 +33,19 @@ use crate::phone_model::TOUCH_TARGET;
 use crate::profile_card_model::{CARD_WIDTH, LARGE_CARD_WIDTH};
 use crate::profile_editor_model::{
     COLUMN_GAP, ColourField, EditorLayout, EditorTab, PREVIEW_COLUMN, PreviewTarget, badge_summary,
-    bio_count, changed_tabs, colour_fields, link_removable, module_hint, modules_apply,
-    preview_target_for_layout_change, preview_target_for_tab, sticky_editor_layout, unsaved_line,
+    bio_count, changed_tabs, colour_fields, interest_count, link_removable, module_hint,
+    module_note, modules_apply, preview_target_for_layout_change, preview_target_for_tab,
+    sticky_editor_layout, unsaved_line,
 };
 use crate::profile_model::{
-    COLOR_PRESETS, HeaderForm, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS, PROFILE_FILE_NAME,
-    PictureEdit, ProfileForm, StyleForm, export_profile, import_profile, name_color, parse_color,
-    preview_profile, profile_update, toggle_badge,
+    ActivityForm, COLOR_PRESETS, FactsForm, HeaderForm, MAX_PROFILE_FILE_BYTES, NAME_EFFECTS,
+    PROFILE_FILE_NAME, PictureEdit, ProfileForm, StyleForm, activity_kind_label, export_profile,
+    import_profile, name_color, parse_color, preview_profile, profile_update, toggle_badge,
 };
 use crate::theme::{ActiveTheme as _, Theme, radius};
-use crate::views::profile_card::{CardData, CardParts, card_body, card_surface, card_theme};
+use crate::views::profile_card::{
+    CardData, CardParts, activity_icon, card_body, card_surface, card_theme,
+};
 use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop, nameplate_of};
 use crate::views::styled_name::styled_name;
 
@@ -109,6 +112,14 @@ pub struct ProfileState {
     data_rooms: Vec<diddy_core::profile::ProfileDataRoom>,
     bio: Entity<TextInput>,
     pronouns: Entity<TextInput>,
+    location: Entity<TextInput>,
+    age: Entity<TextInput>,
+    education: Entity<TextInput>,
+    work: Entity<TextInput>,
+    interests: Entity<TextInput>,
+    activity_kind: &'static str,
+    activity: Entity<TextInput>,
+    activity_detail: Entity<TextInput>,
     /// One per link, and an empty one to add another.
     links: Vec<Entity<TextInput>>,
     shown_badges: Vec<String>,
@@ -204,6 +215,18 @@ impl ProfileState {
             data_rooms: Vec::new(),
             bio: input(diddy_i18n::t!("A few words about you"), window, cx),
             pronouns: input(diddy_i18n::t!("Pronouns"), window, cx),
+            location: input(diddy_i18n::t!("Where you live"), window, cx),
+            age: input("27", window, cx),
+            education: input(diddy_i18n::t!("Your school or studies"), window, cx),
+            work: input(diddy_i18n::t!("Your job"), window, cx),
+            interests: input(diddy_i18n::t!("Gardening, music, films"), window, cx),
+            activity_kind: "custom",
+            activity: input(diddy_i18n::t!("A song, a game, a project"), window, cx),
+            activity_detail: input(
+                diddy_i18n::t!("The artist, the level, the plan"),
+                window,
+                cx,
+            ),
             links: Vec::new(),
             shown_badges: Vec::new(),
             badges: badges::BadgeEditor::new(window, cx),
@@ -265,6 +288,18 @@ impl ProfileState {
             share_version: self.share_version,
             bio: value(&self.bio),
             pronouns: value(&self.pronouns),
+            facts: FactsForm {
+                location: value(&self.location),
+                age: value(&self.age),
+                education: value(&self.education),
+                work: value(&self.work),
+            },
+            interests: value(&self.interests),
+            activity: ActivityForm {
+                kind: self.activity_kind,
+                text: value(&self.activity),
+                detail: value(&self.activity_detail),
+            },
             links: self.links.iter().map(value).collect(),
             shown_badges: self.shown_badges.clone(),
             layout: self.layout.clone(),
@@ -450,6 +485,19 @@ fn field_row(
     .into_any_element()
 }
 
+/// The "used/most" line under a field.
+fn counter((count, over): (String, bool), theme: &Theme) -> AnyElement {
+    let color = if over {
+        theme.danger
+    } else {
+        theme.muted_foreground
+    };
+    h_flex()
+        .justify_end()
+        .child(div().text_size(fs(12.)).text_color(color).child(count))
+        .into_any_element()
+}
+
 /// A field that is a switch, which stays at the end of its line on a phone.
 fn switch_field(cx: &App, label: &'static str, switch: AnyElement, compact: bool) -> AnyElement {
     if !crate::state::on_phone(cx) {
@@ -584,6 +632,13 @@ impl SettingsView {
             (&self.profile.accent, form.header.accent),
             (&self.profile.bio, form.bio),
             (&self.profile.pronouns, form.pronouns),
+            (&self.profile.location, form.facts.location),
+            (&self.profile.age, form.facts.age),
+            (&self.profile.education, form.facts.education),
+            (&self.profile.work, form.facts.work),
+            (&self.profile.interests, form.interests),
+            (&self.profile.activity, form.activity.text),
+            (&self.profile.activity_detail, form.activity.detail),
         ] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
@@ -596,6 +651,7 @@ impl SettingsView {
                 row
             })
             .collect();
+        self.profile.activity_kind = form.activity.kind;
         self.profile.share_version = form.share_version;
         self.profile.shown_badges = form.shown_badges;
         for (input, value) in [
@@ -836,8 +892,8 @@ impl SettingsView {
         .detach();
     }
 
-    /// "Reset to default": empties colour, bio, pronouns, links and shown
-    /// badges in the editor; nothing is saved until the user presses Save.
+    /// "Reset to default": empties colour, bio, facts, links, shown badges and
+    /// the rest of the customisation in the editor; nothing is saved until the user presses Save.
     fn reset_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut form = self.profile.form(cx);
         form.reset_customisation();
@@ -1125,7 +1181,7 @@ impl SettingsView {
             EditorTab::Identity => self.identity_cards(stored, compact, window, cx),
             EditorTab::Card => self.card_cards(stored, compact, cx),
             EditorTab::Avatar => self.avatar_cards(stored, compact, cx),
-            EditorTab::About => self.about_cards(stored, compact, cx),
+            EditorTab::About => self.about_cards(stored, compact, window, cx),
             EditorTab::Status => self.status_cards(compact, cx),
             EditorTab::Privacy => self.privacy_cards(stored, compact, cx),
             EditorTab::Layout => self.layout_cards(compact, cx),
@@ -2069,15 +2125,20 @@ impl SettingsView {
         cards
     }
 
-    /// The About tab: bio, links and the badges shown first.
+    fn module_note(&self, module: CardModule, cx: &App) -> Option<AnyElement> {
+        module_note(&self.profile.layout, module).map(|note| kit::hint(cx, note))
+    }
+
+    /// The About tab: bio, facts, interests, activity, links and the badges
+    /// shown first.
     fn about_cards(
         &self,
         stored: &UserProfile,
         compact: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let (count, over) = bio_count(self.profile.bio.read(cx).value());
         let bio = panel(cx, compact)
             .child(heading(
                 cx,
@@ -2086,18 +2147,80 @@ impl SettingsView {
                 diddy_i18n::t!("A few words on your card, under your name."),
             ))
             .child(kit::field(cx, self.profile.bio.clone()))
-            .child(
-                h_flex().justify_end().child(
-                    div()
-                        .text_size(fs(12.))
-                        .text_color(if over {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(count),
-                ),
+            .child(counter(
+                bio_count(self.profile.bio.read(cx).value()),
+                &theme,
+            ))
+            .into_any_element();
+        let facts = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Info,
+                diddy_i18n::t!("About you"),
+                diddy_i18n::t!("Short facts on your card. An empty one is not shown."),
+            ))
+            .children(
+                [
+                    (diddy_i18n::t!("Location"), &self.profile.location),
+                    (diddy_i18n::t!("Age"), &self.profile.age),
+                    (diddy_i18n::t!("Education"), &self.profile.education),
+                    (diddy_i18n::t!("Work"), &self.profile.work),
+                ]
+                .map(|(label, input)| {
+                    field_row(cx, label, None, kit::field(cx, input.clone()), compact)
+                }),
             )
+            .children(self.module_note(CardModule::About, cx))
+            .into_any_element();
+        let interests = panel(cx, compact)
+            .child(heading(
+                cx,
+                Icon::Heart,
+                diddy_i18n::t!("Interests"),
+                diddy_i18n::t!("Tags on your card. Put a comma between them."),
+            ))
+            .child(kit::field(cx, self.profile.interests.clone()))
+            .child(counter(
+                interest_count(self.profile.interests.read(cx).value()),
+                &theme,
+            ))
+            .children(self.module_note(CardModule::Interests, cx))
+            .into_any_element();
+
+        let kinds = Activity::KINDS.map(|kind| SharedString::from(activity_kind_label(kind)));
+        let kind_ix = Activity::KINDS
+            .iter()
+            .position(|kind| *kind == self.profile.activity_kind)
+            .unwrap_or_default();
+        let pick_kind = Self::index_handler(cx, |this, index, cx| {
+            this.profile.activity_kind = Activity::KINDS[index];
+            this.profile.error = None;
+            cx.notify();
+        });
+        let kind = kit::select(cx, window, "activity-kind", &kinds, kind_ix, pick_kind);
+        let activity = panel(cx, compact)
+            .child(heading(
+                cx,
+                activity_icon(self.profile.activity_kind),
+                diddy_i18n::t!("Activity"),
+                diddy_i18n::t!("What you are up to. It stays on your card until you change it."),
+            ))
+            .child(field_row(cx, diddy_i18n::t!("Kind"), None, kind, compact))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("What"),
+                Some(diddy_i18n::t!("Leave blank to show none.")),
+                kit::field(cx, self.profile.activity.clone()),
+                compact,
+            ))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Details"),
+                None,
+                kit::field(cx, self.profile.activity_detail.clone()),
+                compact,
+            ))
+            .children(self.module_note(CardModule::Activity, cx))
             .into_any_element();
 
         let rows: Vec<AnyElement> = self
@@ -2197,7 +2320,7 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let mut cards = vec![bio, links];
+        let mut cards = vec![bio, facts, interests, activity, links];
         if !chips.is_empty() {
             cards.push(
                 panel(cx, compact)
