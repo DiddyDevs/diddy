@@ -322,7 +322,7 @@ impl PendingRegistration {
             None::<std::path::PathBuf>,
         );
         #[cfg(target_family = "wasm")]
-        let client = client.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
+        let client = super::browser_store(client, store.path(), &passphrase);
         let client = core
             .with_sender_trust(client)
             .handle_refresh_tokens()
