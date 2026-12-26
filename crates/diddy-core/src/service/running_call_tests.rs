@@ -60,6 +60,14 @@ impl Homeserver {
             return answer(json!({CALL: room(), QUIET: room()}), sticky(&rooms));
         }
         let subscriptions = request["room_subscriptions"].as_object().unwrap();
+        // Both are required, and Synapse refuses a request without them.
+        let complete =
+            |room: &Value| room["required_state"].is_array() && room["timeline_limit"].is_number();
+        if !subscriptions.values().all(complete) {
+            return ResponseTemplate::new(400).set_body_json(json!({
+                "errcode": "M_BAD_JSON", "error": "Missing required field",
+            }));
+        }
         let mut rooms: Vec<String> = subscriptions.keys().cloned().collect();
         rooms.sort();
         let minimal = json!({"initial": true, "joined_count": 2});
