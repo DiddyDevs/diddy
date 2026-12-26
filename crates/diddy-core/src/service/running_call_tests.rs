@@ -24,6 +24,9 @@ struct Homeserver {
     call: Arc<StdMutex<bool>>,
     /// The rooms of each request over a connection that is not the SDK's own.
     asked: Arc<StdMutex<Vec<Vec<String>>>>,
+    /// The SDK went on after the answer with the rooms, so they are saved.
+    /// `Client::joined_rooms` has them earlier.
+    rooms_saved: Arc<StdMutex<bool>>,
 }
 
 impl Homeserver {
@@ -39,6 +42,9 @@ impl Homeserver {
             }))
         };
         let connection = request["conn_id"].as_str().unwrap();
+        if continued && connection == "room-list" {
+            *self.rooms_saved.lock().unwrap() = true;
+        }
         if continued || connection == "encryption" {
             return answer(json!({}), json!({})).set_delay(Duration::from_millis(200));
         }
@@ -174,9 +180,10 @@ fn a_call_from_before_the_start_is_found_and_other_rooms_are_left_alone() {
         password: "secret".to_owned(),
     }))
     .unwrap();
-    let signed_in = client(&core);
-    until("both rooms", || signed_in.joined_rooms().len() == 2);
-    drop(signed_in);
+    until("both rooms on disk", || {
+        *homeserver.rooms_saved.lock().unwrap()
+    });
+    assert_eq!(client(&core).joined_rooms().len(), 2);
     quit(core);
 
     let restart = || {
