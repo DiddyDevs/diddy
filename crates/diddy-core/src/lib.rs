@@ -108,6 +108,7 @@ pub mod settings_sync;
 mod shared_rooms;
 pub mod slash_commands;
 pub mod soundboard_sync;
+pub mod space_access;
 pub mod space_hierarchy;
 pub mod space_join;
 pub mod space_order;
@@ -222,6 +223,7 @@ pub use service::{
     UsernameAvailability, email_problem, normalize_registration_username, rooms_to_prepare,
 };
 pub use service::{DeviceAccountAction, device_account_url};
+pub use space_access::{AllowedMembers, JoinRuleSupport};
 pub use space_hierarchy::{SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};

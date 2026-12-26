@@ -11,19 +11,22 @@ use web_time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use diddy_i18n::t;
-use matrix_sdk::deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent};
+use matrix_sdk::deserialized_responses::{
+    RawAnySyncOrStrippedState, SyncOrStrippedState, TimelineEvent,
+};
 use matrix_sdk::ruma::{
     OwnedRoomId, RoomId, UInt, UserId,
     api::client::{room::Visibility, state::get_state_event_for_key},
     api::error::ErrorKind,
     events::{
-        StateEventType,
+        StateEventType, SyncStateEvent,
         room::{
             avatar::ImageInfo,
             history_visibility::HistoryVisibility,
             join_rules::JoinRule,
             power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
         },
+        space::parent::SpaceParentEventContent,
     },
 };
 use matrix_sdk::sync::{RoomUpdate, State};
@@ -43,8 +46,10 @@ use crate::room_address::{AddressChange, PublishedAddresses, change_published};
 use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
 use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
 use crate::service::{Core, CoreFuture, may_change_retention};
+use crate::space_access::{AllowedMembers, JoinRuleSupport, let_space_members_in};
 
 const POWER_LEVELS_EVENT: &str = "m.room.power_levels";
+const JOIN_RULES_EVENT: &str = "m.room.join_rules";
 
 /// Something about a room that needs permission to change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,8 +224,10 @@ pub enum JoinRuleSetting {
     /// Anyone may ask to be invited.
     Knock,
     Public,
-    /// Members of certain spaces. Set with other clients: shown, not offered.
+    /// Members of certain spaces.
     Restricted,
+    /// Members of certain spaces, and anyone else may ask to be invited.
+    KnockRestricted,
     /// A rule this client does not know.
     Other,
 }
@@ -232,20 +239,28 @@ impl JoinRuleSetting {
             None | Some(JoinRule::Invite) => Self::Invite,
             Some(JoinRule::Knock) => Self::Knock,
             Some(JoinRule::Public) => Self::Public,
-            Some(JoinRule::Restricted(_) | JoinRule::KnockRestricted(_)) => Self::Restricted,
+            Some(JoinRule::Restricted(_)) => Self::Restricted,
+            Some(JoinRule::KnockRestricted(_)) => Self::KnockRestricted,
             Some(_) => Self::Other,
         }
     }
 
+    /// The rules that are nothing but a name. Who the others let in is part
+    /// of them, see [`set_join_rule`].
     fn to_sdk(self) -> Result<JoinRule> {
         Ok(match self {
             Self::Invite => JoinRule::Invite,
             Self::Knock => JoinRule::Knock,
             Self::Public => JoinRule::Public,
-            Self::Restricted | Self::Other => {
+            Self::Restricted | Self::KnockRestricted | Self::Other => {
                 bail!(diddy_i18n::t!("That rule cannot be set here."))
             }
         })
+    }
+
+    /// Whether members of certain spaces get in.
+    pub fn lets_space_members_in(self) -> bool {
+        matches!(self, Self::Restricted | Self::KnockRestricted)
     }
 }
 
@@ -322,8 +337,12 @@ pub struct RoomSettings {
     /// `None` if the server has not told us.
     pub encrypted: Option<bool>,
     pub join_rule: JoinRuleSetting,
-    /// Whether the room's version supports asking to join.
-    pub knock_supported: bool,
+    /// Whom the join rule names, if it lets the members of spaces in.
+    pub allowed: AllowedMembers,
+    /// The join rules that the room's version knows.
+    pub join_support: JoinRuleSupport,
+    /// The spaces the room says it belongs to, whether they list it or not.
+    pub declared_parents: Vec<String>,
     /// Whether the join rule lets the room be published in the directory.
     pub listable: bool,
     pub history: HistorySetting,
@@ -354,7 +373,12 @@ pub enum RoomChange {
     Addresses(AddressChange),
     /// Cannot be undone.
     EnableEncryption,
-    JoinRule(JoinRuleSetting),
+    /// `spaces` are the ones whose members may join, for a rule that lets
+    /// them in and a room that names none yet.
+    JoinRule {
+        rule: JoinRuleSetting,
+        spaces: Vec<String>,
+    },
     History(HistorySetting),
     /// Let everybody call, or go back to the room's defaults.
     EverybodyMayCall(bool),
@@ -376,7 +400,7 @@ impl RoomChange {
             Self::Avatar(_) | Self::RemoveAvatar => RoomSetting::Avatar,
             Self::Addresses(_) => RoomSetting::CanonicalAlias,
             Self::EnableEncryption => RoomSetting::Encryption,
-            Self::JoinRule(_) => RoomSetting::JoinRule,
+            Self::JoinRule { .. } => RoomSetting::JoinRule,
             Self::History(_) => RoomSetting::HistoryVisibility,
             Self::EverybodyMayCall(_) => RoomSetting::Calls,
             Self::Directory(_) => RoomSetting::Directory,
@@ -673,11 +697,14 @@ async fn load(room: &Room, role_tags: &Value, retention: Option<Retention>) -> R
         ),
         encrypted,
         join_rule: JoinRuleSetting::from_sdk(room.join_rule().as_ref()),
-        knock_supported: room
-            .clone_info()
-            .room_version_rules_or_default()
-            .authorization
-            .knocking,
+        allowed: AllowedMembers::read(&state_content(room, JOIN_RULES_EVENT).await),
+        join_support: JoinRuleSupport::of(
+            &room
+                .clone_info()
+                .room_version_rules_or_default()
+                .authorization,
+        ),
+        declared_parents: declared_parents(room).await,
         listable: can_list_in_directory(room.join_rule().as_ref()),
         history: HistorySetting::from_sdk(&room.history_visibility_or_default()),
         everybody_may_call: everybody_may_call(&levels),
@@ -692,11 +719,64 @@ async fn load(room: &Room, role_tags: &Value, retention: Option<Retention>) -> R
     }
 }
 
+/// The spaces of the room's `m.space.parent` events. One without servers is
+/// how a parent gets removed.
+async fn declared_parents(room: &Room) -> Vec<String> {
+    let parents = room
+        .get_state_events_static::<SpaceParentEventContent>()
+        .await
+        .unwrap_or_default();
+    let mut parents: Vec<String> = parents
+        .into_iter()
+        .filter_map(|event| match event.deserialize().ok()? {
+            SyncOrStrippedState::Sync(SyncStateEvent::Original(event)) => {
+                (!event.content.via.is_empty()).then(|| event.state_key.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    parents.sort();
+    parents
+}
+
 fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
     client
         .get_room(&RoomId::parse(room_id)?)
         .filter(|room| room.state() == RoomState::Joined)
         .context(diddy_i18n::t!("You are not in this room."))
+}
+
+/// Sets who may join. Where members of spaces get in, the spaces the room names
+/// stay, and `spaces` are only for a room that names none; read from the server,
+/// so a change that has not synced yet is kept.
+async fn set_join_rule(
+    client: &Client,
+    room: &Room,
+    rule: JoinRuleSetting,
+    spaces: &[String],
+) -> Result<()> {
+    let failed = t!("The change was not saved.");
+    if !rule.lets_space_members_in() {
+        room.privacy_settings()
+            .update_join_rule(rule.to_sdk()?)
+            .await
+            .map_err(crate::tasks::error)
+            .context(failed)?;
+        return Ok(());
+    }
+    let current = server_content(client, room, JOIN_RULES_EVENT)
+        .await
+        .context(failed)?;
+    let knock = rule == JoinRuleSetting::KnockRestricted;
+    let next = let_space_members_in(&current, spaces, knock)
+        .context(diddy_i18n::t!("The room is in no space you are in."))?;
+    if next != current {
+        room.send_state_event_raw(JOIN_RULES_EVENT, "", next)
+            .await
+            .map_err(crate::tasks::error)
+            .context(failed)?;
+    }
+    Ok(())
 }
 
 /// Writes the power levels that let everybody call, or not. Starts from the
@@ -921,12 +1001,8 @@ impl Core {
                         .map_err(crate::tasks::error)
                         .context(failed)?;
                 }
-                RoomChange::JoinRule(rule) => {
-                    room.privacy_settings()
-                        .update_join_rule(rule.to_sdk()?)
-                        .await
-                        .map_err(crate::tasks::error)
-                        .context(failed)?;
+                RoomChange::JoinRule { rule, spaces } => {
+                    set_join_rule(&client, &room, rule, &spaces).await?;
                 }
                 RoomChange::History(history) => {
                     room.privacy_settings()
@@ -1108,8 +1184,67 @@ mod tests {
         );
     }
 
+    /// Space members could join, somebody chose another rule, and there was no
+    /// way back. The spaces the room names are the server's word, not ours.
+    #[tokio::test]
+    async fn members_of_spaces_can_be_let_in_again() {
+        use matrix_sdk::ruma::room_id;
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk::test_utils::wiremock::matchers::{method, path_regex};
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        let rules = |rule: &str, spaces: &[&str]| {
+            let allow: Vec<Value> = spaces
+                .iter()
+                .map(|id| json!({ "type": "m.room_membership", "room_id": id }))
+                .collect();
+            json!({ "join_rule": rule, "allow": allow })
+        };
+        let parent = ["!space:example.org".to_owned()];
+        for (current, rule, expected) in [
+            (
+                json!({ "join_rule": "invite" }),
+                JoinRuleSetting::Restricted,
+                rules("restricted", &["!space:example.org"]),
+            ),
+            (
+                rules("restricted", &["!other:example.org"]),
+                JoinRuleSetting::KnockRestricted,
+                rules("knock_restricted", &["!other:example.org"]),
+            ),
+        ] {
+            server.server().reset().await;
+            Mock::given(method("GET"))
+                .and(path_regex("/state/m.room.join_rules"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(current))
+                .mount(server.server())
+                .await;
+            Mock::given(method("PUT"))
+                .and(path_regex("/state/m.room.join_rules"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$new" })),
+                )
+                .mount(server.server())
+                .await;
+            set_join_rule(&client, &room, rule, &parent).await.unwrap();
+            let requests = server.server().received_requests().await.unwrap();
+            let sent = requests
+                .iter()
+                .find(|request| request.method.as_str() == "PUT");
+            let sent: Value = sent.expect("nothing was sent").body_json().unwrap();
+            assert_eq!(sent, expected);
+        }
+    }
+
     #[test]
     fn join_rules_and_history_round_trip() {
+        use matrix_sdk::ruma::events::room::join_rules::Restricted;
         for rule in [
             JoinRuleSetting::Invite,
             JoinRuleSetting::Knock,
@@ -1120,6 +1255,18 @@ mod tests {
         }
         assert_eq!(JoinRuleSetting::from_sdk(None), JoinRuleSetting::Invite);
         assert!(JoinRuleSetting::Restricted.to_sdk().is_err());
+        for (sdk, rule) in [
+            (
+                JoinRule::Restricted(Restricted::new(Vec::new())),
+                JoinRuleSetting::Restricted,
+            ),
+            (
+                JoinRule::KnockRestricted(Restricted::new(Vec::new())),
+                JoinRuleSetting::KnockRestricted,
+            ),
+        ] {
+            assert_eq!(JoinRuleSetting::from_sdk(Some(&sdk)), rule);
+        }
         for history in [
             HistorySetting::Shared,
             HistorySetting::Invited,
