@@ -16,6 +16,12 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::myinstants::OpenMyInstantsImport;
 
+const CLIP_WIDTH: f32 = 108.;
+const CLIP_GAP: f32 = 8.;
+
+/// Of the menu: three clips next to each other, and its padding and border on both sides.
+pub(super) const MENU_WIDTH: f32 = 3. * CLIP_WIDTH + 2. * CLIP_GAP + 2. * (8. + 1.);
+
 pub(in crate::views) struct SoundboardMenu {
     state: Entity<AppState>,
     /// `None` while loading.
@@ -123,7 +129,7 @@ impl SoundboardMenu {
         let name: SharedString = clip.name.clone().into();
         let tile = v_flex()
             .id(id)
-            .w(px(108.))
+            .w(px(CLIP_WIDTH))
             .min_h(fs(64.))
             .px(px(6.))
             .py(px(8.))
@@ -220,8 +226,8 @@ impl Render for SoundboardMenu {
             .when(self.clips.is_none(), |el| {
                 el.child(
                     h_flex()
-                        .gap(px(8.))
-                        .children((0..3).map(|_| skeleton(px(108.), px(64.), &theme))),
+                        .gap(px(CLIP_GAP))
+                        .children((0..3).map(|_| skeleton(px(CLIP_WIDTH), px(64.), &theme))),
                 )
             })
             .when(empty, |el| {
@@ -261,7 +267,7 @@ impl Render for SoundboardMenu {
                         .id("soundboard-clips")
                         .max_h(px(300.))
                         .overflow_y_scroll()
-                        .child(h_flex().flex_wrap().gap(px(8.)).children(tiles)),
+                        .child(h_flex().flex_wrap().gap(px(CLIP_GAP)).children(tiles)),
                 )
                 .child(h_flex().child(import("soundboard-myinstants")))
             })
