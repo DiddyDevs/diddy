@@ -164,6 +164,12 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// Many rooms in which only a few may write let everybody react.
+    pub can_react: bool,
+    /// May vote in a poll.
+    pub can_vote: bool,
+    /// May send the end of a poll that is theirs to end.
+    pub can_end_poll: bool,
     /// May use `@room`: the power level for room notifications.
     pub can_notify_room: bool,
     /// May change `m.room.pinned_events`, so "Pin Message" is offered.
@@ -853,10 +859,7 @@ mod tests {
     fn delete_follows_power_levels() {
         let member = RoomPermissions {
             can_redact_own: true,
-            can_redact_other: false,
-            can_send_message: true,
-            can_notify_room: false,
-            can_pin: false,
+            ..RoomPermissions::default()
         };
         let moderator = RoomPermissions {
             can_redact_other: true,
