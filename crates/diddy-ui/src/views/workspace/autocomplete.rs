@@ -9,6 +9,7 @@ use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
 use super::{Workspace, custom_emoji};
 use crate::components::{Avatar, h_flex, kbd, motion, v_flex};
 use crate::emoji;
+use crate::membership_model::searched_id;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Most entries shown; the list scrolls inside.
@@ -337,7 +338,8 @@ impl Workspace {
                     .iter()
                     .filter(|member| member.membership == diddy_core::Membership::Joined)
                     .filter_map(|member| {
-                        rank(&[member.name(), &member.user_id], &typed).map(|rank| (rank, member))
+                        let id = searched_id(&member.user_id, &typed);
+                        rank(&[member.name(), id], &typed).map(|rank| (rank, member))
                     });
                 for (rank, member) in best(matches, MAX_ITEMS) {
                     let name = member.name().to_owned();
@@ -835,6 +837,9 @@ mod tests {
         assert_eq!(rank(&["Malice"], "al"), Some(1));
         assert_eq!(rank(&["Bob"], "al"), None);
         assert_eq!(rank(&["Bob"], ""), Some(0));
+        // A name behind another display name counts like the display name.
+        let id = searched_id("@alice:x", "al");
+        assert_eq!(rank(&["Wonderland", id], "al"), Some(0));
     }
 
     #[test]
