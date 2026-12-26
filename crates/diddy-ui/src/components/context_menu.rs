@@ -396,6 +396,9 @@ struct MenuKeys {
     current: Option<usize>,
     /// Where a scrollable list is.
     scroll: ScrollHandle,
+    /// Which child of that list each row is. Without it the rows are all it
+    /// has.
+    places: Vec<usize>,
     _keys: Subscription,
 }
 
@@ -432,8 +435,21 @@ impl MenuKeys {
             rows: Vec::new(),
             current: start,
             scroll,
+            places: Vec::new(),
             _keys: keys,
         }
+    }
+
+    /// Takes over what the menu shows in this frame, and says which row the
+    /// keyboard is on.
+    fn show(&mut self, dismiss: Dismiss, rows: Vec<Option<(Handler, bool)>>) -> Option<usize> {
+        self.dismiss = dismiss;
+        self.rows = rows;
+        // The rows can change while the menu is open.
+        self.current = self
+            .current
+            .filter(|ix| self.rows.get(*ix).is_some_and(Option::is_some));
+        self.current
     }
 
     fn press(this: &Entity<Self>, key: MenuKey, window: &mut Window, cx: &mut App) {
@@ -459,7 +475,8 @@ impl MenuKeys {
         this.update(cx, |menu, _| {
             menu.current = next;
             if let Some(row) = next {
-                menu.scroll.scroll_to_item(row);
+                let place = menu.places.get(row).copied().unwrap_or(row);
+                menu.scroll.scroll_to_item(place);
             }
         });
         window.refresh();
@@ -579,15 +596,7 @@ impl RenderOnce for ContextMenu {
                 Entry::Separator => None,
             })
             .collect();
-        let current = keys.update(cx, |keys, _| {
-            keys.dismiss = dismiss.clone();
-            keys.rows = rows;
-            // The rows can change while the menu is open.
-            keys.current = keys
-                .current
-                .filter(|ix| keys.rows.get(*ix).is_some_and(Option::is_some));
-            keys.current
-        });
+        let current = keys.update(cx, |keys, _| keys.show(dismiss.clone(), rows));
         let icons = self
             .entries
             .iter()
@@ -708,6 +717,26 @@ impl ContextMenu {
             })
             .collect();
         let dismiss = self.on_dismiss;
+        // A keyboard is there too: a small window on a computer looks like a phone.
+        let slide_out: Dismiss = {
+            let (handle, dismiss) = (handle.clone(), dismiss.clone());
+            Rc::new(move |_, cx| handle.close(dismiss.clone(), cx))
+        };
+        let keys = window.use_keyed_state("menu-sheet-keys", cx, |window, cx| {
+            MenuKeys::new(slide_out.clone(), None, window, cx)
+        });
+        let presses: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let item = item.as_ref()?;
+                Some(on_sheet(item, &handle, &dismiss))
+            })
+            .collect();
+        // The sheet closes itself, so to the keys each row leaves it open.
+        let rows = presses.iter().flatten();
+        let rows = rows.map(|press| Some((press.clone(), true))).collect();
+        let current = keys.update(cx, |keys, _| keys.show(slide_out, rows));
+
         let line = || {
             div()
                 .h(px(1.))
@@ -716,25 +745,34 @@ impl ContextMenu {
                 .flex_none()
                 .bg(theme.foreground.opacity(0.10))
         };
-        let groups = groups(&separators)
-            .into_iter()
-            .enumerate()
-            .map(|(at, range)| {
-                let rows = range.filter_map(|ix| {
-                    let item = items[ix].take()?;
-                    let (handle, dismiss) = (handle.clone(), dismiss.clone());
-                    Some(sheet_item(ix, item, handle, dismiss, &theme))
-                });
-                v_flex()
-                    .flex_none()
-                    .when(at > 0, |el| el.child(line()))
-                    .children(rows)
-                    .into_any_element()
-            });
-        let scroll = window
-            .use_keyed_state("menu-sheet-scroll", cx, |_, _| ScrollHandle::new())
-            .read(cx)
-            .clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut places = Vec::new();
+        if let Some(header) = self.header {
+            children.push(
+                div()
+                    .px(px(14.))
+                    .pb(px(6.))
+                    .child(header)
+                    .into_any_element(),
+            );
+        }
+        for (at, range) in groups(&separators).into_iter().enumerate() {
+            if at > 0 {
+                children.push(line().into_any_element());
+            }
+            for ix in range {
+                let (Some(item), Some(press)) = (items[ix].take(), presses[ix].clone()) else {
+                    continue;
+                };
+                let is_current = current == Some(places.len());
+                places.push(children.len());
+                children.push(sheet_item(ix, item, is_current, press, &theme));
+            }
+        }
+        let scroll = keys.update(cx, |keys, _| {
+            keys.places = places;
+            keys.scroll.clone()
+        });
         let list = v_flex()
             .id("menu-sheet-list")
             .flex_shrink(1.)
@@ -743,11 +781,7 @@ impl ContextMenu {
             .track_scroll(&scroll)
             .px(px(6.))
             .pb(px(12.))
-            .children(
-                self.header
-                    .map(|header| div().px(px(14.)).pb(px(6.)).child(header)),
-            )
-            .children(groups);
+            .children(children);
         let size = window.viewport_size();
         let sheet = sheet::sheet(
             div().id(id),
@@ -777,23 +811,41 @@ impl ContextMenu {
     }
 }
 
-/// A row of the sheet. What it does happens once the sheet is gone, as with the menus of the
-/// system: it may open the next one.
+/// What pressing a row of the sheet does. It happens once the sheet is gone, as with the menus
+/// of the system: it may open the next one.
+fn on_sheet(item: &Item, handle: &SheetHandle, dismiss: &Dismiss) -> Handler {
+    let handler = item.handler.clone();
+    if item.keeps_open {
+        return handler;
+    }
+    let (handle, dismiss) = (handle.clone(), dismiss.clone());
+    Rc::new(move |event, _, cx| {
+        let (event, handler, dismiss) = (event.clone(), handler.clone(), dismiss.clone());
+        handle.close(
+            Rc::new(move |window, cx| {
+                dismiss(window, cx);
+                handler(&event, window, cx);
+            }),
+            cx,
+        );
+    })
+}
+
+/// A row of the sheet.
 fn sheet_item(
     ix: usize,
     item: Item,
-    handle: SheetHandle,
-    dismiss: Dismiss,
+    is_current: bool,
+    press: Handler,
     theme: &Theme,
 ) -> AnyElement {
-    let (color, _, active) = tone_colors(item.tone, theme);
+    let (color, hover, active) = tone_colors(item.tone, theme);
     // Keep only destructive actions in colour. A check mark carries selection.
     let color = if matches!(item.tone, Tone::Accent) {
         theme.foreground
     } else {
         color
     };
-    let (handler, keeps_open) = (item.handler, item.keeps_open);
     let glyph = item
         .icon
         .map(|glyph| {
@@ -818,6 +870,7 @@ fn sheet_item(
         .text_size(fs(16.))
         .line_height(fs(21.))
         .text_color(color)
+        .when(is_current, |el| el.bg(hover))
         .when(item.pressed, |el| el.bg(active))
         .child(div().flex_1().min_w_0().child(item.label))
         .children(
@@ -832,17 +885,7 @@ fn sheet_item(
         ))
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            if keeps_open {
-                return handler(event, window, cx);
-            }
-            let (event, handler, dismiss) = (event.clone(), handler.clone(), dismiss.clone());
-            handle.close(
-                Rc::new(move |window, cx| {
-                    dismiss(window, cx);
-                    handler(&event, window, cx);
-                }),
-                cx,
-            );
+            press(event, window, cx);
         })
         .into_any_element()
 }
