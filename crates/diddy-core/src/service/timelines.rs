@@ -58,6 +58,12 @@ const PREPARE_AFTER: Duration = Duration::from_secs(2);
 const PREPARED_ROOMS: usize = 2;
 const _: () = assert!(PREPARED_ROOMS < MIN_CACHED_TIMELINES);
 
+/// How many rooms the sync stays subscribed to, the one on screen among them. The SDK takes the
+/// members of a newly subscribed room for missing and loads the whole list again, 1.6 MB for
+/// 5000 members, so going back to one of these needs no request. Each makes every sync request
+/// a little longer.
+const KEPT_ROOMS: usize = 5;
+
 /// The log target of what opening a room takes, step by step (`DIDDY_LOG=diddy::opening=debug`).
 const OPENING: &str = "diddy::opening";
 
@@ -90,6 +96,9 @@ pub(super) struct Timelines<T = Timeline> {
     /// Numbers each request to show a room (live or at an event), so a slower
     /// older request cannot replace what a newer one shows.
     view_seq: AtomicU64,
+    /// Held while the room subscriptions change, so that the SDK gets the
+    /// choices in the order in which they were made.
+    subscribing: tokio::sync::Mutex<()>,
 }
 
 struct TimelineCache<T> {
@@ -106,6 +115,9 @@ struct TimelineCache<T> {
     /// The messages a timeline was opened around. The SDK has what it loaded
     /// there, see [`answers`].
     around: HashSet<OwnedEventId>,
+    /// The rooms the sync was last told to subscribe to in this session, the one
+    /// opened last at the end, see [`KEPT_ROOMS`].
+    subscribed: Vec<OwnedRoomId>,
 }
 
 impl<T> Default for Timelines<T> {
@@ -118,8 +130,10 @@ impl<T> Default for Timelines<T> {
                 building: HashMap::new(),
                 left: HashMap::new(),
                 around: HashSet::new(),
+                subscribed: Vec::new(),
             }),
             view_seq: AtomicU64::new(0),
+            subscribing: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -133,6 +147,20 @@ impl<T> TimelineCache<T> {
                 self.left.insert(room_id.to_owned(), items);
             }
         }
+    }
+
+    /// Stops all forwarding and drops the timelines, but not what the sync is
+    /// subscribed to: that goes with the session.
+    fn close_all(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.close();
+        }
+        self.entries.clear();
+        self.building.clear();
+        self.latest_view.clear();
+        self.left.clear();
+        // The SDK's caches go as well.
+        self.around.clear();
     }
 
     /// Marks the room as the one used last.
@@ -252,6 +280,29 @@ fn to_evict<K: Clone>(entries: &[(K, Usage)]) -> Vec<K> {
     idle.into_iter().map(|(key, _)| key.clone()).collect()
 }
 
+fn is_joined(client: &Client, room_id: &RoomId) -> bool {
+    client
+        .get_room(room_id)
+        .is_some_and(|room| room.state() == RoomState::Joined)
+}
+
+/// The rooms to stay subscribed to once `opened` is shown: it goes to the end of `kept`, rooms
+/// the user left go, and so do those opened longest ago.
+fn rooms_to_keep<K: Clone + PartialEq>(
+    kept: &[K],
+    opened: &K,
+    joined: impl Fn(&K) -> bool,
+) -> Vec<K> {
+    let mut rooms: Vec<K> = kept
+        .iter()
+        .filter(|room| *room != opened && joined(room))
+        .cloned()
+        .collect();
+    rooms.push(opened.clone());
+    rooms.drain(..rooms.len().saturating_sub(KEPT_ROOMS));
+    rooms
+}
+
 /// The rooms that are most likely opened next: those with unread messages,
 /// then the others, the most recently active first.
 pub fn rooms_to_prepare(rooms: &[RoomSummary], max: usize) -> Vec<String> {
@@ -280,9 +331,35 @@ impl<T> Timelines<T> {
         Some(self.lock().entries.get(room_id)?.timeline.clone())
     }
 
-    /// Whether the UI shows any room, or waits for one.
-    fn shows_any(&self) -> bool {
-        !self.lock().latest_view.is_empty()
+    /// The rooms to subscribe to now that request `seq` shows `room_id`, or
+    /// `None` if a newer request took its place.
+    fn subscribe(
+        &self,
+        room_id: &RoomId,
+        seq: u64,
+        joined: impl Fn(&RoomId) -> bool,
+    ) -> Option<Vec<OwnedRoomId>> {
+        let mut cache = self.lock();
+        if cache.latest_view.get(room_id) != Some(&seq) {
+            return None;
+        }
+        let opened = room_id.to_owned();
+        cache.subscribed = rooms_to_keep(&cache.subscribed, &opened, |room| joined(room));
+        Some(cache.subscribed.clone())
+    }
+
+    /// Lets go of the rooms that are not on screen and that `stays` refuses.
+    /// The rooms to subscribe to then, or `None` if all of them stay.
+    fn let_go(&self, stays: impl Fn(&RoomId) -> bool) -> Option<Vec<OwnedRoomId>> {
+        let mut cache = self.lock();
+        let TimelineCache {
+            subscribed,
+            latest_view,
+            ..
+        } = &mut *cache;
+        let before = subscribed.len();
+        subscribed.retain(|room| latest_view.contains_key(room) || stays(room));
+        (subscribed.len() != before).then(|| subscribed.clone())
     }
 
     /// The lock to hold while building the timeline of `room_id`.
@@ -351,6 +428,7 @@ impl<T> Timelines<T> {
     }
 
     /// Whether `seq` is still the newest request to show `room_id`.
+    #[cfg(test)]
     fn is_latest_view(&self, room_id: &RoomId, seq: u64) -> bool {
         self.lock().latest_view.get(room_id) == Some(&seq)
     }
@@ -449,15 +527,18 @@ impl<T> Timelines<T> {
 
     pub(super) fn clear(&self) {
         let mut cache = self.lock();
-        for entry in cache.entries.values_mut() {
-            entry.close();
-        }
-        cache.entries.clear();
-        cache.building.clear();
-        cache.latest_view.clear();
-        cache.left.clear();
-        // The SDK's caches go as well.
-        cache.around.clear();
+        cache.close_all();
+        cache.subscribed.clear();
+    }
+
+    /// For an account that leaves the screen and goes on syncing: of its
+    /// subscribed rooms only the one it showed stays, or each sync would go on
+    /// being longer for rooms nobody looks at. Returns what to subscribe to
+    /// then, or `None` if that does not change.
+    fn leave_screen(&self) -> Option<Vec<OwnedRoomId>> {
+        let shown = self.let_go(|_| false);
+        self.lock().close_all();
+        shown
     }
 }
 
@@ -505,18 +586,48 @@ impl Core {
             self.inner.timelines.close_view(id);
         }
         self.run(async move {
-            let room_id = parsed?;
-            // Every change of the subscriptions makes the sync ask again, and drop
-            // what it is just receiving: with another room on screen, which
-            // subscribes in place of this one, it is not done twice.
-            if !core.inner.timelines.shows_any()
-                && let Some(sync) = core.sync_service().await
-            {
-                sync.room_list_service()
-                    .remove_room_subscriptions(&[&room_id]);
-            }
+            parsed?;
+            // The room stays subscribed, so that going back to it needs no
+            // request, unless the user left it. Every change of the subscriptions
+            // makes the sync ask again, and drop what it is just receiving.
+            core.change_subscriptions(|timelines, client| {
+                timelines.let_go(|room| is_joined(client, room))
+            })
+            .await;
             Ok(())
         })
+    }
+
+    /// Subscribes the sync to the rooms `choose` returns, if it returns any.
+    async fn change_subscriptions(
+        &self,
+        choose: impl FnOnce(&Timelines, &Client) -> Option<Vec<OwnedRoomId>>,
+    ) {
+        let _turn = self.inner.timelines.subscribing.lock().await;
+        let Some(sync) = self.sync_service().await else {
+            return;
+        };
+        let rooms = sync.room_list_service();
+        if let Some(chosen) = choose(&self.inner.timelines, rooms.client()) {
+            let chosen: Vec<&RoomId> = chosen.iter().map(AsRef::as_ref).collect();
+            rooms.set_room_subscriptions(&chosen).await;
+        }
+    }
+
+    /// See [`Timelines::leave_screen`]. In one turn, so that no room being
+    /// opened widens the subscriptions again.
+    pub(super) async fn leave_timelines(&self) {
+        self.change_subscriptions(|timelines, _| timelines.leave_screen())
+            .await;
+        // Without a sync there was no turn.
+        self.inner.timelines.lock().close_all();
+    }
+
+    /// Only the rooms on screen stay subscribed: the others were kept to show
+    /// faster when the user goes back to them.
+    pub(super) async fn subscribe_only_shown(&self) {
+        self.change_subscriptions(|timelines, _| timelines.let_go(|_| false))
+            .await;
     }
 
     /// Loads older events into the timeline the room shows. Resolves to `true`
@@ -864,17 +975,13 @@ impl Core {
             ]
         });
         // After the tasks: what is known already shows without waiting for the
-        // sync, which may be busy.
-        if let Some(sync) = self.sync_service().await
-            && self.inner.timelines.is_latest_view(&room_id, seq)
-        {
-            // Makes sliding sync deliver this room's events even if it is far
-            // down the room list.
-            sync.room_list_service()
-                .set_room_subscriptions(&[&room_id])
-                .await;
-            debug!(target: OPENING, %room_id, "subscribed after {:?}", started.elapsed());
-        }
+        // sync, which may be busy. The subscription makes sliding sync deliver
+        // this room's events even if it is far down the room list.
+        self.change_subscriptions(|timelines, client| {
+            timelines.subscribe(&room_id, seq, |room| is_joined(client, room))
+        })
+        .await;
+        debug!(target: OPENING, %room_id, "subscribed after {:?}", started.elapsed());
         Ok(())
     }
 
@@ -1278,6 +1385,28 @@ mod tests {
             ["!mention", "!unread-new", "!unread-old", "!read"]
         );
         assert!(rooms_to_prepare(&[], 4).is_empty());
+    }
+
+    #[test]
+    fn the_rooms_opened_last_stay_subscribed() {
+        let all = |_: &u8| true;
+        assert_eq!(rooms_to_keep(&[], &1, all), [1]);
+        assert_eq!(rooms_to_keep(&[1, 2], &3, all), [1, 2, 3]);
+        // Gone back to: it counts as opened last, and only once.
+        assert_eq!(rooms_to_keep(&[1, 2, 3], &1, all), [2, 3, 1]);
+        let full: Vec<u8> = (1..=KEPT_ROOMS as u8).collect();
+        let next = rooms_to_keep(&full, &100, all);
+        assert_eq!(next.len(), KEPT_ROOMS);
+        assert_eq!(next.first(), Some(&2));
+        assert_eq!(next.last(), Some(&100));
+    }
+
+    #[test]
+    fn a_room_the_user_left_is_not_kept() {
+        let joined = |room: &u8| *room != 2;
+        assert_eq!(rooms_to_keep(&[1, 2, 3], &4, joined), [1, 3, 4]);
+        // The one opened is subscribed whatever the user is in it.
+        assert_eq!(rooms_to_keep(&[1], &2, joined), [1, 2]);
     }
 
     #[test]

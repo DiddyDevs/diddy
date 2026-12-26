@@ -15,3 +15,40 @@ file = "service/timelines.rs"
 find = "cache.latest_view.get(room_id) == Some(&seq)"
 plant = "true"
 rule = "only the newest request sends messages"
+
+# How it was: a room that was closed, or replaced by another, was unsubscribed at once, and the
+# SDK loaded its whole member list again when it was opened the next time.
+[[bug]]
+name = "timelines-a-closed-room-is-unsubscribed"
+file = "service/timelines.rs"
+find = "latest_view.contains_key(room) || stays(room)"
+plant = "latest_view.contains_key(room)"
+rule = "the rooms opened last stay subscribed"
+
+[[bug]]
+name = "timelines-releasing-unsubscribes-the-room-on-screen"
+file = "service/timelines.rs"
+find = "latest_view.contains_key(room) || stays(room)"
+plant = "stays(room)"
+rule = "the room on screen is subscribed"
+
+[[bug]]
+name = "timelines-every-opened-room-stays-subscribed"
+file = "service/timelines.rs"
+find = "rooms.len().saturating_sub(KEPT_ROOMS)"
+plant = "0"
+rule = "only so many rooms are subscribed"
+
+[[bug]]
+name = "timelines-a-left-room-stays-subscribed"
+file = "service/timelines.rs"
+find = "*room != opened && joined(room)"
+plant = "*room != opened"
+rule = "a room the user left goes with the next one opened or closed"
+
+[[bug]]
+name = "timelines-a-new-session-subscribes-the-old-rooms"
+file = "service/timelines.rs"
+find = "cache.subscribed.clear()"
+plant = "()"
+rule = "only rooms opened in this session are subscribed"
