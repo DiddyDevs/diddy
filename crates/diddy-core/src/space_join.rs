@@ -12,9 +12,14 @@ use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarc
 use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
 use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
 use matrix_sdk::{Client, RoomState};
-use tracing::warn;
+use tracing::{debug, warn};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::service::{Core, CoreFuture};
+
+mod look;
+
+use look::{Child, Look};
 
 /// Pages of `/hierarchy` read at most, and rooms per page, as the previous
 /// client reads them.
@@ -165,6 +170,71 @@ fn standing(client: &Client, room_id: &str) -> Standing {
     }
 }
 
+/// Whether only the server can tell of rooms added below the space from now
+/// on, or a room is still to be joined (see [`look::UNSURE_MS`]).
+fn unsure(rooms: &[HierarchyRoom], failed: &[String], standing: impl Fn(&str) -> Standing) -> bool {
+    !failed.is_empty()
+        || rooms
+            .iter()
+            .any(|room| room.is_space && standing(&room.room_id) != Standing::Joined)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The rooms below `space_id` in the store: the children of the space and of
+/// every sub-space the user is in. `None` when they could not be read.
+async fn stored_children(client: &Client, space_id: &RoomId) -> Option<Vec<Child>> {
+    let mut children = Vec::new();
+    let mut visited = HashSet::new();
+    let mut spaces = vec![space_id.to_owned()];
+    while let Some(space_id) = spaces.pop() {
+        let Some(space) = client.get_room(&space_id) else {
+            continue;
+        };
+        if !visited.insert(space_id) || space.state() != RoomState::Joined || !space.is_space() {
+            continue;
+        }
+        for child in crate::room_state::read_space_children(&space).await? {
+            spaces.extend(RoomId::parse(&child.id));
+            children.push(Child {
+                id: child.id,
+                sent: child.sent,
+            });
+        }
+    }
+    children.retain(|child| child.id != space_id.as_str());
+    Some(children)
+}
+
+fn look_key(space_id: &RoomId) -> String {
+    format!("app.diddy.auto_join.{space_id}")
+}
+
+async fn read_look(client: &Client, space_id: &RoomId) -> Option<Look> {
+    let stored = client
+        .state_store()
+        .get_custom_value(look_key(space_id).as_bytes())
+        .await;
+    serde_json::from_slice(&stored.ok()??).ok()
+}
+
+async fn write_look(client: &Client, space_id: &RoomId, look: &Look) {
+    let Ok(bytes) = serde_json::to_vec(look) else {
+        return;
+    };
+    if let Err(err) = client
+        .state_store()
+        .set_custom_value_no_read(look_key(space_id).as_bytes(), bytes)
+        .await
+    {
+        debug!("remembering the rooms of {space_id} failed: {err:#}");
+    }
+}
+
 /// Tells a run of auto-join to stop, from the outside. Clones share the
 /// state; once stopped it stays so.
 #[derive(Clone, Debug, Default)]
@@ -258,7 +328,8 @@ impl Core {
 
     /// One run of auto-join for `space_id`: joins the rooms below it that are
     /// not in `seen` (see [`unseen`]) and returns what to remember as seen
-    /// next time. `None` if the user is not in the space (any more).
+    /// next time. `None` if there is nothing to look for since the last run
+    /// (see [`Look`]), or the user is not in the space (any more).
     pub fn auto_join_space(
         &self,
         space_id: String,
@@ -272,6 +343,14 @@ impl Core {
                 return Ok(None);
             }
             let space_id = RoomId::parse(&space_id)?;
+            // Before the request: a room added while it runs is not covered.
+            let children = stored_children(&client, &space_id).await;
+            if let Some(children) = &children
+                && let Some(look) = read_look(&client, &space_id).await
+                && look.holds(children, &seen, now_ms())
+            {
+                return Ok(None);
+            }
             let rooms = space_rooms(&client, &space_id).await?;
             let fresh: Vec<HierarchyRoom> = unseen(&rooms, &seen).into_iter().cloned().collect();
             let joinable = joinable(&fresh, |id| standing(&client, id));
@@ -282,7 +361,12 @@ impl Core {
             if stop.is_stopped() {
                 return Ok(None);
             }
-            Ok(Some(seen_after(&rooms, &outcome.failed)))
+            let seen = seen_after(&rooms, &outcome.failed);
+            let unsure = unsure(&rooms, &outcome.failed, |id| standing(&client, id));
+            let children = children.unwrap_or_default();
+            let look = Look::new(&rooms, &children, unsure, &seen, now_ms());
+            write_look(&client, &space_id, &look).await;
+            Ok(Some(seen))
         })
     }
 
@@ -373,6 +457,20 @@ mod tests {
             room("!c", false, false),
         ];
         assert_eq!(seen_after(&rooms, &["!b".to_owned()]), ["!a", "!c"]);
+    }
+
+    #[test]
+    fn only_the_server_tells_of_rooms_in_a_space_the_user_is_not_in() {
+        let rooms = [room("!sub", true, false), room("!a", false, false)];
+        let standing = |joined: bool| {
+            move |id: &str| match id {
+                "!sub" if joined => Standing::Joined,
+                _ => Standing::Outside,
+            }
+        };
+        assert!(!unsure(&rooms, &[], standing(true)));
+        assert!(unsure(&rooms, &[], standing(false)));
+        assert!(unsure(&rooms, &["!a".to_owned()], standing(true)));
     }
 
     #[tokio::test]
