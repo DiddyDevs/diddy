@@ -428,6 +428,9 @@ pub struct Settings {
     pub sound_volume: u8,
 
     // Calls
+    /// How loud calls play on this device, in percent.
+    #[serde(deserialize_with = "deserialize_volume")]
+    pub call_volume: u8,
     pub noise_suppression: bool,
     /// Echo cancellation on its own, also while voice processing is off.
     pub echo_cancellation: bool,
@@ -575,6 +578,7 @@ impl Default for Settings {
             notification_sounds: true,
             disabled_sounds: vec!["invitation".into()],
             sound_volume: 100,
+            call_volume: 100,
             noise_suppression: true,
             echo_cancellation: true,
             noise_suppression_level: NoiseSuppressionLevel::default(),
@@ -1082,6 +1086,7 @@ mod tests {
             animated_avatars: vec!["chat".into()],
             disabled_sounds: vec!["message".into()],
             sound_volume: 35,
+            call_volume: 60,
             input_mode: InputMode::PushToTalk,
             push_to_talk_key: "ctrl+shift+space".into(),
             agent_voice_mute: AgentMute::FullMute,
@@ -1162,9 +1167,12 @@ mod tests {
     #[test]
     fn a_volume_out_of_range_is_clamped() {
         for (stored, volume) in [(-3, 0), (40, 40), (250, 100)] {
-            let json = format!(r#"{{"sound_volume":{stored}}}"#);
+            let json = format!(r#"{{"sound_volume":{stored},"call_volume":{stored}}}"#);
             let settings: Settings = serde_json::from_str(&json).unwrap();
-            assert_eq!(settings.sound_volume, volume);
+            assert_eq!(
+                (settings.sound_volume, settings.call_volume),
+                (volume, volume)
+            );
         }
     }
 
