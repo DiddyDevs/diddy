@@ -86,7 +86,7 @@ impl Workspace {
         self.members = None;
         self.members_room = None;
         self.custom_emoji.clear();
-        self.custom_emoji_room = None;
+        self.custom_emoji_read = None;
         self.sticker_packs_cache = None;
         self.board = None;
         // What a command did or why a message failed is about the old room.

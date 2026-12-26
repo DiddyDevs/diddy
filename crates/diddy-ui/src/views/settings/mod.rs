@@ -23,7 +23,7 @@ mod search_index;
 mod soundboard;
 mod stack;
 
-use diddy_core::SessionState;
+use diddy_core::{CoreEvent, SessionState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -222,6 +222,13 @@ impl SettingsView {
                 this.close(cx);
             }
             cx.notify();
+        })
+        .detach();
+        // The names of the favourite packs may come after the page has opened.
+        cx.subscribe(&state, |this, state, event: &CoreEvent, cx| {
+            if matches!(event, CoreEvent::StickerPacksChanged) && !this.appearance_only {
+                this.emojis.load_favorites(&state, cx);
+            }
         })
         .detach();
         let search = cx.new(|cx| {
