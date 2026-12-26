@@ -344,6 +344,7 @@ impl Workspace {
             .and_then(|room_id| self.drafts.get(room_id))
             .cloned()
             .unwrap_or_default();
+        self.clear_mentions();
         self.mentions = draft
             .mentions
             .iter()

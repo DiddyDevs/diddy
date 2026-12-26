@@ -239,7 +239,7 @@ impl Workspace {
         };
         let body = emoji::replace_shortcodes(&text, &self.mentions);
         let core = self.state.read(cx).core().clone();
-        let mentions = std::mem::take(&mut self.mentions);
+        let mentions = self.take_mentions();
         let markdown = crate::settings::get(cx).markdown_formatting;
         let (request, what) = match mode {
             ComposerMode::Reply { event_id, .. } => (

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
-use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind};
+use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind, mention_spans};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
@@ -128,6 +128,36 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
         "tableflip" => Some((TextKind::Plain, after(TABLEFLIP))),
         "unflip" => Some((TextKind::Plain, after(UNFLIP))),
         _ => None,
+    }
+}
+
+/// Keeps the mentions with the text of the composer, which was just changed to
+/// `text`. A text that is emptied out takes its mentions along (`aside`) and
+/// has them again when it comes back, with undo or from the clipboard. A name
+/// that is `typed` anew is only a name: the old message must not make it ping.
+pub(super) fn follow_text(
+    text: &str,
+    typed: bool,
+    mentions: &mut Vec<Mention>,
+    aside: &mut Vec<Mention>,
+) {
+    if text.is_empty() {
+        aside.retain(|old| mentions.iter().all(|mention| mention.label != old.label));
+        aside.append(mentions);
+        return;
+    }
+    let (back, still_aside): (Vec<_>, Vec<_>) = std::mem::take(aside)
+        .into_iter()
+        .partition(|mention| !mention_spans(text, std::slice::from_ref(mention)).is_empty());
+    *aside = still_aside;
+    if !typed {
+        // One label names one target: the one chosen last.
+        let known = mentions.len();
+        for mention in back {
+            if mentions[..known].iter().all(|m| m.label != mention.label) {
+                mentions.push(mention);
+            }
+        }
     }
 }
 
@@ -540,6 +570,19 @@ impl Workspace {
         true
     }
 
+    /// The composer gets another text, to which no name of the old one
+    /// belongs.
+    pub(super) fn clear_mentions(&mut self) {
+        self.mentions.clear();
+        self.mentions_aside.clear();
+    }
+
+    /// The mentions of a message that is sent now.
+    pub(super) fn take_mentions(&mut self) -> Vec<Mention> {
+        self.mentions_aside.clear();
+        std::mem::take(&mut self.mentions)
+    }
+
     /// Shows the mentions and links in the text as pills.
     pub(super) fn sync_pills(&mut self, cx: &mut Context<Self>) {
         let spans = diddy_core::mention_spans(self.composer.read(cx).value(), &self.mentions);
@@ -800,6 +843,42 @@ mod tests {
         );
         assert_eq!(parse_command("/unknown x"), None);
         assert_eq!(parse_command("plain"), None);
+    }
+
+    #[test]
+    fn mentions_come_back_with_their_text() {
+        let mention = |label: &str, target: &str| Mention {
+            label: label.into(),
+            target: target.into(),
+        };
+        let al = mention("@Al", "@al:x");
+        let (mut mentions, mut aside) = (vec![al.clone()], Vec::new());
+        let mut follow = |text: &str, typed: bool| {
+            follow_text(text, typed, &mut mentions, &mut aside);
+            (mentions.clone(), aside.clone())
+        };
+        let (here, gone) = (
+            (vec![al.clone()], Vec::new()),
+            (Vec::new(), vec![al.clone()]),
+        );
+        // Deleted and undone, or cut and pasted after a few words.
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("hi @Al", false), here);
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("so: ", true), gone);
+        assert_eq!(follow("so: hi @Al", false), here);
+
+        // Deleted, and the next message names somebody by hand.
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("@A", true), gone);
+        assert_eq!(follow("@Al", true), (Vec::new(), Vec::new()));
+        assert_eq!(follow("@Al!", false), (Vec::new(), Vec::new()));
+
+        // Another one of that name was picked meanwhile.
+        let other = mention("@Al", "@al:y");
+        let (mut mentions, mut aside) = (vec![other.clone()], vec![al]);
+        follow_text("hi @Al", false, &mut mentions, &mut aside);
+        assert_eq!((mentions, aside), (vec![other], Vec::new()));
     }
 
     #[test]
