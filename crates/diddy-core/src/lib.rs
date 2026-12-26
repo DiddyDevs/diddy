@@ -261,8 +261,8 @@ pub use voice::{
 /// The name shown in the user's device list on the homeserver, unless the app changes it.
 static DEVICE_DISPLAY_NAME: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
-/// Names this app's devices in lists on the homeserver: "Diddy iOS" on a phone, "Diddy Desktop"
-/// on every other system unless it is set before signing in.
+/// Names this app's devices in lists on the homeserver: "Diddy iOS" on a phone, "Diddy Web"
+/// in a browser, "Diddy Desktop" on every other system unless it is set before signing in.
 pub fn set_device_display_name(name: &'static str) {
     let _ = DEVICE_DISPLAY_NAME.set(name);
 }
