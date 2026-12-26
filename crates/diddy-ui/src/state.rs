@@ -1597,7 +1597,7 @@ impl AppState {
         };
         let room = self.rooms.iter().find(|room| room.id == over.room_id);
         let title = room.map_or_else(
-            || diddy_i18n::t!("Call").to_owned(),
+            || diddy_i18n::tc!("noun", "Call").to_owned(),
             |room| room.title().to_owned(),
         );
         self.push_toast(

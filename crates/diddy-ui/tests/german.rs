@@ -3,8 +3,10 @@
 //! the code expect English.
 
 use chrono::{NaiveDate, TimeZone, Utc};
+use diddy_core::SearchOrder;
 use diddy_ui::jump_to_time_model::date_label;
 use diddy_ui::link_card_model::post_date_label;
+use diddy_ui::search_model::order_label;
 use diddy_ui::send_later_model::format_send_at;
 use diddy_ui::state_rows_model::created_by_line;
 use diddy_ui::timeline_model::{day_label, header_time_label, short_date_label};
@@ -68,4 +70,9 @@ fn dates_are_worded_in_the_language_on_screen() {
         header_time_label(&at(3, 5), today, true, "ddd, D MMM"),
         "Do., 5 März 09:05"
     );
+
+    // One English word, two German ones: the order of the message search is
+    // not the emoji picker's list of recent ones.
+    assert_eq!(order_label(SearchOrder::Recent), "Neueste zuerst");
+    assert_eq!(diddy_i18n::t!("Recent"), "Zuletzt verwendet");
 }

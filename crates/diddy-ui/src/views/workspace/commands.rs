@@ -64,30 +64,41 @@ fn substitute_mentions(text: &str, mentions: &[Mention]) -> String {
     text
 }
 
+/// What a command did to several rooms or people.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BatchUnit {
-    Room,
-    User,
+enum Batch {
+    Joined,
+    Left,
+    Ignored,
+    Unignored,
 }
 
-fn batch_summary(past: &str, unit: BatchUnit, done: usize, failures: &[String]) -> String {
+impl Batch {
+    /// Whole sentences: other languages put the verb elsewhere.
+    fn done(self, count: usize) -> String {
+        match self {
+            Self::Joined => {
+                diddy_i18n::tn!("Joined {{count}} room.", "Joined {{count}} rooms.", count)
+            }
+            Self::Left => diddy_i18n::tn!("Left {{count}} room.", "Left {{count}} rooms.", count),
+            Self::Ignored => {
+                diddy_i18n::tn!("Ignored {{count}} user.", "Ignored {{count}} users.", count)
+            }
+            Self::Unignored => diddy_i18n::tn!(
+                "Unignored {{count}} user.",
+                "Unignored {{count}} users.",
+                count
+            ),
+        }
+    }
+}
+
+/// How many worked out, then what did not.
+fn batch_summary(batch: Batch, done: usize, failures: &[String]) -> String {
     let mut text = if done == 0 {
         String::new()
     } else {
-        match unit {
-            BatchUnit::Room => diddy_i18n::tn!(
-                "{{past}} {{count}} room.",
-                "{{past}} {{count}} rooms.",
-                done,
-                past = past
-            ),
-            BatchUnit::User => diddy_i18n::tn!(
-                "{{past}} {{count}} user.",
-                "{{past}} {{count}} users.",
-                done,
-                past = past
-            ),
-        }
+        batch.done(done)
     };
     for failure in failures {
         if !text.is_empty() {
@@ -252,12 +263,7 @@ impl Workspace {
                         )),
                     }
                 }
-                Ok(batch_summary(
-                    diddy_i18n::t!("Joined"),
-                    BatchUnit::Room,
-                    joined,
-                    &failures,
-                ))
+                Ok(batch_summary(Batch::Joined, joined, &failures))
             }),
             SlashCommand::Leave { rooms }
                 if rooms.is_empty()
@@ -318,12 +324,7 @@ impl Workspace {
                         )),
                     }
                 }
-                Ok(batch_summary(
-                    diddy_i18n::t!("Left"),
-                    BatchUnit::Room,
-                    left,
-                    &failures,
-                ))
+                Ok(batch_summary(Batch::Left, left, &failures))
             }),
             SlashCommand::Invite { users, reason } => self.moderate(
                 ModerationAction::Invite,
@@ -371,12 +372,7 @@ impl Workspace {
                     core.ignore_user(user).await?;
                     done += 1;
                 }
-                Ok(batch_summary(
-                    diddy_i18n::t!("Ignored"),
-                    BatchUnit::User,
-                    done,
-                    &[],
-                ))
+                Ok(batch_summary(Batch::Ignored, done, &[]))
             }),
             SlashCommand::Unignore { users } => Box::pin(async move {
                 let mut done = 0;
@@ -384,12 +380,7 @@ impl Workspace {
                     core.unignore_user(user).await?;
                     done += 1;
                 }
-                Ok(batch_summary(
-                    diddy_i18n::t!("Unignored"),
-                    BatchUnit::User,
-                    done,
-                    &[],
-                ))
+                Ok(batch_summary(Batch::Unignored, done, &[]))
             }),
             SlashCommand::MyRoomNick { nick } => Box::pin(async move {
                 core.set_own_room_name(room_id, nick.clone()).await?;
@@ -708,30 +699,14 @@ mod tests {
 
     #[test]
     fn batches_are_summarised() {
+        assert_eq!(batch_summary(Batch::Joined, 1, &[]), "Joined 1 room.");
+        assert_eq!(batch_summary(Batch::Joined, 3, &[]), "Joined 3 rooms.");
         assert_eq!(
-            batch_summary("Joined", BatchUnit::Room, 1, &[]),
-            "Joined 1 room."
-        );
-        assert_eq!(
-            batch_summary("Joined", BatchUnit::Room, 3, &[]),
-            "Joined 3 rooms."
-        );
-        assert_eq!(
-            batch_summary(
-                "Left",
-                BatchUnit::Room,
-                1,
-                &["Could not leave !a:x: no".to_owned()]
-            ),
+            batch_summary(Batch::Left, 1, &["Could not leave !a:x: no".to_owned()]),
             "Left 1 room. Could not leave !a:x: no."
         );
         assert_eq!(
-            batch_summary(
-                "Left",
-                BatchUnit::Room,
-                0,
-                &["Could not leave !a:x.".to_owned()]
-            ),
+            batch_summary(Batch::Left, 0, &["Could not leave !a:x.".to_owned()]),
             "Could not leave !a:x."
         );
     }

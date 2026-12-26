@@ -649,7 +649,7 @@ pub fn base_label<'a>(base: &SearchBase, spaces: &'a [SpaceSummary]) -> &'a str 
 
 pub fn order_label(order: SearchOrder) -> &'static str {
     match order {
-        SearchOrder::Recent => diddy_i18n::t!("Recent"),
+        SearchOrder::Recent => diddy_i18n::tc!("search order", "Recent"),
         SearchOrder::Relevance => diddy_i18n::t!("Relevance"),
     }
 }
