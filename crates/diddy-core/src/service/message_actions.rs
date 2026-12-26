@@ -24,6 +24,7 @@ use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
 };
+use serde_json::{Map, Value};
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
@@ -41,6 +42,12 @@ pub(super) struct Threads {
 }
 
 type ThreadKey = (OwnedRoomId, OwnedEventId);
+
+/// What a reaction says besides its key: the name of a custom emoji, for
+/// clients that show it in place of the picture or beside it.
+fn reaction_extra(shortcode: Option<String>) -> Option<Map<String, Value>> {
+    shortcode.map(|shortcode| Map::from_iter([("shortcode".to_owned(), shortcode.into())]))
+}
 
 fn thread_key(room_id: &str, root_event_id: &str) -> Result<ThreadKey> {
     Ok((RoomId::parse(room_id)?, EventId::parse(root_event_id)?))
@@ -220,13 +227,15 @@ impl Core {
     }
 
     /// Adds our reaction to a message, or removes it if it is already there.
-    /// Resolves to `true` if it was added.
+    /// Resolves to `true` if it was added. A custom emoji is the `mxc://` URI
+    /// of its picture as the `key`, and its name as the `shortcode`.
     pub fn toggle_reaction(
         &self,
         room_id: String,
         thread_root: Option<String>,
         event_id: String,
         key: String,
+        shortcode: Option<String>,
     ) -> CoreFuture<bool> {
         let core = self.clone();
         self.run(async move {
@@ -235,7 +244,7 @@ impl Core {
                 .await?;
             let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
             timeline
-                .toggle_reaction(&id, &key)
+                .toggle_reaction_with_extra_content(&id, &key, reaction_extra(shortcode))
                 .await
                 .map_err(crate::tasks::error)
         })
@@ -723,5 +732,14 @@ mod tests {
         slot.fill(ticket, || 1);
         assert_eq!(slot.request("b").1, Some(1));
         assert_eq!(slot.get(&"b"), None);
+    }
+
+    #[test]
+    fn a_reaction_with_a_custom_emoji_says_its_name() {
+        assert_eq!(reaction_extra(None), None);
+        assert_eq!(
+            reaction_extra(Some("party".to_owned())).map(Value::Object),
+            Some(serde_json::json!({ "shortcode": "party" }))
+        );
     }
 }

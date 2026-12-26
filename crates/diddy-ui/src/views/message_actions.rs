@@ -3,13 +3,12 @@
 //! reaction chips, the quote of a replied-to message or of a thread, and the
 //! emoji picker for reactions.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread, TrustWarning,
-    UserRef,
+    Core, EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread,
+    TrustWarning, UserRef,
 };
 use gpui::Action as _;
 use gpui::prelude::*;
@@ -25,7 +24,7 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
 };
-use crate::emoji::{EmojiPicker, EmojiPickerEvent};
+use crate::emoji::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, PickedEmoji};
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
@@ -761,38 +760,63 @@ pub fn thread_unread_badge(unread: ThreadUnread, theme: &Theme) -> AnyElement {
 }
 
 /// An emoji picker floating at the click that opened it, to choose a reaction
-/// for one message.
+/// for one message or an emoji for a text.
 pub struct ReactionPicker {
     picker: Entity<EmojiPicker>,
     position: Point<Pixels>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl ReactionPicker {
-    /// `on_event` is called with the message's event id and what the picker
-    /// reported; it should close the picker by dropping `self`.
+    /// Offers the standard emoji and the custom ones that `room_id` can use.
+    /// `on_done` is called with the message's event id and what was chosen,
+    /// `None` if nothing was; it should close the picker by dropping `self`.
     pub fn open<V: 'static>(
         event_id: String,
-        recents: PathBuf,
-        position: Point<Pixels>,
+        core: &Core,
+        room_id: String,
         window: &mut Window,
         cx: &mut Context<V>,
-        on_event: impl Fn(&mut V, &str, &EmojiPickerEvent, &mut Window, &mut Context<V>) + 'static,
+        on_done: impl Fn(&mut V, &str, Option<&PickedEmoji>, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
+        let recents = core.data_dir().join("emoji-recents.json");
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
         picker.update(cx, |picker, cx| picker.focus_search(window, cx));
-        let target = event_id;
-        let subscription = cx.subscribe_in(
+        let target = Rc::new((event_id, on_done));
+        let done = target.clone();
+        let standard = cx.subscribe_in(
             &picker,
             window,
             move |this, _, event: &EmojiPickerEvent, window, cx| {
-                on_event(this, &target, event, window, cx)
+                let picked = match event {
+                    EmojiPickerEvent::Picked(emoji) => Some(PickedEmoji::Standard(emoji.clone())),
+                    EmojiPickerEvent::Dismissed => None,
+                };
+                (done.1)(this, &done.0, picked.as_ref(), window, cx)
             },
         );
+        let custom = cx.subscribe_in(
+            &picker,
+            window,
+            move |this, _, event: &CustomEmojiPicked, window, cx| {
+                let picked = PickedEmoji::Custom(event.clone());
+                (target.1)(this, &target.0, Some(&picked), window, cx)
+            },
+        );
+        let packs = core.sticker_packs(Some(room_id));
+        let weak = picker.downgrade();
+        cx.spawn(async move |_, cx| match packs.await {
+            Ok(packs) => {
+                weak.update(cx, |picker, cx| picker.set_packs(&packs, cx))
+                    .ok();
+            }
+            Err(err) => tracing::warn!("loading the custom emoji failed: {err:#}"),
+        })
+        .detach();
         Self {
             picker,
-            position,
-            _subscription: subscription,
+            position: window.mouse_position(),
+            _subscriptions: [standard, custom],
         }
     }
 

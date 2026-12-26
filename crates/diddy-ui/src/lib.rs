@@ -133,6 +133,7 @@ mod test_control;
 pub mod theme;
 mod theme_choice_model;
 mod theme_data;
+mod thread_composer_model;
 pub mod timeline_model;
 mod toast_model;
 mod track_player;

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use diddy_core::StickerPack;
+use diddy_core::{Mention, StickerPack};
 use emojis::{Emoji, SkinTone};
 use gpui::prelude::*;
 use gpui::{
@@ -99,6 +99,48 @@ pub struct CustomEmojiPicked {
     /// Without the colons.
     pub shortcode: String,
     pub mxc_uri: String,
+}
+
+/// What was chosen in a picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickedEmoji {
+    Standard(String),
+    Custom(CustomEmojiPicked),
+}
+
+impl PickedEmoji {
+    /// The key of a reaction with it, and the name that goes along with the
+    /// picture of a custom emoji.
+    pub fn reaction(&self) -> (String, Option<String>) {
+        match self {
+            Self::Standard(emoji) => (emoji.clone(), None),
+            Self::Custom(custom) => (custom.mxc_uri.clone(), Some(custom.shortcode.clone())),
+        }
+    }
+
+    /// What it adds to a text. A custom emoji stands there as `:party:`, and
+    /// `mentions` learns the picture for it.
+    pub fn write(&self, mentions: &mut Vec<Mention>) -> String {
+        match self {
+            Self::Standard(emoji) => emoji.clone(),
+            Self::Custom(custom) => custom.write(mentions),
+        }
+    }
+}
+
+impl CustomEmojiPicked {
+    /// See [`PickedEmoji::write`].
+    pub fn write(&self, mentions: &mut Vec<Mention>) -> String {
+        let label = format!(":{}:", self.shortcode);
+        // One label names one image: the one chosen last.
+        mentions.retain(|known| known.label != label);
+        let text = format!("{label} ");
+        mentions.push(Mention {
+            label,
+            target: self.mxc_uri.clone(),
+        });
+        text
+    }
 }
 
 struct CustomPack {
@@ -854,6 +896,52 @@ mod tests {
                 .collect(),
             ..StickerPack::default()
         }
+    }
+
+    fn party(mxc: &str) -> CustomEmojiPicked {
+        CustomEmojiPicked {
+            shortcode: "party".into(),
+            mxc_uri: mxc.into(),
+        }
+    }
+
+    #[test]
+    fn a_reaction_names_the_picture_of_a_custom_emoji() {
+        assert_eq!(
+            PickedEmoji::Standard("👍".into()).reaction(),
+            ("👍".into(), None)
+        );
+        assert_eq!(
+            PickedEmoji::Custom(party("mxc://a/1")).reaction(),
+            ("mxc://a/1".into(), Some("party".into()))
+        );
+    }
+
+    #[test]
+    fn a_custom_emoji_brings_its_picture_into_the_text() {
+        let mut mentions = Vec::new();
+        assert_eq!(
+            PickedEmoji::Standard("👍".into()).write(&mut mentions),
+            "👍"
+        );
+        assert!(mentions.is_empty());
+        let other = PickedEmoji::Custom(CustomEmojiPicked {
+            shortcode: "cat".into(),
+            mxc_uri: "mxc://a/9".into(),
+        });
+        assert_eq!(other.write(&mut mentions), ":cat: ");
+        // Another pack has one of the same name: the text can only mean one.
+        for mxc in ["mxc://a/1", "mxc://b/2"] {
+            assert_eq!(
+                PickedEmoji::Custom(party(mxc)).write(&mut mentions),
+                ":party: "
+            );
+        }
+        let known: Vec<_> = mentions
+            .iter()
+            .map(|mention| (mention.label.as_str(), mention.target.as_str()))
+            .collect();
+        assert_eq!(known, [(":cat:", "mxc://a/9"), (":party:", "mxc://b/2")]);
     }
 
     #[test]

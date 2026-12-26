@@ -85,14 +85,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mention = Mention {
-            label: format!(":{}:", picked.shortcode),
-            target: picked.mxc_uri.clone(),
-        };
-        // One label names one image: the one chosen last.
-        self.mentions.retain(|known| known.label != mention.label);
-        let text = format!("{} ", mention.label);
-        self.mentions.push(mention);
+        let text = picked.write(&mut self.mentions);
         self.composer
             .update(cx, |input, cx| input.insert(&text, window, cx));
     }
