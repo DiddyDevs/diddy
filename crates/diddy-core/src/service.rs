@@ -834,7 +834,7 @@ impl Core {
         self.inner.role_tags.clear();
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
-        self.inner.profiles.clear_cache();
+        self.inner.profiles.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
     }

@@ -93,8 +93,24 @@ impl Default for Profiles {
 }
 
 impl Profiles {
-    /// Drops cached profiles and badge snapshots while keeping session metadata
-    /// (`light_rooms`) intact when moving an account to the background.
+    /// Drops what is kept for when it is asked for again, because nobody looks
+    /// at the app. Profiles on their way still arrive: the signed-in user's is
+    /// asked for once at the start, and the app may start with nobody looking.
+    pub(crate) fn release_memory(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.forget_known();
+        }
+        if let Ok(mut badges) = self.badges.lock() {
+            badges.clear();
+        }
+        if let Ok(mut scans) = self.badge_scans.lock() {
+            scans.retain(|_, scan| Arc::strong_count(scan) > 1);
+        }
+    }
+
+    /// Drops cached profiles and badge snapshots, also those on their way,
+    /// while keeping session metadata (`light_rooms`) intact when moving an
+    /// account to the background.
     pub(crate) fn clear_cache(&self) {
         if let Ok(mut cache) = self.cache.lock() {
             cache.clear();
