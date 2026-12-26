@@ -12,6 +12,8 @@ use diddy_core::{
     UserRef,
 };
 
+use crate::media_model::IMAGE_MAX;
+
 /// Messages of one sender closer together than this share a header.
 pub const GROUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
@@ -397,7 +399,26 @@ pub const fn line_height(phone: bool) -> f32 {
 
 /// How wide a message of a phone is.
 pub fn phone_message_width(window: f32, scale: f32) -> f32 {
-    window - 2. * PHONE_EDGE - columns(scale, true).gutter
+    message_width(window, MessageLayout::Modern, columns(scale, true), true)
+}
+
+/// Beside the highlight of a row under the pointer, which a phone has not.
+pub const ROW_MARGIN: f32 = 8.;
+
+/// Left and right of a message row, inside its highlight.
+pub fn row_sides(phone: bool) -> (f32, f32) {
+    if phone {
+        (PHONE_EDGE, PHONE_EDGE)
+    } else {
+        (12., 8.)
+    }
+}
+
+/// How much of a timeline of this width is left for what a message says.
+pub fn message_width(timeline: f32, layout: MessageLayout, columns: Columns, phone: bool) -> f32 {
+    let (left, right) = row_sides(phone);
+    let margin = if phone { 0. } else { ROW_MARGIN };
+    timeline - 2. * margin - left - right - body_indent(layout, columns)
 }
 
 /// The space above and below the content of a message row. A `tinted` row (a
@@ -462,6 +483,24 @@ pub fn in_bubble(event: &EventItem) -> bool {
             _ => true,
         }
 }
+
+/// The space left and right of what is in a bubble.
+pub const BUBBLE_SIDE: f32 = 12.;
+
+/// The mark of a message nobody vouches for, with the space beside it, at the
+/// largest text.
+const MARK_WIDTH: f32 = 42.;
+
+/// How wide pictures and cards are at most in a message that has `room`, in a
+/// bubble or not, and with a mark behind it or not.
+pub fn widest_media(room: f32, bubble: bool, marked: bool) -> f32 {
+    let bubble = if bubble { 2. * BUBBLE_SIDE } else { 0. };
+    let mark = if marked { MARK_WIDTH } else { 0. };
+    (room - bubble - mark).clamp(MEDIA_MIN, IMAGE_MAX.0)
+}
+
+/// Pictures do not get narrower than this, however little room there is.
+const MEDIA_MIN: f32 = 48.;
 
 /// Where a message's text starts, from the row's left padding: after the
 /// avatar column, or after Compact's column and the 8 px beside it.
@@ -1312,6 +1351,28 @@ mod tests {
         let small = columns(at_100 * 0.8, true);
         assert_eq!(small.avatar, columns_100.avatar);
         assert_eq!(small.gutter, columns_100.gutter);
+    }
+
+    #[test]
+    fn a_picture_stays_inside_its_message() {
+        let bubble = 2. * BUBBLE_SIDE;
+        // A phone, and a small window with the lists or a thread beside the room.
+        for (timeline, phone, margin) in [(393., true, 0.), (440., false, ROW_MARGIN)] {
+            for layout in [MessageLayout::Compact, MessageLayout::Bubble] {
+                let columns = columns(1., phone);
+                let room = message_width(timeline, layout, columns, phone);
+                let (left, right) = row_sides(phone);
+                let taken = 2. * margin + left + body_indent(layout, columns) + right;
+                assert_eq!(room + taken, timeline);
+                assert_eq!(widest_media(room, false, false), room);
+                assert_eq!(widest_media(room, true, false) + bubble, room);
+                assert!(widest_media(room, true, true) + bubble < room - 28.);
+            }
+        }
+        // A large window has room for the widest one.
+        assert_eq!(widest_media(900., true, true), IMAGE_MAX.0);
+        // Next to nothing is left while a window is dragged.
+        assert_eq!(widest_media(-10., true, true), MEDIA_MIN);
     }
 
     #[test]

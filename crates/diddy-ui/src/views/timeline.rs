@@ -17,7 +17,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, Focusable, FollowMode,
     FontWeight, ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Subscription, Task, Window, div, list, px,
+    Pixels, Point, SharedString, Subscription, Task, Window, canvas, div, list, px,
 };
 
 pub(super) mod dividers;
@@ -36,7 +36,6 @@ use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
 use super::trust_mark;
-use crate::media_model::IMAGE_MAX;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
@@ -166,6 +165,8 @@ pub struct TimelineView {
     unseen: Unseen,
     /// The columns of the rows at the current text size.
     columns: model::Columns,
+    /// How wide the rows are.
+    width: f32,
     /// "Jump to Unread" is loading older messages to find the marker.
     jumping_to_unread: bool,
     /// Parsed message bodies by item id, with the source they were parsed
@@ -333,6 +334,7 @@ impl TimelineView {
             read_only: None,
             unseen: Unseen::default(),
             columns: model::columns(1., false),
+            width: 0.,
             jumping_to_unread: false,
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
@@ -1684,6 +1686,20 @@ impl TimelineView {
         let layout = model::fitting_layout(self.layout, phone);
         let mut shape = model::row_layout(layout, group_start);
         shape.bubble &= model::in_bubble(&event);
+        let mark = {
+            let event = event.clone();
+            trust_mark::mark(
+                ElementId::named_usize("trust-mark", ix),
+                diddy_core::warning_at(&self.items, ix),
+                phone,
+                &theme,
+                cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.open_menu(click.position(), event.clone(), cx)
+                }),
+            )
+        };
+        let room = model::message_width(self.width, layout, self.columns, phone);
+        let widest = model::widest_media(room, shape.bubble, mark.is_some());
         // The date does not fit into Compact's column; the dividers say it.
         let time_label = if shape.header_above && !phone {
             self.time_labels.header_label(event.timestamp_ms)
@@ -1800,12 +1816,7 @@ impl TimelineView {
 
         // A card replaces the text, links and all.
         let link_cards = match (&event.card, &body) {
-            (None, Some(cached)) => link_cards::for_urls(
-                &event,
-                &cached.card_urls,
-                phone::in_message(IMAGE_MAX.0),
-                cx,
-            ),
+            (None, Some(cached)) => link_cards::for_urls(&event, &cached.card_urls, widest, cx),
             _ => None,
         };
         let rich = body.map(|cached| cached.rich);
@@ -1904,7 +1915,7 @@ impl TimelineView {
                 &card_key(ix, &event),
                 card,
                 self.room_id.as_deref(),
-                phone::in_message(IMAGE_MAX.0),
+                widest,
                 Some(cx.entity_id()),
                 cx,
             ),
@@ -1919,22 +1930,11 @@ impl TimelineView {
                     .is_some_and(|id| self.failed_votes.contains(id)),
             }
             .render(&theme, handler.clone()),
-            (None, _, _) => render_content(&event, rich.zip(mentions), &theme, cx),
+            (None, _, _) => render_content(&event, rich.zip(mentions), widest, &theme, cx),
         };
         let (above, below) = model::row_padding(group_start, for_me, phone);
+        let (left, right) = model::row_sides(phone);
 
-        let mark = {
-            let event = event.clone();
-            trust_mark::mark(
-                ElementId::named_usize("trust-mark", ix),
-                diddy_core::warning_at(&self.items, ix),
-                crate::state::on_phone(cx),
-                &theme,
-                cx.listener(move |this, click: &ClickEvent, _, cx| {
-                    this.open_menu(click.position(), event.clone(), cx)
-                }),
-            )
-        };
         let inner = v_flex()
             .w_full()
             // A reply's quote sits above the avatar row, joined to the avatar.
@@ -1959,8 +1959,8 @@ impl TimelineView {
             .relative()
             .w_full()
             .flex_none()
-            .pl(px(if phone { model::PHONE_EDGE } else { 12. }))
-            .pr(px(if phone { model::PHONE_EDGE } else { 8. }))
+            .pl(px(left))
+            .pr(px(right))
             .pt(px(above))
             .pb(px(below))
             .when(!phone, |row| row.rounded(radius::ROW))
@@ -2005,7 +2005,7 @@ impl TimelineView {
         div()
             .w_full()
             // A phone's rows go from edge to edge.
-            .when(!phone, |el| el.px(px(8.)))
+            .when(!phone, |el| el.px(px(model::ROW_MARGIN)))
             .pt(if group_start {
                 px(model::group_gap(
                     if phone { 10. } else { 12. },
@@ -2074,7 +2074,7 @@ fn bubble(
         .child(
             v_flex()
                 .min_w_0()
-                .px(px(12.))
+                .px(px(model::BUBBLE_SIDE))
                 .py(px(BUBBLE_PADDING))
                 .rounded(radius::PANEL)
                 .when(shape.bubble_points, |bubble| bubble.rounded_tl(px(4.)))
@@ -2089,6 +2089,7 @@ fn bubble(
 fn render_content(
     event: &EventItem,
     text: Option<(Rc<RichText>, MentionContext)>,
+    widest: f32,
     theme: &crate::theme::Theme,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
@@ -2098,9 +2099,7 @@ fn render_content(
             Some((rich, mentions)) => message_body(event, &rich, mentions, theme, cx),
             None => body.clone().into_any_element(),
         },
-        EventContent::Media(media) => {
-            render_media(event, media, phone::in_message(IMAGE_MAX.0), cx)
-        }
+        EventContent::Media(media) => render_media(event, media, widest, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
@@ -2306,6 +2305,19 @@ impl Render for TimelineView {
         )
         .size_full()
         .pb(self.under.1);
+        // Before the rows, which the list then lays out for this width.
+        let measure = {
+            let view = cx.weak_entity();
+            canvas(
+                move |bounds, _, cx| {
+                    view.update(cx, |this, _| this.width = bounds.size.width.into())
+                        .ok();
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
 
         // The last row is nearly always one that shows.
         let visible = self.rows_up_to(1) > 0;
@@ -2464,6 +2476,7 @@ impl Render for TimelineView {
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
                             )
+                            .child(measure)
                             .child(bounce("timeline-ends", self.list.clone(), rows))
                             // After the rows, to know which one the finger is on.
                             .child(phone::hear_swipes(cx.weak_entity())),

@@ -1098,12 +1098,13 @@ impl ThreadPanel {
         let shows_bar = available.any() && theme.cell.is_none() && self.shows_bar(ix, &event);
         let time = self.time_labels.header_label(event.timestamp_ms);
 
+        let widest = phone::in_message(MEDIA_WIDTH);
         let content: AnyElement = if let Some(card) = &event.card {
             message_cards::render(
                 &message_cards::card_key(ix, &event),
                 card,
                 Some(&self.room_id),
-                MEDIA_WIDTH,
+                widest,
                 Some(cx.entity_id()),
                 cx,
             )
@@ -1121,7 +1122,7 @@ impl ThreadPanel {
                     }
                     None => body.clone().into_any_element(),
                 },
-                EventContent::Media(media) => render_media(&event, media, MEDIA_WIDTH, cx),
+                EventContent::Media(media) => render_media(&event, media, widest, cx),
                 EventContent::Poll(poll) => PollCard {
                     id: ElementId::named_usize("thread-poll", ix),
                     poll,
