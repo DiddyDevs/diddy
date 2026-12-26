@@ -273,6 +273,7 @@
       "other": "{{count}} Einladungen ablehnen?"
     },
     "Every invite in this list is declined. This cannot be undone.": "Alle Einladungen dieser Liste werden abgelehnt. Das lässt sich nicht rückgängig machen.",
+    "Export your encrypted data from settings to avoid losing access to your messages.": "Exportiere deine verschlüsselten Daten in den Einstellungen, damit du den Zugriff auf deine Nachrichten nicht verlierst.",
     "Decline All": "Alle ablehnen",
     "Report {{count}} Invites?": {
       "one": "{{count}} Einladung melden?",
