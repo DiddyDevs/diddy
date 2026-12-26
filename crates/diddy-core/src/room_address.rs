@@ -1,5 +1,5 @@
 //! Room addresses: what the "join room" field accepts (an alias, a room ID
-//! or a `matrix.to` link, including the `via` servers of a link), and the
+//! or a link to a room, including the `via` servers of a link), and the
 //! published and local addresses a room's settings manage.
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -7,17 +7,12 @@ use diddy_i18n::t;
 use matrix_sdk::ruma::api::client::{room::aliases, state::get_state_event_for_key};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
-use matrix_sdk::ruma::{
-    MatrixToUri, OwnedRoomAliasId, OwnedServerName, RoomAliasId, RoomId, RoomOrAliasId,
-    matrix_uri::MatrixId,
-};
+use matrix_sdk::ruma::{OwnedRoomAliasId, OwnedServerName, RoomAliasId, RoomId, RoomOrAliasId};
 use matrix_sdk::{Client, Room};
 use serde_json::Value;
 
+use crate::matrix_link::{MAX_VIA, MatrixLink, is_matrix_link, parse_matrix_link};
 use crate::service::{Core, CoreFuture};
-
-/// More routing servers than this add nothing but request time.
-const MAX_VIA: usize = 5;
 
 /// A room to join, as typed or pasted by the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +30,7 @@ pub enum AddressError {
     IsUser,
     /// `#name` without the server part.
     MissingServer,
-    /// A web link that is not a `matrix.to` link.
+    /// A link that is none to Matrix.
     UnsupportedLink,
     Invalid,
 }
@@ -83,8 +78,16 @@ pub fn parse_room_address(input: &str) -> Result<RoomAddress, AddressError> {
     if input.is_empty() {
         return Err(AddressError::Empty);
     }
-    if let Some(rest) = strip_matrix_to(input) {
-        return parse_matrix_to(rest);
+    if is_matrix_link(input) {
+        return match parse_matrix_link(input) {
+            Some(MatrixLink::Room(link)) if link.via.is_empty() => Ok(address_of(link.room)),
+            Some(MatrixLink::Room(link)) => Ok(RoomAddress {
+                target: link.room,
+                via: link.via,
+            }),
+            Some(MatrixLink::User(_)) => Err(AddressError::IsUser),
+            None => Err(AddressError::Invalid),
+        };
     }
     if input.contains("://") {
         return Err(AddressError::UnsupportedLink);
@@ -94,22 +97,21 @@ pub fn parse_room_address(input: &str) -> Result<RoomAddress, AddressError> {
         Some('#') if !input.contains(':') => Err(AddressError::MissingServer),
         Some('#' | '!') if !input.contains(char::is_whitespace) => {
             let id = RoomOrAliasId::parse(input).map_err(|_| AddressError::Invalid)?;
-            // An ID alone does not say where the room is; its server is the
-            // best guess. Newer room versions have IDs without one.
-            let via = if id.is_room_id() {
-                id.server_name()
-                    .map(|server| vec![server.to_string()])
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            Ok(RoomAddress {
-                target: id.to_string(),
-                via,
-            })
+            Ok(address_of(id.to_string()))
         }
         _ => Err(AddressError::Invalid),
     }
+}
+
+/// The address of a room of which only the ID or alias is known. An ID alone
+/// does not say where the room is; its server is the best guess. Newer room
+/// versions have IDs without one.
+fn address_of(target: String) -> RoomAddress {
+    let via = RoomId::parse(&target)
+        .ok()
+        .and_then(|id| Some(vec![id.server_name()?.to_string()]))
+        .unwrap_or_default();
+    RoomAddress { target, via }
 }
 
 /// How to join a room found in a directory or a space: by its address if it
@@ -130,57 +132,6 @@ pub(crate) fn route_to(
         target: alias.map_or_else(|| room_id.to_string(), str::to_owned),
         via: servers,
     }
-}
-
-/// The part after `matrix.to/#/`, with or without the scheme.
-fn strip_matrix_to(input: &str) -> Option<&str> {
-    let without_scheme = input
-        .strip_prefix("https://")
-        .or_else(|| input.strip_prefix("http://"))
-        .unwrap_or(input);
-    without_scheme.strip_prefix("matrix.to/#/")
-}
-
-/// Real links carry extra path segments (an event to jump to) and query
-/// parameters of their own, which ruma's parser rejects, so only the room and
-/// the `via` servers are taken from them.
-fn parse_matrix_to(rest: &str) -> Result<RoomAddress, AddressError> {
-    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    let room = path
-        .split('/')
-        .find(|segment| !segment.is_empty())
-        .ok_or(AddressError::Invalid)?;
-    // ruma decodes the percent escapes and validates the identifier.
-    let uri = MatrixToUri::parse(&format!("https://matrix.to/#/{room}"))
-        .map_err(|_| AddressError::Invalid)?;
-    let target = match uri.id() {
-        MatrixId::Room(id) => id.to_string(),
-        MatrixId::RoomAlias(alias) => alias.to_string(),
-        MatrixId::User(_) => return Err(AddressError::IsUser),
-        _ => return Err(AddressError::Invalid),
-    };
-    Ok(RoomAddress {
-        target,
-        via: via_servers(query),
-    })
-}
-
-/// The valid, distinct `via` parameters of a query string.
-fn via_servers(query: &str) -> Vec<String> {
-    let Ok(url) = reqwest::Url::parse(&format!("https://matrix.to/?{query}")) else {
-        return Vec::new();
-    };
-    let mut servers: Vec<String> = Vec::new();
-    for (key, value) in url.query_pairs() {
-        if key == "via"
-            && OwnedServerName::try_from(value.as_ref()).is_ok()
-            && !servers.iter().any(|server| server == value.as_ref())
-            && servers.len() < MAX_VIA
-        {
-            servers.push(value.into_owned());
-        }
-    }
-    servers
 }
 
 /// The published addresses of a room, from its `m.room.canonical_alias`.
@@ -467,23 +418,28 @@ mod tests {
 
     #[test]
     fn links_to_a_message_join_its_room() {
-        assert_eq!(
-            parse_room_address("https://matrix.to/#/!abc:example.org/$event?via=a.org"),
-            parsed("!abc:example.org", &["a.org"])
-        );
+        for link in [
+            "https://matrix.to/#/!abc:example.org/$event?via=a.org",
+            "matrix:roomid/abc:example.org/e/event?via=a.org",
+        ] {
+            assert_eq!(
+                parse_room_address(link),
+                parsed("!abc:example.org", &["a.org"]),
+                "{link}"
+            );
+        }
     }
 
     #[test]
-    fn unknown_parameters_and_bad_via_servers_are_ignored() {
+    fn a_link_without_servers_asks_the_one_in_the_id() {
         assert_eq!(
-            parse_room_address(
-                "https://matrix.to/#/!abc:s.org?client=x&via=a.org&via=not%20a%20server&via=a.org"
-            ),
-            parsed("!abc:s.org", &["a.org"])
+            parse_room_address("https://matrix.to/#/!abc:example.org"),
+            parsed("!abc:example.org", &["example.org"])
         );
-        let many: String = (0..9).map(|n| format!("&via=s{n}.org")).collect();
-        let link = format!("https://matrix.to/#/!abc:s.org?{many}");
-        assert_eq!(parse_room_address(&link).map(|a| a.via.len()), Ok(MAX_VIA));
+        assert_eq!(
+            parse_room_address("matrix:r/rust:example.org"),
+            parsed("#rust:example.org", &[])
+        );
     }
 
     fn published(main: Option<&str>, others: &[&str]) -> PublishedAddresses {
@@ -579,6 +535,8 @@ mod tests {
             ("   ", Empty),
             ("@alice:example.org", IsUser),
             ("https://matrix.to/#/@alice:example.org", IsUser),
+            ("matrix:u/alice:example.org", IsUser),
+            ("matrix:r/rust", Invalid),
             ("#rust", MissingServer),
             ("https://example.org/rust", UnsupportedLink),
             ("rust:example.org", Invalid),

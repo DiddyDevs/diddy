@@ -51,6 +51,7 @@ pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;
 pub mod matrix_id;
+pub mod matrix_link;
 pub mod media;
 pub mod media_fetch;
 pub mod media_message;
@@ -169,6 +170,7 @@ pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use matrix_id::leading_matrix_id;
+pub use matrix_link::{MatrixLink, RoomLink, parse_matrix_link};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,

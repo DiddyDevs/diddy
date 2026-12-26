@@ -192,9 +192,9 @@ pub fn mention_context<'a, V>(
                     labels.insert(id.clone(), name);
                 }
             }
-            Mention::Room(id) => {
-                if let Some(room) = state.read(cx).mentioned_room(id) {
-                    labels.insert(id.clone(), room.title().to_owned());
+            Mention::Room(link) => {
+                if let Some(room) = state.read(cx).mentioned_room(&link.room) {
+                    labels.insert(link.room.clone(), room.title().to_owned());
                 }
             }
         }
@@ -208,15 +208,43 @@ pub fn mention_context<'a, V>(
             .and_then(|room| room.alias.clone()),
         label: Some(Rc::new(move |mention: &Mention| {
             let id = match mention {
-                Mention::User(id) | Mention::Room(id) => id,
+                Mention::User(id) => id,
+                Mention::Room(link) => &link.room,
             };
             labels.get(id).cloned()
         })),
     }
 }
 
-/// The text of a message, with what clicking a mention in it does: a user opens
-/// their profile card, a room opens (or offers to join) the room.
+/// What a mention leads to: a user to their profile card, a room (or a message
+/// in it) is opened or offered to join.
+pub fn intent_of(mention: Mention, labels: &MentionContext) -> MessageIntent {
+    match mention {
+        Mention::User(ref id) => MessageIntent::OpenProfile(UserRef {
+            id: id.clone(),
+            name: labels
+                .label_of(&mention, "")
+                .trim_start_matches('@')
+                .to_owned(),
+            avatar_url: None,
+        }),
+        Mention::Room(link) => MessageIntent::OpenRoom(link),
+    }
+}
+
+/// What clicking a mention does, see [`intent_of`].
+pub fn on_mention<V: EventEmitter<MessageIntent>>(
+    labels: MentionContext,
+    cx: &mut Context<V>,
+) -> impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static {
+    let view = cx.weak_entity();
+    move |mention, _, cx| {
+        let intent = intent_of(mention, &labels);
+        view.update(cx, |_, cx| cx.emit(intent)).ok();
+    }
+}
+
+/// The text of a message, with [`on_mention`] for the people and rooms in it.
 pub fn message_body<V: EventEmitter<MessageIntent>>(
     event: &EventItem,
     rich: &RichText,
@@ -227,22 +255,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
     let EventContent::Message { style, .. } = &event.content else {
         return div().into_any_element();
     };
-    let view = cx.weak_entity();
-    let labels = mentions.clone();
-    let on_mention = move |mention: Mention, _: &mut gpui::Window, cx: &mut gpui::App| {
-        let intent = match &mention {
-            Mention::User(id) => MessageIntent::OpenProfile(UserRef {
-                id: id.clone(),
-                name: labels
-                    .label_of(&mention, "")
-                    .trim_start_matches('@')
-                    .to_owned(),
-                avatar_url: None,
-            }),
-            Mention::Room(id) => MessageIntent::OpenRoom(id.clone()),
-        };
-        view.update(cx, |_, cx| cx.emit(intent)).ok();
-    };
+    let on_mention = on_mention(mentions.clone(), cx);
     div()
         .max_w(fs(TEXT_MEASURE))
         // The text takes the focus when it is selected, so that the copy and

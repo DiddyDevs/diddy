@@ -1,6 +1,7 @@
 //! The member panel, the room header menu and the room dialogs as seen from
 //! the workspace, which lays them out.
 
+use diddy_core::RoomLink;
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
@@ -226,24 +227,57 @@ impl Workspace {
             .map(|panel| crate::views::member_panel::cached(panel, width).into_any_element())
     }
 
-    /// Opens a room someone mentioned: one we are in is shown, any other (or an
-    /// address) is offered in the join dialog.
-    pub(super) fn open_mentioned_room(
+    /// Opens a room, or a message in it, that someone mentioned or linked to:
+    /// one we are in is shown, any other is offered in the join dialog.
+    pub(super) fn open_linked_room(
         &mut self,
-        room: &str,
+        link: &RoomLink,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = self.state.clone();
-        let known = state.read(cx).mentioned_room(room);
-        let room = known.map_or_else(|| room.to_owned(), |known| known.id.clone());
-        if state.read(cx).is_joined(&room) {
-            state.update(cx, |state, cx| state.reveal_room(room, cx));
-            return;
+        let state = self.state.read(cx);
+        let known = (state.mentioned_room(&link.room))
+            .map(|room| room.id.clone())
+            .filter(|room| state.is_joined(room));
+        if known.is_some() {
+            return self.show_linked_room(link, known, window, cx);
         }
-        self.membership
-            .dialogs
-            .update(cx, |dialogs, cx| dialogs.open_join_at(&room, window, cx));
+        // Which room an alias stands for is for the core or the server to say.
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
+        let joined = self.state.read(cx).core().joined_room_at(link.room.clone());
+        let link = link.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let room = joined.await.ok().flatten();
+            this.update_in(cx, |this, window, cx| {
+                if this.state.read(cx).is_still_asked(ticket) {
+                    this.show_linked_room(&link, room, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// [`Self::open_linked_room`] once it is known which of our rooms `link`
+    /// leads to, if any.
+    fn show_linked_room(
+        &mut self,
+        link: &RoomLink,
+        joined: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (joined, link.event_id.clone()) {
+            (Some(room), Some(event)) => self
+                .state
+                .update(cx, |state, cx| state.open_event(room, event, cx)),
+            (Some(room), None) => self
+                .state
+                .update(cx, |state, cx| state.reveal_room(room, cx)),
+            (None, _) => self.membership.dialogs.update(cx, |dialogs, cx| {
+                dialogs.open_join_at(&link.address(), window, cx)
+            }),
+        }
     }
 
     /// The open room dialog, to be near the end of the workspace.

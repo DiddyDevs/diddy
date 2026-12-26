@@ -1,3 +1,5 @@
+use diddy_core::RoomLink;
+
 use crate::icons::Icon;
 use crate::message_model::Available;
 
@@ -176,17 +178,18 @@ pub fn bar_reactions(ranked: &[String]) -> Vec<String> {
 
 /// The `matrix.to` link of an event: `https://matrix.to/#/!room/$event?via=a&via=b`.
 pub fn event_permalink(room_id: &str, event_id: &str, via: &[String]) -> String {
-    let mut link = format!("https://matrix.to/#/{room_id}/{event_id}");
-    for (ix, server) in via.iter().enumerate() {
-        link.push(if ix == 0 { '?' } else { '&' });
-        link.push_str("via=");
-        link.push_str(server);
-    }
-    link
+    let link = RoomLink {
+        room: room_id.to_owned(),
+        event_id: Some(event_id.to_owned()),
+        via: via.to_vec(),
+    };
+    format!("https://matrix.to/#/{}", link.path())
 }
 
 #[cfg(test)]
 mod tests {
+    use diddy_core::{MatrixLink, parse_matrix_link};
+
     use super::*;
 
     #[test]
@@ -400,5 +403,21 @@ mod tests {
             event_permalink("!r:a.org", "$e", &[]),
             "https://matrix.to/#/!r:a.org/$e"
         );
+    }
+
+    #[test]
+    fn a_copied_permalink_leads_back_to_the_message() {
+        // The event IDs of room version 3 are plain Base64.
+        for event_id in ["$e", "$acR1l0raoZnm60CBwAVgqbZqoO/mYU81xysh1u7XcJk"] {
+            let via = ["a.org".to_owned(), "b.org:8448".to_owned()];
+            assert_eq!(
+                parse_matrix_link(&event_permalink("!r:a.org", event_id, &via)),
+                Some(MatrixLink::Room(RoomLink {
+                    room: "!r:a.org".into(),
+                    event_id: Some(event_id.into()),
+                    via: via.to_vec(),
+                }))
+            );
+        }
     }
 }
