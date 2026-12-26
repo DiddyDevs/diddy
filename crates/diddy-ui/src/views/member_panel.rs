@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use diddy_core::{
@@ -20,16 +21,16 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::membership_model::{
-    MemberList, MemberQuery, MemberRow, MemberSearchIndex, compact_count, filter_title,
-    member_badge, member_result_label, member_rows_indexed, member_subtitle, member_tag,
-    no_members_label,
+    MemberList, MemberQuery, MemberRow, MemberSearchIndex, Standing, compact_count, filter_title,
+    groups_offline, member_badge, member_result_label, member_rows_indexed, member_subtitle,
+    member_tag, no_members_label,
 };
 use crate::native::FieldKind;
 use crate::phone_model::{drawer_width, is_phone};
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
-use crate::state::{AppState, StateChange, member_online};
+use crate::state::{AppState, StateChange};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 pub(super) const PANEL_WIDTH: Pixels = px(280.);
@@ -86,8 +87,13 @@ pub struct MemberPanel {
     list: Rc<MemberList>,
     /// Who is online, by member, as the list was last grouped; to notice
     /// when somebody comes or goes.
-    presence: Vec<Option<bool>>,
+    presence: Vec<Standing>,
     presence_generation: u64,
+    /// Whose presence is kept current: everybody joined, or in large rooms
+    /// (see [`groups_offline`]) the members on screen.
+    watched: Rc<[String]>,
+    /// The rows `watched` was taken from in a large room.
+    watched_rows: Range<usize>,
     /// IDs of the members typing right now.
     typing: Rc<HashSet<String>>,
     /// The member whose profile card is open.
@@ -178,6 +184,8 @@ impl MemberPanel {
             list: Rc::default(),
             presence: Vec::new(),
             presence_generation: 0,
+            watched: Rc::from([]),
+            watched_rows: 0..0,
             typing: Rc::default(),
             selected: None,
             menu: None,
@@ -231,6 +239,7 @@ impl MemberPanel {
                 );
                 self.members = Some(Rc::new(members.clone()));
                 self.error = None;
+                self.watch_everybody(cx);
                 self.refresh_presence(cx);
                 self.rebuild_rows(cx);
             }
@@ -239,16 +248,63 @@ impl MemberPanel {
         cx.notify();
     }
 
-    /// Whether somebody is online, for grouping: `None` while unknown. The
-    /// user counts as offline only while invisible.
-    fn present(state: &AppState, user_id: &str) -> Option<bool> {
-        if state.own_user_id() == Some(user_id) {
-            return Some(member_online(state.own_presence.presence));
+    /// Whether the room is small enough to group who is offline.
+    fn grouped(&self) -> bool {
+        self.joined_count
+            .is_some_and(|joined| groups_offline(joined as usize))
+    }
+
+    fn watch(&mut self, people: Rc<[String]>, cx: &mut Context<Self>) {
+        if self.watched != people {
+            self.state
+                .update(cx, |state, cx| state.watch_presence(&people, cx));
+            self.watched = people;
         }
-        state
-            .presences
-            .get(user_id)
-            .map(|presence| member_online(presence.state))
+    }
+
+    /// Keeps the presence of all joined members current, unless the room is
+    /// large; then [`Self::watch_rows`] does it for those on screen.
+    fn watch_everybody(&mut self, cx: &mut Context<Self>) {
+        self.watched_rows = 0..0;
+        let (true, Some(list)) = (self.grouped(), &self.members) else {
+            return;
+        };
+        let own = self.state.read(cx).own_user_id();
+        let people = list
+            .members
+            .iter()
+            .filter(|member| member.membership == Membership::Joined)
+            .map(|member| &member.user_id)
+            .filter(|user_id| own != Some(user_id.as_str()))
+            .cloned()
+            .collect();
+        self.watch(people, cx);
+    }
+
+    /// The list draws these rows. It also draws a single one to measure it.
+    fn watch_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
+        if self.grouped() || rows.len() < 2 || rows == self.watched_rows {
+            return;
+        }
+        let Some(list) = &self.members else {
+            return;
+        };
+        let own = self.state.read(cx).own_user_id();
+        let people = self
+            .list
+            .rows
+            .get(rows.clone())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|row| match row {
+                MemberRow::Member { index, .. } => Some(&list.members.get(*index)?.user_id),
+                MemberRow::Header { .. } => None,
+            })
+            .filter(|user_id| own != Some(user_id.as_str()))
+            .cloned()
+            .collect();
+        self.watched_rows = rows;
+        self.watch(people, cx);
     }
 
     /// Reuse the snapshot and report whether someone moved between groups.
@@ -258,10 +314,10 @@ impl MemberPanel {
         let Some(list) = &self.members else {
             return false;
         };
-        self.presence.resize(list.members.len(), None);
+        self.presence.resize(list.members.len(), Standing::Unknown);
         let mut changed = false;
         for (previous, member) in self.presence.iter_mut().zip(&list.members) {
-            let current = Self::present(state, &member.user_id);
+            let current = state.standing(&member.user_id);
             changed |= *previous != current;
             *previous = current;
         }
@@ -292,14 +348,22 @@ impl MemberPanel {
             search: self.search.read(cx).value(),
             own_user_id: state.own_user_id(),
         };
-        let present = |user_id: &str| Self::present(state, user_id);
+        let grouped = self.grouped();
+        let standing = |user_id: &str| {
+            if grouped {
+                state.standing(user_id)
+            } else {
+                Standing::Unknown
+            }
+        };
         self.list = Rc::new(member_rows_indexed(
             &list.members,
             &self.search_index,
             &list.power_tags,
             &query,
-            present,
+            standing,
         ));
+        self.watched_rows = 0..0;
         cx.notify();
     }
 
@@ -390,6 +454,9 @@ impl MemberPanel {
         let selected = self.selected.clone();
         let panel = cx.weak_entity();
         let rows = uniform_list("member-list", list.rows.len(), move |range, _, cx| {
+            panel
+                .update(cx, |panel, cx| panel.watch_rows(range.clone(), cx))
+                .ok();
             let theme = cx.theme().clone();
             range
                 .map(|ix| match &list.rows[ix] {

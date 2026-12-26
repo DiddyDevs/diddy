@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use diddy_core::membership::CREATOR_POWER;
 use diddy_core::senders::{creator_tag, power_tag};
-use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence};
+use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence, UserPresence};
 
+use crate::presence_watch::tells;
 use crate::state::Page;
 
 fn filter_label(filter: Membership) -> &'static str {
@@ -58,6 +59,38 @@ impl MemberRow {
     }
 }
 
+/// What is known about a member being there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Idle and Do Not Disturb still count as online.
+    Online,
+    Offline,
+    /// The server refused to tell, or said nothing beyond "offline", which is
+    /// also what it says about everybody when it keeps no presence.
+    Untold,
+    /// Not asked for, or no answer yet.
+    Unknown,
+}
+
+pub fn standing(presence: &UserPresence) -> Standing {
+    if presence.state != Presence::Invisible {
+        Standing::Online
+    } else if tells(presence) {
+        Standing::Offline
+    } else {
+        Standing::Untold
+    }
+}
+
+/// Up to this many joined members the panel asks for everybody's presence and
+/// groups those who are offline. In larger rooms it only asks for the members
+/// on screen, for their badges.
+const GROUPED_MEMBERS: usize = 100;
+
+pub fn groups_offline(joined: usize) -> bool {
+    joined <= GROUPED_MEMBERS
+}
+
 /// The rows of the member list and how many members they hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MemberList {
@@ -99,10 +132,10 @@ pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
     query: &MemberQuery,
-    present: impl Fn(&str) -> Option<bool>,
+    standing: impl Fn(&str) -> Standing,
 ) -> MemberList {
     let index = MemberSearchIndex::build(members);
-    member_rows_indexed(members, &index, tags, query, present)
+    member_rows_indexed(members, &index, tags, query, standing)
 }
 
 pub fn member_rows_indexed(
@@ -110,7 +143,7 @@ pub fn member_rows_indexed(
     index: &MemberSearchIndex,
     tags: &BTreeMap<i64, PowerTag>,
     query: &MemberQuery,
-    present: impl Fn(&str) -> Option<bool>,
+    standing: impl Fn(&str) -> Standing,
 ) -> MemberList {
     let needle = query.search.trim().to_lowercase();
     let mut shown = Vec::new();
@@ -155,27 +188,23 @@ pub fn member_rows_indexed(
 
     let (bots, people): (Vec<usize>, Vec<usize>) =
         shown.iter().copied().partition(|&ix| members[ix].bot);
-    let presence: Vec<Option<bool>> = people
+    let known: Vec<Standing> = people
         .iter()
-        .map(|&ix| present(&members[ix].user_id))
+        .map(|&ix| standing(&members[ix].user_id))
         .collect();
-    let known = people.iter().zip(&presence).any(|(&ix, state)| {
-        state.is_some() && Some(members[ix].user_id.as_str()) != query.own_user_id
+    // Without this the server may keep no presence at all.
+    let told = people.iter().zip(&known).any(|(&ix, standing)| {
+        matches!(standing, Standing::Online | Standing::Offline)
+            && Some(members[ix].user_id.as_str()) != query.own_user_id
     });
-    let (online, offline): (Vec<usize>, Vec<usize>) = if known {
-        let mut online = Vec::new();
-        let mut offline = Vec::new();
-        for (&ix, state) in people.iter().zip(&presence) {
-            if *state == Some(true) {
-                online.push(ix);
-            } else {
-                offline.push(ix);
-            }
+    let (mut online, mut offline) = (Vec::new(), Vec::new());
+    for (&ix, standing) in people.iter().zip(&known) {
+        if told && matches!(standing, Standing::Offline | Standing::Untold) {
+            offline.push(ix);
+        } else {
+            online.push(ix);
         }
-        (online, offline)
-    } else {
-        (people, Vec::new())
-    };
+    }
 
     let mut rows = Vec::with_capacity(shown.len() + 8);
     let mut push_group = |label: String, group: &[usize], offline: bool| {
@@ -316,7 +345,7 @@ mod tests {
         ]
     }
 
-    const UNKNOWN: fn(&str) -> Option<bool> = |_| None;
+    const UNKNOWN: fn(&str) -> Standing = |_| Standing::Unknown;
 
     fn no_tags() -> BTreeMap<i64, PowerTag> {
         BTreeMap::new()
@@ -371,8 +400,10 @@ mod tests {
         members[6].bot = true; // Rex
         let online = ["@zoe:example.org", "@root:example.org", "@rex:example.org"];
         let present = |id: &str| match id {
-            "@ann:example.org" => None,
-            id => Some(online.contains(&id)),
+            "@ann:example.org" => Standing::Untold,
+            "@bob:example.org" => Standing::Unknown,
+            id if online.contains(&id) => Standing::Online,
+            _ => Standing::Offline,
         };
         let list = member_rows(&members, &no_tags(), &query(""), present);
         assert_eq!(
@@ -380,16 +411,17 @@ mod tests {
             [
                 "Admin — 1",
                 "Root",
-                "Member — 1",
+                // Nobody asked about bob yet.
+                "Member — 2",
+                "bob",
                 "zoe",
                 "Bots — 1",
                 "Rex",
-                // Unknown presence counts as offline once others have one.
-                "Offline — 4",
+                // A refusal counts as offline once others have a presence.
+                "Offline — 3",
                 "(Ann)",
                 "(Mod)",
                 "(Alice)",
-                "(bob)",
             ]
         );
     }
@@ -397,13 +429,36 @@ mod tests {
     #[test]
     fn without_presence_from_others_nobody_is_offline() {
         let members = members();
-        // Only the user's own presence is known.
-        let present = |id: &str| (id == "@alice:example.org").then_some(true);
+        // Only the user's own presence is known; the server says a bare
+        // "offline" about everybody else.
+        let present = |id: &str| match id {
+            "@alice:example.org" => Standing::Online,
+            _ => Standing::Untold,
+        };
         let list = member_rows(&members, &no_tags(), &query(""), present);
         assert!(
             !names(&members, &list)
                 .iter()
                 .any(|row| row.starts_with("Offline"))
+        );
+    }
+
+    #[test]
+    fn a_bare_offline_is_not_an_answer() {
+        let presence = |state, last_active_ago| UserPresence {
+            user_id: "@ada:example.org".into(),
+            state,
+            status_msg: None,
+            last_active_ago,
+        };
+        assert_eq!(standing(&presence(Presence::Idle, None)), Standing::Online);
+        assert_eq!(
+            standing(&presence(Presence::Invisible, Some(5))),
+            Standing::Offline
+        );
+        assert_eq!(
+            standing(&presence(Presence::Invisible, None)),
+            Standing::Untold
         );
     }
 

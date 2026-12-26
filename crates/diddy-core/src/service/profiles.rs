@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt as _;
+use matrix_sdk::config::RequestConfig;
 use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::{
     OwnedUserId, UInt, UserId,
@@ -238,22 +239,30 @@ impl Core {
     /// [`Self::request_presence`] of several people, a few at a time: with
     /// hundreds of direct chats, asking for all at once would hold up every
     /// other request of the start.
-    pub fn request_presences(&self, user_ids: Vec<String>) -> CoreFuture<()> {
+    ///
+    /// Returns the people whose presence the server does not tell.
+    pub fn request_presences(&self, user_ids: Vec<String>) -> CoreFuture<Vec<String>> {
         const AT_ONCE: usize = 4;
         let core = self.clone();
         self.run(async move {
-            futures_util::stream::iter(user_ids)
-                .for_each_concurrent(AT_ONCE, |user_id| {
-                    let request = core.fetch_presence(user_id);
+            let refused = futures_util::stream::iter(user_ids)
+                .map(|user_id| {
+                    let request = core.fetch_presence(user_id.clone());
                     async move {
-                        // Common: many servers do not share presence.
-                        if let Err(err) = request.await {
-                            tracing::debug!("no presence: {err:#}");
+                        match request.await {
+                            Ok(told) => (!told).then_some(user_id),
+                            Err(err) => {
+                                debug!("no presence: {err:#}");
+                                None
+                            }
                         }
                     }
                 })
+                .buffer_unordered(AT_ONCE)
+                .filter_map(std::future::ready)
+                .collect()
                 .await;
-            Ok(())
+            Ok(refused)
         })
     }
 
@@ -261,28 +270,39 @@ impl Core {
     /// [`CoreEvent::Presence`]; sliding sync does not deliver presence. Many
     /// servers have it disabled or hide it, then this fails.
     pub fn request_presence(&self, user_id: String) -> CoreFuture<()> {
-        self.run(self.fetch_presence(user_id))
+        let request = self.fetch_presence(user_id);
+        self.run(async move {
+            ensure!(request.await?, "the server does not tell");
+            Ok(())
+        })
     }
 
+    /// Whether the server told. An error says nothing about the person: the
+    /// server was not reached, or could not answer now.
     fn fetch_presence(
         &self,
         user_id: String,
-    ) -> impl Future<Output = Result<()>> + crate::tasks::SendOutsideWasm + use<> {
+    ) -> impl Future<Output = Result<bool>> + crate::tasks::SendOutsideWasm + use<> {
         let core = self.clone();
         async move {
             let client = core.client().await?;
             let user = UserId::parse(&user_id).context("not a Matrix ID")?;
-            let response = client
+            let answer = client
                 .send(get_presence::v3::Request::new(user))
-                .await
-                .map_err(crate::tasks::error)?;
+                .with_request_config(RequestConfig::short_retry())
+                .await;
+            let response = match answer {
+                Ok(response) => response,
+                Err(err) if tells_no_presence(err.client_api_error_kind()) => return Ok(false),
+                Err(err) => return Err(crate::tasks::error(err)),
+            };
             core.emit(CoreEvent::Presence(UserPresence {
                 user_id,
                 state: Presence::from_matrix(response.presence, false),
                 status_msg: response.status_msg,
                 last_active_ago: response.last_active_ago.map(|ago| ago.as_millis() as u64),
             }));
-            Ok(())
+            Ok(true)
         }
     }
 
@@ -962,6 +982,12 @@ async fn write_options_event(
         .await
         .map_err(crate::tasks::error)?;
     Ok(())
+}
+
+/// Whether an error from the server means that it does not tell about this person: they share no
+/// room with the user, or it knows no presence of them.
+fn tells_no_presence(kind: Option<&ErrorKind>) -> bool {
+    matches!(kind, Some(ErrorKind::Forbidden | ErrorKind::NotFound))
 }
 
 /// Whether the room carries the `app.diddy.options` marker state event.

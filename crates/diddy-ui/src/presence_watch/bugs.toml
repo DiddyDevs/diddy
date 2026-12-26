@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "presence-rounds-pile-up"
+file = "presence_watch.rs"
+find = "self.asking || futile"
+plant = "futile"
+rule = "one round at a time"
+
+[[bug]]
+name = "presence-answer-of-the-previous-account"
+file = "presence_watch.rs"
+find = "round.account != self.account"
+plant = "false"
+rule = "an answer for another account changes nothing"
+
+[[bug]]
+name = "presence-round-never-ends"
+file = "presence_watch.rs"
+find = "self.asking = false"
+plant = "()"
+rule = "a round that ended makes room for the next"
+
+[[bug]]
+name = "presence-refusal-is-final"
+file = "presence_watch.rs"
+find = "if asked.refused { RARELY } else { every }"
+plant = "if asked.refused { Duration::MAX } else { every }"
+rule = "after an hour everybody looked at is asked for again"

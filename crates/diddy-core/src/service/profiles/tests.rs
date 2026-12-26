@@ -577,3 +577,12 @@ fn sync_response(kind: RoomKind) -> Value {
         }}},
     })
 }
+
+#[test]
+fn only_an_answer_about_the_person_counts_as_a_refusal() {
+    assert!(tells_no_presence(Some(&ErrorKind::Forbidden)));
+    assert!(tells_no_presence(Some(&ErrorKind::NotFound)));
+    // Signed out, or the server was not reached.
+    assert!(!tells_no_presence(Some(&ErrorKind::MissingToken)));
+    assert!(!tells_no_presence(None));
+}
