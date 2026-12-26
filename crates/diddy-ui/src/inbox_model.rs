@@ -235,9 +235,15 @@ impl InviteGroup {
         }
     }
 
-    /// Title and line of an empty tab.
-    pub fn empty_text(self) -> (&'static str, &'static str) {
+    /// Title and line of an empty tab. `public` is how many invites wait in
+    /// that tab: with some there the user is not caught up, least of all
+    /// somebody new, whose first invite is always one of them.
+    pub fn empty_text(self, public: usize) -> (&'static str, &'static str) {
         match self {
+            Self::Primary if public > 0 => (
+                diddy_i18n::t!("No Primary Invites"),
+                diddy_i18n::t!("You have invites from people outside your rooms."),
+            ),
             Self::Primary => (
                 diddy_i18n::t!("You're all caught up"),
                 diddy_i18n::t!(
@@ -665,10 +671,11 @@ mod tests {
         assert_eq!(bulk_confirmation(BulkAction::Block, 1).0, "Block 1 Person?");
         assert_eq!(bulk_confirmation(BulkAction::Block, 4).0, "Block 4 People?");
         assert_eq!(bulk_confirmation(BulkAction::Block, 4).2, "Block All");
-        assert_eq!(InviteGroup::Primary.empty_text().0, "You're all caught up");
-        assert_eq!(InviteGroup::Public.empty_text().0, "No Public Invites");
+        assert_eq!(InviteGroup::Primary.empty_text(0).0, "You're all caught up");
+        assert_eq!(InviteGroup::Primary.empty_text(1).0, "No Primary Invites");
+        assert_eq!(InviteGroup::Public.empty_text(0).0, "No Public Invites");
         assert_eq!(InviteGroup::Public.label(), "Public");
-        assert_eq!(InviteGroup::Spam.empty_text().0, "No Spam Invites");
+        assert_eq!(InviteGroup::Spam.empty_text(1).0, "No Spam Invites");
         let invites = [dm.clone(), dm.clone(), space];
         let refs: Vec<&InviteSummary> = invites.iter().collect();
         assert_eq!(senders(&refs), ["@alice:x"]);

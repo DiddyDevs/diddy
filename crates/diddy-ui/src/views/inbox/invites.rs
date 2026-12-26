@@ -311,8 +311,10 @@ impl InvitesView {
             };
             let badge = (count > 0).then(|| {
                 let (fill, text) = if selected {
+                    // The fill of a chip can be see-through: as a text it
+                    // would vanish.
                     let (fill, text) = tone.colors(theme);
-                    (text, fill)
+                    (text, theme.card.blend(fill))
                 } else {
                     (theme.secondary, theme.foreground)
                 };
@@ -488,6 +490,7 @@ impl InvitesView {
     fn render_group(
         &self,
         invites: &[&InviteSummary],
+        public: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -497,13 +500,25 @@ impl InvitesView {
             .clone()
             .map(|error| note(Tone::Critical, theme).child(error));
         let body: AnyElement = if invites.is_empty() {
-            let (title, text) = group.empty_text();
+            let (title, text) = group.empty_text(public);
             let glyph = match group {
-                InviteGroup::Primary => Icon::CheckTwice,
-                InviteGroup::Public => Icon::Mail,
+                InviteGroup::Primary if public == 0 => Icon::CheckTwice,
+                InviteGroup::Primary | InviteGroup::Public => Icon::Mail,
                 InviteGroup::Spam => Icon::Warning,
             };
-            EmptyState::new(glyph, title).text(text).into_any_element()
+            let empty = EmptyState::new(glyph, title).text(text);
+            if group == InviteGroup::Primary && public > 0 {
+                empty.action(
+                    Button::new("invites-show-public", diddy_i18n::t!("Show Public Invites"))
+                        .soft()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_filter(InviteGroup::Public, cx)),
+                        ),
+                )
+            } else {
+                empty
+            }
+            .into_any_element()
         } else if group == InviteGroup::Spam {
             self.render_spam(invites, theme, cx)
         } else {
@@ -643,6 +658,7 @@ impl Render for InvitesView {
         let theme = cx.theme().clone();
         let invites = self.state.read(cx).invites.clone();
         let shown = invites_in(self.filter, &invites, &self.details);
+        let public = invites_in(InviteGroup::Public, &invites, &self.details).len();
         let decline_all = (self.filter == InviteGroup::Public && !shown.is_empty()).then(|| {
             self.render_bulk_button(
                 "invites-decline-all",
@@ -659,7 +675,7 @@ impl Render for InvitesView {
         let column = page_column()
             .gap(px(16.))
             .child(filters)
-            .child(self.render_group(&shown, &theme, cx));
+            .child(self.render_group(&shown, public, &theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()
