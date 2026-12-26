@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "room-files-picked-goes-into-the-open-room"
+file = "room_files_model.rs"
+find = "room.filter(|_| room != open)"
+plant = "room.filter(|_| open.is_none())"
+rule = "a file stays in the room it was attached in"
+
+[[bug]]
+name = "room-files-picked-hides-what-waits"
+file = "room_files_model.rs"
+find = "self.enter(room)"
+plant = "Waiting::default()"
+rule = "no file is lost"
+
+[[bug]]
+name = "room-files-stay-behind-when-the-room-opens"
+file = "room_files_model.rs"
+find = "self.rooms.remove(at).1"
+plant = "Waiting::default()"
+rule = "no file is lost"

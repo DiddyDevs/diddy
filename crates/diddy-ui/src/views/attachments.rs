@@ -2,12 +2,15 @@
 //! room or pasted from the clipboard. They sit in a bar above the composer
 //! until the user sends them (Enter), so a stray paste does not upload at once.
 //! The text in the composer becomes the caption of the first file.
+//! Each room keeps its own, see [`RoomFiles`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::theme::img;
-use diddy_core::{AttachmentRequest, AttachmentSource, Mention, check_upload_size, format_size};
+use diddy_core::{
+    AttachmentRequest, AttachmentSource, Mention, SessionState, check_upload_size, format_size,
+};
 use gpui::prelude::*;
 use gpui::{
     ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
@@ -21,6 +24,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::media_cache;
 use crate::media_model::is_previewable_image;
+use crate::room_files_model::RoomFiles;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
@@ -44,6 +48,16 @@ struct Staged {
     /// The blurhash that stands in for the preview while it is a spoiler;
     /// `Some(None)` while it is worked out or if the picture cannot be decoded.
     cover: Option<Option<String>>,
+}
+
+impl Staged {
+    /// The bytes that are nowhere but here.
+    fn held(&self) -> u64 {
+        match &self.source {
+            AttachmentSource::Path(_) => 0,
+            AttachmentSource::Bytes { bytes, .. } => bytes.len() as u64,
+        }
+    }
 }
 
 /// The kind of thing on the clipboard, which decides what Paste does.
@@ -105,8 +119,10 @@ pub struct Attachments {
     notice: Option<String>,
     /// `Some(None)` once asked and the server does not say.
     max_upload: Option<Option<u64>>,
-    /// The room the files are meant for; they are dropped when it changes.
+    /// The room the files are meant for.
     room: Option<String>,
+    /// The files of the other rooms, for when they are open again.
+    others: RoomFiles<Staged>,
     /// The file cards are shown (the board's header toggles them).
     open: bool,
 }
@@ -117,8 +133,10 @@ impl Attachments {
         cx.observe(&state, |this, state, cx| {
             let selected = state.read(cx).selected_room.clone();
             if selected != this.room {
-                this.room = selected;
-                this.clear(cx);
+                this.change_room(selected, cx);
+            }
+            if !matches!(state.read(cx).session, SessionState::LoggedIn { .. }) {
+                this.others.clear();
             }
         })
         .detach();
@@ -132,6 +150,7 @@ impl Attachments {
         .detach();
         Self {
             room: state.read(cx).selected_room.clone(),
+            others: RoomFiles::default(),
             state,
             staged: Vec::new(),
             next_id: 0,
@@ -214,10 +233,17 @@ impl Attachments {
         picked: impl Future<Output = crate::PickedFiles> + 'static,
         cx: &mut Context<Self>,
     ) {
+        let room = self.room.clone();
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             this.update(cx, |this, cx| match result {
-                Ok(Some(paths)) => this.stage_paths(&paths, cx),
+                Ok(Some(paths)) => {
+                    let open = this.room.as_deref();
+                    let paths = this.others.picked(room.as_deref(), open, paths);
+                    if !paths.is_empty() {
+                        this.stage_paths(&paths, cx);
+                    }
+                }
                 Err(err) => {
                     this.notice = Some(diddy_i18n::t!(
                         "Could not open the file dialog: {{error}}",
@@ -240,28 +266,17 @@ impl Attachments {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let metadata = match std::fs::metadata(path) {
-                Ok(metadata) if metadata.is_file() => metadata,
-                Ok(_) => {
-                    self.notice = Some(diddy_i18n::t!(
-                        "{{name}} is a folder; only files can be sent.",
-                        name = name
-                    ));
-                    continue;
-                }
-                Err(err) => {
-                    self.notice = Some(diddy_i18n::t!(
-                        "Could not read {{name}}: {{error}}",
-                        name = name,
-                        error = err
-                    ));
+            let size = match file_size(name, path) {
+                Ok(size) => size,
+                Err(problem) => {
+                    self.notice = Some(problem);
                     continue;
                 }
             };
             let want_preview = is_previewable_image(name);
             let id = self.stage(
                 name.to_owned(),
-                metadata.len(),
+                size,
                 AttachmentSource::Path(path.clone()),
                 want_preview.then_some(Preview::Loading),
             );
@@ -334,12 +349,8 @@ impl Attachments {
             ));
             return None;
         }
-        if let Err(err) = check_upload_size(size, self.max_upload.flatten()) {
-            self.notice = Some(format!("{name}: {err}"));
-            return None;
-        }
-        if size == 0 {
-            self.notice = Some(diddy_i18n::t!("{{name}} is empty.", name = name));
+        if let Err(problem) = check_size(&name, size, self.max_upload.flatten()) {
+            self.notice = Some(problem);
             return None;
         }
         // A collapsed board would hide what was just added.
@@ -356,6 +367,13 @@ impl Attachments {
             cover: None,
         });
         Some(id)
+    }
+
+    fn load_preview(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
+        match source {
+            AttachmentSource::Path(path) => self.load_preview_from_path(id, path, cx),
+            AttachmentSource::Bytes { bytes, .. } => self.load_preview_from_bytes(id, bytes, cx),
+        }
     }
 
     fn load_preview_from_path(&self, id: u64, path: PathBuf, cx: &mut Context<Self>) {
@@ -414,6 +432,10 @@ impl Attachments {
         }
         staged.cover = Some(None);
         let source = staged.source.clone();
+        self.load_cover(id, source, cx);
+    }
+
+    fn load_cover(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
         let hash = cx.background_spawn(async move {
             let bytes = match source {
                 AttachmentSource::Path(path) => std::fs::read(path).ok()?,
@@ -505,7 +527,94 @@ impl Attachments {
         .detach();
     }
 
-    /// Drops everything, e.g. when the room changes.
+    /// Shows the files of `room`; those of the room from before wait there.
+    fn change_room(&mut self, room: Option<String>, cx: &mut Context<Self>) {
+        let left = std::mem::replace(&mut self.room, room);
+        let mut files = std::mem::take(&mut self.staged);
+        for staged in &mut files {
+            // Decoded again when they are on screen again.
+            if let Some(Preview::Ready(image)) = &staged.preview {
+                cx.drop_image(image.clone(), None);
+                staged.preview = Some(Preview::Loading);
+            }
+        }
+        if let Some(left) = left {
+            let held = files.iter().map(Staged::held).sum();
+            self.others.leave(&left, files, held);
+        }
+        // A room that was left with its files, now or on another device.
+        let rooms = &self.state.read(cx).rooms;
+        self.others
+            .retain(|id| rooms.iter().any(|room| room.id == id));
+        // The last problem was about the old room.
+        self.notice = None;
+        if let Some(room) = self.room.clone() {
+            let waiting = self.others.enter(&room);
+            self.staged = waiting.files;
+            self.check_again(cx);
+            if !waiting.picked.is_empty() {
+                self.stage_paths(&waiting.picked, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Loads the pictures of files that waited in a room that was not open,
+    /// and drops the files that are not there any more, saying so.
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        for staged in &self.staged {
+            if matches!(staged.preview, Some(Preview::Loading)) {
+                self.load_preview(staged.id, staged.source.clone(), cx);
+            }
+            if staged.spoiler && staged.cover == Some(None) {
+                self.load_cover(staged.id, staged.source.clone(), cx);
+            }
+            if let AttachmentSource::Path(path) = &staged.source {
+                files.push((staged.id, staged.name.clone(), path.clone()));
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        let limit = self.max_upload.flatten();
+        let checked = cx.background_spawn(async move {
+            files
+                .into_iter()
+                .map(|(id, name, path)| {
+                    let size = file_size(&name, &path)
+                        .and_then(|size| check_size(&name, size, limit).map(|()| size));
+                    (id, size)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let checked = checked.await;
+            this.update(cx, |this, cx| {
+                let mut problems = Vec::new();
+                for (id, size) in checked {
+                    let Some(at) = this.staged.iter().position(|s| s.id == id) else {
+                        continue;
+                    };
+                    match size {
+                        Ok(size) => this.staged[at].size = size,
+                        Err(problem) => {
+                            problems.push(problem);
+                            this.remove(id, cx);
+                        }
+                    }
+                }
+                if !problems.is_empty() {
+                    this.notice = Some(problems.join("\n"));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Drops the files that are on screen.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.staged.is_empty() && self.notice.is_none() {
             return;
@@ -519,6 +628,30 @@ impl Attachments {
         cx.emit(AttachmentsEvent::Changed);
         cx.notify();
     }
+}
+
+/// The size of the file at `path`, or why it cannot be sent.
+fn file_size(name: &str, path: &Path) -> Result<u64, String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
+        Ok(_) => Err(diddy_i18n::t!(
+            "{{name}} is a folder; only files can be sent.",
+            name = name
+        )),
+        Err(err) => Err(diddy_i18n::t!(
+            "Could not read {{name}}: {{error}}",
+            name = name,
+            error = err
+        )),
+    }
+}
+
+fn check_size(name: &str, size: u64, limit: Option<u64>) -> Result<(), String> {
+    check_upload_size(size, limit).map_err(|err| format!("{name}: {err}"))?;
+    if size == 0 {
+        return Err(diddy_i18n::t!("{{name}} is empty.", name = name));
+    }
+    Ok(())
 }
 
 fn file_stem_badge(path: &Path) -> String {
@@ -852,6 +985,26 @@ mod tests {
             classify_clipboard(&[text("/tmp/a.txt"), files]),
             ClipboardContent::Files
         );
+    }
+
+    #[test]
+    fn a_file_that_is_gone_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cat.png");
+        std::fs::write(&path, "meow").unwrap();
+        assert_eq!(file_size("cat.png", &path), Ok(4));
+        std::fs::remove_file(&path).unwrap();
+        let problem = file_size("cat.png", &path).unwrap_err();
+        assert!(problem.starts_with("Could not read cat.png"), "{problem}");
+        assert!(file_size("cats", dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_file_that_grew_is_checked_again() {
+        assert_eq!(check_size("cat.png", 4, None), Ok(()));
+        assert_eq!(check_size("cat.png", 4, Some(4)), Ok(()));
+        assert!(check_size("cat.png", 5, Some(4)).is_err());
+        assert!(check_size("cat.png", 0, None).is_err());
     }
 
     #[test]
