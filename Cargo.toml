@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "vendor/*"]
 # Upstream code with its own lints and test fonts; see its README.
-exclude = ["vendor/gpui_platform_ios", "vendor/gpui_renderer_wgpu"]
+exclude = ["vendor/gpui_platform_ios", "vendor/gpui_platform_web", "vendor/gpui_renderer_wgpu"]
 default-members = ["crates/diddy"]
 
 [workspace.package]
@@ -165,6 +165,9 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # GPUI 0.3.0 for iOS with dialogs for files and photos. Drop once upstream has them.
 gpui_platform_ios = { path = "vendor/gpui_platform_ios" }
+# GPUI 0.3.0 for the browser, which draws more characters with the browser's
+# fonts: every joined emoji, symbols and letters like 𝓗. Drop once upstream does.
+gpui_platform_web = { path = "vendor/gpui_platform_web" }
 # Stops building the tree of a message whose formatting tags multiply in every
 # paragraph: 35 KB of them took 2.6 GB (#870). Frees trees without recursion.
 # Drop once upstream bounds what it builds; see its README.
