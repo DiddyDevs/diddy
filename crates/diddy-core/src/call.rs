@@ -466,6 +466,9 @@ impl Core {
         let restored = client.joined_rooms();
         for room in &restored {
             self.watch_call(room);
+            // A call in the older format is in the store. The server sends it
+            // no second time, so nothing else would show it.
+            self.refresh_room_call(room);
         }
         self.refresh_call_access_batch(restored).await;
         loop {
