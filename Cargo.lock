@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "diddy"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-audio"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "diddy-spec",
@@ -2234,7 +2234,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "diddy-core",
  "diddy-ui",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser-server"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "brotli 9.1.5",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-call"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2297,7 +2297,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-core"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "aes",
  "anyhow",
@@ -2346,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-games"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "diddy-spec",
  "serde",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-games-plugin"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "diddy-games",
  "getrandom 0.3.4",
@@ -2364,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-i18n"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "serde",
  "serde_json",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-idle"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "objc2-core-graphics",
  "tracing",
@@ -2386,7 +2386,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ios"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2410,7 +2410,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-plugins"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "diddy-i18n",
@@ -2430,11 +2430,11 @@ dependencies = [
 
 [[package]]
 name = "diddy-spec"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 
 [[package]]
 name = "diddy-spell"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "spellbook",
  "sys-locale",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-to-device"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "matrix-sdk 0.20.0",
  "matrix-sdk-base",
@@ -2454,7 +2454,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ui"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-video"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "mp4",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "diddy-spec",
  "hex",
@@ -2517,7 +2517,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together-plugin"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "diddy-watch-together",
  "wit-bindgen",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-web"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "brotli 9.1.5",
@@ -13045,7 +13045,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.0-nightly31"
 dependencies = [
  "anyhow",
  "diddy-i18n",
