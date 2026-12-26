@@ -4,7 +4,7 @@
 use diddy_core::StickerPack;
 use diddy_core::room_pack::{GlobalPack, RoomPacks};
 use diddy_core::stickers::PackUsage;
-use diddy_core::user_pack::{PackImage, suggest_shortcode};
+use diddy_core::user_pack::PackImage;
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, ImageSource, SharedString, Window, div, px};
@@ -96,12 +96,12 @@ impl EmojisState {
 }
 
 impl SettingsView {
-    /// "Upload": picks a picture and adds it under a shortcode from its name.
-    fn add_pack_image(&mut self, cx: &mut Context<Self>) {
-        let picked = crate::choose_picture(cx);
+    /// "Upload": picks pictures and adds them under shortcodes from their names.
+    fn add_pack_images(&mut self, cx: &mut Context<Self>) {
+        let picked = crate::choose_pictures(true, cx);
         cx.spawn(async move |this, cx| {
-            let path = match picked.await {
-                Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+            let paths = match picked.await {
+                Ok(Ok(paths)) => paths.unwrap_or_default(),
                 Ok(Err(err)) => {
                     this.update(cx, |this, cx| {
                         this.emojis.error = Some(
@@ -116,27 +116,14 @@ impl SettingsView {
                     .ok();
                     return;
                 }
-                Err(_) => None,
+                Err(_) => Vec::new(),
             };
-            let Some(path) = path else {
+            if paths.is_empty() {
                 return;
-            };
+            }
             this.update(cx, |this, cx| {
-                let file_name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let taken: Vec<String> = match &this.emojis.images {
-                    Some(Ok(images)) => images.iter().map(|i| i.shortcode.clone()).collect(),
-                    _ => Vec::new(),
-                };
-                let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
-                let shortcode = suggest_shortcode(&file_name, &taken);
-                let request = this.state.read(cx).core().add_user_pack_image(
-                    shortcode,
-                    path,
-                    this.emojis.usage,
-                );
+                let core = this.state.read(cx).core();
+                let request = core.add_user_pack_images(paths, this.emojis.usage);
                 this.run_pack_edit(request, cx);
             })
             .ok();
@@ -175,14 +162,14 @@ impl SettingsView {
                 "pack-upload",
                 diddy_i18n::t!("Upload"),
                 Tone::Primary,
-                cx.listener(|this, _, _, cx| this.add_pack_image(cx)),
+                cx.listener(|this, _, _, cx| this.add_pack_images(cx)),
             )
         };
         let mut rows = vec![row(
             cx,
-            diddy_i18n::t!("Add Emoji"),
+            diddy_i18n::t!("Add Emojis"),
             Some(
-                diddy_i18n::t!("PNG, JPG, GIF or WebP. The file name becomes its shortcode.")
+                diddy_i18n::t!("PNG, JPG, GIF or WebP, several at once if you like. The file name becomes the shortcode.")
                     .into(),
             ),
             Some(upload.into_any_element()),
@@ -644,17 +631,17 @@ impl SettingsView {
 
     pub(super) fn own_pack_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
         let theme = cx.theme().clone();
-        let add = Cell::new("pack-upload", diddy_i18n::t!("Add Emoji"));
+        let add = Cell::new("pack-upload", diddy_i18n::t!("Add Emojis"));
         let add = if self.emojis.busy {
             add.end(End::Busy)
         } else {
             add.color(theme.primary)
-                .on_press(cx.listener(|this, _, _, cx| this.add_pack_image(cx)))
+                .on_press(cx.listener(|this, _, _, cx| this.add_pack_images(cx)))
         };
         let add = Cells::new()
             .cell(add)
             .note(diddy_i18n::t!(
-                "PNG, JPG, GIF or WebP. The file name becomes its shortcode."
+                "PNG, JPG, GIF or WebP, several at once if you like. The file name becomes the shortcode."
             ))
             .error(self.emojis.error.clone());
         let usage = PackUsage::ALL
