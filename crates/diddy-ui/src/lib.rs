@@ -13,6 +13,8 @@ mod avatar_film_model;
 pub mod avatar_motion_model;
 pub mod background_model;
 #[cfg(target_family = "wasm")]
+mod browser_access;
+#[cfg(target_family = "wasm")]
 mod browser_drop;
 mod call_people_model;
 mod call_state;
@@ -250,6 +252,8 @@ pub fn init(
     let plugin_dir = core.data_dir().join("plugins");
     let state = cx.new(|cx| AppState::new(core, events, cx));
     cx.set_global(state::GlobalAppState(state));
+    #[cfg(target_family = "wasm")]
+    browser_access::init(cx);
     plugins::init(plugin_dir, cx);
     desktop::init(cx);
     phone_alerts::init(cx);

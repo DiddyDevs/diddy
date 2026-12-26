@@ -13,9 +13,8 @@ WORKDIR /deps
 COPY crates/diddy-browser/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY assets/plugins/ ./plugins/
-RUN for id in games watch-together; do \
-        node_modules/.bin/jco transpile "plugins/$id.wasm" --instantiation sync -o "/plugins/$id" || exit 1; \
-    done && find /plugins -name '*.ts' -delete
+COPY crates/diddy-browser/catalog.mjs ./
+RUN node catalog.mjs plugins /plugins && find /plugins -name '*.ts' -delete
 
 COPY crates/diddy-browser/web/ ./web/
 COPY crates/diddy-browser/tests/ ./tests/

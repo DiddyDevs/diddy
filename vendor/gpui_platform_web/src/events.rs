@@ -13,6 +13,20 @@ use wasm_bindgen::prelude::*;
 use crate::ime_mirror::ImeMirror;
 use crate::window::WebWindowInner;
 
+type FilePaste = std::pin::Pin<Box<dyn Future<Output = Vec<std::path::PathBuf>>>>;
+thread_local! {
+    static FILE_PASTE: std::cell::OnceCell<Box<dyn Fn(&web_sys::FileList) -> FilePaste>> = std::cell::OnceCell::new();
+}
+
+/// Provide virtual paths for files on the clipboard, captured during the paste event.
+pub fn set_file_paste_handler<F: Future<Output = Vec<std::path::PathBuf>> + 'static>(
+    capture: impl Fn(&web_sys::FileList) -> F + 'static,
+) {
+    FILE_PASTE.with(|handler| {
+        let _ = handler.set(Box::new(move |files| Box::pin(capture(files))));
+    });
+}
+
 pub struct WebEventListeners {
     _handles: Vec<EventListenerHandle>,
 }
@@ -1092,6 +1106,30 @@ impl WebWindowInner {
                 if let Ok(Some(file)) = item.get_as_file() {
                     image_files.push((format, file));
                 }
+            }
+
+            // Preserve the image path for screenshots. For mixed pastes keep
+            // all files together, including their original names.
+            if let Some(files) = clipboard_data.files()
+                && files.length() as usize > image_files.len()
+                && let Some(paths) =
+                    FILE_PASTE.with(|slot| slot.get().map(|capture| capture(&files)))
+            {
+                event.prevent_default();
+                let this = Rc::clone(&this);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let paths = paths.await;
+                    if !paths.is_empty() {
+                        this.with_input_handler(|handler| {
+                            handler.paste(ClipboardItem {
+                                entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                                    paths.into(),
+                                ))],
+                            })
+                        });
+                    }
+                });
+                return;
             }
 
             if text.is_none() && image_files.is_empty() {

@@ -17,3 +17,22 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+
+  # Optional, for notifications while no tab is open: `docker compose --profile push up`.
+  # See "Background notifications" in README.md for the keys and the proxy's routes.
+  push:
+    profiles: [push]
+    build: push
+    ports:
+      - "8081:8081"
+    environment:
+      # https: or mailto:, where push services reach the operator.
+      VAPID_CONTACT: "${VAPID_CONTACT:-}"
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

@@ -258,3 +258,43 @@ mod tests {
         assert_eq!(data.data["brand"], "Diddy");
     }
 }
+
+#[cfg(target_family = "wasm")]
+impl Core {
+    /// Only event IDs go to the gateway. The browser subscription is scoped
+    /// to this device and can be revoked independently of email pushers.
+    pub fn browser_push(&self, key: String, url: String, subscription: String) -> CoreFuture<()> {
+        use matrix_sdk::ruma::push::{HttpPusherData, PushFormat};
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let ids = PusherIds::new(key, "zip.diddy.web".into());
+            let request = if subscription.is_empty() {
+                set_pusher::v3::Request::delete(ids)
+            } else {
+                let gateway = reqwest::Url::parse(&url)?;
+                anyhow::ensure!(
+                    gateway.scheme() == "https" && gateway.path() == "/_matrix/push/v1/notify",
+                    "Invalid push gateway"
+                );
+                let mut data = HttpPusherData::new(url);
+                data.format = Some(PushFormat::EventIdOnly);
+                data.data
+                    .insert("subscription".into(), serde_json::from_str(&subscription)?);
+                set_pusher::v3::Request::post(
+                    PusherInit {
+                        ids,
+                        kind: PusherKind::Http(data),
+                        app_display_name: "Diddy".into(),
+                        device_display_name: "Web browser".into(),
+                        profile_tag: None,
+                        lang: "en".into(),
+                    }
+                    .into(),
+                )
+            };
+            client.send(request).await.map_err(crate::tasks::error)?;
+            Ok(())
+        })
+    }
+}

@@ -1097,6 +1097,7 @@ enum Linked {
     Picture,
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn fetch_linked(url: &str) -> Result<Linked> {
     let parsed = Url::parse(url)?;
     if !allowed_url(&parsed) {
@@ -1127,6 +1128,7 @@ async fn fetch_linked(url: &str) -> Result<Linked> {
     Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
     // Only the post ID leaves the app.
     let response = post_client()?
@@ -1142,6 +1144,7 @@ async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
 
 /// Only reached on Play. The decoder needs the whole file, so reject
 /// oversized responses rather than handing it a truncated MP4.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn fetch_post_video(url: &str) -> Result<Vec<u8>> {
     const LIMIT: usize = 64 * 1024 * 1024;
     let Some(url) = trusted_media_url(url, "video.twimg.com") else {
@@ -1167,6 +1170,7 @@ pub(crate) async fn fetch_post_video(url: &str) -> Result<Vec<u8>> {
 }
 
 /// A picture on the web, for a card. Only public hosts, only pictures.
+#[cfg(not(target_family = "wasm"))]
 pub async fn fetch_web_image(url: &str) -> Result<Vec<u8>> {
     let parsed = Url::parse(url)?;
     if !allowed_url(&parsed) {
@@ -1191,6 +1195,7 @@ const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
 
 /// The audio preview of a music card, only from Apple's or Spotify's audio
 /// hosts (see [`crate::music_card::preview_allowed`]).
+#[cfg(not(target_family = "wasm"))]
 pub async fn fetch_music_preview(url: &str) -> Result<Vec<u8>> {
     if !crate::music_card::preview_allowed(url) {
         bail!("previews are only played from the music services");
@@ -1760,11 +1765,101 @@ mod tests {
 }
 
 #[cfg(target_family = "wasm")]
-fn web_client() -> Result<&'static reqwest::Client> {
-    anyhow::bail!("Direct third-party requests require the desktop app")
-}
+pub(crate) use browser::fetch_post_video;
+#[cfg(target_family = "wasm")]
+use browser::{fetch_linked, fetch_x_post};
+#[cfg(target_family = "wasm")]
+pub use browser::{fetch_music_preview, fetch_web_image};
 
 #[cfg(target_family = "wasm")]
-fn post_client() -> Result<&'static reqwest::Client> {
-    anyhow::bail!("Direct third-party requests require the desktop app")
+mod browser {
+    use super::*;
+    use wasm_bindgen::prelude::*;
+    use web_sys::js_sys::{Array, Uint8Array};
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_name = diddyPreview)]
+        async fn preview(
+            url: &str,
+            accept: &str,
+            limit: usize,
+            timeout: u32,
+        ) -> Result<Array, JsValue>;
+    }
+
+    async fn get(
+        url: &str,
+        accept: &str,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<(String, Vec<u8>)> {
+        anyhow::ensure!(is_fetchable_link(url), "Only public links are read");
+        let data = preview(url, accept, limit, timeout.as_millis() as u32)
+            .await
+            .map_err(|_| anyhow::anyhow!("Preview unavailable"))?;
+        Ok((
+            data.get(0).as_string().unwrap_or_default(),
+            Uint8Array::new(&data.get(1)).to_vec(),
+        ))
+    }
+
+    pub(super) async fn fetch_linked(url: &str) -> Result<Linked> {
+        let (kind, body) = get(
+            url,
+            "text/html,application/xhtml+xml,image/*;q=0.8",
+            MAX_PAGE_BYTES,
+            PAGE_TIMEOUT,
+        )
+        .await?;
+        if kind.starts_with("image/") {
+            return Ok(Linked::Picture);
+        }
+        anyhow::ensure!(kind.contains("html"), "Not a web page");
+        Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
+    }
+
+    pub(super) async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
+        let (_, body) = get(
+            &format!("https://api.fxtwitter.com/status/{id}"),
+            "application/json",
+            MAX_POST_BYTES,
+            POST_TIMEOUT,
+        )
+        .await?;
+        Ok(parse_x_post(&String::from_utf8_lossy(&body), id))
+    }
+
+    pub(crate) async fn fetch_post_video(url: &str) -> Result<Vec<u8>> {
+        const LIMIT: usize = 64 * 1024 * 1024;
+        anyhow::ensure!(
+            trusted_media_url(url, "video.twimg.com").is_some(),
+            "Invalid video URL"
+        );
+        let (kind, body) = get(url, "video/*", LIMIT + 1, Duration::from_secs(60)).await?;
+        anyhow::ensure!(
+            kind.starts_with("video/") && body.len() <= LIMIT,
+            "Invalid video"
+        );
+        Ok(body)
+    }
+
+    pub async fn fetch_web_image(url: &str) -> Result<Vec<u8>> {
+        let (kind, body) = get(url, "image/*", MAX_IMAGE_BYTES + 1, PAGE_TIMEOUT).await?;
+        anyhow::ensure!(
+            kind.starts_with("image/") && body.len() <= MAX_IMAGE_BYTES,
+            "Invalid image"
+        );
+        Ok(body)
+    }
+
+    pub async fn fetch_music_preview(url: &str) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            crate::music_card::preview_allowed(url),
+            "Invalid music preview URL"
+        );
+        let (_, body) = get(url, "audio/*", MAX_PREVIEW_BYTES + 1, PAGE_TIMEOUT).await?;
+        anyhow::ensure!(body.len() <= MAX_PREVIEW_BYTES, "Preview too large");
+        Ok(body)
+    }
 }

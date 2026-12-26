@@ -11,6 +11,11 @@ use crate::call_view::{CallView, UiAction};
 
 /// A message of a room the user has open.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct MessageEvent {
     pub room_id: String,
     pub event_id: Option<String>,
@@ -25,6 +30,11 @@ pub struct MessageEvent {
 
 /// A slash command a plugin registered.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CommandSpec {
     pub name: String,
     pub description: String,
@@ -33,6 +43,11 @@ pub struct CommandSpec {
 
 /// The user submitted `/name args`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CommandInvocation {
     pub name: String,
     pub args: String,
@@ -41,6 +56,11 @@ pub struct CommandInvocation {
 
 /// A plugin's answer to a slash command.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "lowercase")
+)]
 pub enum CommandReply {
     /// Send this text instead of the typed command.
     Send(String),

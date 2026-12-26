@@ -1791,6 +1791,7 @@
     "Choose folder": "Ordner auswählen",
     "Choose file": "Datei wählen",
     "Add Plugin": "Plugin hinzufügen",
+    "The operator of this site prepares the plugins listed here. Review their permissions before installing one.": "Die hier aufgeführten Plugins stellt der Betreiber dieser Seite bereit. Prüfe ihre Berechtigungen, bevor du eines installierst.",
     "From a folder": "Aus einem Ordner",
     "A folder with plugin.json and the plugin's .wasm file.": "Ein Ordner mit plugin.json und der .wasm-Datei des Plugins.",
     "From a zip file": "Aus einer ZIP-Datei",

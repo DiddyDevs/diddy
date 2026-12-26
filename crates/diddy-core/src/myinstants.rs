@@ -342,8 +342,24 @@ async fn get(url: &str) -> Result<reqwest::Response> {
         allowed(&url),
         diddy_i18n::t!("Only https://myinstants.com links are read.")
     );
-    client()?
-        .get(url)
+    #[cfg(not(target_family = "wasm"))]
+    let request = client()?.get(url);
+    #[cfg(target_family = "wasm")]
+    let request = {
+        let origin = web_sys::window()
+            .and_then(|window| window.location().origin().ok())
+            .context("Missing browser origin")?;
+        reqwest::Client::new()
+            .get(format!(
+                "{origin}/myinstants{}",
+                url.as_str()
+                    .strip_prefix(ORIGIN)
+                    .context("Invalid MyInstants URL")?
+            ))
+            .fetch_credentials_omit()
+            .timeout(TIMEOUT)
+    };
+    request
         .send()
         .await
         .context(diddy_i18n::t!("Could not reach MyInstants"))
@@ -611,11 +627,4 @@ mod tests {
         assert!(!ok("https://example.org/x"));
         assert!(!ok("https://127.0.0.1/x"));
     }
-}
-
-#[cfg(target_family = "wasm")]
-fn client() -> Result<&'static reqwest::Client> {
-    anyhow::bail!(diddy_i18n::t!(
-        "Direct third-party requests require the desktop app"
-    ))
 }

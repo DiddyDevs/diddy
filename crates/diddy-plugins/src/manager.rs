@@ -529,6 +529,11 @@ impl PluginManager {
 
     // ---- installing -------------------------------------------------------
 
+    #[cfg(target_family = "wasm")]
+    pub fn catalog_entry(&self, id: &str) -> Result<Candidate> {
+        self.inner.store.from_catalog(id)
+    }
+
     pub fn inspect(&self, path: &Path) -> Result<Candidate> {
         self.inner.store.inspect(path)
     }
@@ -1003,6 +1008,10 @@ impl PluginManager {
         }
         let wasm = match plugin.builtin {
             Some(wasm) => wasm.to_vec(),
+            #[cfg(target_family = "wasm")]
+            None if crate::store::catalog().contains(&plugin.manifest) => {
+                plugin.manifest.id.as_bytes().to_vec()
+            }
             None => {
                 let path = plugin.entry_path();
                 let meta = fs::symlink_metadata(&path).context("the plugin file is missing")?;

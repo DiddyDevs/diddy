@@ -13,6 +13,7 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 pub fn start(homeserver: Option<String>) -> Result<(), JsError> {
     gpui_platform::web_init();
+    gpui_platform_web::set_file_paste_handler(diddy_core::chosen_files::hold);
     let root = AppPaths::in_dir("/diddy");
     let paths = diddy_core::accounts::startup_paths(&root);
     let (core, events) = Core::new(paths).map_err(|error| JsError::new(&error.to_string()))?;

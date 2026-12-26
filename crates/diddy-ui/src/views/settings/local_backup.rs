@@ -132,8 +132,7 @@ impl SettingsView {
         self.local_backup.exporting = true;
         self.local_backup.export_error = None;
         self.local_backup.exported = None;
-        let directory = diddy_core::default_download_dir();
-        let prompt = cx.prompt_for_new_path(&directory, Some(diddy_core::KEY_EXPORT_FILE_NAME));
+        let prompt = crate::choose_place(cx, diddy_core::KEY_EXPORT_FILE_NAME);
         let core = self.state.read(cx).core().clone();
         cx.spawn_in(window, async move |this, cx| {
             let path = match prompt.await {
@@ -187,12 +186,15 @@ impl SettingsView {
     }
 
     fn pick_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Import").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Import").into()),
+            },
+        );
         cx.spawn_in(window, async move |this, cx| {
             let result = picked.await;
             this.update_in(cx, |this, window, cx| {

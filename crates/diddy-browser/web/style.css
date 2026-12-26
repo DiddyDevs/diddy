@@ -66,3 +66,40 @@ canvas {
   display: block;
   outline: none;
 }
+
+#access-open {
+  position: fixed;
+  z-index: 20;
+  top: 8px;
+  left: 8px;
+}
+#access-open:not(:focus) {
+  clip-path: inset(100%);
+  pointer-events: none;
+}
+#access {
+  width: min(36rem, 85vw);
+  max-height: 85dvh;
+  border: 1px solid GrayText;
+  border-radius: 12px;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+#access::backdrop { background: rgb(0 0 0 / 60%); }
+#access h1, #access h2 { margin: .6em 0; }
+#access label { display: block; margin: .5em 0; }
+#access button, #access input, #access textarea {
+  border-radius: .4em;
+  border: 1px solid GrayText;
+  font: inherit;
+  padding: .5em;
+  margin: .2em;
+}
+#access textarea, #access input { display: block; width: 95%; }
+#access [aria-current=true], #access [aria-pressed=true] {
+  background: Highlight;
+  color: HighlightText;
+}
+#access-close { float: right; }
+#rooms, #messages { max-height: 28dvh; overflow-y: auto; }
+#messages p { white-space: pre-wrap; }

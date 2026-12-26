@@ -26,6 +26,10 @@ use crate::api::{
 use crate::bindings::Plugin;
 #[cfg(not(target_family = "wasm"))]
 use crate::bindings::diddy::plugin::types as wit;
+#[cfg(target_family = "wasm")]
+mod wit {
+    pub use crate::CommandSpec;
+}
 use crate::host::HostConfig;
 #[cfg(not(target_family = "wasm"))]
 use crate::host::HostState;
@@ -510,7 +514,6 @@ fn wit_event(event: &PluginEvent) -> wit::PluginEvent {
 
 /// Drops commands with invalid or repeated names and over-long texts instead
 /// of failing the whole plugin: the commands that are fine still work.
-#[cfg(not(target_family = "wasm"))]
 fn clean_commands(specs: Vec<wit::CommandSpec>) -> Vec<CommandSpec> {
     let mut commands: Vec<CommandSpec> = Vec::new();
     for spec in specs {

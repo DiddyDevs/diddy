@@ -539,75 +539,27 @@ impl Host for HostState {
     }
 
     fn own_user_id(&mut self) -> Result<String, String> {
-        self.require(Permission::UserId)?;
-        self.config
-            .user_id
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .ok_or_else(|| "not signed in".to_owned())
+        Self::own_user_id(self)
     }
 
     fn send_message(&mut self, body: String) -> Result<(), String> {
-        self.require(Permission::SendMessages)?;
-        let room_id = self
-            .room
-            .clone()
-            .ok_or_else(|| "there is no current room".to_owned())?;
-        if body.trim().is_empty() {
-            return Err("the message is empty".into());
-        }
-        if body.len() > MAX_MESSAGE_BYTES {
-            return Err(format!(
-                "the message is longer than {MAX_MESSAGE_BYTES} bytes"
-            ));
-        }
-        let allowed = self
-            .config
-            .send_limit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow(self.config.clock.instant());
-        if !allowed {
-            return Err("rate limited: the plugin sends too many messages".into());
-        }
-        self.queue(Effect::SendMessage { room_id, body })
+        Self::send_message(self, body)
     }
 
     fn notify(&mut self, title: String, body: String) -> Result<(), String> {
-        self.require(Permission::Notifications)?;
-        if title.len() > MAX_NOTIFICATION_TITLE_BYTES || body.len() > MAX_NOTIFICATION_BODY_BYTES {
-            return Err("the notification is too long".into());
-        }
-        let allowed = self
-            .config
-            .notify_limit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow(self.config.clock.instant());
-        if !allowed {
-            return Err("rate limited: the plugin shows too many notifications".into());
-        }
-        self.queue(Effect::Notify { title, body })
+        Self::notify(self, title, body)
     }
 
     fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
-        self.require(Permission::Storage)?;
-        let storage = self.storage.as_ref().ok_or("storage is unavailable")?;
-        Ok(storage.get(&key).map(str::to_owned))
+        Self::storage_get(self, key)
     }
 
     fn storage_set(&mut self, key: String, value: String) -> Result<(), String> {
-        self.require(Permission::Storage)?;
-        let storage = self.storage.as_mut().ok_or("storage is unavailable")?;
-        storage.set(&key, &value)
+        Self::storage_set(self, key, value)
     }
 
     fn storage_delete(&mut self, key: String) -> Result<(), String> {
-        self.require(Permission::Storage)?;
-        let storage = self.storage.as_mut().ok_or("storage is unavailable")?;
-        storage.delete(&key);
-        Ok(())
+        Self::storage_delete(self, key)
     }
 
     fn send_call_message(
@@ -662,6 +614,78 @@ impl Host for HostState {
 }
 
 impl HostState {
+    pub(crate) fn own_user_id(&mut self) -> Result<String, String> {
+        self.require(Permission::UserId)?;
+        self.config
+            .user_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "not signed in".to_owned())
+    }
+
+    pub(crate) fn send_message(&mut self, body: String) -> Result<(), String> {
+        self.require(Permission::SendMessages)?;
+        let room_id = self
+            .room
+            .clone()
+            .ok_or_else(|| "there is no current room".to_owned())?;
+        if body.trim().is_empty() {
+            return Err("the message is empty".into());
+        }
+        if body.len() > MAX_MESSAGE_BYTES {
+            return Err(format!(
+                "the message is longer than {MAX_MESSAGE_BYTES} bytes"
+            ));
+        }
+        let allowed = self
+            .config
+            .send_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(self.config.clock.instant());
+        if !allowed {
+            return Err("rate limited: the plugin sends too many messages".into());
+        }
+        self.queue(Effect::SendMessage { room_id, body })
+    }
+
+    pub(crate) fn notify(&mut self, title: String, body: String) -> Result<(), String> {
+        self.require(Permission::Notifications)?;
+        if title.len() > MAX_NOTIFICATION_TITLE_BYTES || body.len() > MAX_NOTIFICATION_BODY_BYTES {
+            return Err("the notification is too long".into());
+        }
+        let allowed = self
+            .config
+            .notify_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .allow(self.config.clock.instant());
+        if !allowed {
+            return Err("rate limited: the plugin shows too many notifications".into());
+        }
+        self.queue(Effect::Notify { title, body })
+    }
+
+    pub(crate) fn storage_get(&mut self, key: String) -> Result<Option<String>, String> {
+        self.require(Permission::Storage)?;
+        let storage = self.storage.as_ref().ok_or("storage is unavailable")?;
+        Ok(storage.get(&key).map(str::to_owned))
+    }
+
+    pub(crate) fn storage_set(&mut self, key: String, value: String) -> Result<(), String> {
+        self.require(Permission::Storage)?;
+        let storage = self.storage.as_mut().ok_or("storage is unavailable")?;
+        storage.set(&key, &value)
+    }
+
+    pub(crate) fn storage_delete(&mut self, key: String) -> Result<(), String> {
+        self.require(Permission::Storage)?;
+        let storage = self.storage.as_mut().ok_or("storage is unavailable")?;
+        storage.delete(&key);
+        Ok(())
+    }
+
     pub(crate) fn send_call_message(
         &mut self,
         event_type: String,

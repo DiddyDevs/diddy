@@ -204,3 +204,98 @@ test("closing the timeline video leaves the background decoder alive", async () 
     delete globalThis.document;
   }
 });
+
+test("turning off system sound during the picker releases a late audio grant", async () => {
+  const call = new BrowserCall(sdk, {...config,system:true});
+  const grant = Promise.withResolvers();
+  let published = false, stopped = false;
+  const track = {stop:() => {stopped = true;}};
+  const localParticipant = {
+    setScreenShareEnabled:(_, options) => {
+      assert.equal(options.systemAudio,"include");
+      assert.equal(options.audio,true);
+      return grant.promise;
+    },
+    getTrackPublication:source => published && source === "screen_share_audio" ? {track} : undefined,
+    unpublishTrack:async value => {assert.equal(value,track); published = false;},
+  };
+  call.own = "own";
+  call.rooms.set("own", {localParticipant});
+  const pending = call.setVideo("shareRequest",15);
+  call.configure({...config,system:false});
+  published = true;
+  grant.resolve({});
+  await pending;
+  assert.ok(stopped);
+  assert.equal(published,false);
+});
+
+test("private previews are bounded and omit credentials, redirects and referrers", async t => {
+  const {preview} = await import("../web/preview.js");
+  const fetch = t.mock.method(globalThis,"fetch", async (_,options) => {
+    assert.equal(options.credentials,"omit");
+    assert.equal(options.redirect,"error");
+    assert.equal(options.referrerPolicy,"no-referrer");
+    return new Response("abcdefgh", {headers:{"content-type":"text/html"}});
+  });
+  const [type,body] = await preview("https://example.org/", "text/html", 3, 3000);
+  assert.equal(type,"text/html");
+  assert.equal(new TextDecoder().decode(body),"abc");
+  await assert.rejects(preview("http://example.org/", "*/*", 3, 3000));
+  await assert.rejects(preview("https://me@example.org/", "*/*", 3, 3000));
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test("two component instances exchange game invitations and watch state", async t => {
+  t.mock.method(globalThis, "fetch", async url => new Response(await readFile(url), {
+    headers:{"Content-Type":"application/wasm"},
+  }));
+  await preparePlugins();
+  const devices = [{userId:"@ava:test",deviceId:"A"},{userId:"@mia:test",deviceId:"B"}];
+  for (const id of ["games","watch-together"]) {
+    const clients = devices.map(() => ({handle:diddyLoadPlugin(id),pages:[]}));
+    const pending = [];
+    function send(i, event) {
+      const client = clients[i];
+      const result = diddyPluginEvent(client.handle, JSON.stringify(event), (name, data) => {
+        const input = JSON.parse(data);
+        if (name === "pagePost") client.pages.push(input);
+        if (name === "sendCallMessage" || name === "sendEncryptedCallMessage") {
+          const [eventType,content,to] = input;
+          if (to.some(d => d.userId === devices[1-i].userId)) pending.push([1-i,{
+            tag:"call-message", val:{eventType,content,sender:devices[i].userId},
+          }]);
+        }
+        return JSON.stringify({Ok:({settings:[],language:"en",encryptedDevices:[devices[1-i]],
+          displayName:String(input),httpGet:1})[name] ?? null});
+      });
+      assert.equal(result,undefined);
+    }
+    function deliver() {
+      for (let round = 0; pending.length && round < 40; round++) send(...pending.shift());
+      assert.equal(pending.length,0);
+    }
+    for (const [i, device] of devices.entries()) {
+      send(i, {tag:"call-started",val:{
+        roomId:"!r:test", ownUserId:device.userId, ownDeviceId:device.deviceId, devices,
+      }});
+      send(i, {tag:"page",val:{tag:"connected",val:"https://example.org"}});
+    }
+    deliver();
+    if (id === "games") {
+      const command = (i,value) => {
+        send(i,{tag:"page",val:{tag:"message",val:JSON.stringify(value)}});
+        deliver();
+      };
+      command(0,{do:"open",kind:"poker",options:{}});
+      assert.equal(JSON.parse(clients[1].pages.at(-1)).can_join,true);
+      command(1,{do:"join"});
+      assert.equal(JSON.parse(clients[0].pages.at(-1)).can_start,true);
+    } else {
+      send(0,{tag:"ui-action",val:{id:"start",value:"https://www.youtube.com/watch?v=abcdefghijk"}});
+      deliver();
+      for (const {pages} of clients) assert.ok(pages.some(s => s.includes("/embed/abcdefghijk")));
+    }
+    for (const client of clients) diddyUnloadPlugin(client.handle);
+  }
+});

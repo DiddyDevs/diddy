@@ -30,6 +30,8 @@ pub(crate) const DATA_DIR: &str = "data";
 pub enum Source {
     Folder(PathBuf),
     Archive(PathBuf),
+    #[cfg(target_family = "wasm")]
+    Catalog,
 }
 
 /// A plugin that was read and validated but is not installed yet. The UI shows
@@ -65,6 +67,9 @@ impl Candidate {
 struct StateFile {
     #[serde(default)]
     plugins: BTreeMap<String, PluginState>,
+    #[cfg(target_family = "wasm")]
+    #[serde(default)]
+    installed: BTreeMap<String, Manifest>,
 }
 
 /// What the user decided about one plugin.
@@ -161,6 +166,24 @@ pub struct PluginStore {
     builtins: Vec<Builtin>,
 }
 
+/// The deployment owner reviews and lowers each component before serving
+/// the image. Installation grants permissions to one specific manifest.
+#[cfg(target_family = "wasm")]
+pub fn catalog() -> Vec<Manifest> {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name=diddyPluginCatalog)]
+        fn available() -> String;
+    }
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&available()).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(|entry| Manifest::parse(entry.to_string().as_bytes()).ok())
+        .filter(|m| !matches!(m.id.as_str(), "games" | "watch-together"))
+        .collect()
+}
+
 impl PluginStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self::with_builtins(root, Vec::new())
@@ -255,6 +278,34 @@ impl PluginStore {
                 Some(plugin)
             })
             .collect();
+        #[cfg(target_family = "wasm")]
+        {
+            let catalog = catalog();
+            for (id, manifest) in &state.installed {
+                if manifest.id != *id || manifest.validate().is_err() || self.is_builtin(id) {
+                    continue;
+                }
+                let Some(mut saved) = state.plugins.get(id).cloned() else {
+                    continue;
+                };
+                let broken = (!catalog.contains(manifest)).then(|| "This plugin changed or is no longer available. Review it before installing again.".to_owned());
+                if broken.is_some()
+                    || !manifest
+                        .permissions
+                        .iter()
+                        .all(|p| saved.granted.contains(p))
+                {
+                    saved.enabled = false;
+                }
+                plugins.push(InstalledPlugin {
+                    manifest: manifest.clone(),
+                    state: saved,
+                    dir: self.root.join(id),
+                    builtin: None,
+                    broken,
+                });
+            }
+        }
         plugins.extend(self.builtins.iter().map(|builtin| {
             let saved = state.plugins.get(&builtin.manifest.id);
             InstalledPlugin {
@@ -275,6 +326,20 @@ impl PluginStore {
 
     pub fn get(&self, id: &str) -> Option<InstalledPlugin> {
         self.list().into_iter().find(|p| p.manifest.id == id)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn from_catalog(&self, id: &str) -> Result<Candidate> {
+        let manifest = catalog()
+            .into_iter()
+            .find(|m| m.id == id)
+            .context("Plugin unavailable")?;
+        Ok(Candidate {
+            manifest,
+            source: Source::Catalog,
+            archive_prefix: String::new(),
+            replaces: self.get(id).map(|p| p.manifest),
+        })
     }
 
     /// Reads and validates a plugin from a folder or a `.zip` without
@@ -304,6 +369,23 @@ impl PluginStore {
         validate_id(&manifest.id)?;
         if self.is_builtin(&manifest.id) {
             bail!("{} ships with Diddy and cannot be replaced", manifest.name);
+        }
+        #[cfg(target_family = "wasm")]
+        if candidate.source == Source::Catalog {
+            anyhow::ensure!(catalog().contains(manifest), "Plugin changed");
+            let mut state = self.load_state()?;
+            let previous = state.plugins.get(&manifest.id);
+            let accepted = PluginState {
+                enabled: previous.is_none_or(|s| s.enabled),
+                granted: manifest.permissions.clone(),
+                settings: previous.map(|s| s.settings.clone()).unwrap_or_default(),
+            };
+            state
+                .installed
+                .insert(manifest.id.clone(), manifest.clone());
+            state.plugins.insert(manifest.id.clone(), accepted);
+            self.save_state(&state)?;
+            return self.get(&manifest.id).context("Installation failed");
         }
         fs::create_dir_all(&self.root)?;
         // Before anything is moved: without the state there is no install.
@@ -402,6 +484,11 @@ impl PluginStore {
         let dir = self.root.join(id);
         if dir.exists() {
             fs::remove_dir_all(&dir).context("could not remove the plugin folder")?;
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            state.installed.remove(id);
+            crate::storage::remove(&dir.join(DATA_DIR).join("storage.json"))?;
         }
         if state.plugins.remove(id).is_some() {
             self.save_state(&state)?;
@@ -613,6 +700,8 @@ fn read_archive_entry(
 fn read_candidate_wasm(candidate: &Candidate) -> Result<Vec<u8>> {
     let entry = &candidate.manifest.entry;
     match &candidate.source {
+        #[cfg(target_family = "wasm")]
+        Source::Catalog => bail!("Catalog components are loaded in the browser"),
         Source::Folder(dir) => read_limited(
             &dir.join(entry.split('/').collect::<PathBuf>()),
             MAX_WASM_BYTES,

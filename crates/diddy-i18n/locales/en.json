@@ -2923,6 +2923,7 @@
     "Plugins are unavailable on this system.": "Plugins are unavailable on this system.",
     "Diddy cannot tell which plugins were on, so those you installed are off. They can be switched on again once this is solved: {{reason}}": "Diddy cannot tell which plugins were on, so those you installed are off. They can be switched on again once this is solved: {{reason}}",
     "No plugins installed. Plugins add slash commands and react to messages.": "No plugins installed. Plugins add slash commands and react to messages.",
+    "The operator of this site prepares the plugins listed here. Review their permissions before installing one.": "The operator of this site prepares the plugins listed here. Review their permissions before installing one.",
     "Choose folder": "Choose folder",
     "Choose file": "Choose file",
     "A folder with plugin.json and the plugin's .wasm file.": "A folder with plugin.json and the plugin's .wasm file.",

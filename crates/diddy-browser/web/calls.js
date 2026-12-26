@@ -222,6 +222,7 @@ export class BrowserCall {
   // play a soundboard clip. A late permission prompt must never undo a mute.
   configure(next) {
     if (this.closed) return;
+    if (!next.system && this.config.system) this.stopShareAudio();
     this.config = next;
     this.mix();
     const constraints = {...next.voice};
@@ -299,6 +300,15 @@ export class BrowserCall {
     }
   }
 
+  stopShareAudio() {
+    const local = this.room?.localParticipant;
+    const track = local?.getTrackPublication("screen_share_audio")?.track;
+    if (track) {
+      track.stop();
+      void local.unpublishTrack(track).catch(() => {});
+    }
+  }
+
   async setVideo(kind, value) {
     const room = this.room;
     if (!room || this.closed) throw new Error("The call is not connected");
@@ -308,8 +318,10 @@ export class BrowserCall {
     const publication = kind === "cameraRequest"
       ? await local.setCameraEnabled(Boolean(value), {deviceId:this.config.camera || undefined})
       : await local.setScreenShareEnabled(Boolean(value), {
-          audio:this.config.system, video:{frameRate:value || 15},
+          audio:Boolean(this.config.system), systemAudio:this.config.system ? "include" : "exclude",
+          selfBrowserSurface:"exclude", video:{frameRate:value || 15},
         });
+    if (kind === "shareRequest" && !this.config.system) this.stopShareAudio();
     // The device picker may finish after a leave or a second click.
     if (value && (this.closed || room !== this.room || this[kind] !== token)) {
       publication?.track?.stop();
@@ -385,7 +397,7 @@ globalThis.diddyMedia = async (action, data) => {
       return call.mix();
     case "flags": {
       const local = room?.localParticipant;
-      return Number(call.denied ?? false) | (local?.getTrackPublication("screen_share_audio") ? 2 : 0) |
+      return Number(call.denied ?? false) | (call.config.system && local?.getTrackPublication("screen_share_audio")?.track?.mediaStreamTrack?.readyState === "live" ? 2 : 0) |
         (local?.isCameraEnabled ? 4 : 0) | (local?.isScreenShareEnabled ? 8 : 0);
     }
     case "camera": return call.setVideo("cameraRequest", value);
