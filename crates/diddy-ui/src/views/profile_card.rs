@@ -508,6 +508,8 @@ pub struct ProfileCard {
     state: Entity<AppState>,
     /// What the opener knew about the user; shown until the profile arrives.
     user: UserRef,
+    /// Keeps the user's presence current while the card is open.
+    _watched: Rc<[String]>,
     /// The room the card was opened in: moderation and power apply there.
     room_id: Option<String>,
     focus: FocusHandle,
@@ -583,11 +585,14 @@ impl ProfileCard {
             })
             .detach();
         }
+        let watched: Rc<[String]> = (!own).then(|| user.id.clone()).into_iter().collect();
+        state.update(cx, |state, cx| state.watch_presence(&watched, cx));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut this = Self {
             state,
             user,
+            _watched: watched,
             room_id,
             focus,
             click,

@@ -472,22 +472,6 @@ fn rooms_below<'a>(
     below
 }
 
-/// Partners of direct chats whose presence has not been asked for yet, each
-/// once: the room list shows it on their avatar, and sliding sync does not
-/// deliver presence by itself.
-pub fn dm_presence_to_request<'a>(
-    rooms: &'a [RoomSummary],
-    requested: &HashSet<String>,
-) -> Vec<&'a str> {
-    let mut seen = HashSet::new();
-    rooms
-        .iter()
-        .filter(|room| room.is_direct)
-        .filter_map(|room| room.dm_user_id.as_deref())
-        .filter(|user_id| !requested.contains(*user_id) && seen.insert(*user_id))
-        .collect()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmptyList {
     /// "No Rooms", with Create Room and Explore Community Rooms.
@@ -992,30 +976,6 @@ mod tests {
             ),
         ];
         (rooms, spaces)
-    }
-
-    #[test]
-    fn asks_once_for_each_dm_partners_presence() {
-        let mut rooms = vec![
-            room("!dm1", &[], true, (0, 0)),
-            room("!dm2", &[], true, (0, 0)),
-            room("!dm3", &[], true, (0, 0)),
-            room("!group", &[], false, (0, 0)),
-            room("!dm4", &[], true, (0, 0)),
-        ];
-        rooms[0].dm_user_id = Some("@a:x".into());
-        rooms[1].dm_user_id = Some("@b:x".into());
-        // A second chat with the same person.
-        rooms[2].dm_user_id = Some("@a:x".into());
-        rooms[3].dm_user_id = Some("@c:x".into());
-        // No partner known (everyone left).
-        rooms[4].dm_user_id = None;
-        assert_eq!(
-            dm_presence_to_request(&rooms, &HashSet::new()),
-            ["@a:x", "@b:x"]
-        );
-        let requested = HashSet::from(["@a:x".to_owned()]);
-        assert_eq!(dm_presence_to_request(&rooms, &requested), ["@b:x"]);
     }
 
     #[test]

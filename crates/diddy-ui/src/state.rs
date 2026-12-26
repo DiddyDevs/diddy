@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use web_time::{Duration, Instant};
 
@@ -20,7 +20,9 @@ use crate::call_state::{self, CallOver, CallUiState, SessionChange, over_text};
 use crate::components::IdleTracker;
 use crate::desktop::{self, Alert};
 use crate::idle;
+use crate::membership_model::{Standing, standing};
 use crate::phone_alerts;
+use crate::presence_watch::{self, PresenceWatch};
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::search_model::SearchScope;
@@ -89,8 +91,11 @@ pub struct AppState {
     profile_recency: Recency<String>,
     /// When each profile was last asked for, so rendering does not ask again.
     profile_requests: HashMap<String, Instant>,
-    /// Direct-chat partners whose presence has been asked for this session.
-    presence_requests: HashSet<String>,
+    presence_watch: PresenceWatch,
+    /// People whose presence open panels and cards show, while those live.
+    watched_people: Vec<Weak<[String]>>,
+    /// What the times of `presence_watch` count from.
+    started: Instant,
     /// MXC URI of the user's own avatar, fetched after signing in.
     pub own_avatar_url: Option<String>,
     pub selected_room: Option<String>,
@@ -269,15 +274,10 @@ fn invite_notification(count: usize) -> (String, String) {
     )
 }
 
-/// Idle and Do Not Disturb still count as online in the member list.
-pub(crate) fn member_online(presence: Presence) -> bool {
-    presence != Presence::Invisible
-}
-
 /// The first known presence can enable the offline section, even if the
 /// person is invisible.
-fn member_group_changed(previous: Option<Presence>, next: Presence) -> bool {
-    previous.map(member_online) != Some(member_online(next))
+fn member_group_changed(previous: Option<&UserPresence>, next: &UserPresence) -> bool {
+    previous.map(standing) != Some(standing(next))
 }
 
 const MAX_STATE_BATCH: usize = 64;
@@ -405,7 +405,9 @@ impl AppState {
             profiles: HashMap::new(),
             profile_recency: Recency::default(),
             profile_requests: HashMap::new(),
-            presence_requests: HashSet::new(),
+            presence_watch: PresenceWatch::default(),
+            watched_people: Vec::new(),
+            started: Instant::now(),
             own_avatar_url: None,
             selected_room: None,
             space_room: None,
@@ -1043,25 +1045,77 @@ impl AppState {
         .detach();
     }
 
-    /// Asks once for the presence of every new direct-chat partner, for the
-    /// badge on their avatar in the room list. Updates arrive as presence
-    /// events afterwards.
-    fn request_dm_presence(&mut self, cx: &mut Context<Self>) {
-        let new: Vec<String> = rail::dm_presence_to_request(&self.rooms, &self.presence_requests)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if new.is_empty() {
+    /// Keeps the presence of `people` current for as long as the caller keeps
+    /// the list.
+    pub fn watch_presence(&mut self, people: &Rc<[String]>, cx: &mut Context<Self>) {
+        self.watched_people.push(Rc::downgrade(people));
+        self.ask_presences(cx);
+    }
+
+    /// Asks for the presence of whoever is due (see [`PresenceWatch`]). Nobody
+    /// is while nobody looks at Diddy or the server cannot be reached.
+    fn ask_presences(&mut self, cx: &mut Context<Self>) {
+        self.watched_people.retain(|list| list.strong_count() > 0);
+        if self.idle.away()
+            || cx.windows().is_empty()
+            || self.sync != SyncState::Running
+            || self.session_expired
+            || !matches!(self.session, SessionState::LoggedIn { .. })
+        {
             return;
         }
-        self.presence_requests.extend(new.iter().cloned());
-        let requests = self.core.request_presences(new);
-        crate::spawn_request(cx, async move {
-            if let Err(err) = requests.await {
+        let lists: Vec<Rc<[String]>> = self
+            .watched_people
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let watched: Vec<&str> = lists
+            .iter()
+            .flat_map(|list| list.iter().map(String::as_str))
+            .collect();
+        let partners = presence_watch::direct_partners(&self.rooms);
+        let now = self.started.elapsed();
+        let Some(round) = self.presence_watch.next(now, &watched, &partners) else {
+            return;
+        };
+        tracing::debug!("asking for {} presences", round.people.len());
+        let request = self.core.request_presences(round.people.clone());
+        let request = crate::spawn_request(cx, request);
+        cx.spawn(async move |this, cx| {
+            let refused = request.await.unwrap_or_else(|err| {
                 tracing::debug!("asking for presences failed: {err:#}");
-            }
+                Vec::new()
+            });
+            this.update(cx, |this, cx| {
+                if this.presence_watch.finished(&round, &refused) {
+                    this.presence_generation += 1;
+                    if let Some(user_id) = refused.into_iter().next() {
+                        cx.emit(StateChange::Presence(user_id));
+                    }
+                }
+                // Those who did not fit into this round.
+                this.ask_presences(cx);
+            })
+            .ok();
         })
         .detach();
+    }
+
+    /// What is known about a member being there, for the member list. The
+    /// user counts as offline only while invisible.
+    pub(crate) fn standing(&self, user_id: &str) -> Standing {
+        if self.own_user_id() == Some(user_id) {
+            return if self.own_presence.presence == Presence::Invisible {
+                Standing::Offline
+            } else {
+                Standing::Online
+            };
+        }
+        match self.presences.get(user_id) {
+            Some(presence) => standing(presence),
+            None if self.presence_watch.refused(user_id) => Standing::Untold,
+            None => Standing::Unknown,
+        }
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -1536,6 +1590,7 @@ impl AppState {
         self.idle
             .set_system_idle(system_idle.map(|idle| idle && !in_call));
         self.report_idle(now, cx);
+        self.ask_presences(cx);
     }
 
     fn report_idle(&mut self, now: Instant, cx: &mut Context<Self>) {
@@ -1802,7 +1857,7 @@ impl AppState {
                     self.profiles.clear();
                     self.profile_recency.clear();
                     self.profile_requests.clear();
-                    self.presence_requests.clear();
+                    self.presence_watch.restart();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
                     self.notification_defaults = None;
@@ -1956,7 +2011,7 @@ impl AppState {
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
                 }
-                self.request_dm_presence(cx);
+                self.ask_presences(cx);
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;
@@ -2081,7 +2136,7 @@ impl AppState {
                     .announce(version, notes_url, asset, &skipped, false);
             }
             CoreEvent::OwnPresence(settings) => {
-                if member_group_changed(Some(self.own_presence.presence), settings.presence) {
+                if self.own_presence.presence != settings.presence {
                     self.presence_generation += 1;
                 }
                 self.own_presence = settings;
@@ -2094,11 +2149,13 @@ impl AppState {
             CoreEvent::Presence(presence) => {
                 let user_id = presence.user_id.clone();
                 let known = self.presences.get(&user_id);
-                if member_group_changed(known.map(|p| p.state), presence.state) {
+                if member_group_changed(known, &presence) {
                     self.presence_generation += 1;
                 }
                 let unchanged =
                     known.is_some_and(|known| presence_shows_the_same(known, &presence));
+                self.presence_watch
+                    .answered(self.started.elapsed(), &presence);
                 self.presences.insert(user_id.clone(), presence);
                 self.presence_recency.insert(user_id.clone());
                 if self.presence_recency.len() > MAX_CACHED_PRESENCES {
@@ -2108,7 +2165,7 @@ impl AppState {
                         .evict(MAX_CACHED_PRESENCES, |id| protected.contains(id))
                     {
                         self.presences.remove(&victim);
-                        self.presence_requests.remove(&victim);
+                        self.presence_watch.forget(&victim);
                     }
                 }
                 if !unchanged {
@@ -2317,13 +2374,22 @@ mod tests {
     #[test]
     fn only_knownness_and_visibility_change_member_groups() {
         use Presence::*;
-        assert!(member_group_changed(None, Invisible));
-        assert!(member_group_changed(None, Online));
-        assert!(member_group_changed(Some(Invisible), Idle));
-        assert!(member_group_changed(Some(DoNotDisturb), Invisible));
-        assert!(!member_group_changed(Some(Invisible), Invisible));
-        assert!(!member_group_changed(Some(Online), Idle));
-        assert!(!member_group_changed(Some(Idle), DoNotDisturb));
+        let person = |state| UserPresence {
+            user_id: "@ada:example.org".into(),
+            state,
+            status_msg: None,
+            last_active_ago: Some(1),
+        };
+        let changed = |previous: Option<Presence>, next| {
+            member_group_changed(previous.map(person).as_ref(), &person(next))
+        };
+        assert!(changed(None, Invisible));
+        assert!(changed(None, Online));
+        assert!(changed(Some(Invisible), Idle));
+        assert!(changed(Some(DoNotDisturb), Invisible));
+        assert!(!changed(Some(Invisible), Invisible));
+        assert!(!changed(Some(Online), Idle));
+        assert!(!changed(Some(Idle), DoNotDisturb));
     }
 
     fn typing(typing: bool) -> CoreEvent {

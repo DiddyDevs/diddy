@@ -479,6 +479,11 @@ impl IdleTracker {
         self.input_since_system = true;
     }
 
+    /// Whether the user is away, as last reported.
+    pub fn away(&self) -> bool {
+        self.reported
+    }
+
     /// The new idle state, if it differs from what was last reported. Nothing
     /// is reported while signed out; a user who is already away when the
     /// session starts is reported on the first call after it.

@@ -20,7 +20,9 @@ use crate::icons::Icon;
 use crate::members_page_model::{
     UnbanRights, count_label, member_detail, show_more_label, visible_count,
 };
-use crate::membership_model::{MemberList, MemberQuery, MemberRow, member_rows, no_members_label};
+use crate::membership_model::{
+    MemberList, MemberQuery, MemberRow, Standing, member_rows, no_members_label,
+};
 use crate::native::FieldKind;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -133,7 +135,7 @@ impl RoomSettingsDialog {
         };
         // Presence is not shown here, so nobody is grouped as offline.
         self.members.list = Rc::new(member_rows(&list.members, &list.power_tags, &query, |_| {
-            None
+            Standing::Unknown
         }));
         cx.notify();
     }
