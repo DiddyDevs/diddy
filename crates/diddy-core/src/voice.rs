@@ -2,7 +2,7 @@ use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::attachment::{AttachmentInfo, BaseAudioInfo};
-use matrix_sdk::ruma::{EventId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, UInt};
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 
 use crate::media_message::{MediaKind, check_upload_size, kind_for_mime};
@@ -192,22 +192,26 @@ pub fn voice_info(clip: &VoiceClip) -> AttachmentInfo {
 
 impl Core {
     /// Uploads a recorded clip and sends it as a voice message, encrypted in
-    /// encrypted rooms and as a reply to `reply_to` if given. Like other
-    /// attachments it shows up as a local echo with upload progress.
+    /// encrypted rooms and as a reply to `reply_to` if given, into the open
+    /// thread `thread_root` or the room. Like other attachments it shows up as a
+    /// local echo with upload progress.
     pub fn send_voice_message(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         clip: VoiceClip,
         reply_to: Option<String>,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let room_id = RoomId::parse(&room_id)?;
+            // Before the first wait: the thread may be closed meanwhile.
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let in_reply_to = reply_to.map(EventId::parse).transpose()?;
             check_clip(&clip)?;
             let max = core.max_upload_size().await.ok().flatten();
             check_upload_size(clip.bytes.len() as u64, max)?;
-            let (timeline, _) = core.timeline_for(&room_id).await?;
             if let Some(event_id) = &in_reply_to {
                 look_up(timeline.room(), event_id).await?;
             }

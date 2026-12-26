@@ -106,7 +106,14 @@ pub fn notice_after_input(
 }
 
 impl VoiceRecorderButton {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // A thread was closed while recording in it.
+        cx.on_release(|this, cx| {
+            if let Phase::Recording(recorder) = std::mem::replace(&mut this.phase, Phase::Idle) {
+                cx.background_spawn(async move { drop(recorder) }).detach();
+            }
+        })
+        .detach();
         Self {
             phase: Phase::Idle,
             room_id: None,
