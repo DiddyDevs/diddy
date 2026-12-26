@@ -13,7 +13,6 @@ use futures_util::StreamExt as _;
 use matrix_sdk::config::StoreConfig;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
-use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
     events::{
@@ -896,9 +895,7 @@ impl Core {
                 Some(room) => room,
                 None => {
                     // Invite only people who exist (#425).
-                    let lookup = client
-                        .send(get_profile::v3::Request::new(user_id.clone()))
-                        .await;
+                    let lookup = crate::other_servers::profile(&client, &user_id).await;
                     let kind = lookup
                         .as_ref()
                         .err()

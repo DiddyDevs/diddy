@@ -221,6 +221,7 @@
     "You are not allowed to join this room. You may have been banned from it.": "You are not allowed to join this room. You may have been banned from it.",
     "You are not allowed to join this room. It may be invite-only, or you may have been banned.": "You are not allowed to join this room. It may be invite-only, or you may have been banned.",
     "No server could be found that knows this room. Use a matrix.to link that includes `via` servers.": "No server could be found that knows this room. Use a matrix.to link that includes `via` servers.",
+    "The server of this room does not answer. Check the address, or try again later.": "The server of this room does not answer. Check the address, or try again later.",
     "Your homeserver does not support this room's version.": "Your homeserver does not support this room's version.",
     "Only members of certain spaces can join this room. Join the space first, or ask for an invite.": "Only members of certain spaces can join this room. Join the space first, or ask for an invite.",
     "Could not join the room: {{reason}}": "Could not join the room: {{reason}}",

@@ -343,6 +343,8 @@ pub(crate) enum JoinRefusal {
     Forbidden,
     /// The server knows nobody who could let us in.
     NoKnownServers,
+    /// The homeserver got no answer from the server that has the room.
+    ServerGone,
     RateLimited,
     UnsupportedVersion,
     /// A restricted room whose condition we do not meet.
@@ -351,13 +353,27 @@ pub(crate) enum JoinRefusal {
 }
 
 impl JoinRefusal {
-    pub(crate) fn classify(kind: Option<&ErrorKind>, description: &str) -> Self {
+    pub(crate) fn of(err: &matrix_sdk::Error) -> Self {
+        let status = err
+            .as_client_api_error()
+            .map(|error| error.status_code.as_u16());
+        Self::classify(err.client_api_error_kind(), status, &err.to_string())
+    }
+
+    pub(crate) fn classify(
+        kind: Option<&ErrorKind>,
+        status: Option<u16>,
+        description: &str,
+    ) -> Self {
         // Synapse reports this as `M_UNKNOWN` or `M_NOT_FOUND`.
         if description
             .to_ascii_lowercase()
             .contains("no known servers")
         {
             return Self::NoKnownServers;
+        }
+        if matches!(status, Some(502 | 504)) {
+            return Self::ServerGone;
         }
         match kind {
             Some(ErrorKind::NotFound) => Self::NotFound,
@@ -387,6 +403,7 @@ impl JoinRefusal {
                 None => t!("You are not allowed to join this room. It may be invite-only, or you may have been banned.").into(),
             },
             Self::NoKnownServers => t!("No server could be found that knows this room. Use a matrix.to link that includes `via` servers.").into(),
+            Self::ServerGone => t!("The server of this room does not answer. Check the address, or try again later.").into(),
             Self::RateLimited => t!("The server asks you to slow down. Try again in a moment.").into(),
             Self::UnsupportedVersion => {
                 t!("Your homeserver does not support this room's version.").into()
@@ -648,7 +665,7 @@ mod tests {
     #[test]
     fn join_refusals_are_classified() {
         use JoinRefusal::*;
-        let classify = |kind: ErrorKind| JoinRefusal::classify(Some(&kind), "boom");
+        let classify = |kind: ErrorKind| JoinRefusal::classify(Some(&kind), None, "boom");
         assert_eq!(classify(ErrorKind::NotFound), NotFound);
         assert_eq!(classify(ErrorKind::Forbidden), Forbidden);
         assert_eq!(
@@ -660,11 +677,19 @@ mod tests {
             UnsupportedVersion
         );
         assert_eq!(
-            JoinRefusal::classify(Some(&ErrorKind::Unknown), "No known servers"),
+            JoinRefusal::classify(Some(&ErrorKind::Unknown), Some(502), "No known servers"),
             NoKnownServers
         );
         assert_eq!(
-            JoinRefusal::classify(None, "timed out"),
+            JoinRefusal::classify(
+                Some(&ErrorKind::Unknown),
+                Some(502),
+                "Failed to fetch alias"
+            ),
+            ServerGone
+        );
+        assert_eq!(
+            JoinRefusal::classify(None, None, "timed out"),
             Other("timed out".into())
         );
     }

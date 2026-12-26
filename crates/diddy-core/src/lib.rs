@@ -66,6 +66,7 @@ pub mod notify_modes;
 pub mod oauth;
 pub mod onboarding;
 pub mod options_rooms;
+mod other_servers;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
