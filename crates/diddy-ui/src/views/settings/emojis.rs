@@ -18,6 +18,7 @@ use super::layout::Screen;
 use super::phone::Ask;
 use crate::components::{IconButton, InputEvent, TextInput, icon};
 use crate::icons::Icon;
+use crate::name_search::folded;
 use crate::native::{FieldKind, Haptic, haptic};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, img};
@@ -843,11 +844,9 @@ fn matching_rooms<'a>(
     rooms: impl Iterator<Item = (&'a str, &'a str)>,
     query: &str,
 ) -> Vec<(String, String)> {
-    let query = query.trim().to_lowercase();
+    let query = folded(query.trim());
     rooms
-        .filter(|(name, id)| {
-            name.to_lowercase().contains(&query) || id.to_lowercase().contains(&query)
-        })
+        .filter(|(name, id)| folded(name).contains(&query) || folded(id).contains(&query))
         .take(10)
         .map(|(name, id)| (name.to_owned(), id.to_owned()))
         .collect()

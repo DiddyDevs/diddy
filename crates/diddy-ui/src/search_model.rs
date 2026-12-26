@@ -8,6 +8,7 @@ use diddy_core::{
     MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults, SpaceSummary,
 };
 
+use crate::name_search::{folded, ranges_of};
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 
 /// Whether Escape in a search page's field clears the search instead of
@@ -45,7 +46,7 @@ impl SwitchKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchQuery {
     pub kind: Option<SwitchKind>,
-    /// Trimmed and lowercased; empty lists the recent entries.
+    /// Trimmed and [`folded`]; empty lists the recent entries.
     pub text: String,
 }
 
@@ -60,7 +61,7 @@ pub fn parse_switch_query(input: &str) -> SwitchQuery {
     };
     SwitchQuery {
         kind,
-        text: text.trim().to_lowercase(),
+        text: folded(text.trim()),
     }
 }
 
@@ -462,9 +463,9 @@ struct MatchScore {
     shorter: std::cmp::Reverse<usize>,
 }
 
-/// `None` if `target` does not contain `query` (lowercase).
+/// `None` if `target` does not contain `query` ([`folded`]).
 fn match_score(target: &str, query: &str) -> Option<MatchScore> {
-    let target = target.to_lowercase();
+    let target = folded(target);
     let mut best: Option<MatchScore> = None;
     for (at, _) in target.match_indices(query) {
         let before = target[..at].chars().next_back();
@@ -481,29 +482,16 @@ fn match_score(target: &str, query: &str) -> Option<MatchScore> {
     best
 }
 
-/// Byte ranges of `text` that contain one of `needles`, case-insensitively,
-/// sorted and merged, for marking matches.
+/// Byte ranges of `text` that contain one of `needles`, compared as names are
+/// ([`crate::name_search`]), sorted and merged, for marking matches.
 pub fn match_ranges<'a>(
     text: &str,
     needles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Range<usize>> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let folded: Vec<char> = chars.iter().map(|(_, c)| fold(*c)).collect();
-    let mut ranges = Vec::new();
-    for needle in needles {
-        let needle: Vec<char> = needle.chars().map(fold).collect();
-        if needle.is_empty() || needle.len() > folded.len() {
-            continue;
-        }
-        for start in 0..=folded.len() - needle.len() {
-            if folded[start..start + needle.len()] == needle[..] {
-                let end = start + needle.len();
-                let from = chars[start].0;
-                let to = chars.get(end).map_or(text.len(), |(at, _)| *at);
-                ranges.push(from..to);
-            }
-        }
-    }
+    let mut ranges: Vec<Range<usize>> = needles
+        .into_iter()
+        .flat_map(|needle| ranges_of(text, needle))
+        .collect();
     ranges.sort_by_key(|range| (range.start, range.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
     for range in ranges {
@@ -513,15 +501,6 @@ pub fn match_ranges<'a>(
         }
     }
     merged
-}
-
-/// Lowercases one character to one character, so indices stay aligned.
-fn fold(c: char) -> char {
-    let mut lower = c.to_lowercase();
-    match (lower.next(), lower.next()) {
-        (Some(single), None) => single,
-        _ => c,
-    }
 }
 
 /// Moves the keyboard selection of a list of `len` entries by `delta`,
@@ -1126,6 +1105,15 @@ mod tests {
             names(&results),
             ["rust", "The Rust room", "Rustaceans", "Trust and safety"]
         );
+    }
+
+    #[test]
+    fn names_are_found_without_their_accents_and_lettering() {
+        for (name, typed) in [("Café", "CAFE"), ("Cafe", "café"), ("𝓖𝓪𝓻𝓭𝓮𝓷", "garden")]
+        {
+            let query = parse_switch_query(typed);
+            assert!(match_score(name, &query.text).is_some_and(|score| score.whole_word));
+        }
     }
 
     #[test]
