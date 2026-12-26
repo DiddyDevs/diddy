@@ -4,7 +4,7 @@ use diddy_i18n::{t, tc};
 use std::collections::HashMap;
 use web_time::{Duration, Instant};
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
 use crate::presence::Presence;
 
@@ -537,7 +537,9 @@ impl DiddyProfile {
         if let Some(version) = &self.client_version {
             out.insert("clientVersion".into(), Value::from(version.clone()));
         }
-        Value::Object(out)
+        let mut out = Value::Object(out);
+        whole_numbers(&mut out);
+        out
     }
 
     /// The colour the name is drawn in, if the user chose one.
@@ -638,13 +640,21 @@ fn parse_name_style(raw: &Value) -> Option<NameStyle> {
     (!out.is_empty()).then_some(out)
 }
 
-fn parse_image_pos(raw: &Value) -> Option<ImagePos> {
+/// The exact zoom of an [`ImagePos`], see [`whole_numbers`].
+const ZOOM_PERCENT: &str = "zoomPercent";
+
+pub(crate) fn parse_image_pos(raw: &Value) -> Option<ImagePos> {
     let raw = raw.as_object()?;
     let num = |key: &str| raw.get(key)?.as_f64().filter(|n| n.is_finite());
+    let zoom = num("zoom")?;
+    // Another client may have changed `zoom` and left the exact one behind.
+    let exact = num(ZOOM_PERCENT)
+        .map(|percent| percent / 100.)
+        .filter(|exact| exact.round() == zoom);
     Some(ImagePos {
         x: num("x")?.clamp(0., 100.),
         y: num("y")?.clamp(0., 100.),
-        zoom: num("zoom")?.clamp(1., 3.),
+        zoom: exact.unwrap_or(zoom).clamp(1., 3.),
     })
 }
 
@@ -716,13 +726,46 @@ fn parse_activity(raw: &Value) -> Option<Activity> {
     })
 }
 
-/// Integral angles are written as integers, like JavaScript's `JSON.stringify`.
-fn number(n: f64) -> Value {
-    if n.fract() == 0. && n.abs() < 1e15 {
-        Value::from(n as i64)
-    } else {
-        Number::from_f64(n).map_or(Value::Null, Value::Number)
+/// The largest whole number an event may hold.
+const MAX_EVENT_NUMBER: f64 = 9_007_199_254_740_991.;
+
+/// Rounds every number in what becomes an event: the events of a room may
+/// hold only whole ones, and a homeserver refuses the whole event over a
+/// `1.5`, or a `2.0`.
+///
+/// A picture's zoom is too coarse for that, so the exact one goes next to it,
+/// in percent. The previous client reads only `zoom`.
+fn whole_numbers(value: &mut Value) {
+    match value {
+        Value::Number(number) => {
+            if !number.is_i64()
+                && !number.is_u64()
+                && let Some(n) = number.as_f64()
+            {
+                *value = Value::from(n.round().clamp(-MAX_EVENT_NUMBER, MAX_EVENT_NUMBER) as i64);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(whole_numbers),
+        Value::Object(map) => {
+            let zoom = map.get("zoom").and_then(Value::as_f64);
+            if let Some(zoom) = zoom.filter(|zoom| zoom.fract() != 0.) {
+                map.insert(ZOOM_PERCENT.into(), Value::from(zoom * 100.));
+            }
+            map.values_mut().for_each(whole_numbers);
+        }
+        _ => {}
     }
+}
+
+/// A picture's visible part as it is stored, for [`parse_image_pos`].
+pub(crate) fn image_pos_json(pos: ImagePos) -> Value {
+    let mut out = serde_json::json!({
+        "x": pos.x.clamp(0., 100.),
+        "y": pos.y.clamp(0., 100.),
+        "zoom": pos.zoom.clamp(1., 3.),
+    });
+    whole_numbers(&mut out);
+    out
 }
 
 fn name_style_json(style: &NameStyle) -> Value {
@@ -738,7 +781,7 @@ fn name_style_json(style: &NameStyle) -> Value {
         value.insert("from".into(), Value::from(gradient.from.clone()));
         value.insert("to".into(), Value::from(gradient.to.clone()));
         if let Some(angle) = gradient.angle {
-            value.insert("angle".into(), number(angle));
+            value.insert("angle".into(), Value::from(angle));
         }
         out.insert("gradient".into(), Value::Object(value));
     }
@@ -767,13 +810,10 @@ fn card_json(card: &CardStyle) -> Value {
         }
     }
     if let Some(angle) = card.angle {
-        out.insert("angle".into(), number(angle));
+        out.insert("angle".into(), Value::from(angle));
     }
     if let (Some(pos), Some(_)) = (&card.banner_pos, &card.banner_mxc) {
-        out.insert(
-            "bannerPos".into(),
-            serde_json::json!({ "x": number(pos.x), "y": number(pos.y), "zoom": number(pos.zoom) }),
-        );
+        out.insert("bannerPos".into(), image_pos_json(*pos));
     }
     Value::Object(out)
 }
@@ -1606,7 +1646,63 @@ mod tests {
     fn writing_back_keeps_everything_the_old_client_wrote() {
         let sample = old_client_sample();
         let written = DiddyProfile::from_json(&sample).unwrap().to_json();
-        assert_eq!(written, sample);
+        let mut expected = sample;
+        expected["card"]["bannerPos"] = json!({ "x": 50, "y": 20, "zoom": 2, "zoomPercent": 150 });
+        assert_eq!(written, expected);
+    }
+
+    /// Synapse refuses the event otherwise: "Bad JSON value: float".
+    #[test]
+    fn only_whole_numbers_are_written() {
+        let profile = DiddyProfile::from_json(&json!({
+            "v": 1,
+            "nameStyle": { "gradient": { "from": "#112233", "to": "#445566", "angle": 12.5 } },
+            "card": {
+                "from": "#112233", "angle": 90.0, "bannerMxc": "mxc://example.org/a",
+                "bannerPos": { "x": 12.3, "y": 0.0, "zoom": 2.0 },
+            },
+            "nameplate": {
+                "imageMxc": "mxc://example.org/b",
+                "imagePos": { "x": 33.33, "y": 66.67, "zoom": 1.25 },
+            },
+            "effect": { "layers": [{ "mxc": "mxc://example.org/c", "start": 0.0, "w": 1e300 }] },
+        }))
+        .unwrap();
+        let written = profile.to_json();
+        assert_eq!(
+            written,
+            json!({
+                "v": 1,
+                "nameStyle": { "gradient": { "from": "#112233", "to": "#445566", "angle": 13 } },
+                "card": {
+                    "from": "#112233", "angle": 90, "bannerMxc": "mxc://example.org/a",
+                    "bannerPos": { "x": 12, "y": 0, "zoom": 2 },
+                },
+                "nameplate": {
+                    "imageMxc": "mxc://example.org/b",
+                    "imagePos": { "x": 33, "y": 67, "zoom": 1, "zoomPercent": 125 },
+                },
+                "effect": { "layers": [
+                    { "mxc": "mxc://example.org/c", "start": 0, "w": 9_007_199_254_740_991_i64 },
+                ] },
+            })
+        );
+        // What is written once stays as it is.
+        let read = DiddyProfile::from_json(&written).unwrap();
+        assert_eq!(read.to_json(), written);
+    }
+
+    #[test]
+    fn the_exact_zoom_survives_whole_numbers() {
+        let zoom = |pos: Value| parse_image_pos(&pos).unwrap().zoom;
+        for exact in [1., 1.01, 1.25, 1.5, 2., 2.49, 2.5, 3.] {
+            let mut pos = json!({ "x": 50, "y": 50, "zoom": exact });
+            whole_numbers(&mut pos);
+            assert_eq!(zoom(pos), exact);
+        }
+        // The previous client changed the zoom and kept what it does not know.
+        let changed = json!({ "x": 50, "y": 50, "zoom": 3, "zoomPercent": 150 });
+        assert_eq!(zoom(changed), 3.);
     }
 
     #[test]
