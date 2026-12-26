@@ -10,6 +10,8 @@ use crate::events::CoreEvent;
 use crate::service::{Core, CoreFuture};
 use crate::settings::Settings;
 
+mod previous;
+
 pub const SETTINGS_SYNC_TYPE: &str = "app.diddy.settings";
 
 /// The shared settings, by their key in `settings.json`.
@@ -98,7 +100,7 @@ pub fn apply_values(settings: &Settings, values: &Values) -> Settings {
 }
 
 /// The usable part of the account's content: synced keys with a plain value
-/// and a positive stamp.
+/// and a positive stamp, and what the previous client changed later.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
     pub values: Values,
@@ -122,6 +124,7 @@ impl Shared {
                 shared.at.insert(key.clone(), ts);
             }
         }
+        previous::read(values, at, &mut shared);
         shared
     }
 }
