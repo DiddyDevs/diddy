@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use tokio::sync::oneshot;
+
 use crate::pcm::{Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32};
 
 const COOLDOWN: Duration = Duration::from_secs(1);
@@ -51,6 +53,21 @@ struct Clip {
     samples: Vec<f32>,
     position: usize,
     local_gain: f32,
+    /// Dropped with the clip, which tells [`ClipPlaying`].
+    _end: oneshot::Sender<()>,
+}
+
+/// A clip that has started.
+#[derive(Debug)]
+pub struct ClipPlaying(oneshot::Receiver<()>);
+
+impl ClipPlaying {
+    /// Waits until nothing of the clip is left: it is over, was stopped or the
+    /// call has ended.
+    pub async fn ended(self) {
+        // Nothing is ever sent.
+        let _ = self.0.await;
+    }
 }
 
 pub(crate) enum PlayError {
@@ -65,7 +82,7 @@ impl SoundboardMix {
         samples: Vec<f32>,
         local_gain: f32,
         now: Instant,
-    ) -> Result<(), PlayError> {
+    ) -> Result<ClipPlaying, PlayError> {
         if self.is_playing() {
             return Err(PlayError::Playing);
         }
@@ -75,12 +92,14 @@ impl SoundboardMix {
         if samples.is_empty() {
             return Err(PlayError::Empty);
         }
+        let (end, playing) = oneshot::channel();
         self.clip = Some(Clip {
             samples,
             position: 0,
             local_gain,
+            _end: end,
         });
-        Ok(())
+        Ok(ClipPlaying(playing))
     }
 
     pub(crate) fn is_playing(&self) -> bool {
@@ -203,6 +222,29 @@ mod tests {
         queue.push(frame, false, start);
         assert!(!queue.holds_mic_audio(start + frame + DRAIN_MARGIN));
         assert_eq!(queue.drained_at(start), start + frame * 2 + DRAIN_MARGIN);
+    }
+
+    #[test]
+    fn a_clip_tells_when_it_is_over() {
+        let over = |playing: &mut ClipPlaying| {
+            playing.0.try_recv() == Err(oneshot::error::TryRecvError::Closed)
+        };
+        let start = Instant::now();
+        let mut mixer = SoundboardMix::default();
+        let Ok(mut playing) = mixer.start(vec![0.5; 4], 1.0, start) else {
+            panic!("the clip did not start");
+        };
+        mixer.mix(&mut [0; 3], &mut [0.0; 3], start);
+        assert!(!over(&mut playing));
+        mixer.mix(&mut [0; 3], &mut [0.0; 3], start);
+        assert!(over(&mut playing));
+
+        let Ok(mut playing) = mixer.start(vec![0.5; 4], 1.0, start + COOLDOWN) else {
+            panic!("the clip did not start");
+        };
+        assert!(!over(&mut playing));
+        mixer.cancel(start + COOLDOWN);
+        assert!(over(&mut playing));
     }
 
     #[test]

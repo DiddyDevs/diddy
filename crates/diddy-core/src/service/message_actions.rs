@@ -19,7 +19,6 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
-use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
@@ -27,7 +26,7 @@ use matrix_sdk_ui::timeline::{
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
+use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
 use crate::outgoing::{Outgoing, text_content};
 use crate::quotes::{self, Loaded};
 use crate::timeline::{NameCache, TimelineUpdate};
@@ -158,10 +157,11 @@ impl Core {
         room_id: String,
         thread_root: Option<String>,
         in_reply_to: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
@@ -179,10 +179,11 @@ impl Core {
         room_id: String,
         thread_root: Option<String>,
         event_id: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
@@ -328,57 +329,15 @@ impl Core {
         })
     }
 
-    /// The ids of the room's pinned events, oldest pin first. Read from the
-    /// local state, or from the server if the state has none yet.
-    pub fn pinned_events(&self, room_id: String) -> CoreFuture<Vec<String>> {
-        let core = self.clone();
-        self.run(async move {
-            let room = core.known_room(&room_id).await?;
-            let ids = match room.pinned_event_ids() {
-                Some(ids) => ids,
-                None => room
-                    .load_pinned_events()
-                    .await
-                    .map_err(crate::tasks::error)?
-                    .unwrap_or_default(),
-            };
-            Ok(ids.into_iter().map(|id| id.to_string()).collect())
-        })
-    }
-
     /// Pins a message (`pin`) or unpins it by sending an updated
-    /// `m.room.pinned_events`. Resolves to the room's pinned event ids after
-    /// the change, oldest pin first.
-    ///
-    /// The pins are read from the server, not from the local state: that only
-    /// learns of our own change with the next sync, so reading it right after
-    /// would show the old pins, and a second change before that sync would
-    /// undo the first.
-    pub fn set_pinned(
-        &self,
-        room_id: String,
-        event_id: String,
-        pin: bool,
-    ) -> CoreFuture<Vec<String>> {
+    /// `m.room.pinned_events`. The pins after that come as [`CoreEvent::Pins`].
+    pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room = core.known_room(&room_id).await?;
-            let event_id = EventId::parse(&event_id)?;
-            let current = room
-                .load_pinned_events()
+            let pins = core.inner.timelines.pins(room.room_id());
+            core.change_pins(&room, &pins, &EventId::parse(&event_id)?, pin)
                 .await
-                .map_err(crate::tasks::error)?
-                .unwrap_or_default();
-            let pinned = match pins_after_change(&current, &event_id, pin) {
-                Some(next) => {
-                    room.send_state_event(RoomPinnedEventsEventContent::new(next.clone()))
-                        .await
-                        .map_err(crate::tasks::error)?;
-                    next
-                }
-                None => current,
-            };
-            Ok(pinned.into_iter().map(|id| id.to_string()).collect())
         })
     }
 
@@ -490,10 +449,11 @@ impl Core {
         &self,
         room_id: String,
         root_event_id: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
             if !timeline.is_threaded() {
                 bail!("not a thread timeline");

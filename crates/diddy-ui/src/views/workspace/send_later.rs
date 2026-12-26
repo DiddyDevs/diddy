@@ -1,5 +1,5 @@
 use diddy_core::scheduled::{Route, RouteChoice, RouteReason, route_explanation};
-use diddy_core::{Mention, ScheduleRequest, ScheduledDraft, ScheduledReply};
+use diddy_core::{ScheduleRequest, ScheduledReply};
 use gpui::prelude::*;
 use gpui::{Entity, Focusable, Pixels, Point, Window};
 
@@ -53,14 +53,34 @@ pub(super) fn fallback_notice(reason: RouteReason, max_delay_ms: Option<u64>) ->
     })
 }
 
+/// What the answer to a request to schedule a message is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterSchedule {
+    /// The user closed the dialog meanwhile: the message is not to go out.
+    TakeBack,
+    /// The dialog waits for it.
+    InDialog,
+    /// The room was left, and the dialog with it, which cancels nothing.
+    Elsewhere,
+}
+
+fn after_schedule(cancelled: bool, shown: bool) -> AfterSchedule {
+    match (cancelled, shown) {
+        (true, _) => AfterSchedule::TakeBack,
+        (false, true) => AfterSchedule::InDialog,
+        (false, false) => AfterSchedule::Elsewhere,
+    }
+}
+
 impl Workspace {
     /// Hooks the bar up to the composer; call once after creating the workspace.
     pub(super) fn init_send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.subscribe_in(
             &self.send_later.bar,
             window,
-            |this, _, ScheduledBarEvent::Edit(draft), window, cx| {
-                this.edit_scheduled(draft.clone(), window, cx)
+            |this, _, ScheduledBarEvent::Edit { room_id, draft }, window, cx| {
+                // The room may have been left meanwhile.
+                this.add_to_draft(room_id, draft.clone().into(), window, cx)
             },
         )
         .detach();
@@ -164,7 +184,8 @@ impl Workspace {
     }
 
     /// Schedules what the composer holds, as an answer to the message being
-    /// replied to, and clears the composer once the core has it.
+    /// replied to, and takes it out of the room's composer once the core has
+    /// it.
     fn schedule_composer(
         &mut self,
         dialog: &Entity<SendLaterDialog>,
@@ -173,10 +194,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+        let Some(room_id) = self.composer_room().map(str::to_owned) else {
             return;
         };
-        let typed = self.composer.read(cx).value().trim().to_owned();
+        let written = self.composer_draft(cx);
+        let typed = written.text.trim().to_owned();
         let body = emoji::replace_shortcodes(&typed, &self.mentions);
         if body.is_empty() || self.attachments.read(cx).has_staged() || self.is_editing() {
             dialog.update(cx, |dialog, cx| {
@@ -207,7 +229,7 @@ impl Workspace {
             .read(cx)
             .core()
             .schedule_message(ScheduleRequest {
-                room_id,
+                room_id: room_id.clone(),
                 message: autocomplete::outgoing(body, self.mentions.clone(), markdown),
                 composer_text: typed,
                 reply,
@@ -217,21 +239,32 @@ impl Workspace {
         let dialog = dialog.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(outcome) => {
-                    this.send_later.dialog = None;
-                    this.mentions.clear();
-                    this.message_ui.mode = ComposerMode::Send;
-                    this.composer
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.stop_typing(cx);
-                    focus::offer(&this.composer.focus_handle(cx), window, cx);
-                    this.send_later.bar.update(cx, |bar, cx| bar.refresh(cx));
-                    this.notice = fallback_notice(outcome.reason, None).map(Into::into);
-                    cx.notify();
-                }
-                Err(err) => {
-                    dialog.update(cx, |dialog, cx| dialog.finish(Some(format!("{err:#}")), cx));
+            this.update_in(cx, |this, window, cx| {
+                let shown = this.send_later.dialog.as_ref() == Some(&dialog);
+                match (after_schedule(dialog.read(cx).cancelled(), shown), result) {
+                    (AfterSchedule::TakeBack, Ok(outcome)) => this.take_back(outcome.key, cx),
+                    (AfterSchedule::TakeBack, Err(_)) => {}
+                    (_, Ok(outcome)) => {
+                        this.forget_sent(&room_id, &written, window, cx);
+                        if shown {
+                            this.send_later.dialog = None;
+                            focus::offer(&this.composer.focus_handle(cx), window, cx);
+                        }
+                        this.send_later.bar.update(cx, |bar, cx| bar.refresh(cx));
+                        this.notice = fallback_notice(outcome.reason, None).map(Into::into);
+                        cx.notify();
+                    }
+                    (AfterSchedule::InDialog, Err(err)) => {
+                        dialog.update(cx, |dialog, cx| dialog.finish(Some(format!("{err:#}")), cx))
+                    }
+                    (AfterSchedule::Elsewhere, Err(err)) => this.set_notice(
+                        diddy_i18n::t!(
+                            "The message was not scheduled: {{error}}",
+                            error = format!("{err:#}")
+                        ),
+                        false,
+                        cx,
+                    ),
                 }
             })
             .ok();
@@ -239,39 +272,46 @@ impl Workspace {
         .detach();
     }
 
-    /// A scheduled message was taken back for editing: its text, the people
-    /// named in it and the message it answers go back into the composer.
-    fn edit_scheduled(
-        &mut self,
-        draft: ScheduledDraft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.mentions
-            .extend(draft.mentions.into_iter().map(Mention::from));
-        if self.composer.read(cx).value().trim().is_empty() {
-            self.composer
-                .update(cx, |input, cx| input.set_value(&draft.text, window, cx));
-        } else {
-            self.composer
-                .update(cx, |input, cx| input.insert(&draft.text, window, cx));
-        }
-        if let Some(reply) = draft.reply
-            && self.message_ui.mode.is_send()
-        {
-            self.message_ui.mode = ComposerMode::Reply {
-                event_id: reply.event_id,
-                sender: reply.sender,
-                sender_id: reply.sender_id,
-                snippet: reply.snippet,
-            };
-        }
-        self.composer.focus_handle(cx).focus(window, cx);
-        cx.notify();
+    /// Cancels a message that was scheduled after the user had closed the
+    /// dialog. Its text still stands where it was written.
+    fn take_back(&mut self, key: String, cx: &mut Context<Self>) {
+        let request = self.state.read(cx).core().cancel_scheduled(key);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if let Err(err) = result {
+                    this.set_notice(
+                        diddy_i18n::t!(
+                            "The message is still scheduled: {{error}}",
+                            error = format!("{err:#}")
+                        ),
+                        false,
+                        cx,
+                    );
+                }
+                this.send_later.bar.update(cx, |bar, cx| bar.refresh(cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The dialog, which fills the whole workspace.
     pub(super) fn send_later_dialog(&self) -> Option<Entity<SendLaterDialog>> {
         self.send_later.dialog.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_closing_the_dialog_takes_the_message_back() {
+        assert_eq!(after_schedule(false, true), AfterSchedule::InDialog);
+        assert_eq!(after_schedule(true, false), AfterSchedule::TakeBack);
+        // A new dialog may be open by then.
+        assert_eq!(after_schedule(true, true), AfterSchedule::TakeBack);
+        assert_eq!(after_schedule(false, false), AfterSchedule::Elsewhere);
     }
 }

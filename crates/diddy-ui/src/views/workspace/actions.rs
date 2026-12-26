@@ -86,7 +86,7 @@ impl Workspace {
         self.members = None;
         self.members_room = None;
         self.custom_emoji.clear();
-        self.custom_emoji_room = None;
+        self.custom_emoji_read = None;
         self.sticker_packs_cache = None;
         self.board = None;
         // What a command did or why a message failed is about the old room.
@@ -171,9 +171,6 @@ impl Workspace {
                         cx,
                     )
                 });
-            }
-            MessageIntent::PinsChanged { room_id, pinned } => {
-                self.pins_changed(room_id, pinned.clone(), cx)
             }
             MessageIntent::ViewReaders(users) => self.open_readers(users.clone(), cx),
         }

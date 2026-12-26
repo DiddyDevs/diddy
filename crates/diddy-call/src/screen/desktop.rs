@@ -10,6 +10,7 @@ use livekit::webrtc::desktop_capturer::{
 use tracing::warn;
 
 use super::{FrameSender, to_i420};
+use crate::CallFailure;
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::share_quality::next_capture;
 use crate::view::{FrameSlot, ShareSource};
@@ -60,7 +61,7 @@ pub(super) fn capture_loop(
     requested: Option<ShareSource>,
     preview: FrameSlot,
     stop: Arc<AtomicBool>,
-    ready: tokio::sync::oneshot::Sender<Result<(), String>>,
+    ready: tokio::sync::oneshot::Sender<Result<(), CallFailure>>,
     failed_tx: tokio::sync::oneshot::Sender<()>,
     watchers: &Watchers,
 ) {
@@ -69,10 +70,7 @@ pub(super) fn capture_loop(
         _ => screen_source_type(),
     };
     let Some(mut capturer) = capturer(kind) else {
-        let _ = ready.send(Err(
-            "Screen capture is not available here (missing permission or display server support)."
-                .into(),
-        ));
+        let _ = ready.send(Err(CallFailure::ScreenCaptureUnavailable));
         return;
     };
 

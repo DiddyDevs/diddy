@@ -27,6 +27,47 @@ pub const AUTO_CREATED_EVENT: &str = "app.diddy.auto_options_rooms";
 const MAX_IDS: usize = 200;
 const MAX_SPACES: usize = 200;
 
+/// How long a change waits before the upkeep runs, so that the changes that
+/// come with it are answered by the same run. The start of the app is one.
+pub const SETTLE: Duration = Duration::from_secs(3);
+
+/// When the upkeep runs: one wait for the changes that come close together,
+/// and never two runs at a time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunSchedule {
+    waiting: bool,
+    running: bool,
+    /// A run was due while one was under way.
+    again: bool,
+}
+
+impl RunSchedule {
+    /// Something changed. `true`: wait [`SETTLE`], then call [`Self::due`].
+    pub fn changed(&mut self) -> bool {
+        !std::mem::replace(&mut self.waiting, true)
+    }
+
+    /// That wait is over. `true`: start a run now.
+    pub fn due(&mut self) -> bool {
+        self.waiting = false;
+        self.start()
+    }
+
+    /// A run is wanted now. `true`: start it; otherwise it follows the one
+    /// under way.
+    pub fn start(&mut self) -> bool {
+        let busy = std::mem::replace(&mut self.running, true);
+        self.again |= busy;
+        !busy
+    }
+
+    /// The run is over. `true`: start the next one now.
+    pub fn finished(&mut self) -> bool {
+        self.running = false;
+        std::mem::take(&mut self.again) && self.start()
+    }
+}
+
 /// Rooms are only created a while after the start, at a random moment: when
 /// two devices start together, the first one's claim reaches the other one
 /// before it looks.
@@ -439,6 +480,23 @@ mod tests {
         assert_eq!(join_via(&options), ["example.org"]);
         options.via = vec!["matrix.org".into()];
         assert_eq!(join_via(&options), ["matrix.org"]);
+    }
+
+    #[test]
+    fn changes_that_come_together_make_one_run() {
+        let mut schedule = RunSchedule::default();
+        assert!(schedule.changed());
+        assert!(!schedule.changed());
+        assert!(schedule.due());
+        assert!(!schedule.finished());
+
+        // One that arrives during a run is answered after it.
+        assert!(schedule.start());
+        assert!(schedule.changed());
+        assert!(!schedule.due());
+        assert!(!schedule.start());
+        assert!(schedule.finished());
+        assert!(!schedule.finished());
     }
 
     #[test]

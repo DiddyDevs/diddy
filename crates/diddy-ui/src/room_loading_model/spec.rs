@@ -77,6 +77,8 @@ impl State {
             Again::Nothing => {}
             Again::Open => self.open_live(false),
             Again::Older => self.fill(),
+            // Newer messages are never asked for here.
+            Again::Newer => {}
         }
     }
 

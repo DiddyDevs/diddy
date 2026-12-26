@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "invites-renamed-invite-keeps-its-tab"
+file = "inbox_model.rs"
+find = "self.invites == invites"
+plant = "self.is_for(invites.iter().map(|invite| &invite.room_id))"
+rule = "in the end names and senders decide the tabs"
+
+[[bug]]
+name = "invites-details-do-not-move-an-invite"
+file = "inbox_model.rs"
+find = "self.details.get(&invite.room_id)"
+plant = "None"
+rule = "every invite is in the tab that what is known gives it"
+
+[[bug]]
+name = "invites-late-details-taken-over"
+file = "inbox_model.rs"
+find = "!self.is_for(rooms.iter())"
+plant = "rooms.is_empty()"
+rule = "an answer for other rooms changes nothing"

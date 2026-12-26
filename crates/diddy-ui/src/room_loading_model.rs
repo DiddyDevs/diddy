@@ -50,6 +50,8 @@ pub enum Again {
     Open,
     /// Ask for older messages with [`Loading::start_older`].
     Older,
+    /// Ask for newer messages with [`Loading::start_newer`].
+    Newer,
 }
 
 /// What stands where the messages belong.
@@ -255,9 +257,13 @@ impl Loading {
         if matches!(self.stage, Stage::Failed(_)) {
             return Again::Open;
         }
-        let older = self.older == Page::Failed;
+        let again = match (self.older, self.newer) {
+            (Page::Failed, _) => Again::Older,
+            (_, Page::Failed) => Again::Newer,
+            _ => Again::Nothing,
+        };
         self.scrolled();
-        if older { Again::Older } else { Again::Nothing }
+        again
     }
 
     /// Whether the messages are there and follow the room.
@@ -303,9 +309,12 @@ impl Loading {
         if let Stage::Failed(why) = &self.stage {
             return Some((LoadFailure::Open, Some(why)));
         }
-        let pages = [self.older, self.newer];
-        (pages.contains(&Page::Failed) && !self.reached_start && !self.loads_older())
-            .then_some((LoadFailure::History, None))
+        let page = match (self.older, self.newer) {
+            (Page::Failed, _) if !self.reached_start => LoadFailure::History,
+            (_, Page::Failed) => LoadFailure::Newer,
+            _ => return None,
+        };
+        Some((page, None))
     }
 
     /// What to show, with or without a `visible` message.
@@ -382,6 +391,22 @@ mod tests {
             Some((LoadFailure::Open, Some("offline")))
         );
         assert_eq!(loading.again(), Again::Open);
+    }
+
+    #[test]
+    fn newer_messages_that_did_not_come_can_be_asked_for_again() {
+        let mut loading = Loading::default();
+        loading.open_around();
+        loading.snapshot();
+        // Whether there are older ones says nothing about newer ones.
+        loading.saw_start();
+        let visit = loading.start_newer().unwrap();
+        assert!(loading.newer_done(visit, Err(())));
+        assert_eq!(loading.failure(), Some((LoadFailure::Newer, None)));
+        assert_eq!(loading.start_newer(), None);
+        assert_eq!(loading.again(), Again::Newer);
+        assert_eq!(loading.failure(), None);
+        assert!(loading.start_newer().is_some());
     }
 
     #[test]

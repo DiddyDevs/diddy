@@ -1,6 +1,6 @@
-//! What is known of a room's bots is right in the end, in every order in which bots announce
-//! themselves, sync brings that or leaves it out, the server answers or does not, and people open
-//! the room, leave it or change the account.
+//! What is known of the state the app asks for is right in the end, in every order in which people
+//! change that state, sync brings that or leaves it out, the server answers or does not, and people
+//! open the room, leave it or change the account.
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
@@ -9,25 +9,35 @@ use diddy_spec::{Model, Rule, check};
 
 use super::*;
 
-const BOTS: [&str; 2] = ["@a:x.org", "@b:x.org"];
+const KIND: &str = "org.example.state";
+const KEYS: [&str; 2] = ["a", "b"];
 /// How often each of these happens.
 const EVENTS: u8 = 2;
 const USES: u8 = 2;
 const FAILURES: u8 = 1;
-/// A gap, a departure or a change of account.
+/// A gap, a departure, a change of account, or that the state is asked for whatever is known.
 const BREAKS: u8 = 1;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-/// For each bot the number of the event that announces it.
-type Announced = [Option<u8>; 2];
+/// An event says something as long as it was not redacted.
+impl Content for u8 {
+    const TYPES: &'static [&'static str] = &[KIND];
+
+    fn read(_: &Key, _: &str, content: Value) -> Option<Self> {
+        content.as_u64()?.try_into().ok()
+    }
+}
+
+/// For each key the number of its event.
+type Events = [Option<u8>; 2];
 
 struct Room;
 
 /// An update that sync has under way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Update {
-    Announced(usize, u8),
+    Set(usize, u8),
     Redacted(u8),
     /// Something was left out here.
     Gap,
@@ -37,18 +47,19 @@ enum Update {
 struct Request {
     ticket: u64,
     /// What the server said, once it has.
-    answer: Option<Announced>,
-    /// The bots sync brought news of since.
+    answer: Option<Events>,
+    /// The keys sync brought news of since.
     overtaken: [bool; 2],
-    /// Something was missed since, or this is no longer the room or the account that asked.
+    /// Something was missed since, this is no longer the room or the account that asked, or the
+    /// server was asked again.
     void: bool,
 }
 
 #[derive(Clone, Debug)]
 struct State {
-    server: Announced,
+    server: Events,
     updates: VecDeque<Update>,
-    record: Option<Record>,
+    record: Option<Record<u8>>,
     requests: Vec<Request>,
     tickets: u64,
     /// Somebody looks at the room, and the user is in it.
@@ -66,11 +77,13 @@ struct State {
 
 #[derive(Clone, Debug)]
 enum Action {
-    /// A bot announces itself, anew if it has done so before.
-    Announce(usize),
+    /// Somebody sends the event of a key, anew if there is one.
+    Send(usize),
     Redact(usize),
-    /// Opens the room, the member list or the `!` menu, or presses a key in it.
+    /// Opens what shows the state, or presses a key in it.
     Use,
+    /// Asks for the state as it is now, whatever is known.
+    Reload,
     Close,
     /// Another account, or the caches are emptied.
     Forget,
@@ -87,41 +100,44 @@ enum Action {
     Wait,
 }
 
-fn announced(bot: usize, event: u8) -> News {
-    News::Announced(
-        (BOT_EVENT.to_owned(), BOTS[bot].to_owned()),
-        Announcement {
-            event_id: Some(event.to_string()),
-            is_bot: true,
-            commands: None,
-        },
-    )
+fn new() -> Record<u8> {
+    Record::from(Known::default())
+}
+
+fn news(key: usize, event: u8) -> News<u8> {
+    News::Set {
+        key: (KIND.to_owned(), KEYS[key].to_owned()),
+        event_id: Some(event.to_string()),
+        content: Some(event),
+    }
 }
 
 impl State {
-    fn shown(&self) -> Announced {
-        let known = self.record.as_ref().map(|record| record.bots().clone());
-        BOTS.map(|bot| {
-            let key = (BOT_EVENT.to_owned(), bot.to_owned());
-            let event = known.as_ref()?.0.get(&key)?.event_id.as_ref()?;
-            event.parse().ok()
+    fn shown(&self) -> Events {
+        KEYS.map(|key| {
+            let mut known = self.record.as_ref()?.known().iter();
+            known.find_map(|((_, known), event)| (known == key).then_some(*event))
         })
     }
 
-    /// As `Core::ask_for_bots` does it.
+    /// As the caches of `service/asked_state.rs` do it.
     fn ask(&mut self) {
         let Some(record) = self.record.as_mut().filter(|_| self.joined) else {
             return;
         };
         if record.ask(self.tickets, self.now) {
-            self.requests.push(Request {
-                ticket: self.tickets,
-                answer: None,
-                overtaken: [false; 2],
-                void: false,
-            });
-            self.tickets += 1;
+            self.request();
         }
+    }
+
+    fn request(&mut self) {
+        self.requests.push(Request {
+            ticket: self.tickets,
+            answer: None,
+            overtaken: [false; 2],
+            void: false,
+        });
+        self.tickets += 1;
     }
 
     /// As it does after every update for the rooms somebody looks at.
@@ -176,8 +192,8 @@ impl Model for Room {
     fn actions(&self, state: &State) -> Vec<Action> {
         let mut actions = Vec::new();
         if state.events < EVENTS {
-            actions.extend([Action::Announce(0), Action::Announce(1)]);
-            actions.extend((0..2).filter_map(|b| state.server[b].map(|_| Action::Redact(b))));
+            actions.extend([Action::Send(0), Action::Send(1)]);
+            actions.extend((0..2).filter_map(|k| state.server[k].map(|_| Action::Redact(k))));
         }
         if state.uses < USES {
             actions.push(Action::Use);
@@ -187,7 +203,7 @@ impl Model for Room {
         }
         if state.breaks < BREAKS {
             if state.joined {
-                actions.push(Action::Leave);
+                actions.extend([Action::Leave, Action::Reload]);
             }
             if state.record.is_some() {
                 actions.push(Action::Forget);
@@ -230,22 +246,29 @@ impl Model for Room {
 
     fn apply(&self, state: &mut State, action: &Action) {
         match *action {
-            Action::Announce(bot) => {
+            Action::Send(key) => {
                 state.events += 1;
-                state.server[bot] = Some(state.events);
-                state.send(Update::Announced(bot, state.events));
+                state.server[key] = Some(state.events);
+                state.send(Update::Set(key, state.events));
             }
-            Action::Redact(bot) => {
+            Action::Redact(key) => {
                 state.events += 1;
-                if let Some(event) = state.server[bot].take() {
+                if let Some(event) = state.server[key].take() {
                     state.send(Update::Redacted(event));
                 }
             }
             Action::Use => {
                 state.uses += 1;
                 state.open = true;
-                state.record.get_or_insert_default();
+                state.record.get_or_insert_with(new);
                 state.ask();
+            }
+            Action::Reload => {
+                state.breaks += 1;
+                let record = state.record.get_or_insert_with(new);
+                record.ask_again(state.tickets);
+                (state.requests.iter_mut()).for_each(|request| request.void = true);
+                state.request();
             }
             Action::Close => state.open = false,
             Action::Forget => {
@@ -273,9 +296,9 @@ impl Model for Room {
                 // What came before the room was opened is in the answer.
                 match (update, &mut state.record) {
                     (Update::Gap, _) => state.miss(),
-                    (Update::Announced(bot, event), Some(record)) => {
-                        record.hear(announced(bot, event));
-                        (state.requests.iter_mut()).for_each(|r| r.overtaken[bot] = true);
+                    (Update::Set(key, event), Some(record)) => {
+                        record.hear(news(key, event));
+                        (state.requests.iter_mut()).for_each(|r| r.overtaken[key] = true);
                     }
                     (Update::Redacted(event), Some(record)) => {
                         record.hear(News::Redacted(event.to_string()));
@@ -288,7 +311,7 @@ impl Model for Room {
             Action::Arrive(i) => {
                 let request = state.requests.remove(i);
                 let events = (request.answer.iter().flatten().enumerate())
-                    .filter_map(|(bot, event)| Some(announced(bot, (*event)?)))
+                    .filter_map(|(key, event)| Some(news(key, (*event)?)))
                     .collect();
                 if let Some(record) = &mut state.record {
                     record.answer(request.ticket, Some(events), state.now);
@@ -316,23 +339,23 @@ impl Model for Room {
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
             Rule::settled(
-                "whoever looks at a room sees its bots",
+                "whoever looks at a room sees its state",
                 "◇□ (open ∧ joined ⇒ shown = server)",
                 |_, s: &State| !s.open || !s.joined || s.shown() == s.server,
             ),
             Rule::step(
                 "a late answer takes nothing back that sync brought",
-                "□ (arrive(r) ∧ b ∈ r.overtaken ⇒ shown′[b] = shown[b])",
+                "□ (arrive(r) ∧ k ∈ r.overtaken ⇒ shown′[k] = shown[k])",
                 |_, before: &State, action: &Action, after: &State| match *action {
-                    Action::Arrive(i) => (0..2).all(|bot| {
-                        !before.requests[i].overtaken[bot]
-                            || after.shown()[bot] == before.shown()[bot]
+                    Action::Arrive(i) => (0..2).all(|key| {
+                        !before.requests[i].overtaken[key]
+                            || after.shown()[key] == before.shown()[key]
                     }),
                     _ => true,
                 },
             ),
             Rule::step(
-                "an answer from before a gap, a departure or another account is dropped",
+                "an answer from before a gap, a departure, another account or another request is dropped",
                 "□ (arrive(r) ∧ r.void ⇒ shown′ = shown)",
                 |_, before: &State, action: &Action, after: &State| match *action {
                     Action::Arrive(i) => {
@@ -379,6 +402,6 @@ impl Model for Room {
 }
 
 #[test]
-fn a_rooms_bots_are_right_in_the_end() {
+fn the_state_of_a_room_is_right_in_the_end() {
     check(&Room);
 }

@@ -12,7 +12,6 @@ use futures_util::StreamExt as _;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::config::StoreConfig;
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
-use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
     events::{
@@ -55,6 +54,7 @@ pub use register::{
 };
 
 mod accounts;
+mod asked_state;
 #[cfg(test)]
 mod bot_sync_tests;
 mod bots;
@@ -73,6 +73,8 @@ mod running_call_tests;
 #[cfg(test)]
 mod store_lock_tests;
 #[cfg(test)]
+mod test_homeserver;
+#[cfg(test)]
 mod trust_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
@@ -88,9 +90,14 @@ mod message_actions;
 mod message_trust;
 mod oauth;
 mod options_rooms;
+#[cfg(test)]
+mod pack_sync_tests;
+pub(crate) mod packs;
 mod room_intro;
+mod space_survey;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
+mod pins;
 mod senders;
 mod sso;
 pub use sso::{SsoAuthorization, SsoLoginRequest};
@@ -116,6 +123,7 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 mod profiles;
 mod retention;
 pub(crate) use retention::{known_cutoff, known_hide_after, may_change_retention};
+pub(crate) use space_edit::via_for;
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -261,7 +269,9 @@ struct Inner {
     /// Cached `in.cinny.room.power_level_tags` per room across room switches.
     role_tags: crate::room_settings::RoleTagCache,
     /// What bots announced, which sync does not bring as state either.
-    bots: bots::BotCache,
+    bots: asked_state::StateCache<crate::bot_announcements::Announcement>,
+    /// The same for the image packs of rooms.
+    packs: packs::PackCache,
     /// `m.room.retention` per room, which sync does not bring.
     retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
@@ -293,6 +303,8 @@ struct Inner {
     /// Pages of `/hierarchy` the space browser has opened; see
     /// [`Core::load_space_children`].
     space_listings: SpaceListings,
+    /// See [`crate::space_survey`].
+    space_survey: tokio::sync::Mutex<space_survey::Surveyed>,
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
@@ -374,6 +386,27 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
         .passphrase(Some(passphrase))
+}
+
+/// The stores of a client in the browser.
+///
+/// The SDK expects others to use them as well and renews a lease every 50 ms,
+/// each time with a write. `start.js` lets only one tab run Diddy, so there is
+/// nobody to keep out.
+#[cfg(target_family = "wasm")]
+pub(super) fn browser_store(
+    builder: matrix_sdk::ClientBuilder,
+    path: &std::path::Path,
+    passphrase: &str,
+) -> matrix_sdk::ClientBuilder {
+    use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+
+    let builder = builder.indexeddb_store(&path.to_string_lossy(), Some(passphrase));
+    if crate::browser_storage::only_tab() {
+        builder.cross_process_store_config(CrossProcessLockConfig::SingleProcess)
+    } else {
+        builder
+    }
 }
 
 /// Opens the stores of a session as the SDK's builder does, but all at the same
@@ -486,6 +519,7 @@ impl Core {
                 thread_watch: Default::default(),
                 role_tags: Default::default(),
                 bots: Default::default(),
+                packs: Default::default(),
                 retention: Default::default(),
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 connected: tokio::sync::watch::Sender::new(()),
@@ -503,6 +537,7 @@ impl Core {
                 message_trust: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
+                space_survey: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
@@ -793,6 +828,7 @@ impl Core {
         self.inner.retention.clear();
         self.inner.role_tags.clear();
         self.inner.bots.drop_unwatched();
+        self.inner.packs.drop_unwatched();
         self.inner.profiles.clear_cache();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
@@ -878,8 +914,7 @@ impl Core {
     /// Sends `body` as Markdown. The message appears in the room's timeline as
     /// a local echo right away.
     pub fn send_text(&self, room_id: String, body: String) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.send_markdown(&room_id, body).await })
+        self.send_message(room_id, body.into())
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an
@@ -906,9 +941,7 @@ impl Core {
                 Some(room) => room,
                 None => {
                     // Invite only people who exist (#425).
-                    let lookup = client
-                        .send(get_profile::v3::Request::new(user_id.clone()))
-                        .await;
+                    let lookup = crate::other_servers::profile(&client, &user_id).await;
                     let kind = lookup
                         .as_ref()
                         .err()
@@ -1003,6 +1036,10 @@ impl Core {
         &self.inner.encryption
     }
 
+    pub(crate) fn space_survey(&self) -> &tokio::sync::Mutex<space_survey::Surveyed> {
+        &self.inner.space_survey
+    }
+
     pub(crate) fn space_listings(&self) -> &SpaceListings {
         &self.inner.space_listings
     }
@@ -1055,10 +1092,7 @@ impl Core {
             .await?,
         );
         #[cfg(target_family = "wasm")]
-        let builder = builder.indexeddb_store(
-            &stored.store_dir.to_string_lossy(),
-            Some(&stored.store_passphrase),
-        );
+        let builder = browser_store(builder, &stored.store_dir, &stored.store_passphrase);
         let client = self
             .with_sender_trust(builder)
             .handle_refresh_tokens()
@@ -1098,7 +1132,7 @@ impl Core {
                 .client_builder()
                 .server_name_or_homeserver_url(homeserver);
             #[cfg(target_family = "wasm")]
-            let builder = builder.indexeddb_store(&store_dir.to_string_lossy(), Some(&passphrase));
+            let builder = browser_store(builder, &store_dir, &passphrase);
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.sqlite_store_with_config_and_cache_path(
                 store_config(&store_dir, &passphrase),
@@ -1318,6 +1352,12 @@ impl Core {
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
             self.spawn(crate::send_retry::watch(client.clone())),
+            self.spawn({
+                let core = self.clone();
+                crate::send_refused::watch(client.clone(), move |what, reason| {
+                    core.emit(CoreEvent::Refused { what, reason });
+                })
+            }),
             #[cfg(feature = "livekit")]
             self.spawn(crate::running_calls::find(
                 client.clone(),
@@ -1364,6 +1404,7 @@ impl Core {
                 update = updates.recv() => match update {
                     Ok(update) => {
                         self.inner.bots.synced(&update);
+                        self.packs_synced(&client, &update);
                         let mut reads = self.inner.room_reads.lock().await;
                         forget_rooms(
                             &mut reads,
@@ -1376,6 +1417,7 @@ impl Core {
                         self.inner.room_reads.lock().await.clear();
                         self.inner.role_tags.clear();
                         self.inner.bots.missed_updates();
+                        self.inner.packs.missed_updates();
                         self.inner.thread_watch.invalidate_lists();
                     }
                     Err(RecvError::Closed) => break,
@@ -1410,6 +1452,7 @@ impl Core {
                     match updates.try_recv() {
                         Ok(update) => {
                             self.inner.bots.synced(&update);
+                            self.packs_synced(&client, &update);
                             forget_rooms(
                                 &mut reads,
                                 &self.inner.role_tags,
@@ -1421,6 +1464,7 @@ impl Core {
                             reads.clear();
                             self.inner.role_tags.clear();
                             self.inner.bots.missed_updates();
+                            self.inner.packs.missed_updates();
                             self.inner.thread_watch.invalidate_lists();
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -1554,6 +1598,7 @@ impl Core {
         self.inner.thread_watch.clear();
         self.inner.role_tags.clear();
         self.inner.bots.clear();
+        self.inner.packs.clear();
         self.inner.retention.clear();
         self.inner.stale_counts.clear();
         self.inner.room_reads.lock().await.clear();
@@ -1913,6 +1958,7 @@ mod tests {
         RoomSummary {
             id: format!("!{name}:example.org"),
             name: name.into(),
+            alias: None,
             is_direct: false,
             unread_notifications: 0,
             unread_highlights: 0,

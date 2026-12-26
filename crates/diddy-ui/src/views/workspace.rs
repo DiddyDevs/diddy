@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use web_time::Instant;
 
+use diddy_core::CoreEvent;
 use gpui::prelude::*;
 use gpui::{
     Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
@@ -85,6 +86,9 @@ pub struct Workspace {
     /// Cached sticker packs for the room they were loaded for, so reopening
     /// the sticker board does not rescan SQLite across every space.
     sticker_packs_cache: Option<(String, Vec<diddy_core::StickerPack>)>,
+    /// Reads the packs for the board; a newer read takes the place of an older
+    /// one, which could have an older answer.
+    sticker_packs_read: Option<Task<()>>,
     /// Where the composer card was drawn last: clicks on it leave the board
     /// open.
     composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -141,7 +145,8 @@ pub struct Workspace {
     members_room: Option<String>,
     /// Custom emoji of the room's packs, for `:`.
     custom_emoji: Vec<custom_emoji::CustomEmoji>,
-    custom_emoji_room: Option<String>,
+    /// The room they were read for and when.
+    custom_emoji_read: Option<(String, Instant)>,
     /// What the user may do in the room, for `@room`.
     room_permissions: Option<(String, diddy_core::RoomPermissions)>,
     /// People and rooms inserted from the menu into the text being written.
@@ -273,6 +278,10 @@ impl Workspace {
             cx.notify()
         })
         .detach();
+        cx.subscribe(&state, |this, _, event: &diddy_core::CoreEvent, cx| {
+            this.on_pins(event, cx)
+        })
+        .detach();
         // The header shows a direct chat's partner; the reply bar and the pins
         // show their senders.
         redraw_on(&state, cx, |this: &Self, change, cx| match change {
@@ -283,6 +292,16 @@ impl Workspace {
             }
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
+
+        // The server's answer about packs comes after the board and the `:`
+        // menu have those that were known.
+        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            if matches!(event, CoreEvent::StickerPacksChanged) {
+                this.load_board_packs(cx);
+                this.reload_custom_emoji(window, cx);
+            }
+        })
+        .detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -471,6 +490,7 @@ impl Workspace {
             typing_generation: 0,
             board: None,
             sticker_packs_cache: None,
+            sticker_packs_read: None,
             composer_bounds: Rc::default(),
             floating: Rc::default(),
             call_view,
@@ -499,7 +519,7 @@ impl Workspace {
             members: None,
             members_room: None,
             custom_emoji: Vec::new(),
-            custom_emoji_room: None,
+            custom_emoji_read: None,
             room_permissions: None,
             mentions: Vec::new(),
             profile_card: None,
@@ -644,7 +664,7 @@ impl Workspace {
             .core()
             .sticker_packs(Some(room_id.clone()));
         let weak = board.downgrade();
-        cx.spawn(async move |this, cx| match request.await {
+        self.sticker_packs_read = Some(cx.spawn(async move |this, cx| match request.await {
             Ok(packs) if shown.as_ref() == Some(&packs) => {}
             Ok(packs) => {
                 let cached = packs.clone();
@@ -664,8 +684,7 @@ impl Workspace {
                 })
                 .ok();
             }
-        })
-        .detach();
+        }));
     }
 
     fn stop_typing(&mut self, cx: &mut Context<Self>) {
@@ -709,7 +728,7 @@ impl Workspace {
             return;
         }
         if let Some(command) = plugins::run_command(&body, &room_id, cx) {
-            self.await_command(command, window, cx);
+            self.await_command(command, room_id, window, cx);
             return;
         }
         let markdown = crate::settings::get(cx).markdown_formatting;
@@ -733,10 +752,15 @@ impl Workspace {
     fn await_command(
         &mut self,
         command: Task<Result<(), String>>,
+        room_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = self.composer.read(cx).value().to_string();
+        // A command is no answer: the reply goes on.
+        let typed = drafts::Draft {
+            reply: None,
+            ..self.composer_draft(cx)
+        };
         self.command_running = true;
         self.notice = None;
         self.stop_typing(cx);
@@ -746,13 +770,10 @@ impl Workspace {
                 this.command_running = false;
                 match result {
                     Ok(()) => {
-                        // Unless something else was typed in the meantime.
-                        if this.composer.read(cx).value() == typed {
-                            this.composer
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        if this.forget_sent(&room_id, &typed, window, cx) {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                         }
-                        this.timeline
-                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                     }
                     Err(message) => this.set_notice(message, false, cx),
                 }
@@ -922,7 +943,6 @@ impl Workspace {
                 });
             }))
             .relative()
-            .group("room-drop")
             .child(column)
             .children(chat_column)
             .child(drop_overlay)
@@ -943,6 +963,7 @@ impl Render for Workspace {
         ];
         if std::mem::replace(&mut self.full_screen, full_screen) != full_screen {
             super::phone::layers_changed();
+            crate::components::cover_tooltips(window);
         }
         cx.defer(move |cx| crate::set_on_black(black, cx));
         self.sync_plugin_page(cx);
@@ -1024,7 +1045,6 @@ impl Render for Workspace {
             .children(titlebar)
             .children(notices)
             .child(body)
-            .children(super::incoming_call::render(&self.state, cx))
             .children(update_card)
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))

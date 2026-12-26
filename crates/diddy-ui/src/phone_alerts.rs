@@ -250,11 +250,6 @@ fn open_tapped(cx: &mut App) {
     let next = tapped.take(accounts);
     cx.global_mut::<Alerts>().tapped = tapped;
     if let Some((tag, Next::Open | Next::Switch)) = next {
-        if let Some(window) = crate::main_window(cx) {
-            window
-                .update(cx, |root, _, cx| root.close_what_covers_rooms(cx))
-                .ok();
-        }
         desktop::open_from_notification(&tag, cx);
     }
 }

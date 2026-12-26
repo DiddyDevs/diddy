@@ -63,6 +63,7 @@ pub struct SendLaterDialog {
     custom_ms: u64,
     prefer_local: bool,
     busy: bool,
+    cancelled: bool,
     error: Option<SharedString>,
     preview: Option<RoutePreview>,
     preview_generation: u64,
@@ -83,6 +84,7 @@ impl SendLaterDialog {
             custom_ms: default_custom_time(now, &Local),
             prefer_local: false,
             busy: false,
+            cancelled: false,
             error: None,
             preview: None,
             preview_generation: 0,
@@ -95,6 +97,17 @@ impl SendLaterDialog {
 
     pub fn room_id(&self) -> &str {
         &self.room_id
+    }
+
+    /// Whether the user closed the dialog. A message that is just being
+    /// scheduled is taken back then.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.cancelled = true;
+        cx.emit(SendLaterEvent::Cancel);
     }
 
     /// The scheduling is over: the dialog closes on success; on a failure it
@@ -151,6 +164,7 @@ impl SendLaterDialog {
 
     fn toggle_picker(&mut self, kind: PickerKind, cx: &mut Context<Self>) {
         self.open_picker = (self.open_picker != Some(kind)).then_some(kind);
+        self.scrolls = PickerScrolls::default();
         cx.notify();
     }
 
@@ -338,7 +352,7 @@ impl Render for SendLaterDialog {
             .width(px(420.))
             .on_close({
                 let this = this.clone();
-                move |_, _, cx| this.update(cx, |_, cx| cx.emit(SendLaterEvent::Cancel))
+                move |_, _, cx| this.update(cx, |this, cx| this.cancel(cx))
             })
             .child(v_flex().gap(px(8.)).children(picks))
             .child(
@@ -398,9 +412,7 @@ impl Render for SendLaterDialog {
                 let this = this.clone();
                 Button::new("send-later-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |_, cx| cx.emit(SendLaterEvent::Cancel))
-                    })
+                    .on_click(move |_, _, cx| this.update(cx, |this, cx| this.cancel(cx)))
             })
     }
 }
@@ -410,8 +422,12 @@ impl Render for SendLaterDialog {
 // ---------------------------------------------------------------------------
 
 pub enum ScheduledBarEvent {
-    /// A scheduled message was taken back: its text goes into the composer.
-    Edit(ScheduledDraft),
+    /// A scheduled message was taken back: its text goes into the composer of
+    /// its room, which may not be the open one any more.
+    Edit {
+        room_id: String,
+        draft: ScheduledDraft,
+    },
 }
 
 impl EventEmitter<ScheduledBarEvent> for ScheduledBar {}
@@ -506,6 +522,10 @@ impl ScheduledBar {
         if self.busy.is_some() {
             return;
         }
+        let row = self.rows.iter().find(|row| row.key == key);
+        let Some(room_id) = row.map(|row| row.room_id.clone()) else {
+            return;
+        };
         self.busy = Some(key.clone());
         self.error = None;
         let core = self.state.read(cx).core().clone();
@@ -533,7 +553,7 @@ impl ScheduledBar {
                 if let Err(err) = result {
                     this.error = Some(format!("{err:#}").into());
                 } else if let Some(draft) = draft.filter(|_| edit) {
-                    cx.emit(ScheduledBarEvent::Edit(draft));
+                    cx.emit(ScheduledBarEvent::Edit { room_id, draft });
                 }
                 this.refresh(cx);
                 cx.notify();

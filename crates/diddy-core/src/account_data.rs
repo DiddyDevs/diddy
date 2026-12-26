@@ -55,7 +55,7 @@ impl Core {
                     .fetch_account_data(event_type.as_str().into())
                     .await
                     .map_err(crate::tasks::error)
-                    .context("Could not read the account data.")?
+                    .context(diddy_i18n::t!("Could not read the account data."))?
                     .map(|raw| raw.json().get().to_owned()),
                 Some(room_id) => fetch_room_data(&client, room_id, &event_type).await?,
             };
@@ -87,19 +87,19 @@ impl Core {
                         )
                         .await
                         .map_err(crate::tasks::error)
-                        .context("Could not save the account data.")?;
+                        .context(diddy_i18n::t!("Could not save the account data."))?;
                 }
                 Some(room_id) => {
                     let room = client
                         .get_room(&room_id)
-                        .context("You are not in that room.")?;
+                        .context(diddy_i18n::t!("You are not in that room."))?;
                     room.set_account_data_raw(
                         event_type.as_str().into(),
                         Raw::from_json_string(content)?,
                     )
                     .await
                     .map_err(crate::tasks::error)
-                    .context("Could not save the account data.")?;
+                    .context(diddy_i18n::t!("Could not save the account data."))?;
                 }
             }
             Ok(())
@@ -131,7 +131,7 @@ async fn list_types(client: &Client, room_id: Option<&RoomId>) -> Result<Vec<Str
         .send(request)
         .await
         .map_err(crate::tasks::error)
-        .context("Could not list the account data.")?;
+        .context(diddy_i18n::t!("Could not list the account data."))?;
     let types: Vec<String> = match room_id {
         None => response
             .account_data
@@ -165,13 +165,19 @@ async fn fetch_room_data(
     match client.send(request).await {
         Ok(response) => Ok(Some(response.account_data.json().get().to_owned())),
         Err(err) if matches!(err.client_api_error_kind(), Some(ErrorKind::NotFound)) => Ok(None),
-        Err(err) => Err(crate::tasks::error(err).context("Could not read the account data.")),
+        Err(err) => {
+            Err(crate::tasks::error(err)
+                .context(diddy_i18n::t!("Could not read the account data.")))
+        }
     }
 }
 
 fn parse_room_id(room_id: Option<String>) -> Result<Option<OwnedRoomId>> {
     room_id
-        .map(|id| RoomId::parse(id.trim()).map_err(|_| anyhow!("That is not a valid room ID.")))
+        .map(|id| {
+            RoomId::parse(id.trim())
+                .map_err(|_| anyhow!(diddy_i18n::t!("That is not a valid room ID.")))
+        })
         .transpose()
 }
 
@@ -180,15 +186,20 @@ fn parse_room_id(room_id: Option<String>) -> Result<Option<OwnedRoomId>> {
 pub fn parse_event_type(input: &str) -> Result<String> {
     let event_type = input.trim();
     if event_type.is_empty() {
-        return Err(anyhow!("Enter an event type, such as m.push_rules."));
+        return Err(anyhow!(diddy_i18n::t!(
+            "Enter an event type, such as m.push_rules."
+        )));
     }
     if event_type.chars().any(char::is_whitespace) {
-        return Err(anyhow!("An event type cannot contain spaces."));
+        return Err(anyhow!(diddy_i18n::t!(
+            "An event type cannot contain spaces."
+        )));
     }
     if event_type.len() > MAX_TYPE_LEN {
-        return Err(anyhow!(
-            "An event type can be at most {MAX_TYPE_LEN} bytes long."
-        ));
+        return Err(anyhow!(diddy_i18n::t!(
+            "An event type can be at most {{max}} bytes long.",
+            max = MAX_TYPE_LEN
+        )));
     }
     Ok(event_type.to_owned())
 }
@@ -196,10 +207,16 @@ pub fn parse_event_type(input: &str) -> Result<String> {
 /// The content as compact JSON, checked before anything is sent: account
 /// data is always a JSON object.
 pub fn parse_content(input: &str) -> Result<String> {
-    let value: Value = serde_json::from_str(input)
-        .map_err(|err| anyhow!("The content is not valid JSON: {err}."))?;
+    let value: Value = serde_json::from_str(input).map_err(|err| {
+        anyhow!(diddy_i18n::t!(
+            "The content is not valid JSON: {{error}}.",
+            error = err
+        ))
+    })?;
     if !value.is_object() {
-        return Err(anyhow!("The content must be a JSON object, such as {{}}."));
+        return Err(anyhow!(diddy_i18n::t!(
+            "The content must be a JSON object."
+        )));
     }
     Ok(value.to_string())
 }
@@ -263,7 +280,7 @@ mod tests {
         for not_object in ["[]", "1", "\"text\"", "null"] {
             assert_eq!(
                 parse_content(not_object).unwrap_err().to_string(),
-                "The content must be a JSON object, such as {}."
+                "The content must be a JSON object."
             );
         }
     }

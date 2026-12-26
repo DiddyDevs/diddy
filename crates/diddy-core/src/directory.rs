@@ -8,7 +8,7 @@ use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::directory::{PublicRoomsChunk, RoomTypeFilter};
 use matrix_sdk::ruma::room::{JoinRuleKind, JoinRuleSummary, RoomType};
-use matrix_sdk::ruma::{OwnedServerName, RoomOrAliasId, ServerName, UInt};
+use matrix_sdk::ruma::{OwnedServerName, RoomAliasId, RoomOrAliasId, ServerName, UInt};
 use tracing::warn;
 
 use crate::room_address::{RoomAddress, route_to};
@@ -231,11 +231,17 @@ impl Core {
                 .into_iter()
                 .map(ToOwned::to_owned)
                 .collect();
+            let failed = || diddy_i18n::t!("Could not load {{address}}", address = address);
+            // The SDK asks for the address first, and would ask for minutes.
+            if let Ok(alias) = <&RoomAliasId>::try_from(&*target) {
+                let known = crate::other_servers::room_alias(&client, alias).await;
+                known.map_err(crate::tasks::error).with_context(failed)?;
+            }
             let preview = client
                 .get_room_preview(&target, via.clone())
                 .await
                 .map_err(crate::tasks::error)
-                .with_context(|| diddy_i18n::t!("Could not load {{address}}", address = address))?;
+                .with_context(failed)?;
             let alias = preview.canonical_alias.map(|alias| alias.to_string());
             let route_alias = alias
                 .clone()

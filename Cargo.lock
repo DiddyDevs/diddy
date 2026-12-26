@@ -2195,6 +2195,7 @@ dependencies = [
  "diddy-core",
  "diddy-i18n",
  "diddy-ui",
+ "emojis",
  "gpui",
  "gpui_platform",
  "gpui_renderer_wgpu",
@@ -2238,8 +2239,13 @@ version = "0.1.0"
 dependencies = [
  "diddy-core",
  "diddy-ui",
+ "gpui",
  "gpui_platform",
+ "gpui_platform_web",
+ "log",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2456,6 +2462,7 @@ dependencies = [
 name = "diddy-ui"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "apple-native-keyring-store",
  "async-channel",

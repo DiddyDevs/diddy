@@ -21,6 +21,7 @@ use futures_util::StreamExt as _;
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::ruma::api::FeatureFlag;
 use matrix_sdk::ruma::api::client::sync::sync_events::msc4186;
+use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 use matrix_sdk::{Client, RoomState};
@@ -119,7 +120,7 @@ async fn rooms_with_missing_events(
     request.set_presence = PresenceState::Offline;
     request.room_subscriptions = rooms
         .into_iter()
-        .map(|room| (room, msc4186::request::RoomSubscription::default()))
+        .map(|room| (room, subscription()))
         .collect();
     request.extensions.sticky_events = sticky_events();
     let response = client
@@ -160,14 +161,19 @@ async fn hand_to_sdk(client: &Client, rooms: &[&RoomId]) -> Result<()> {
         .with_sticky_events_extension(sticky_events())
         .build()
         .await?;
-    sync.add_room_subscriptions(
-        rooms,
-        Some(msc4186::request::RoomSubscription::default()),
-        false,
-    );
+    sync.add_room_subscriptions(rooms, Some(subscription()), false);
     let mut answers = std::pin::pin!(sync.sync());
     answers.next().await.context("the sync ended")??;
     Ok(())
+}
+
+/// The least one can ask of a room: no messages, and one event that never
+/// changes. Without any `required_state` Ruma leaves the field out, and Synapse
+/// refuses the whole request.
+fn subscription() -> msc4186::request::RoomSubscription {
+    let mut subscription = msc4186::request::RoomSubscription::default();
+    subscription.required_state = vec![(StateEventType::RoomCreate, String::new())];
+    subscription
 }
 
 fn sticky_events() -> msc4186::request::StickyEvents {

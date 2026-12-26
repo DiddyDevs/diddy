@@ -20,8 +20,9 @@ pub(super) fn title(room_name: &str) -> String {
 
 const HINT: &str = diddy_i18n::t_mark!("They wait above the message field until you send them.");
 
-/// Hidden until files are dragged over the row it sits in (the `room-drop`
-/// group), and out of the way of the drop itself.
+/// Hidden until files are dragged over the row it covers, and out of the way of
+/// the drop itself. It has to ask for itself and not for a group: GPUI looks at
+/// `group_drag_over` only on elements that listen to the mouse in another way too.
 pub(super) fn drop_overlay(room_name: &str, theme: &Theme) -> AnyElement {
     let card = v_flex()
         .items_center()
@@ -67,7 +68,7 @@ pub(super) fn drop_overlay(room_name: &str, theme: &Theme) -> AnyElement {
         .size_full()
         .p(px(8.))
         .invisible()
-        .group_drag_over::<ExternalPaths>("room-drop", |style| style.visible())
+        .drag_over::<ExternalPaths>(|style, _, _, _| style.visible())
         .bg(gpui::black().opacity(if theme.dark { 0.55 } else { 0.35 }))
         .child(
             div()

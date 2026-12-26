@@ -36,7 +36,7 @@ pub(crate) fn with_suggested(content: &Value, suggested: bool) -> Option<Value> 
 
 /// The servers others can join `child` through: those the room itself knows,
 /// else the server in its ID, else our own.
-async fn via_for(client: &Client, child: &RoomId) -> Vec<String> {
+pub(crate) async fn via_for(client: &Client, child: &RoomId) -> Vec<String> {
     if let Some(room) = client.get_room(child)
         && let Ok(route) = room.route().await
         && !route.is_empty()

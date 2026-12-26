@@ -6,6 +6,7 @@
 mod layout;
 mod pills;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -17,8 +18,8 @@ use gpui::{
     Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, Subscription, TextInputAction, TextInputConfiguration, TextRun,
-    TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
-    point, prelude::*, px, relative, size,
+    TouchPhase, TruncateFrom, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred,
+    div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -482,11 +483,18 @@ impl TextInput {
         line_height: Pixels,
         window: &mut Window,
     ) -> Rc<TextLayout> {
+        let (text, runs) = &self.fitted(text, runs, font_size, width, window);
+        // What a cut placeholder is still too wide by must not wrap either.
+        let width = if self.content.is_empty() {
+            width * 2.
+        } else {
+            width
+        };
         if let Some(cached) = self.multi_layout_cache.borrow().as_ref()
             && cached.width == width
             && cached.font_size == font_size
             && cached.line_height == line_height
-            && cached.text == text
+            && cached.text == *text
             && (Rc::ptr_eq(&cached.runs, runs) || *cached.runs == **runs)
         {
             return cached.layout.clone();
@@ -500,7 +508,7 @@ impl TextInput {
             window,
         ));
         *self.multi_layout_cache.borrow_mut() = Some(MultiLayoutCache {
-            text,
+            text: text.clone(),
             runs: runs.clone(),
             width,
             font_size,
@@ -508,6 +516,31 @@ impl TextInput {
             layout: layout.clone(),
         });
         layout
+    }
+
+    /// A placeholder that is wider than the input ends in "…", where a wrapped
+    /// one would make the empty input higher and a clipped one looks whole.
+    /// Typed text stays as it is.
+    fn fitted(
+        &self,
+        text: SharedString,
+        runs: &Rc<Vec<TextRun>>,
+        font_size: Pixels,
+        width: Pixels,
+        window: &mut Window,
+    ) -> (SharedString, Rc<Vec<TextRun>>) {
+        let Some(run) = runs.first().filter(|_| self.content.is_empty()) else {
+            return (text, runs.clone());
+        };
+        let mut wrapper = window
+            .text_system()
+            .line_wrapper(run.font.clone(), font_size);
+        let (text, cut) = wrapper.truncate_line(text, width, "…", runs, TruncateFrom::End);
+        let runs = match cut {
+            Cow::Borrowed(_) => runs.clone(),
+            Cow::Owned(cut) => Rc::new(cut),
+        };
+        (text, runs)
     }
 
     /// Returns a cached single-line [`ShapedLine`] across cursor-blink redraws.
@@ -2422,6 +2455,7 @@ impl Element for TextElement {
             };
         }
 
+        let (text, runs) = input.fitted(text, &runs, font_size, bounds.size.width, window);
         let line = input.shaped_single_line(text, font_size, &runs, window);
         let (cursor_x, selection_x) = if input.content.is_empty() {
             (px(0.), None)

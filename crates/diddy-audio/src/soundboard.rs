@@ -6,7 +6,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::AudioFailure;
 use crate::decode::{self, MAX_SECONDS, PcmClip};
+use crate::failure;
 use crate::track::{TrackPcm, to_i16};
 
 pub type ClipId = uuid::Uuid;
@@ -65,15 +67,17 @@ impl DownloadedClip {
 /// file is kept as it is when all of it can be used, and otherwise stored as
 /// WAV. Decodes, so call it off the UI thread.
 pub fn prepare_download(bytes: Vec<u8>, extension: &str) -> Result<DownloadedClip> {
-    let (pcm, left_out) = decode::decode_start(bytes.clone(), extension, MAX_SECONDS)
-        .context("this sound cannot be read")?;
+    let (pcm, left_out) =
+        decode::decode_start(bytes.clone(), extension, MAX_SECONDS).map_err(failure::unusable)?;
     let (bytes, format) = match Format::from_extension(extension) {
         Some(format) if !left_out && bytes.len() as u64 <= MAX_BYTES => (bytes, format),
         _ => (wav(&pcm), Format::Wav),
     };
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
-        "soundboard clips must be at most {MAX_BYTES} bytes"
+        AudioFailure::ClipTooLarge {
+            megabytes: MAX_BYTES / 1024 / 1024
+        }
     );
     Ok(DownloadedClip { bytes, format, pcm })
 }
@@ -160,7 +164,7 @@ impl Format {
         let extension = path.extension().and_then(|extension| extension.to_str());
         match extension.and_then(Self::from_extension) {
             Some(format) => Ok(format),
-            None => bail!("soundboard clips must be Ogg, MP3, WAV or FLAC"),
+            None => bail!(AudioFailure::ClipFormat),
         }
     }
 
@@ -218,8 +222,7 @@ impl Soundboard {
         let source = source.as_ref();
         let format = Format::from_path(source)?;
         let bytes = read_clip(source)?;
-        let pcm = decode::decode(bytes.clone(), format.extension())
-            .context("validate soundboard clip")?;
+        let pcm = decode::decode(bytes.clone(), format.extension()).map_err(failure::unusable)?;
         let name = source
             .file_stem()
             .and_then(|stem| stem.to_str())
@@ -507,12 +510,16 @@ fn clip_cache_remove(path: &Path) {
 }
 
 fn read_clip(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let file = File::open(path).context(AudioFailure::Unreadable)?;
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context(AudioFailure::Unreadable)?;
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
-        "soundboard clips must be at most {MAX_BYTES} bytes"
+        AudioFailure::ClipTooLarge {
+            megabytes: MAX_BYTES / 1024 / 1024
+        }
     );
     Ok(bytes)
 }
@@ -593,20 +600,23 @@ mod tests {
         let accepted = soundboard.import(&source).unwrap();
 
         write_wav(&source, 8_000, 1, &vec![0; 160_001]);
-        let error = soundboard.import(&source).unwrap_err();
-        assert!(format!("{error:#}").contains("20 seconds"));
+        let failure = |source: &Path| -> AudioFailure {
+            let error = soundboard.import(source).unwrap_err();
+            error.downcast().expect("a failure the interface words")
+        };
+        assert_eq!(failure(&source), AudioFailure::TooLong { seconds: 20 });
 
         fs::write(&source, vec![0; MAX_BYTES as usize + 1]).unwrap();
-        let error = soundboard.import(&source).unwrap_err();
-        assert!(format!("{error:#}").contains("8388608 bytes"));
+        assert_eq!(
+            failure(&source),
+            AudioFailure::ClipTooLarge { megabytes: 8 }
+        );
 
         fs::write(&source, b"not a WAV file").unwrap();
-        assert!(soundboard.import(&source).is_err());
-        assert!(
-            soundboard
-                .import(dir.path().join("unsupported.aac"))
-                .is_err()
-        );
+        assert_eq!(failure(&source), AudioFailure::Unusable);
+        let missing = |name| failure(&dir.path().join(name));
+        assert_eq!(missing("unsupported.aac"), AudioFailure::ClipFormat);
+        assert_eq!(missing("gone.wav"), AudioFailure::Unreadable);
         assert_eq!(soundboard.list().unwrap(), [accepted]);
     }
 

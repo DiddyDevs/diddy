@@ -143,6 +143,8 @@ pub type LabelFn = Rc<dyn Fn(&Mention) -> Option<String>>;
 pub struct MentionContext {
     pub own_user: Option<String>,
     pub room: Option<String>,
+    /// The main address of `room`.
+    pub room_alias: Option<String>,
     /// The name to show for a user or room, when the app knows it.
     pub label: Option<LabelFn>,
 }
@@ -161,7 +163,9 @@ impl MentionContext {
     pub fn is_own(&self, mention: &Mention) -> bool {
         match mention {
             Mention::User(id) => self.own_user.as_deref() == Some(id),
-            Mention::Room(id) => self.room.as_deref() == Some(id),
+            Mention::Room(id) => {
+                self.room.as_deref() == Some(id) || self.room_alias.as_deref() == Some(id)
+            }
         }
     }
 
@@ -831,6 +835,7 @@ mod tests {
         let context = MentionContext {
             own_user: Some("@ava:example.org".into()),
             room: None,
+            room_alias: None,
             label: Some(Rc::new(|mention| match mention {
                 Mention::User(id) if id == "@ava:example.org" => Some("Ava Laurent".into()),
                 _ => None,
@@ -867,9 +872,12 @@ mod tests {
     fn the_room_being_read_is_an_own_mention() {
         let context = MentionContext {
             room: Some("!room:example.org".into()),
+            room_alias: Some("#room:example.org".into()),
             ..MentionContext::default()
         };
         assert!(context.is_own(&Mention::Room("!room:example.org".into())));
+        assert!(context.is_own(&Mention::Room("#room:example.org".into())));
+        assert!(!context.is_own(&Mention::Room("#other:example.org".into())));
         assert!(!context.is_own(&Mention::Room("!other:example.org".into())));
         assert!(!context.is_own(&Mention::User("@ava:example.org".into())));
     }

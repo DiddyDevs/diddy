@@ -1376,6 +1376,11 @@ impl AppState {
             || self.spaces.iter().any(|space| space.id == room_id)
     }
 
+    /// The room a mention names by `id_or_alias`, if the user is in it.
+    pub fn mentioned_room(&self, id_or_alias: &str) -> Option<&RoomSummary> {
+        self.rooms.iter().find(|room| room.goes_by(id_or_alias))
+    }
+
     /// The room list categories the signed-in user folded (or, for those
     /// that start folded, opened), kept in the settings across restarts.
     /// See [`rail::is_folded`].
@@ -1672,9 +1677,13 @@ impl AppState {
             return;
         };
         match toast.room_id {
-            Some(room_id) => self.select_room(room_id, cx),
+            Some(room_id) => {
+                self.select_room(room_id, cx);
+                crate::uncover_rooms(cx);
+            }
             None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
                 self.open_inbox(Page::Invites, cx);
+                crate::uncover_rooms(cx);
             }
             // Only a notice, or no invitation left: there is nothing to open.
             None => {}
@@ -1859,6 +1868,9 @@ impl AppState {
                     self.uncover_lists();
                     self.update_focused_room();
                 }
+            }
+            CoreEvent::Refused { what, reason } => {
+                self.show_notice("refused", what.title().to_owned(), reason, cx);
             }
             CoreEvent::OptionsRoomJoined { ref space_name, .. } => {
                 // Joined by the upkeep in the background: tell, do not ask.
@@ -2163,12 +2175,14 @@ impl AppState {
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::RoomSenders { .. }
+            | CoreEvent::Pins { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }
             | CoreEvent::SoundboardChanged
+            | CoreEvent::StickerPacksChanged
             | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);

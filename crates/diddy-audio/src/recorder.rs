@@ -8,6 +8,7 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use tracing::warn;
 
+use crate::AudioFailure;
 use crate::in_use::{Device, Using};
 use crate::voice_encode::{LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix};
 
@@ -212,7 +213,7 @@ fn record<M>(
                 drop(microphone);
                 let progress = std::mem::take(&mut *lock());
                 let result = match (progress.error, encoder) {
-                    (Some(err), _) => Err(anyhow!("The recording failed: {err}")),
+                    (Some(err), _) => Err(anyhow!(err).context(AudioFailure::RecordingFailed)),
                     (None, Err(err)) => Err(err),
                     (None, Ok(stream)) => stream.finish().map(|bytes| VoiceRecording {
                         bytes,
@@ -245,7 +246,7 @@ fn find_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Device> 
 /// Opens the microphone; returns the stream and its sample rate.
 fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::Stream, u32)> {
     let host = cpal::default_host();
-    let device = find_device(&host, wanted).context("No microphone found.")?;
+    let device = find_device(&host, wanted).context(AudioFailure::NoMicrophone)?;
     let supported = device
         .default_input_config()
         .context("the microphone has no usable format")?;

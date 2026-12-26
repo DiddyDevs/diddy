@@ -753,6 +753,8 @@ impl CosmicTextSystemState {
             } else {
                 let loaded_fonts = &self.loaded_fonts;
                 let covers = |id: FontId, ch: char| charmap_covers(loaded_fonts, id, ch);
+                let is_color =
+                    |id: FontId| loaded_fonts.get(id.0).is_some_and(|font| font.has_color_glyphs);
                 compute_run_spans(
                     text,
                     offs,
@@ -760,6 +762,7 @@ impl CosmicTextSystemState {
                     run.font_id,
                     &properties.fallback_chain,
                     &covers,
+                    &is_color,
                 )
             };
 
@@ -1080,6 +1083,7 @@ fn compute_run_spans(
     primary: FontId,
     fallback_chain: &[(FontId, SharedString)],
     covers: &impl Fn(FontId, char) -> bool,
+    is_color: &impl Fn(FontId) -> bool,
 ) -> SmallVec<[RunSpan; 4]> {
     let mut spans = SmallVec::new();
     let run_end = run_offset + run_len;
@@ -1102,7 +1106,16 @@ fn compute_run_spans(
     for (grapheme_idx, grapheme) in run_text.grapheme_indices(true) {
         let abs = run_offset + grapheme_idx;
         let ch = grapheme.chars().next().unwrap_or('\0');
-        let next_slot = pick_covering_slot(ch, span_slot, primary, fallback_chain, covers);
+        // Diddy patch: an emoji is drawn with the colour font, also where the
+        // primary font has a plain sign for it (Inter: ❤, ☀, ⚠, digits).
+        let next_slot = is_emoji(grapheme)
+            .then(|| {
+                fallback_chain
+                    .iter()
+                    .position(|(id, _)| is_color(*id) && covers(*id, ch))
+            })
+            .flatten()
+            .or_else(|| pick_covering_slot(ch, span_slot, primary, fallback_chain, covers));
         if next_slot == span_slot {
             continue;
         }
@@ -1127,6 +1140,58 @@ fn compute_run_spans(
         });
     }
     spans
+}
+
+/// Diddy patch: whether Unicode wants `grapheme` as a coloured emoji and not as
+/// a sign of the text. Of the characters that are an emoji by themselves only
+/// those of the first plane are here: no text font has the others.
+pub fn is_emoji(grapheme: &str) -> bool {
+    let mut chars = grapheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    match chars.next() {
+        // Asked for, or a skin tone.
+        Some('\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}') => true,
+        // Asked not to.
+        Some('\u{fe0e}') => false,
+        _ => matches!(
+            first,
+            '\u{231a}'..='\u{231b}'
+                | '\u{23e9}'..='\u{23ec}'
+                | '\u{23f0}'
+                | '\u{23f3}'
+                | '\u{25fd}'..='\u{25fe}'
+                | '\u{2614}'..='\u{2615}'
+                | '\u{2648}'..='\u{2653}'
+                | '\u{267f}'
+                | '\u{2693}'
+                | '\u{26a1}'
+                | '\u{26aa}'..='\u{26ab}'
+                | '\u{26bd}'..='\u{26be}'
+                | '\u{26c4}'..='\u{26c5}'
+                | '\u{26ce}'
+                | '\u{26d4}'
+                | '\u{26ea}'
+                | '\u{26f2}'..='\u{26f3}'
+                | '\u{26f5}'
+                | '\u{26fa}'
+                | '\u{26fd}'
+                | '\u{2705}'
+                | '\u{270a}'..='\u{270b}'
+                | '\u{2728}'
+                | '\u{274c}'
+                | '\u{274e}'
+                | '\u{2753}'..='\u{2755}'
+                | '\u{2757}'
+                | '\u{2795}'..='\u{2797}'
+                | '\u{27b0}'
+                | '\u{27bf}'
+                | '\u{2b1b}'..='\u{2b1c}'
+                | '\u{2b50}'
+                | '\u{2b55}'
+        ),
+    }
 }
 
 fn slot_font_id(
@@ -1883,7 +1948,7 @@ mod tests {
         let fb: SmallVec<[(FontId, SharedString); 4]> = SmallVec::new();
         let covers = |_: FontId, _: char| false;
         let text = "hello";
-        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers, &|_| false);
         assert_eq!(spans.as_slice(), &[span(0, text.len(), None, primary)]);
     }
 
@@ -1900,7 +1965,7 @@ mod tests {
             }
         };
         let text = "a字b";
-        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers, &|_| false);
         // '字' is 3 bytes so split is at 1 then 4.
         assert_eq!(
             spans.as_slice(),
@@ -1927,7 +1992,7 @@ mod tests {
         let text = "xx字y";
         let run_offset = 2;
         let run_len = text.len() - run_offset;
-        let spans = compute_run_spans(text, run_offset, run_len, primary, &fb, &covers);
+        let spans = compute_run_spans(text, run_offset, run_len, primary, &fb, &covers, &|_| false);
         assert_eq!(
             spans.as_slice(),
             &[span(2, 5, Some(0), fid(1)), span(5, 6, None, primary)]
@@ -1950,7 +2015,7 @@ mod tests {
         };
         // \u{0905} devanagari short a + \u{0902} candrabindu mark.
         let text = "\u{0905}\u{0902}";
-        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers, &|_| false);
         assert_eq!(spans.as_slice(), &[span(0, text.len(), Some(0), fid(1))]);
     }
 
@@ -1962,7 +2027,7 @@ mod tests {
         let covers = |id: FontId, ch: char| id == fid(1) && ch != '\u{200D}';
         // family zwj sequence woman zwj girl.
         let text = "\u{1F469}\u{200D}\u{1F467}";
-        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers, &|_| false);
         assert_eq!(spans.as_slice(), &[span(0, text.len(), Some(0), fid(1))]);
     }
 
@@ -1978,7 +2043,7 @@ mod tests {
             }
         };
         let text = "字字字";
-        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers);
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fb, &covers, &|_| false);
         assert_eq!(spans.as_slice(), &[span(0, text.len(), Some(0), fid(1))]);
     }
 
@@ -1987,7 +2052,7 @@ mod tests {
         let primary = fid(0);
         let fb = chain(&[1]);
         let covers = |_: FontId, _: char| true;
-        let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers);
+        let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers, &|_| false);
         assert!(spans.is_empty());
     }
 }
