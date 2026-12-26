@@ -305,6 +305,14 @@ impl CallUiState {
         });
     }
 
+    /// The call of `room_id` was joined with the camera, which did not come on. Whoever has left
+    /// by now need not hear about it.
+    pub fn camera_failed(&mut self, room_id: &str, message: String) {
+        if self.active_room() == Some(room_id) {
+            self.fail(room_id, message);
+        }
+    }
+
     /// Notes what the error shown in `room_id` was about.
     pub fn explain_error(&mut self, room_id: &str, failure: Option<CallFailure>) {
         if let Some(error) = self.error.as_mut().filter(|e| e.room_id == room_id) {
@@ -1690,6 +1698,25 @@ pub(crate) mod tests {
         assert_eq!(state.error_in("!a:x"), Some("no call service"));
         assert!(state.session.is_none());
         assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn a_camera_that_does_not_come_on_is_told_in_the_call() {
+        let mut state = CallUiState::default();
+        state.start_join("!a:x");
+        state.apply(CallEvent::Session(Some(session(
+            "!a:x",
+            CallStatus::Connected,
+        ))));
+        state.join_finished("!a:x", None);
+        state.camera_failed("!a:x", "No camera found.".into());
+        assert_eq!(state.error_in("!a:x"), Some("No camera found."));
+        assert_eq!(state.active_room(), Some("!a:x"), "the call goes on");
+
+        // Hung up while the camera was starting.
+        let mut state = CallUiState::default();
+        state.camera_failed("!a:x", "You are not in a call.".into());
+        assert_eq!(state.error_in("!a:x"), None);
     }
 
     #[test]

@@ -240,17 +240,18 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
         let error = report(future).await;
         // The camera comes on once the call is up; microphone and sound were
         // set by the join itself.
-        if error.is_none()
-            && prefs.video
-            && CAMERA_CAPTURE_AVAILABLE
-            && let Some((message, _)) = report(core.set_call_camera(true)).await
-        {
-            tracing::warn!("turning the camera on failed: {message}");
-        }
+        let camera = if error.is_none() && prefs.video && CAMERA_CAPTURE_AVAILABLE {
+            report(core.set_call_camera(true)).await
+        } else {
+            None
+        };
         state.update(cx, |state, cx| {
             let (message, failure) = error.unzip();
             state.calls.join_finished(&room_id, message);
             state.calls.explain_error(&room_id, failure.flatten());
+            if let Some((message, _)) = camera {
+                state.calls.camera_failed(&room_id, message);
+            }
             cx.notify();
         });
     })
