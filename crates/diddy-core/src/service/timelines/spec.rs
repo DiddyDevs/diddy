@@ -1,7 +1,8 @@
 //! Opening, leaving, preparing and dropping rooms in every order: a room the UI shows gets its
-//! messages, whatever happens between the steps of opening it.
+//! messages, whatever happens between the steps of opening it. And which rooms the sync stays
+//! subscribed to meanwhile, see [`KEPT_ROOMS`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use diddy_spec::{Model, Rule, check};
@@ -196,4 +197,286 @@ impl Model for Rooms {
 #[test]
 fn a_room_that_is_opened_shows_its_messages_whatever_else_happens() {
     check(&Rooms);
+}
+
+/// The other rooms that, together with one of [`ROOMS`], fill what is kept.
+const MORE: [&str; KEPT_ROOMS - 1] = ["!4:x", "!5:x", "!6:x", "!7:x"];
+
+struct Subscriptions;
+
+/// The steps of the subscriptions. Those under way are the waiting parts of opening and closing a
+/// room and of releasing memory; each takes its turn at the subscriptions as one step.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Open(&'static str),
+    Close,
+    Subscribes(u64),
+    Closed,
+    /// Sync says that the user is no longer in the room.
+    Removed(&'static str),
+    /// The user looks into [`MORE`], one after another.
+    Others,
+    /// The window closed or the user went away.
+    Away,
+    Released,
+    /// The account leaves the screen and goes on syncing.
+    Background,
+    /// The server ends the sliding sync session, and the SDK forgets what was subscribed.
+    Expired,
+    /// Signing out, or clearing the cache: a new session.
+    NewSession,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Told {
+    /// What the SDK was last told to subscribe to.
+    sdk: BTreeSet<String>,
+    /// The cache's own list, in its order: states that differ in it are not the same.
+    list: Vec<OwnedRoomId>,
+    shown: Option<(&'static str, u64)>,
+    /// Requests whose subscription is still to come.
+    opening: BTreeMap<u64, &'static str>,
+    closing: bool,
+    releasing: bool,
+    removed: BTreeSet<&'static str>,
+    /// The rooms that have to stay subscribed, the one subscribed last at the end.
+    recent: Vec<String>,
+    /// The rooms opened in this session.
+    opened: BTreeSet<String>,
+    /// The session ended after the room on screen was subscribed.
+    expired: bool,
+    opens: usize,
+    disturbed: usize,
+}
+
+#[derive(Clone, Default)]
+struct Kept {
+    way: Vec<Turn>,
+    told: Told,
+}
+
+impl fmt::Debug for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.told.fmt(f)
+    }
+}
+
+fn tell(sdk: &mut BTreeSet<String>, rooms: Option<Vec<OwnedRoomId>>) {
+    if let Some(rooms) = rooms {
+        *sdk = rooms.iter().map(ToString::to_string).collect();
+    }
+}
+
+fn joined<'a>(removed: &'a BTreeSet<&str>) -> impl Fn(&RoomId) -> bool + 'a {
+    |room| !removed.contains(room.as_str())
+}
+
+fn keeps(recent: &mut Vec<String>, room: &str, removed: &BTreeSet<&str>) {
+    recent.retain(|other| other != room && !removed.contains(other.as_str()));
+    recent.push(room.to_owned());
+    recent.drain(..recent.len().saturating_sub(KEPT_ROOMS));
+}
+
+fn close(cache: &Timelines<()>, told: &mut Told) {
+    if let Some((room, _)) = told.shown.take() {
+        cache.close_view(&id(room));
+        told.closing = true;
+    }
+}
+
+fn turn(cache: &Timelines<()>, told: &mut Told, turn: Turn) {
+    match turn {
+        Turn::Open(room) => {
+            told.opens += 1;
+            close(cache, told);
+            let seq = cache.begin_view(&id(room));
+            told.shown = Some((room, seq));
+            told.opening.insert(seq, room);
+            told.opened.insert(room.to_owned());
+            told.expired = false;
+        }
+        Turn::Close => close(cache, told),
+        Turn::Subscribes(seq) => {
+            let room = told.opening.remove(&seq).unwrap();
+            let rooms = cache.subscribe(&id(room), seq, joined(&told.removed));
+            if rooms.is_some() {
+                keeps(&mut told.recent, room, &told.removed);
+                told.expired = false;
+            }
+            tell(&mut told.sdk, rooms);
+        }
+        Turn::Closed => {
+            told.closing = false;
+            tell(&mut told.sdk, cache.let_go(joined(&told.removed)));
+            let shown = told.shown.map(|(room, _)| room);
+            told.recent.retain(|room| {
+                !told.removed.contains(room.as_str()) || shown == Some(room.as_str())
+            });
+        }
+        Turn::Removed(room) => {
+            told.disturbed += 1;
+            told.removed.insert(room);
+            told.recent.retain(|other| other != room);
+        }
+        Turn::Others => {
+            told.disturbed += 1;
+            close(cache, told);
+            for room in MORE {
+                let seq = cache.begin_view(&id(room));
+                told.opened.insert(room.to_owned());
+                tell(
+                    &mut told.sdk,
+                    cache.subscribe(&id(room), seq, joined(&told.removed)),
+                );
+                cache.close_view(&id(room));
+                keeps(&mut told.recent, room, &told.removed);
+            }
+        }
+        Turn::Away => {
+            told.disturbed += 1;
+            told.releasing = true;
+        }
+        Turn::Released => {
+            told.releasing = false;
+            tell(&mut told.sdk, cache.let_go(|_| false));
+            let shown = told.shown.map(|(room, _)| room);
+            told.recent.retain(|room| shown == Some(room.as_str()));
+        }
+        Turn::Background => {
+            told.disturbed += 1;
+            tell(&mut told.sdk, cache.leave_screen());
+            let shown = told.shown.take().map(|(room, _)| room);
+            told.recent.retain(|room| shown == Some(room.as_str()));
+        }
+        Turn::Expired => {
+            told.disturbed += 1;
+            told.sdk.clear();
+            told.recent.clear();
+            told.expired = true;
+        }
+        Turn::NewSession => {
+            told.disturbed += 1;
+            cache.clear();
+            told.shown = None;
+            told.sdk.clear();
+            told.recent.clear();
+            told.opened.clear();
+        }
+    }
+}
+
+impl Model for Subscriptions {
+    type State = Kept;
+    type Action = Turn;
+
+    fn start(&self) -> Kept {
+        Kept::default()
+    }
+
+    fn actions(&self, Kept { told, .. }: &Kept) -> Vec<Turn> {
+        let mut actions: Vec<Turn> = told.opening.keys().map(|&s| Turn::Subscribes(s)).collect();
+        if told.closing {
+            actions.push(Turn::Closed);
+        }
+        if told.releasing {
+            actions.push(Turn::Released);
+        }
+        if told.opens < OPENS {
+            let joined = ROOMS
+                .into_iter()
+                .filter(|room| !told.removed.contains(room));
+            actions.extend(joined.map(Turn::Open));
+        }
+        if told.shown.is_some() {
+            actions.push(Turn::Close);
+        }
+        if told.disturbed < DISTURBED {
+            actions.extend([
+                Turn::Others,
+                Turn::Away,
+                Turn::Background,
+                Turn::Expired,
+                Turn::NewSession,
+            ]);
+            let left = ROOMS
+                .into_iter()
+                .filter(|room| !told.removed.contains(room));
+            actions.extend(left.map(Turn::Removed));
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Turn) -> bool {
+        matches!(action, Turn::Subscribes(_) | Turn::Closed | Turn::Released)
+    }
+
+    fn apply(&self, state: &mut Kept, action: &Turn) {
+        state.way.push(*action);
+        let cache = Timelines::default();
+        let mut told = Told::default();
+        for &action in &state.way {
+            turn(&cache, &mut told, action);
+        }
+        told.list.clone_from(&cache.lock().subscribed);
+        state.told = told;
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::settled(
+                "the room on screen is subscribed",
+                "◇□ (shown ≠ ∅ ∧ ¬expired ⇒ shown ∈ sdk)",
+                |_, Kept { told, .. }: &Kept| {
+                    told.expired || told.shown.is_none_or(|(room, _)| told.sdk.contains(room))
+                },
+            ),
+            Rule::always(
+                "the rooms opened last stay subscribed",
+                "□ recent ⊆ sdk",
+                |_, Kept { told, .. }: &Kept| told.recent.iter().all(|r| told.sdk.contains(r)),
+            ),
+            Rule::always(
+                "only so many rooms are subscribed",
+                "□ |sdk| ≤ kept",
+                |_, Kept { told, .. }: &Kept| told.sdk.len() <= KEPT_ROOMS,
+            ),
+            Rule::always(
+                "only rooms opened in this session are subscribed",
+                "□ sdk ⊆ opened",
+                |_, Kept { told, .. }: &Kept| told.sdk.is_subset(&told.opened),
+            ),
+            Rule::step(
+                "a room the user left goes with the next one opened or closed",
+                "□ (opened ∨ closed ⇒ ∀ r ∈ removed: r ∈ sdk′ ⇒ r = shown)",
+                |_, Kept { told, .. }: &Kept, action, Kept { told: after, .. }: &Kept| {
+                    let took_turn = match action {
+                        Turn::Closed => true,
+                        Turn::Subscribes(seq) => told.shown.is_some_and(|(_, s)| s == *seq),
+                        _ => false,
+                    };
+                    !took_turn
+                        || after.removed.iter().all(|room| {
+                            !after.sdk.contains(*room)
+                                || after.shown.is_some_and(|(shown, _)| shown == *room)
+                        })
+                },
+            ),
+            Rule::step(
+                "an account in the background keeps at most the room it showed",
+                "□ (background ⇒ sdk′ ⊆ {shown})",
+                |_, Kept { told, .. }: &Kept, action, Kept { told: after, .. }: &Kept| {
+                    !matches!(action, Turn::Background)
+                        || after
+                            .sdk
+                            .iter()
+                            .all(|room| told.shown.is_some_and(|(shown, _)| shown == room))
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn going_back_to_a_room_opened_lately_needs_no_new_subscription() {
+    check(&Subscriptions);
 }

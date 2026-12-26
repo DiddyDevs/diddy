@@ -280,7 +280,7 @@ impl Core {
         self.leave_call_inner().await;
         self.set_focused_room(None);
         self.set_update_checks(false);
-        self.inner.timelines.clear();
+        self.leave_timelines().await;
         self.inner.threads.close();
         self.inner.thread_watch.clear();
         self.inner.members.close();
