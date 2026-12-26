@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::cells::{self, pt};
-use super::search::text_matches;
+use super::search::TitleSearch;
 use crate::components::press::rounded_press_mark;
 use crate::components::{
     Button, ContextMenu, FieldFrame, IconButton, SegmentedControl, TextInput, Toggle, focus,
@@ -26,7 +26,7 @@ pub use crate::theme::fs;
 
 thread_local! {
     /// What the settings search looks for while a page is drawn.
-    static SEARCH: RefCell<String> = const { RefCell::new(String::new()) };
+    static SEARCH: RefCell<TitleSearch> = RefCell::default();
     /// The top of the first row of the page that matches it.
     static MATCH_TOP: Cell<Option<f32>> = const { Cell::new(None) };
 }
@@ -34,10 +34,7 @@ thread_local! {
 /// Marks the rows built from now on whose title matches `query`; the empty
 /// query marks none.
 pub fn set_search(query: &str) {
-    SEARCH.with_borrow_mut(|search| {
-        search.clear();
-        search.push_str(query.trim());
-    });
+    SEARCH.set(TitleSearch::new(query, diddy_i18n::text));
     MATCH_TOP.set(None);
 }
 
@@ -47,7 +44,7 @@ pub fn match_top() -> Option<f32> {
 }
 
 fn is_searched(title: &str) -> bool {
-    SEARCH.with_borrow(|search| !search.is_empty() && text_matches(title, search))
+    SEARCH.with_borrow(|search| search.finds(title))
 }
 
 /// How much of the text colour a settings card mixes into the surface.
