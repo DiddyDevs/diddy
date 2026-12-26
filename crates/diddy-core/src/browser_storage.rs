@@ -14,6 +14,16 @@ fn key(path: &Path) -> String {
     format!("diddy:{}", path.display())
 }
 
+/// Whether the browser has the lock with which `start.js` keeps Diddy to one
+/// tab. Pages without HTTPS have none, except on localhost.
+pub fn only_tab() -> bool {
+    use web_sys::js_sys::Reflect;
+
+    web_sys::window()
+        .and_then(|window| Reflect::get(&window.navigator(), &"locks".into()).ok())
+        .is_some_and(|locks| locks.is_truthy())
+}
+
 pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     storage()?
         .get_item(&key(path.as_ref()))

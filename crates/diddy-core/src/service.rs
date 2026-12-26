@@ -380,6 +380,27 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
         .passphrase(Some(passphrase))
 }
 
+/// The stores of a client in the browser.
+///
+/// The SDK expects others to use them as well and renews a lease every 50 ms,
+/// each time with a write. `start.js` lets only one tab run Diddy, so there is
+/// nobody to keep out.
+#[cfg(target_family = "wasm")]
+pub(super) fn browser_store(
+    builder: matrix_sdk::ClientBuilder,
+    path: &std::path::Path,
+    passphrase: &str,
+) -> matrix_sdk::ClientBuilder {
+    use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+
+    let builder = builder.indexeddb_store(&path.to_string_lossy(), Some(passphrase));
+    if crate::browser_storage::only_tab() {
+        builder.cross_process_store_config(CrossProcessLockConfig::SingleProcess)
+    } else {
+        builder
+    }
+}
+
 /// Opens the stores of a session as the SDK's builder does, but all at the same
 /// time. Each derives its key from the passphrase first, with 200,000 rounds of
 /// hashing that take a few hundred milliseconds of computing; the builder
@@ -1041,10 +1062,7 @@ impl Core {
             .await?,
         );
         #[cfg(target_family = "wasm")]
-        let builder = builder.indexeddb_store(
-            &stored.store_dir.to_string_lossy(),
-            Some(&stored.store_passphrase),
-        );
+        let builder = browser_store(builder, &stored.store_dir, &stored.store_passphrase);
         let client = self
             .with_sender_trust(builder)
             .handle_refresh_tokens()
@@ -1082,7 +1100,7 @@ impl Core {
             let homeserver = request.homeserver.trim();
             let builder = Client::builder().server_name_or_homeserver_url(homeserver);
             #[cfg(target_family = "wasm")]
-            let builder = builder.indexeddb_store(&store_dir.to_string_lossy(), Some(&passphrase));
+            let builder = browser_store(builder, &store_dir, &passphrase);
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.sqlite_store_with_config_and_cache_path(
                 store_config(&store_dir, &passphrase),
