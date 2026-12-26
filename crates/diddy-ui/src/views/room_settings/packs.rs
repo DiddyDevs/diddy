@@ -1,6 +1,8 @@
 //! Room and space image packs. Management is permission gated, browsing
 //! remains available to everybody in the room.
 
+use std::path::PathBuf;
+
 use diddy_core::RoomSettings;
 use diddy_core::room_pack::{PackChange, RoomPack, RoomPacks};
 use diddy_core::stickers::PackUsage;
@@ -9,11 +11,13 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Window, div, px};
 
 use super::RoomSettingsDialog;
-use crate::components::{EmptyState, TextInput, h_flex};
+use crate::components::{EmptyState, TextInput, h_flex, icon};
 use crate::icons::Icon;
 use crate::native::FieldKind;
-use crate::theme::img;
-use crate::views::settings::kit::{self, Tone, button, card, hint, row, row_between, section};
+use crate::theme::{ActiveTheme as _, img};
+use crate::views::settings::kit::{
+    self, Tone, button, card, hint, row, row_between, row_with, section,
+};
 
 pub(super) struct PacksState {
     loaded: Option<RoomPacks>,
@@ -21,6 +25,8 @@ pub(super) struct PacksState {
     name: Entity<TextInput>,
     /// The new name of the pack that is open.
     rename: Entity<TextInput>,
+    /// Who made the images of the pack that is open.
+    attribution: Entity<TextInput>,
     shortcode: Entity<TextInput>,
     selected: Option<String>,
     editing: Option<String>,
@@ -48,6 +54,11 @@ impl PacksState {
                     .placeholder(diddy_i18n::t!("Pack name"))
                     .text_size(13.)
             }),
+            attribution: cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .kind(FieldKind::Prose)
+                    .text_size(13.)
+            }),
             shortcode: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .placeholder(diddy_i18n::t!("Shortcode"))
@@ -60,6 +71,24 @@ impl PacksState {
             confirm_delete: None,
         }
     }
+}
+
+/// An image before a row, or its place while it loads. A pack without any
+/// has the icon of stickers there.
+fn picture(mxc_uri: Option<&str>, cx: &mut Context<RoomSettingsDialog>) -> AnyElement {
+    let view = cx.entity_id();
+    let image = mxc_uri.and_then(|uri| crate::images::emoticon(uri, 32, Some(view), cx));
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .children(image.map(|image| img(image).size(px(32.))))
+        .when(mxc_uri.is_none(), |el| {
+            el.child(icon(Icon::Sticker, px(20.)).color(cx.theme().muted_foreground))
+        })
+        .into_any_element()
 }
 
 impl RoomSettingsDialog {
@@ -126,8 +155,15 @@ impl RoomSettingsDialog {
         .detach();
     }
 
-    fn upload_pack_images(&mut self, key: String, cx: &mut Context<Self>) {
-        let picked = crate::choose_pictures(true, cx);
+    /// Asks for pictures, `several` or one, and changes the pack with them.
+    fn upload_to_pack(
+        &mut self,
+        key: String,
+        several: bool,
+        change: fn(Vec<PathBuf>) -> PackChange,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = crate::choose_pictures(several, cx);
         cx.spawn(async move |this, cx| {
             let Ok(result) = picked.await else { return };
             this.update(cx, |this, cx| {
@@ -147,8 +183,7 @@ impl RoomSettingsDialog {
                 };
                 let paths = paths.unwrap_or_default();
                 if !paths.is_empty() {
-                    let usage = PackUsage::Both;
-                    this.change_pack(key, PackChange::Add { paths, usage }, cx);
+                    this.change_pack(key, change(paths), cx);
                 }
             })
             .ok();
@@ -191,6 +226,9 @@ impl RoomSettingsDialog {
                     this.packs
                         .rename
                         .update(cx, |input, cx| input.set_value(key.clone(), window, cx));
+                    this.packs
+                        .attribution
+                        .update(cx, |input, cx| input.set_value("", window, cx));
                     this.change_pack(key, PackChange::Create, cx);
                 }),
             );
@@ -215,6 +253,7 @@ impl RoomSettingsDialog {
         for (index, pack) in list.packs.iter().enumerate() {
             let key = pack.key.clone();
             let name = pack.name.clone();
+            let attribution = pack.attribution.clone();
             let open = self.packs.selected.as_ref() == Some(&key);
             let view = button(
                 cx,
@@ -232,11 +271,16 @@ impl RoomSettingsDialog {
                     this.packs
                         .rename
                         .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+                    this.packs.attribution.update(cx, |input, cx| {
+                        input.set_value(attribution.clone(), window, cx)
+                    });
                     cx.notify();
                 }),
             );
-            rows.push(row(
+            let picture = picture(pack.picture(), cx);
+            rows.push(row_between(
                 cx,
+                Some(picture),
                 pack.name.clone(),
                 Some(
                     diddy_i18n::tn!("{{count}} image", "{{count}} images", pack.images.len())
@@ -268,6 +312,8 @@ impl RoomSettingsDialog {
         let mut rows = Vec::new();
         if edit {
             rows.push(self.rename_row(pack, cx));
+            rows.push(self.pack_picture_row(pack, cx));
+            rows.push(self.attribution_row(pack, cx));
             let key = pack.key.clone();
             let upload = button(
                 cx,
@@ -275,7 +321,11 @@ impl RoomSettingsDialog {
                 diddy_i18n::t!("Upload"),
                 Tone::Primary,
                 cx.listener(move |this, _, _, cx| {
-                    this.upload_pack_images(key.clone(), cx);
+                    let add = |paths| PackChange::Add {
+                        paths,
+                        usage: PackUsage::Both,
+                    };
+                    this.upload_to_pack(key.clone(), true, add, cx);
                 }),
             );
             rows.push(row(
@@ -289,10 +339,16 @@ impl RoomSettingsDialog {
                 ),
                 Some(upload.into_any_element()),
             ));
+        } else if !pack.attribution.is_empty() {
+            rows.push(row(
+                cx,
+                diddy_i18n::t!("Attribution"),
+                Some(pack.attribution.clone().into()),
+                None,
+            ));
         }
         for (index, image) in pack.images.iter().enumerate() {
-            let before = crate::images::emoticon(&image.mxc_uri, 32, Some(cx.entity_id()), cx)
-                .map(|image| img(image).size(px(32.)).into_any_element());
+            let before = Some(picture(Some(&image.mxc_uri), cx));
             let editing = self.packs.editing.as_ref() == Some(&image.shortcode);
             let controls = edit.then(|| self.image_controls(pack, image, index, editing, cx));
             rows.push(row_between(
@@ -372,6 +428,70 @@ impl RoomSettingsDialog {
             .child(div().min_w_0().flex_1().child(self.packs.rename.clone()))
             .child(rename)
             .into_any_element()
+    }
+
+    fn pack_picture_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
+        let key = pack.key.clone();
+        let upload = button(
+            cx,
+            "room-pack-picture",
+            diddy_i18n::t!("Upload"),
+            Tone::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                let set = |paths: Vec<PathBuf>| PackChange::Picture(paths.into_iter().next());
+                this.upload_to_pack(key.clone(), false, set, cx);
+            }),
+        );
+        let remove = pack.avatar_url.is_some().then(|| {
+            let key = pack.key.clone();
+            button(
+                cx,
+                "room-pack-picture-remove",
+                diddy_i18n::t!("Remove"),
+                Tone::CriticalSoft,
+                cx.listener(move |this, _, _, cx| {
+                    this.change_pack(key.clone(), PackChange::Picture(None), cx);
+                }),
+            )
+        });
+        row(
+            cx,
+            diddy_i18n::t!("Picture"),
+            Some(
+                diddy_i18n::t!(
+                    "Stands for the pack where emojis and stickers are picked. Without one, its first image does."
+                )
+                .into(),
+            ),
+            Some(
+                h_flex()
+                    .gap(px(8.))
+                    .children(remove)
+                    .child(upload)
+                    .into_any_element(),
+            ),
+        )
+    }
+
+    fn attribution_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
+        let key = pack.key.clone();
+        let save = button(
+            cx,
+            "room-pack-attribution",
+            diddy_i18n::t!("Save"),
+            Tone::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                let text = this.packs.attribution.read(cx).value().to_string();
+                this.change_pack(key.clone(), PackChange::Attribution(text), cx);
+            }),
+        );
+        row_with(
+            cx,
+            diddy_i18n::t!("Attribution"),
+            Some(diddy_i18n::t!("Who made the images, or where they are from.").into()),
+            Some(save.into_any_element()),
+            self.packs.attribution.clone().into_any_element(),
+        )
     }
 
     fn delete_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {

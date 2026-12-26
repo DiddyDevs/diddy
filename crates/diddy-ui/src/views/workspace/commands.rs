@@ -1,14 +1,8 @@
 //! The composer's slash commands that act on rooms and people (`/kick`,
-//! `/join`, `/acl`, …) and the `!` menu of the commands bots announce, as seen
-//! from the workspace. The rules are in `diddy_core::slash_commands` and
-//! `diddy_core::bot_commands`; this runs a parsed command against the core and
-//! shows how it went under the composer.
+//! `/join`, `/acl`, …) as seen from the workspace. The rules are in
+//! `diddy_core::slash_commands`; this runs a parsed command against the core
+//! and shows how it went under the composer.
 
-use web_time::{Duration, Instant};
-
-use diddy_core::bot_commands::{
-    BotCommandList, MAX_SUGGESTIONS, match_bot_arguments, match_bot_commands,
-};
 use diddy_core::moderation::ModerationAction;
 use diddy_core::slash_commands::{SlashCommand, Targets, parse_slash_command};
 use diddy_core::{CoreFuture, Mention, RoomAvatar};
@@ -16,14 +10,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, PathPromptOptions, SharedString, Window, div};
 
 use super::Workspace;
-use super::autocomplete::{Candidate, Query, Trigger, Visual};
 use crate::components::{Alert, Button};
 use crate::rail::RailSelection;
 use crate::theme::ActiveTheme as _;
-
-/// How long the announced bot commands of a room are trusted before the next
-/// `!` asks again.
-const BOT_COMMANDS_FRESH: Duration = Duration::from_secs(5);
 
 /// A `/delete` waiting for the user's confirmation.
 pub(super) struct PendingDelete {
@@ -37,9 +26,6 @@ pub(super) struct PendingDelete {
 #[derive(Default)]
 pub(super) struct SlashUi {
     pending_delete: Option<PendingDelete>,
-    /// The commands bots announced in a room, and when that was asked.
-    bot_lists: Option<(String, Vec<BotCommandList>)>,
-    bot_fetched: Option<(String, Instant)>,
     /// The text of the notice, if it reports success rather than a failure.
     success: Option<SharedString>,
 }
@@ -571,103 +557,6 @@ impl Workspace {
                 .button(cancel)
                 .into_any_element(),
         )
-    }
-
-    /// Asks for the commands the bots of the selected room announced, unless
-    /// that happened a moment ago, and redraws the menu once they are here.
-    pub(super) fn load_bot_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
-            return;
-        };
-        if let Some((room, at)) = &self.slash.bot_fetched
-            && *room == room_id
-            && at.elapsed() < BOT_COMMANDS_FRESH
-        {
-            return;
-        }
-        self.slash.bot_fetched = Some((room_id.clone(), Instant::now()));
-        let request = self.state.read(cx).core().bot_commands(room_id.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(lists) = request.await else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                let changed = this
-                    .slash
-                    .bot_lists
-                    .as_ref()
-                    .is_none_or(|(room, known)| *room != room_id || *known != lists);
-                let still_here = this.state.read(cx).selected_room.as_deref() == Some(&room_id);
-                if changed && still_here {
-                    this.slash.bot_lists = Some((room_id, lists));
-                    this.update_autocomplete(window, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn announced_bot_commands(&self, cx: &Context<Self>) -> &[BotCommandList] {
-        match (&self.slash.bot_lists, &self.state.read(cx).selected_room) {
-            (Some((room, lists)), Some(selected)) if room == selected => lists,
-            _ => &[],
-        }
-    }
-
-    /// The entries of the `!` menu and of the argument menu after it.
-    pub(super) fn bot_candidates(&self, query: &Query, cx: &mut Context<Self>) -> Vec<Candidate> {
-        let lists = self.announced_bot_commands(cx);
-        match query.trigger {
-            Trigger::BotCommand => match_bot_commands(lists, &query.text, MAX_SUGGESTIONS)
-                .into_iter()
-                .map(|matched| Candidate {
-                    label: matched.command.usage.clone(),
-                    detail: Some(matched.command.description.clone())
-                        .filter(|text| !text.is_empty()),
-                    insert: format!("{}{} ", matched.prefix, matched.command.name),
-                    mention: None,
-                    visual: Visual::Glyph(matched.prefix),
-                })
-                .collect(),
-            Trigger::BotArgument => {
-                let Some(matched) = match_bot_arguments(lists, &query.text) else {
-                    return Vec::new();
-                };
-                let hint = matched.hint();
-                if matched.choices.is_empty() {
-                    // Explains the argument; there is nothing to insert.
-                    return vec![Candidate {
-                        label: hint,
-                        detail: None,
-                        insert: String::new(),
-                        mention: None,
-                        visual: Visual::Glyph(matched.prefix),
-                    }];
-                }
-                matched
-                    .choices
-                    .iter()
-                    .map(|choice| Candidate {
-                        label: choice.clone(),
-                        detail: Some(hint.clone()),
-                        insert: format!("{choice} "),
-                        mention: None,
-                        visual: Visual::Glyph(matched.prefix.clone()),
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    /// The usage of the command whose argument is being typed.
-    pub(super) fn bot_menu_header(&self, query: &Query) -> Option<String> {
-        if query.trigger != Trigger::BotArgument {
-            return None;
-        }
-        let (_, lists) = self.slash.bot_lists.as_ref()?;
-        match_bot_arguments(lists, &query.text).map(|matched| matched.command.usage)
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::encryption::CrossSigningResetAuthType;
 use matrix_sdk::encryption::identities::Device;
@@ -112,6 +112,7 @@ impl Core {
         let mut verification = encryption.verification_state();
         let mut recovery = Box::pin(encryption.recovery().state_stream());
         let mut backup = Box::pin(encryption.backups().state_stream());
+        let mut own_devices = Box::pin(own_device_changes(&client).await);
         let mut last = None;
         loop {
             let status = status_snapshot(&client).await;
@@ -123,6 +124,7 @@ impl Core {
                 update = verification.next() => if update.is_none() { break },
                 update = recovery.next() => if update.is_none() { break },
                 update = backup.next() => if update.is_none() { break },
+                Some(()) = own_devices.next() => self.emit(CoreEvent::OwnDevicesChanged),
                 () = self.encryption_runtime().refresh.notified() => {},
                 () = crate::tasks::time::sleep(STATUS_POLL) => {},
             }
@@ -925,6 +927,20 @@ async fn requestable_devices(client: &Client) -> Result<Vec<Device>> {
         .collect())
 }
 
+/// Whenever a device of the user is new or changes. The SDK tells nothing of
+/// one that is gone.
+async fn own_device_changes(client: &Client) -> impl Stream<Item = ()> + use<> {
+    let own = client.user_id().map(ToOwned::to_owned);
+    futures_util::stream::iter(client.encryption().devices_stream().await.ok())
+        .flatten()
+        .filter_map(move |update| {
+            let concerns = own.as_ref().is_some_and(|own| {
+                update.new.contains_key(own) || update.changed.contains_key(own)
+            });
+            std::future::ready(concerns.then_some(()))
+        })
+}
+
 async fn status_snapshot(client: &Client) -> EncryptionStatus {
     let encryption = client.encryption();
     let device = DeviceVerification::from(encryption.verification_state().get());
@@ -1095,9 +1111,13 @@ mod tests {
             .bootstrap_cross_signing(None)
             .await
             .unwrap();
+        let mut devices = Box::pin(own_device_changes(&diddy).await);
         let phone = server
             .set_up_new_device_for_encryption(&diddy, phone_id, Vec::new())
             .await;
+        tokio::time::timeout(Duration::from_secs(10), devices.next())
+            .await
+            .expect("the new device is not noticed");
         let queue = Arc::new(Mutex::new(PendingToDeviceMessages::default()));
         let _traffic = server
             .capture_put_to_device_traffic(user, queue.clone())

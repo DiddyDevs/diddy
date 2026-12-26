@@ -6,7 +6,7 @@
 use crate::failure::{CallBlock, CallFailure, CallNotice};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use web_time::Instant;
 
 /// A decoded video frame in BGRA byte order (what GPUI's `RenderImage` wants).
 #[derive(Debug)]
@@ -78,7 +78,7 @@ impl FrameSlot {
     /// Stores the frame prepared for `request`. One that came meanwhile, for
     /// another size, goes on waiting; what a viewer asked for who has gone
     /// away is dropped.
-    #[cfg(any(feature = "livekit", test))]
+    #[cfg(any(feature = "livekit", target_family = "wasm", test))]
     pub(crate) fn answer(&self, request: Request, frame: VideoFrame) {
         let mut state = self.lock();
         if state.viewer != request.viewer {
@@ -140,7 +140,7 @@ impl FrameSlot {
     }
 
     /// The request no frame was prepared for yet.
-    #[cfg(any(feature = "livekit", test))]
+    #[cfg(any(feature = "livekit", target_family = "wasm", test))]
     pub(crate) fn request_waiting(&self) -> Option<Request> {
         self.lock().requested
     }

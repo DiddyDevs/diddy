@@ -68,7 +68,7 @@ docker build -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
 
 Then open <http://localhost:8080>. Anywhere but on localhost it needs HTTPS and an origin of its own; the [server's README](crates/diddy-browser-server/README.md) says how.
 
-It is still a prototype: it signs in with a password only and has no calls, sound or plugins. The [client's README](crates/diddy-browser/README.md) lists the limits and what the browser stores.
+The browser prototype includes MatrixRTC calls, media playback, voice messages, Games and Watch together. The [client's README](crates/diddy-browser/README.md) lists the limits and what the browser stores.
 
 ## Nix and NixOS
 

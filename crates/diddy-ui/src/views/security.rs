@@ -26,7 +26,7 @@ use crate::verification_model::{
     flow_title,
 };
 use crate::verification_prompt_model::{
-    VerifyOption, dismiss_label, should_prompt, verify_options,
+    VerifyOption, choice_is_over, dismiss_label, should_prompt, verify_options,
 };
 
 actions!(
@@ -190,7 +190,8 @@ impl SecurityCenter {
         let expired = state.session_expired;
         let something_open = self.dialog.is_some() || !state.verifications.is_empty();
         // A start learns only after a moment that the session has expired.
-        if expired && self.prompted && matches!(self.dialog, Some(Dialog::VerifyChoice)) {
+        let pointless = (expired && self.prompted) || choice_is_over(&status, self.prompted);
+        if pointless && matches!(self.dialog, Some(Dialog::VerifyChoice)) {
             self.close(cx);
             return;
         }

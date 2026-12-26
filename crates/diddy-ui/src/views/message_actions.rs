@@ -13,7 +13,7 @@ use diddy_core::{
 use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EntityId,
+    AnyElement, AnyView, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, EntityId,
     EventEmitter, FontWeight, Hsla, MouseButton, Pixels, Point, SharedString, Stateful,
     Subscription, Window, anchored, deferred, div, px,
 };
@@ -24,7 +24,10 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
 };
-use crate::emoji::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, PickedEmoji};
+use crate::emoji::{
+    BoardTab, CustomEmojiPicked, EmojiBoard, EmojiBoardEvent, EmojiPicker, EmojiPickerEvent,
+    PickedEmoji,
+};
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
@@ -820,25 +823,91 @@ impl ReactionPicker {
         on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
-        if crate::state::on_phone(cx) {
-            return PopoverSheet::new("reaction-picker-sheet", self.picker.clone(), on_dismiss)
-                .into_any_element();
-        }
-        deferred(
-            anchored()
-                .position(self.position)
-                .snap_to_window_with_margin(px(8.))
-                .child(
-                    div()
-                        .id("reaction-picker")
-                        .occlude()
-                        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
-                        .child(self.picker.clone()),
-                ),
-        )
-        .with_priority(2)
-        .into_any_element()
+        float(self.picker.clone().into(), self.position, on_dismiss, cx)
     }
+}
+
+/// The board of emoji and stickers floating at the click that opened it, for a
+/// composer in a panel too narrow to hold it.
+pub struct FloatingBoard {
+    board: Entity<EmojiBoard>,
+    position: Point<Pixels>,
+    _subscription: Subscription,
+}
+
+impl FloatingBoard {
+    /// Offers the emoji, and the custom ones and stickers that `room_id` can
+    /// use. `on_done` is called with what was chosen or that nothing was; it
+    /// should close the board by dropping `self`.
+    pub fn open<V: 'static>(
+        core: &Core,
+        room_id: String,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_done: impl Fn(&mut V, &EmojiBoardEvent, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let recents = core.data_dir().join("emoji-recents.json");
+        let board = cx.new(|cx| EmojiBoard::new(BoardTab::Emoji, recents, window, cx));
+        let subscription = cx.subscribe_in(
+            &board,
+            window,
+            move |this, _, event: &EmojiBoardEvent, window, cx| {
+                if !matches!(event, EmojiBoardEvent::TabChanged(_)) {
+                    on_done(this, event, window, cx);
+                }
+            },
+        );
+        let packs = core.sticker_packs(Some(room_id));
+        let weak = board.downgrade();
+        cx.spawn(async move |_, cx| {
+            let packs = packs.await.unwrap_or_else(|err| {
+                tracing::warn!("loading the custom emoji and stickers failed: {err:#}");
+                Vec::new()
+            });
+            weak.update(cx, |board, cx| board.set_packs(packs, cx)).ok();
+        })
+        .detach();
+        Self {
+            board,
+            position: window.mouse_position(),
+            _subscription: subscription,
+        }
+    }
+
+    /// `on_dismiss` runs on a click outside the board.
+    pub fn render(
+        &self,
+        on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        float(self.board.clone().into(), self.position, on_dismiss, cx)
+    }
+}
+
+/// `picker` at `position`, or from the bottom on a phone.
+fn float(
+    picker: AnyView,
+    position: Point<Pixels>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    if crate::state::on_phone(cx) {
+        return PopoverSheet::new("reaction-picker-sheet", picker, on_dismiss).into_any_element();
+    }
+    deferred(
+        anchored()
+            .position(position)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                div()
+                    .id("reaction-picker")
+                    .occlude()
+                    .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+                    .child(picker),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
 }
 
 /// What the chip above a composer says.

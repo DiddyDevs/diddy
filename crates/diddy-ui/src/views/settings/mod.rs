@@ -229,6 +229,9 @@ impl SettingsView {
             if matches!(event, CoreEvent::StickerPacksChanged) && !this.appearance_only {
                 this.emojis.load_favorites(&state, cx);
             }
+            if matches!(event, CoreEvent::OwnDevicesChanged) && !this.appearance_only {
+                this.devices_page.reload(&state, cx);
+            }
         })
         .detach();
         let search = cx.new(|cx| {
@@ -377,6 +380,9 @@ impl SettingsView {
         }
         if page == Page::Calls {
             self.check_own_sounds(cx);
+        }
+        if page == Page::Devices {
+            self.devices_page.reload(&self.state, cx);
         }
         cx.notify();
     }

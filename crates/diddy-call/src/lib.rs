@@ -54,26 +54,30 @@ mod broadcast;
 mod camera;
 #[cfg(feature = "livekit")]
 mod microphone;
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 pub mod observe;
 #[cfg(feature = "livekit")]
 mod ping;
 #[cfg(feature = "livekit")]
 pub mod screen;
+#[cfg(target_family = "wasm")]
+#[path = "browser/mod.rs"]
+pub mod session;
 #[cfg(feature = "livekit")]
 pub mod session;
 #[cfg(feature = "livekit")]
 mod system_audio;
 
 /// Whether this build includes a native camera backend.
-pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(all(
-    feature = "livekit",
-    any(
-        target_os = "linux",
-        target_os = "macos",
-        target_os = "windows"
-    )
-));
+pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(target_family = "wasm")
+    || cfg!(all(
+        feature = "livekit",
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        )
+    ));
 
 /// Whether this build, on this system, can share the system's sound along with
 /// a screen share. Without it the app offers no switch for it.
@@ -85,7 +89,7 @@ pub fn system_audio_supported() -> bool {
     }
     #[cfg(not(feature = "livekit"))]
     {
-        false
+        cfg!(target_family = "wasm")
     }
 }
 

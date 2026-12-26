@@ -2,15 +2,17 @@
 //! failed messages offer Retry: an answer to a message that is not loaded, a
 //! message to a thread that did not open yet, a file that is too large. They go
 //! back to where they were written. If something else is being written there by
-//! now, or the place is gone, they wait here and its composer offers them.
+//! now, or the place is gone, they wait here and its composer offers them. So
+//! does a voice message, which no composer can hold: it is sent again from here.
 //!
 //! This is memory only, like the files waiting to be sent: a message that finds
 //! its room's draft empty becomes the draft, which is also on the disk.
 
-use diddy_core::{AttachmentSource, Mention};
+use diddy_core::{AttachmentSource, Mention, VoiceClip};
 use gpui::prelude::*;
 use gpui::{App, AsyncWindowContext, Context, Entity, Global, WeakEntity, Window};
 
+use crate::media_model::format_duration;
 use crate::message_model::{ComposerMode, edit_failed_text};
 use crate::state::AppState;
 
@@ -52,6 +54,8 @@ pub struct Unsent {
     /// What it answers, or which message it was to change.
     pub mode: ComposerMode,
     pub files: Vec<UnsentFile>,
+    /// A voice message, which has neither text nor files.
+    pub voice: Option<VoiceClip>,
     pub error: String,
 }
 
@@ -75,7 +79,10 @@ impl Unsent {
 
     /// What it says, or the names of its files.
     pub fn summary(&self) -> String {
-        if self.text.trim().is_empty() {
+        if let Some(clip) = &self.voice {
+            let length = format_duration(clip.duration_ms);
+            format!("{} ({length})", diddy_i18n::t!("Voice message"))
+        } else if self.text.trim().is_empty() {
             let names: Vec<_> = self.files.iter().map(|file| file.name.as_str()).collect();
             names.join(", ")
         } else {
@@ -222,6 +229,18 @@ mod tests {
         assert_eq!(left.summary(), "b.png, c.png");
 
         assert!(written().after_files(true, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_voice_message_is_told_by_its_length() {
+        let message = Unsent {
+            voice: Some(VoiceClip {
+                duration_ms: 65_000,
+                ..VoiceClip::default()
+            }),
+            ..Unsent::default()
+        };
+        assert_eq!(message.summary(), "Voice message (1:05)");
     }
 
     #[test]

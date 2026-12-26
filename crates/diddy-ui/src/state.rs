@@ -1953,6 +1953,8 @@ impl AppState {
                     self.notification_defaults = None;
                     self.threads = None;
                     crate::track_player::stop_all(cx);
+                    #[cfg(target_family = "wasm")]
+                    crate::video_player::stop_browser_video(cx);
                     self.sync_ringing(cx);
                 }
                 // Another account's order must not show for a moment.
@@ -2319,6 +2321,7 @@ impl AppState {
             | CoreEvent::SpaceChildChanged { .. }
             | CoreEvent::SoundboardChanged
             | CoreEvent::StickerPacksChanged
+            | CoreEvent::OwnDevicesChanged
             | CoreEvent::SyncedSettingsChanged => {
                 // Nothing else observes these, so skip the notify below.
                 cx.emit(event);

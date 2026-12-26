@@ -103,6 +103,7 @@ tokio = { version = "1", features = ["sync", "time", "macros", "rt", "io-util"] 
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 matrix-sdk-common = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["js"] }
 wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
     "Window",
     "Navigator",

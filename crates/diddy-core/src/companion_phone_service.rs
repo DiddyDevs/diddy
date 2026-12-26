@@ -254,7 +254,10 @@ impl Core {
     }
 
     /// The call this device is in changed.
-    #[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "livekit", target_family = "wasm")),
+        allow(dead_code)
+    )]
     pub(crate) fn phone_role_follows_call(&self, session: Option<&CallSessionView>) {
         let running = session.filter(|session| !matches!(session.status, CallStatus::Ended(_)));
         self.update_phone_role(|role| {

@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, FontWeight, Window, div};
 
 use super::Workspace;
+use super::autocomplete::{Completes, Completion};
 use crate::components::{Alert, Button, InputEvent, TextInput, any_menu_open, focus, v_flex};
 use crate::emoji;
 use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoing_text};
@@ -67,7 +68,7 @@ impl Workspace {
             || self.settings_open
             || self.profile_card.is_some()
             || self.board.is_some()
-            || self.autocomplete.is_some()
+            || self.completion.menu.is_some()
             || self.quick_search.is_some()
             || self.pins.is_open()
             || self.state.read(cx).page.is_some()
@@ -83,10 +84,7 @@ impl Workspace {
         self.sync_draft(cx);
         // What was offered for the old room: its members and sticker packs.
         self.close_autocomplete(cx);
-        self.members = None;
-        self.members_room = None;
-        self.custom_emoji.clear();
-        self.custom_emoji_read = None;
+        self.completion = Completion::default();
         self.sticker_packs_cache = None;
         self.board = None;
         // What a command did or why a message failed is about the old room.

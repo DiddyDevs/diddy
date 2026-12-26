@@ -18,9 +18,9 @@ Then open <http://localhost:8080>. [`compose.yaml`](compose.yaml) is an example 
 
 ## Without a container
 
-`DIDDY_BROWSER_DIR` needs the built client: the output of `wasm-bindgen` and the files of
-`crates/diddy-browser/web`, as the `client` stage of the [Dockerfile](Dockerfile) puts them
-together.
+`DIDDY_BROWSER_DIR` needs the built client: the output of `wasm-bindgen`, the static files in
+`crates/diddy-browser/web` and the media stage's LiveKit SDK, worker, compiled plugins
+and player files. The `client` stage of the [Dockerfile](Dockerfile) assembles them.
 
 ```sh
 cargo run -p diddy-browser-server -- --compress /path/to/client   # optional
@@ -53,3 +53,9 @@ chat.example.org {
 
 Let the proxy pass `Accept-Encoding` and the response headers through unchanged, and add
 `Strict-Transport-Security` there if you want it.
+
+
+Serve at the root of a dedicated origin. Preserve the different security policies for
+the application, the sandboxed plugin document and the fixed video player. Allow secure
+WebSockets to the MatrixRTC focus. Omit query parameters for `/callback.html` in access
+logs. See the [client setup](../diddy-browser/README.md) for login and media requirements.

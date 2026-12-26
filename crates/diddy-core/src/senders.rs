@@ -102,6 +102,15 @@ fn is_hex_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 6) && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// The icon in the tag `value` of a room, if it can be shown.
+pub(crate) fn tag_icon_key(value: &Value) -> Option<&str> {
+    value
+        .get("icon")
+        .and_then(|icon| icon.get("key"))
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty() && key.len() <= 256)
+}
+
 /// The room's own tags, `{"100": {"name": "Boss", "color": "#f00", "icon":
 /// {"key": "👑"}}}`. Untrusted: names are cut, colours must be hex.
 pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
@@ -125,12 +134,7 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
                 .and_then(Value::as_str)
                 .filter(|c| is_hex_color(c))
                 .map(str::to_owned);
-            let icon = value
-                .get("icon")
-                .and_then(|icon| icon.get("key"))
-                .and_then(Value::as_str)
-                .filter(|key| !key.is_empty() && key.len() <= 256)
-                .map(str::to_owned);
+            let icon = tag_icon_key(value).map(str::to_owned);
             Some((
                 power,
                 PowerTag {

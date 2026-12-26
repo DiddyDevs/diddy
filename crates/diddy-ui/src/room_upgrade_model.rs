@@ -87,6 +87,15 @@ pub fn confirm_text(is_space: bool) -> String {
     }
 }
 
+/// Above what is left to do in the spaces that list the room.
+pub fn upgraded_title(is_space: bool) -> &'static str {
+    if is_space {
+        diddy_i18n::t!("Space upgraded")
+    } else {
+        diddy_i18n::t!("Room upgraded")
+    }
+}
+
 /// The warning above the version picker.
 pub const IRREVERSIBLE: &str = diddy_i18n::t_mark!("This action is irreversible!");
 

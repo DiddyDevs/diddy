@@ -43,7 +43,6 @@ use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
     last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
-use crate::native::FieldKind;
 use crate::phone_model::swipe::Swipe;
 
 use crate::unseen_model::{Unseen, latest_label};
@@ -51,8 +50,7 @@ use crate::unseen_model::{Unseen, latest_label};
 use super::message_body::{Bodies, CachedBody, mention_context, message_body};
 use crate::components::bounce::{Scrolls, bounce, list_room};
 use crate::components::{
-    Avatar, Button, EmptyState, IconButton, InputEvent, Spinner, TextInput, Tooltip, h_flex, icon,
-    v_flex,
+    Avatar, Button, EmptyState, IconButton, Spinner, Tooltip, h_flex, icon, v_flex,
 };
 use crate::emoji;
 use crate::icons::Icon;
@@ -65,6 +63,7 @@ use crate::timeline_model::{
 };
 
 mod cover;
+mod edit_field;
 mod left_rooms;
 mod opening;
 pub(super) mod retention;
@@ -75,6 +74,7 @@ mod warm;
 
 use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Visit};
 use crate::warm_rooms_model::WarmRooms;
+use edit_field::{EditField, EditFieldEvent};
 use left_rooms::LeftRooms;
 use opening::Opening;
 use reveal::{reveal_row, shows_end};
@@ -92,11 +92,9 @@ struct InlineEdit {
     event_id: String,
     /// What the message said, to skip sending an unchanged edit.
     original: String,
-    input: Entity<TextInput>,
+    field: Entity<EditField>,
     /// The edit is on its way; the editor stays until it arrived.
     saving: bool,
-    /// The message's mentions, kept by the edit.
-    mentions: Vec<diddy_core::Mention>,
     /// Why the last save failed; the text stays in the editor.
     error: Option<SharedString>,
     _subscription: Subscription,
@@ -786,54 +784,37 @@ impl TimelineView {
             .as_ref()
             .is_some_and(|edit| edit.event_id == event_id)
         {
-            let input = self.editing.as_ref().map(|edit| edit.input.clone());
-            if let Some(input) = input {
-                input.focus_handle(cx).focus(window, cx);
+            if let Some(edit) = &self.editing {
+                edit.field.focus_handle(cx).focus(window, cx);
             }
             return;
         }
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
         let previous = self.editing.take().map(|edit| edit.event_id);
-        let input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .kind(FieldKind::Prose)
-                .multiline(true)
-                .placeholder(diddy_i18n::t!("Edit Message"))
-        });
-        input.update(cx, |input, cx| input.set_value(&original, window, cx));
+        let mentions = edit_mentions(event);
+        let field = cx.new(|cx| EditField::new(room_id, &original, mentions, window, cx));
         let subscription = cx.subscribe_in(
-            &input,
+            &field,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter {
-                    shift: false,
-                    secondary,
-                } => {
-                    if crate::settings::get(cx).enter_sends(*secondary) {
-                        this.save_edit(window, cx)
-                    } else {
-                        let input = this.editing.as_ref().map(|edit| edit.input.clone());
-                        if let Some(input) = input {
-                            input.update(cx, |input, cx| input.insert("\n", window, cx));
-                        }
-                    }
-                }
-                InputEvent::PressEscape => this.cancel_edit(cx),
-                InputEvent::Change => {
+            |this, _, event: &EditFieldEvent, window, cx| match event {
+                EditFieldEvent::Save => this.save_edit(window, cx),
+                EditFieldEvent::Cancel => this.cancel_edit(cx),
+                EditFieldEvent::Changed => {
                     if let Some(edit) = this.editing.as_mut() {
                         edit.error = None;
                     }
                     this.remeasure_edited(cx)
                 }
-                _ => {}
             },
         );
-        input.focus_handle(cx).focus(window, cx);
+        field.focus_handle(cx).focus(window, cx);
         self.editing = Some(InlineEdit {
             event_id: event_id.clone(),
             original,
-            input,
+            field,
             saving: false,
-            mentions: edit_mentions(event),
             error: None,
             _subscription: subscription,
         });
@@ -864,7 +845,7 @@ impl TimelineView {
         if edit.saving {
             return;
         }
-        let value = edit.input.read(cx).value().to_owned();
+        let (value, mentions) = edit.field.read(cx).written(cx);
         let event_id = edit.event_id.clone();
         let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
             if value.trim().is_empty() {
@@ -896,8 +877,8 @@ impl TimelineView {
             None,
             event_id.clone(),
             edit_outgoing(
-                emoji::replace_shortcodes(&text, &edit.mentions),
-                edit.mentions.clone(),
+                emoji::replace_shortcodes(&text, &mentions),
+                mentions,
                 markdown,
             ),
         );
@@ -957,13 +938,11 @@ impl TimelineView {
                 if let Some(emoji) = picked
                     && let Some(edit) = this
                         .editing
-                        .as_mut()
+                        .as_ref()
                         .filter(|edit| edit.event_id == event_id)
                 {
-                    let text = emoji.write(&mut edit.mentions);
-                    let input = edit.input.clone();
-                    input.update(cx, |input, cx| input.insert(&text, window, cx));
-                    input.focus_handle(cx).focus(window, cx);
+                    (edit.field.clone())
+                        .update(cx, |field, cx| field.insert_emoji(emoji, window, cx));
                 }
                 this.picker = None;
                 cx.notify();
@@ -989,7 +968,7 @@ impl TimelineView {
             .border_1()
             .border_color(theme.surface_variant_line)
             .bg(theme.surface_variant)
-            .child(div().px(px(12.)).pt(px(8.)).child(edit.input.clone()))
+            .child(div().px(px(12.)).pt(px(8.)).child(edit.field.clone()))
             .children(edit.error.clone().map(|error| {
                 div()
                     .px(px(12.))

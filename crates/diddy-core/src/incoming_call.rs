@@ -255,7 +255,10 @@ pub(crate) struct Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndReason {
     /// Only a build with call support can join.
-    #[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "livekit", target_family = "wasm")),
+        allow(dead_code)
+    )]
     Joined,
     Declined,
     Dismissed,

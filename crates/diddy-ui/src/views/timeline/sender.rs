@@ -54,14 +54,9 @@ fn bot_tag(theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// The icon of a power tag at 16 px, named by the tag in a tooltip.
-fn tag_icon_element(
-    id: ElementId,
-    key: &str,
-    name: String,
-    view: Option<gpui::EntityId>,
-    cx: &mut gpui::App,
-) -> AnyElement {
+/// The icon of a power tag at 16 px. `view` draws again once a picture is
+/// loaded.
+pub fn role_icon(key: &str, view: Option<gpui::EntityId>, cx: &mut gpui::App) -> gpui::Div {
     let content = match tag_icon(key) {
         TagIcon::Emoji(emoji) => div().child(emoji).into_any_element(),
         TagIcon::Image(mxc) => match crate::images::thumbnail(&mxc, 32, view, cx) {
@@ -70,7 +65,6 @@ fn tag_icon_element(
         },
     };
     div()
-        .id(id)
         .flex_none()
         .size(fs(16.))
         .flex()
@@ -78,8 +72,20 @@ fn tag_icon_element(
         .justify_center()
         .text_size(fs(14.))
         .line_height(fs(16.))
-        .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
         .child(content)
+}
+
+/// [`role_icon`], named by the tag in a tooltip.
+fn tag_icon_element(
+    id: ElementId,
+    key: &str,
+    name: String,
+    view: Option<gpui::EntityId>,
+    cx: &mut gpui::App,
+) -> AnyElement {
+    role_icon(key, view, cx)
+        .id(id)
+        .tooltip(move |_, cx| Tooltip::text(name.clone(), cx))
         .into_any_element()
 }
 

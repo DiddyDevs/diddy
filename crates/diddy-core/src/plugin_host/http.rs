@@ -17,7 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Status and body (as text, invalid UTF-8 replaced).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct HttpAnswer {
     pub status: u16,
     pub body: String,
@@ -90,6 +90,21 @@ mod tests {
 }
 
 #[cfg(target_family = "wasm")]
-pub async fn get(_: &str, _: &[String]) -> Result<HttpAnswer> {
-    anyhow::bail!("Plugin HTTP requires the desktop app")
+pub async fn get(url: &str, hosts: &[String]) -> Result<HttpAnswer> {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch,js_name=diddyPluginGet)]
+        async fn fetch(url: &str, max: usize) -> Result<JsValue, JsValue>;
+    }
+    let url = Url::parse(url)?;
+    if !allowed(&url, hosts) {
+        bail!("the plugin may not fetch from this address");
+    }
+    let data = fetch(url.as_str(), MAX_BODY_BYTES)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
+        .context("Plugin request failed")?;
+    Ok(serde_json::from_str(&data)?)
 }

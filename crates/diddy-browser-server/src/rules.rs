@@ -229,16 +229,44 @@ pub const SECURITY_HEADERS: &[(&str, &str)] = &[
         "content-security-policy",
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' \
          'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: \
-         http:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+         http: wss:; worker-src 'self'; frame-src 'self'; media-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     ),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
     ("cross-origin-opener-policy", "same-origin"),
-    // There are no calls in the browser yet.
     (
         "permissions-policy",
-        "camera=(), microphone=(), geolocation=()",
+        "camera=(self), microphone=(self), display-capture=(self), geolocation=()",
     ),
+];
+
+/// Only the isolated plugin bootstrap may run the document supplied by a
+/// bundled component. No same-origin access, external scripts or fetch.
+pub const PLUGIN_HEADERS: &[(&str, &str)] = &[
+    (
+        "content-security-policy",
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+    ),
+    (
+        "permissions-policy",
+        "camera=(), microphone=(), display-capture=(), geolocation=()",
+    ),
+    ("referrer-policy", "strict-origin"),
+    ("x-content-type-options", "nosniff"),
+];
+
+/// The bundled Watch together player only executes static application code.
+pub const PLAYER_HEADERS: &[(&str, &str)] = &[
+    (
+        "content-security-policy",
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+    ),
+    (
+        "permissions-policy",
+        "camera=(), microphone=(), display-capture=(), geolocation=()",
+    ),
+    ("referrer-policy", "strict-origin"),
+    ("x-content-type-options", "nosniff"),
 ];
 
 /// Whether a raw HTTP/1.x response has status 200 (the health check reads one by hand).

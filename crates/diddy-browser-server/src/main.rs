@@ -176,6 +176,7 @@ mod tests {
         let script = "export const diddy = 1;\n".repeat(200);
         fs::write(directory.0.join("index.html"), "<!doctype html>").expect("write");
         fs::write(directory.0.join("diddy.js"), &script).expect("write");
+        fs::write(directory.0.join("plugin.html"), "plugin").expect("write");
         files::compress(&directory.0).expect("compress");
         assert!(directory.0.join("diddy.js.br").is_file());
         assert!(directory.0.join("diddy.js.gz").is_file());
@@ -196,6 +197,17 @@ mod tests {
         assert!(index.starts_with("HTTP/1.1 200"), "{index}");
         assert!(index.ends_with("<!doctype html>"), "{index}");
         assert!(index.contains("content-security-policy: default-src 'none'"));
+
+        assert!(index.contains("camera=(self), microphone=(self), display-capture=(self)"));
+        assert!(index.contains("worker-src 'self'"));
+        assert!(!index.contains("script-src 'unsafe-inline'"));
+        for path in ["/plugin.html", "/pl%75gin.html"] {
+            let frame = ask(&format!("GET {path}"), "").await;
+            assert!(frame.ends_with("plugin"));
+            assert!(frame.contains("sandbox allow-scripts; default-src 'none'"));
+            assert!(frame.contains("camera=(), microphone=(), display-capture=()"));
+            assert!(!frame.contains("allow-same-origin"));
+        }
 
         let brotli = ask("GET /diddy.js", "Accept-Encoding: br\r\n").await;
         assert!(brotli.contains("content-encoding: br\r\n"), "{brotli}");

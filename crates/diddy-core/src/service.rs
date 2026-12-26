@@ -68,7 +68,7 @@ mod failing_sync_tests;
 #[cfg(test)]
 mod held_media_tests;
 #[cfg(test)]
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 mod running_call_tests;
 #[cfg(test)]
 mod store_lock_tests;
@@ -127,8 +127,9 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 
 mod profiles;
 mod retention;
+pub(crate) use membership::wait_for_room;
 pub(crate) use retention::{known_cutoff, known_hide_after, may_change_retention};
-pub(crate) use space_edit::via_for;
+pub(crate) use space_edit::{replace_in_spaces, via_for};
 
 #[derive(Clone, Debug)]
 pub struct LoginRequest {
@@ -1369,7 +1370,7 @@ impl Core {
                 self.downgrade()
                     .keep_presence(client.clone(), keep_presence::Keeper::default()),
             ),
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             self.spawn(crate::running_calls::find(
                 client.clone(),
                 self.inner.connected.subscribe(),

@@ -163,6 +163,7 @@ impl Shared {
     }
 
     /// Waits for something to decode, and says what. Not the `avoid`ed job, which just failed.
+    #[cfg(not(target_family = "wasm"))]
     fn next_job(&self, avoid: Option<usize>) -> Next {
         let mut state = self.lock();
         loop {
@@ -179,6 +180,24 @@ impl Shared {
                 .wake
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    async fn next_job(&self, avoid: Option<usize>) -> Next {
+        // Yield between decode chunks so input and Web Audio can run.
+        let mut wait = 0;
+        loop {
+            gloo_timers::future::TimeoutFuture::new(wait).await;
+            if self.closed.load(Ordering::Acquire) {
+                return Next::Stop;
+            }
+            let state = self.lock();
+            match state.window.job() {
+                Job::Decode(at) if Some(at) != avoid => return Next::Decode(at),
+                Job::Wait if state.window.complete() => return Next::Stop,
+                _ => wait = 50,
+            }
         }
     }
 
@@ -351,13 +370,18 @@ impl PcmFeed {
         // The thread does not keep the feed alive: it ends when the last clone is gone.
         let shared = feed.shared().clone();
         let extension = extension.to_owned();
+        let decode = move || async move {
+            if let Err(error) = run(reader, len, &extension, &shared, limits).await {
+                shared.fail(0, &error);
+            }
+        };
+        #[cfg(target_family = "wasm")]
+        wasm_bindgen_futures::spawn_local(decode());
+        #[cfg(not(target_family = "wasm"))]
         let spawned = std::thread::Builder::new()
             .name("diddy-sound".into())
-            .spawn(move || {
-                if let Err(error) = run(reader, len, &extension, &shared, limits) {
-                    shared.fail(0, &error);
-                }
-            });
+            .spawn(move || futures_executor::block_on(decode()));
+        #[cfg(not(target_family = "wasm"))]
         if let Err(error) = spawned {
             let error = anyhow::anyhow!("could not start decoding the sound: {error}");
             feed.shared().fail(0, &error);
@@ -579,7 +603,7 @@ fn decode_chunk(
     }
 }
 
-fn run<R>(
+async fn run<R>(
     mut reader: R,
     len: Option<u64>,
     extension: &str,
@@ -596,7 +620,7 @@ where
     reader.seek(SeekFrom::Start(0))?;
     if ogg {
         match OpusPackets::new(&mut reader) {
-            Ok(mut opus) => return serve(shared, &mut opus, limits),
+            Ok(mut opus) => return serve(shared, &mut opus, limits).await,
             // An Ogg file of another codec (Vorbis, FLAC) goes on below.
             Err(error) => tracing::debug!(%error, "not an Ogg Opus file"),
         }
@@ -612,11 +636,11 @@ where
     let reopened = file.clone();
     let reopen = Box::new(move || reopened.open());
     let mut packets = SymphoniaPackets::new(format, mp4, Some(reopen))?;
-    serve(shared, &mut packets, limits)
+    serve(shared, &mut packets, limits).await
 }
 
 /// Decodes what the window wants, until the feed is gone or all of the sound is there.
-fn serve(shared: &Shared, decoder: &mut dyn Packets, limits: Limits) -> Result<()> {
+async fn serve(shared: &Shared, decoder: &mut dyn Packets, limits: Limits) -> Result<()> {
     let header = decoder.length();
     if let Some(length) = header {
         let _ = shared.header.set(length);
@@ -637,7 +661,11 @@ fn serve(shared: &Shared, decoder: &mut dyn Packets, limits: Limits) -> Result<(
     // A job that failed is not tried again until the window wants something else.
     let mut avoid = None;
     loop {
-        let Next::Decode(job) = shared.next_job(avoid.take()) else {
+        #[cfg(target_family = "wasm")]
+        let next = shared.next_job(avoid.take()).await;
+        #[cfg(not(target_family = "wasm"))]
+        let next = shared.next_job(avoid.take());
+        let Next::Decode(job) = next else {
             return Ok(());
         };
         let channels = format.map_or(1, |(_, channels)| usize::from(channels));

@@ -1,3 +1,9 @@
+import "./background.js";
+import "./login.js";
+import "./sounds.js";
+import "./video.js";
+import {preparePlugins} from "./plugins.js";
+import "./calls.js";
 // Loads the app and says in words what went wrong when it cannot. A module of
 // its own because the server's Content Security Policy allows no inline script.
 
@@ -69,7 +75,7 @@ async function start() {
     const response = await fetch("./config.json", { cache: "no-store" });
     if (!response.ok) throw new Error("Cannot load config.json");
     const { homeserver } = await response.json();
-    await init();
+    await Promise.all([init(), preparePlugins().catch(() => console.warn("Bundled plugins unavailable"))]);
     run(homeserver);
   } catch (error) {
     watcher.disconnect();

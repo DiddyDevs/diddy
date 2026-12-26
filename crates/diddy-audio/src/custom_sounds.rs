@@ -1,10 +1,13 @@
 use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{self, File};
+#[cfg(not(target_family = "wasm"))]
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
+#[cfg(not(target_family = "wasm"))]
 use tempfile::NamedTempFile;
 
 use crate::decode::{self, PcmClip};
@@ -32,7 +35,7 @@ impl CustomSounds {
         let directory = data_dir.as_ref().join("sounds");
         // Avoid 23 directory probes on startup when the user has no custom
         // sounds directory yet.
-        let names = if directory.is_dir() {
+        let names = if cfg!(target_family = "wasm") || directory.is_dir() {
             AppSound::ALL
                 .into_iter()
                 .filter_map(|sound| Some((sound, stored_file(&directory, sound)?)))
@@ -52,6 +55,7 @@ impl CustomSounds {
         self.names().get(&sound).cloned()
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn set(&self, sound: AppSound, source: &Path) -> Result<()> {
         let extension = check_extension(source)?;
         let name = file_name(source).ok_or(AudioFailure::Unusable)?;
@@ -71,8 +75,22 @@ impl CustomSounds {
         Ok(())
     }
 
+    #[cfg(target_family = "wasm")]
+    pub fn set_chosen(&self, sound: AppSound, source: &Path, bytes: Vec<u8>) -> Result<()> {
+        let extension = check_extension(source)?;
+        let name = file_name(source).ok_or(AudioFailure::Unusable)?;
+        check_size(&bytes)?;
+        decode::decode_up_to(bytes.clone(), &extension, MAX_SECONDS).map_err(failure::unusable)?;
+        crate::browser_storage::write(&self.directory.join(sound.id()), &name, &bytes)?;
+        self.names().insert(sound, name);
+        Ok(())
+    }
+
     /// Goes back to the built-in sound.
     pub fn reset(&self, sound: AppSound) -> Result<()> {
+        #[cfg(target_family = "wasm")]
+        crate::browser_storage::remove(&self.directory.join(sound.id()))?;
+        #[cfg(not(target_family = "wasm"))]
         remove_folder(&self.directory.join(sound.id()))?;
         self.names().remove(&sound);
         Ok(())
@@ -134,18 +152,39 @@ fn read_sound(path: &Path) -> Result<PcmClip> {
         .context(AudioFailure::Damaged)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn read_limited(path: &Path) -> Result<Vec<u8>> {
     let file = File::open(path).context(AudioFailure::Unreadable)?;
     let mut bytes = Vec::new();
     file.take(MAX_CUSTOM_SOUND_BYTES + 1)
         .read_to_end(&mut bytes)
         .context(AudioFailure::Unreadable)?;
+    check_size(&bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(target_family = "wasm")]
+fn stored_file(directory: &Path, sound: AppSound) -> Option<PathBuf> {
+    let key = directory.join(sound.id());
+    let name = crate::browser_storage::name(&key)?;
+    Some(key.join(file_name(Path::new(&name))?))
+}
+
+#[cfg(target_family = "wasm")]
+fn read_limited(path: &Path) -> Result<Vec<u8>> {
+    let key = path.parent().context(AudioFailure::Unreadable)?;
+    let bytes = crate::browser_storage::read(key)?.context(AudioFailure::Unreadable)?;
+    check_size(&bytes)?;
+    Ok(bytes)
+}
+
+fn check_size(bytes: &[u8]) -> Result<()> {
     if bytes.len() as u64 > MAX_CUSTOM_SOUND_BYTES {
         bail!(AudioFailure::SoundTooLarge {
             kilobytes: MAX_CUSTOM_SOUND_BYTES / 1024
         });
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn file_name(path: &Path) -> Option<String> {
@@ -154,6 +193,7 @@ fn file_name(path: &Path) -> Option<String> {
 }
 
 /// The one file in `sounds/<id>`, if there is one.
+#[cfg(not(target_family = "wasm"))]
 fn stored_file(directory: &Path, sound: AppSound) -> Option<PathBuf> {
     fs::read_dir(directory.join(sound.id()))
         .ok()?
@@ -162,6 +202,7 @@ fn stored_file(directory: &Path, sound: AppSound) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn remove_folder(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {

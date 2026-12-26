@@ -8,19 +8,21 @@ use web_time::Instant;
 
 use diddy_core::retention::now_ms;
 use diddy_core::{
-    Core, CoreEvent, EventContent, EventItem, ItemKind, Outgoing, RoomPermissions, RoomSenders,
-    SendState, SyncState, TimelineFilter, TimelineItem, TimelineUpdate,
+    Core, CoreEvent, CoreFuture, EventContent, EventItem, ItemKind, RoomPermissions, RoomSenders,
+    SendState, StickerRef, SyncState, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, StyleRefinement, Task, Window, div, list, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FollowMode, FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, StyleRefinement, Task, Window, div, list, point,
+    px,
 };
 
+use super::attachments::{Attachments, AttachmentsEvent};
 use super::media_message::render_media;
 use super::message_actions::{
-    self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
+    self as actions, ActionHandler, FloatingBoard, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
@@ -34,10 +36,14 @@ use super::timeline::reveal::{reveal_row, shows_end};
 use super::timeline::{self, sender};
 use super::trust_mark;
 use super::unsent_bar::unsent_bar;
+use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
+use super::workspace::autocomplete::{Completes, Completion, outgoing, writes_a_message};
 use crate::components::bounce::{Scrolls, bounce};
 use crate::components::focus;
-use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
-use crate::emoji;
+use crate::components::{
+    Avatar, ContextMenu, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
+};
+use crate::emoji::{self, EmojiBoardEvent, PickedEmoji};
 use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
@@ -97,9 +103,18 @@ pub struct ThreadPanel {
     composer: Entity<TextInput>,
     /// Whether the composer writes a message, a reply or an edit.
     writing: ThreadComposer,
-    /// The custom emoji picked for new messages. They are kept while the panel
-    /// is open: only the text says whether one is sent.
-    custom_emoji: Vec<diddy_core::Mention>,
+    /// Files waiting to be sent, above the text.
+    attachments: Entity<Attachments>,
+    voice: Entity<VoiceRecorderButton>,
+    /// "Photos & Videos" or a file, where there is a choice.
+    attach_menu: Option<Point<Pixels>>,
+    /// The people, rooms and custom emoji picked for new messages. They are kept
+    /// while the panel is open: only the text says whether one is sent.
+    mentions: Vec<diddy_core::Mention>,
+    /// The `@`, `#`, `:` and `/` menu above the composer.
+    completion: Completion,
+    /// The text and the cursor the menu and the pills are for.
+    seen_composer: (u64, usize),
     /// Why the last message or edit failed, above the composer until the next send.
     error: Option<SharedString>,
     permissions: RoomPermissions,
@@ -119,6 +134,7 @@ pub struct ThreadPanel {
     /// The reaction viewer, while open.
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
+    board: Option<FloatingBoard>,
     rich: Bodies,
     /// Polls whose last vote could not be sent.
     failed_votes: std::collections::HashSet<String>,
@@ -144,6 +160,49 @@ impl Drop for ThreadPanel {
             self.core
                 .close_thread(self.room_id.clone(), self.root_event_id.clone()),
         );
+    }
+}
+
+impl Completes for ThreadPanel {
+    fn completion(&self) -> &Completion {
+        &self.completion
+    }
+
+    fn completion_mut(&mut self) -> &mut Completion {
+        &mut self.completion
+    }
+
+    fn composer(&self) -> &Entity<TextInput> {
+        &self.composer
+    }
+
+    fn room(&self, _: &App) -> Option<String> {
+        Some(self.room_id.clone())
+    }
+
+    fn mentions(&self) -> &[diddy_core::Mention] {
+        if self.writing.is_editing() {
+            self.writing.edit_mentions()
+        } else {
+            &self.mentions
+        }
+    }
+
+    fn mentions_mut(&mut self) -> &mut Vec<diddy_core::Mention> {
+        if self.writing.is_editing() {
+            self.writing.edit_mentions_mut()
+        } else {
+            &mut self.mentions
+        }
+    }
+
+    fn edits(&self) -> bool {
+        self.writing.is_editing()
+    }
+
+    // Those that act on the room are for its own composer.
+    fn runs_command(&self, name: &str) -> bool {
+        writes_a_message(name)
     }
 }
 
@@ -179,6 +238,9 @@ impl ThreadPanel {
                     this.apply_update(update, cx);
                     this.mark_read(window.is_window_active(), cx);
                 }
+                // The server's answer about packs comes after the `:` menu has
+                // those that were known.
+                CoreEvent::StickerPacksChanged => this.reload_custom_emoji(window, cx),
                 CoreEvent::RoomSenders { room_id, senders } if *room_id == this.room_id => {
                     this.senders = senders.clone();
                     cx.notify();
@@ -219,6 +281,7 @@ impl ThreadPanel {
                 .placeholder(diddy_i18n::t!("Reply in thread"))
                 .bare(true)
                 .multiline(true)
+                .accepts_attachments(true)
                 .spell_check(true)
         });
         cx.subscribe_in(
@@ -229,22 +292,97 @@ impl ThreadPanel {
                     shift: false,
                     secondary,
                 } => {
-                    if crate::settings::get(cx).enter_sends(*secondary) {
+                    if this.accept_autocomplete(window, cx) {
+                    } else if crate::settings::get(cx).enter_sends(*secondary) {
                         this.submit(window, cx)
                     } else {
                         this.composer
                             .update(cx, |input, cx| input.insert("\n", window, cx));
                     }
                 }
+                // With nothing to complete, Tab goes on to the buttons.
+                InputEvent::PressTab => {
+                    if !this.accept_autocomplete(window, cx) {
+                        window.focus_next(cx);
+                    }
+                }
+                InputEvent::PressDown => this.move_autocomplete(1, cx),
+                InputEvent::PressUp if this.completion.menu.is_some() => {
+                    this.move_autocomplete(-1, cx)
+                }
                 InputEvent::PressUp => this.edit_last(window, cx),
+                InputEvent::PressEscape if this.completion.menu.is_some() => {
+                    this.close_autocomplete(cx)
+                }
+                InputEvent::PressEscape if this.voice.read(cx).is_recording() => {
+                    this.voice.update(cx, |voice, cx| voice.cancel(cx))
+                }
                 InputEvent::PressEscape => this.cancel_mode(window, cx),
-                // The send button follows what is typed.
-                InputEvent::Change => cx.notify(),
+                InputEvent::PasteAttachments(item) => {
+                    let attachments = this.attachments.clone();
+                    if !attachments.update(cx, |files, cx| files.stage_clipboard(item, cx))
+                        && let Some(text) = item.text()
+                    {
+                        this.composer
+                            .update(cx, |input, cx| input.insert(&text, window, cx));
+                    }
+                }
+                InputEvent::Change => {
+                    this.update_autocomplete(window, cx);
+                    // The send button follows what is typed.
+                    cx.notify();
+                }
                 _ => {}
             },
         )
         .detach();
+        cx.observe_in(&composer, window, |this, composer, window, cx| {
+            let input = composer.read(cx);
+            let seen = (input.content_version(), input.cursor());
+            // A blinking cursor also notifies.
+            let before = std::mem::replace(&mut this.seen_composer, seen);
+            if before == seen {
+                return;
+            }
+            this.follow_cursor(window, cx);
+            if before.0 != seen.0 {
+                this.sync_pills(cx);
+            }
+        })
+        .detach();
         focus::offer(&composer.focus_handle(cx), window, cx);
+
+        let (room, root) = (room_id.clone(), root_event_id.clone());
+        let attachments = cx.new(|cx| Attachments::in_thread(room, root, cx));
+        cx.subscribe_in(
+            &attachments,
+            window,
+            |this, attachments, event: &AttachmentsEvent, window, cx| {
+                match event {
+                    AttachmentsEvent::SendRequested => this.send_files(window, cx),
+                    AttachmentsEvent::Sent => this.follow_end(cx),
+                    AttachmentsEvent::NotSent(unsent) => {
+                        let (place, message) = unsent.as_ref().clone();
+                        this.not_sent(place, message, window, cx)
+                    }
+                    // Enter in the composer sends, so it needs the focus after
+                    // a drop or the file dialog.
+                    AttachmentsEvent::Changed => {
+                        if attachments.read(cx).has_staged() {
+                            this.composer.focus_handle(cx).focus(window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        let voice = cx.new(VoiceRecorderButton::new);
+        cx.subscribe_in(&voice, window, |this, _, event: &VoiceEvent, window, cx| {
+            this.on_voice_event(event, window, cx)
+        })
+        .detach();
+        cx.observe(&voice, |_, _, cx| cx.notify()).detach();
 
         let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
@@ -275,7 +413,12 @@ impl ThreadPanel {
             last_read_event: None,
             composer,
             writing: ThreadComposer::default(),
-            custom_emoji: Vec::new(),
+            attachments,
+            voice,
+            attach_menu: None,
+            mentions: Vec::new(),
+            completion: Completion::default(),
+            seen_composer: Default::default(),
             error: None,
             permissions,
             senders: RoomSenders::default(),
@@ -287,6 +430,7 @@ impl ThreadPanel {
             read_only: false,
             viewer: None,
             picker: None,
+            board: None,
             rich: Bodies::default(),
             failed_votes: Default::default(),
             spacing: crate::settings::get(cx).message_spacing,
@@ -636,50 +780,90 @@ impl ThreadPanel {
         .detach();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let original = match self.writing.mode() {
-            ComposerMode::Edit { original, .. } => Some(original.clone()),
-            _ => None,
+    /// The newest messages are on screen, also those that come next.
+    fn follow_end(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.at_bottom = true;
+        cx.notify();
+    }
+
+    /// Sends the waiting files, the text as the caption of the first and, if a
+    /// reply is being written, as the answer. While a message is being edited
+    /// its text is no caption: only the files go out.
+    fn send_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.writing.is_editing();
+        let written = if editing {
+            Unsent::default()
+        } else {
+            self.written(cx)
         };
+        let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
+        let caption = (!text.is_empty()).then_some(text);
+        let room = self.room_id.clone();
+        self.attachments.update(cx, |files, cx| {
+            files.send(room, caption, written, window, cx)
+        });
+        if !editing {
+            self.clear_composer(window, cx);
+        }
+    }
+
+    /// Everything was sent: what the composer holds next.
+    fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let next = self.writing.sent();
+        self.composer
+            .update(cx, |input, cx| input.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    /// Sends a finished recording, as a reply if one is being written, or says
+    /// why there is none.
+    fn on_voice_event(&mut self, event: &VoiceEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        match event {
+            VoiceEvent::Recorded { clip, .. } => {
+                let mode = self.take_reply();
+                self.send_voice(clip.clone(), mode, window, cx);
+            }
+            VoiceEvent::Started | VoiceEvent::Discarded => {}
+            VoiceEvent::Failed(why) => self.error = Some(why.clone().into()),
+        }
+        cx.notify();
+    }
+
+    /// Sends a voice message, which answers the one in `mode`.
+    fn send_voice(
+        &mut self,
+        clip: VoiceClip,
+        mode: ComposerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        let request = self.core.send_voice_message(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            clip.clone(),
+            mode.reply_id(),
+        );
         let written = Unsent {
-            text: self.composer.read(cx).value().to_owned(),
-            mentions: if self.writing.is_editing() {
-                self.writing.edit_mentions().to_vec()
-            } else {
-                self.custom_emoji.clone()
-            },
-            mode: self.writing.mode().clone(),
+            mode,
+            voice: Some(clip),
             ..Unsent::default()
         };
-        let Some(text) = outgoing_text(&written.text, original.as_deref()) else {
-            if original.is_some() && !written.text.trim().is_empty() {
-                // Nothing changed: leave edit mode without sending.
-                self.cancel_mode(window, cx);
-            }
-            return;
-        };
-        let markdown = crate::settings::get(cx).markdown_formatting;
-        let body = emoji::replace_shortcodes(&text, &written.mentions);
-        let message = match written.mode {
-            ComposerMode::Edit { .. } => edit_outgoing(body, written.mentions.clone(), markdown),
-            _ => Outgoing {
-                body,
-                mentions: written.mentions.clone(),
-                plain: !markdown,
-                ..Outgoing::default()
-            },
-        };
-        let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
-        let request = match written.mode.clone() {
-            ComposerMode::Send => self.core.send_in_thread(room, root, message),
-            ComposerMode::Reply { event_id, .. } => {
-                self.core.send_reply(room, Some(root), event_id, message)
-            }
-            ComposerMode::Edit { event_id, .. } => {
-                self.core.edit_message(room, Some(root), event_id, message)
-            }
-        };
-        self.error = None;
+        self.give_back_unless_sent(written, request, window, cx);
+        self.follow_end(cx);
+    }
+
+    /// Waits for `request`, which sends what was `written` here.
+    fn give_back_unless_sent(
+        &self,
+        written: Unsent,
+        request: CoreFuture<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let place = self.place(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Err(err) = request.await else {
@@ -693,38 +877,170 @@ impl ThreadPanel {
             unsent_model::give_back(&this, place, message, cx, Self::not_sent);
         })
         .detach();
-        let next = self.writing.sent();
-        self.composer
-            .update(cx, |input, cx| input.set_value(next, window, cx));
-        self.list.set_follow_mode(FollowMode::Tail);
-        self.at_bottom = true;
-        cx.notify();
     }
 
-    /// The emoji picker of the composer, at the click that opened it.
-    fn open_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker = Some(ReactionPicker::open(
-            String::new(),
+    /// Asks for files; first where from, if there is a choice.
+    fn attach(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if cx.has_global::<crate::PhotoLibrary>() {
+            self.attach_menu = Some(position);
+            cx.notify();
+        } else {
+            self.attachments
+                .update(cx, |files, cx| files.pick_files(cx));
+        }
+    }
+
+    fn render_attach_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let position = self.attach_menu?;
+        let view = cx.weak_entity();
+        let close = move |cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.attach_menu = None;
+                cx.notify();
+            })
+            .ok();
+        };
+        let (photos, files) = (self.attachments.clone(), self.attachments.clone());
+        let (from_photos, from_files) = (close.clone(), close.clone());
+        Some(
+            ContextMenu::new(position, move |_, cx| close(cx))
+                .above()
+                .item_with_icon(
+                    diddy_i18n::t!("Photos & Videos"),
+                    Icon::Photo,
+                    move |_, _, cx| {
+                        from_photos(cx);
+                        photos.update(cx, |files, cx| files.pick_photos(cx));
+                    },
+                )
+                .item_with_icon(
+                    diddy_i18n::t!("Attach file"),
+                    Icon::File,
+                    move |_, _, cx| {
+                        from_files(cx);
+                        files.update(cx, |files, cx| files.pick_files(cx));
+                    },
+                ),
+        )
+    }
+
+    /// What the composer holds.
+    fn written(&self, cx: &App) -> Unsent {
+        Unsent {
+            text: self.composer.read(cx).value().to_owned(),
+            mentions: self.mentions().to_vec(),
+            mode: self.writing.mode().clone(),
+            ..Unsent::default()
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.writing.is_editing() && self.attachments.read(cx).has_staged() {
+            self.send_files(window, cx);
+            return;
+        }
+        let original = match self.writing.mode() {
+            ComposerMode::Edit { original, .. } => Some(original.clone()),
+            _ => None,
+        };
+        let written = self.written(cx);
+        let Some(text) = outgoing_text(&written.text, original.as_deref()) else {
+            if original.is_some() && !written.text.trim().is_empty() {
+                // Nothing changed: leave edit mode without sending.
+                self.cancel_mode(window, cx);
+            }
+            return;
+        };
+        let markdown = crate::settings::get(cx).markdown_formatting;
+        let body = emoji::replace_shortcodes(&text, &written.mentions);
+        let message = match written.mode {
+            ComposerMode::Edit { .. } => edit_outgoing(body, written.mentions.clone(), markdown),
+            _ => outgoing(body, written.mentions.clone(), markdown),
+        };
+        let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
+        let request = match written.mode.clone() {
+            ComposerMode::Send => self.core.send_in_thread(room, root, message),
+            ComposerMode::Reply { event_id, .. } => {
+                self.core.send_reply(room, Some(root), event_id, message)
+            }
+            ComposerMode::Edit { event_id, .. } => {
+                self.core.edit_message(room, Some(root), event_id, message)
+            }
+        };
+        self.give_back_unless_sent(written, request, window, cx);
+        self.clear_composer(window, cx);
+        self.follow_end(cx);
+    }
+
+    /// The emoji and stickers of the composer, at the click that opened them.
+    fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board = Some(FloatingBoard::open(
             &self.core,
             self.room_id.clone(),
             window,
             cx,
-            |this: &mut Self, _, picked, window, cx| {
-                if let Some(emoji) = picked {
-                    let text = emoji.write(if this.writing.is_editing() {
-                        this.writing.edit_mentions_mut()
-                    } else {
-                        &mut this.custom_emoji
-                    });
-                    this.composer
-                        .update(cx, |input, cx| input.insert(&text, window, cx));
-                    this.composer.focus_handle(cx).focus(window, cx);
-                }
-                this.picker = None;
-                cx.notify();
-            },
+            Self::on_board_event,
         ));
         cx.notify();
+    }
+
+    fn on_board_event(
+        &mut self,
+        event: &EmojiBoardEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match event {
+            EmojiBoardEvent::Emoji(emoji) => Some(emoji.clone()),
+            EmojiBoardEvent::CustomEmoji(picked) => {
+                Some(PickedEmoji::Custom(picked.clone()).write(self.mentions_mut()))
+            }
+            EmojiBoardEvent::Sticker(sticker) => {
+                self.send_sticker(sticker.clone(), cx);
+                None
+            }
+            EmojiBoardEvent::TabChanged(_) | EmojiBoardEvent::Dismissed => None,
+        };
+        if let Some(text) = text {
+            self.composer
+                .update(cx, |input, cx| input.insert(&text, window, cx));
+        }
+        self.board = None;
+        focus::offer(&self.composer.focus_handle(cx), window, cx);
+        cx.notify();
+    }
+
+    /// Sends a sticker, as a reply if one is being written.
+    fn send_sticker(&mut self, sticker: StickerRef, cx: &mut Context<Self>) {
+        self.error = None;
+        let reply_to = self.take_reply().reply_id();
+        let request = self.core.send_sticker(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            sticker,
+            reply_to,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("{err:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        self.follow_end(cx);
+    }
+
+    /// Ends a reply for something that is not text. What is typed stays.
+    fn take_reply(&mut self) -> ComposerMode {
+        let mode = self.writing.mode().clone();
+        if !matches!(mode, ComposerMode::Reply { .. }) {
+            return ComposerMode::Send;
+        }
+        self.writing.cancel();
+        mode
     }
 
     /// The composer, framed like the one of the room: emoji, text and send,
@@ -737,8 +1053,10 @@ impl ThreadPanel {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
-        let empty = self.composer.read(cx).value().trim().is_empty();
-        let (emoji, send) = (cx.weak_entity(), cx.weak_entity());
+        let empty = self.composer.read(cx).value().trim().is_empty()
+            && !self.attachments.read(cx).has_staged();
+        let recording = self.voice.read(cx).is_active();
+        let (emoji, send, attach) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         if crate::state::on_phone(cx) {
             let button = div()
                 .id("thread-send")
@@ -756,6 +1074,20 @@ impl ThreadPanel {
                 .on_click(move |_, window, cx| {
                     send.update(cx, |this, cx| this.submit(window, cx)).ok();
                 });
+            let add = h_flex()
+                .id("thread-attach")
+                .flex_none()
+                .size(px(42.))
+                .justify_center()
+                .child(icon(Icon::Plus, px(20.)).color(theme.muted_foreground))
+                .on_click(cx.listener(|this, _, _, cx| this.attach(Default::default(), cx)));
+            let emoji = h_flex()
+                .id("thread-emoji")
+                .flex_none()
+                .size(px(42.))
+                .justify_center()
+                .child(icon(Icon::Smile, px(23.)).color(theme.muted_foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx)));
             // As in the room, see `phone_composer_row` there.
             let field = h_flex()
                 .w_full()
@@ -763,11 +1095,25 @@ impl ThreadPanel {
                 .min_h(px(42.))
                 .rounded(px(21.))
                 .bg(theme.input_background)
-                .pl(px(16.))
-                .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                .when(!empty, |el| el.child(button));
-            return v_flex().gap(px(4.)).children(mode_bar).child(field);
+                .when(!recording, |el| {
+                    el.child(add)
+                        .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                        .child(emoji)
+                })
+                .map(|el| {
+                    if empty || recording {
+                        el.justify_end().child(self.voice.clone())
+                    } else {
+                        el.child(button)
+                    }
+                });
+            return v_flex()
+                .gap(px(4.))
+                .children(mode_bar)
+                .child(self.attachments.clone())
+                .child(field);
         }
+        let slot = |button: IconButton| div().flex_none().mb(px(8.)).child(button.round());
         v_flex()
             .relative()
             .rounded(radius::CARD)
@@ -775,6 +1121,7 @@ impl ThreadPanel {
             .border_color(theme.foreground.opacity(if focused { 0.22 } else { 0.10 }))
             .bg(theme.background.opacity(0.94))
             .shadow(theme.shadow_1())
+            .child(self.attachments.clone())
             .children(mode_bar)
             .child(
                 h_flex()
@@ -783,28 +1130,46 @@ impl ThreadPanel {
                     .pl(px(8.))
                     .pr(px(8.))
                     .gap(px(4.))
-                    .child(
-                        div().mb(px(8.)).child(
-                            IconButton::new("thread-emoji", Icon::Smile, diddy_i18n::t!("Emoji"))
-                                .round()
-                                .on_click(move |_, window, cx| {
-                                    emoji
-                                        .update(cx, |this, cx| this.open_emoji(window, cx))
-                                        .ok();
-                                }),
-                        ),
-                    )
-                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                    .child(
-                        div().mb(px(8.)).child(
+                    // A recording takes the place of what writes text.
+                    .when(!recording, |row| {
+                        row.child(slot(
+                            IconButton::new(
+                                "thread-attach",
+                                Icon::PlusCircle,
+                                diddy_i18n::t!("Attach file"),
+                            )
+                            .on_click(
+                                move |event: &ClickEvent, _, cx| {
+                                    let above = event.position() - point(px(0.), px(20.));
+                                    attach.update(cx, |this, cx| this.attach(above, cx)).ok();
+                                },
+                            ),
+                        ))
+                        .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                    })
+                    .when(recording, |row| row.justify_end())
+                    .child(div().flex_none().mb(px(8.)).child(self.voice.clone()))
+                    .when(!recording, |row| {
+                        row.child(slot(
+                            IconButton::new(
+                                "thread-emoji",
+                                Icon::Smile,
+                                diddy_i18n::t!("Emojis & Stickers"),
+                            )
+                            .on_click(move |_, window, cx| {
+                                emoji
+                                    .update(cx, |this, cx| this.open_board(window, cx))
+                                    .ok();
+                            }),
+                        ))
+                        .child(slot(
                             IconButton::new("thread-send", Icon::Send, diddy_i18n::t!("Send"))
-                                .round()
                                 .disabled(empty)
                                 .on_click(move |_, window, cx| {
                                     send.update(cx, |this, cx| this.submit(window, cx)).ok();
                                 }),
-                        ),
-                    ),
+                        ))
+                    }),
             )
     }
 
@@ -833,8 +1198,11 @@ impl ThreadPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.error = Some(message.error_text().into());
-        if self.writing.takes(&message, self.composer.read(cx).value()) {
+        let staged = self.attachments.read(cx).has_staged();
+        let typed = self.composer.read(cx).value();
+        if self.writing.takes(&message, typed, staged) {
+            // The bar of a message that waits tells the reason itself.
+            self.error = Some(message.error_text().into());
             self.put_back(message, window, cx);
         } else {
             unsent_model::keep(place, message, cx);
@@ -842,11 +1210,20 @@ impl ThreadPanel {
         cx.notify();
     }
 
-    fn put_back(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+    fn put_back(&mut self, mut message: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(clip) = message.voice.take() {
+            self.send_voice(clip, message.mode, window, cx);
+            return;
+        }
+        let files = std::mem::take(&mut message.files);
+        if !files.is_empty() {
+            self.attachments
+                .update(cx, |attachments, cx| attachments.stage_again(files, cx));
+        }
         if !matches!(message.mode, ComposerMode::Edit { .. }) {
-            for emoji in &message.mentions {
-                if !self.custom_emoji.contains(emoji) {
-                    self.custom_emoji.push(emoji.clone());
+            for mention in &message.mentions {
+                if !self.mentions.contains(mention) {
+                    self.mentions.push(mention.clone());
                 }
             }
         }
@@ -1559,6 +1936,17 @@ impl Render for ThreadPanel {
             };
             reaction_viewer::render(viewer, &handlers, window, cx)
         });
+        let board = self.board.as_ref().map(|board| {
+            let view = cx.weak_entity();
+            let close = move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.board = None;
+                    cx.notify();
+                })
+                .ok();
+            };
+            board.render(close, cx)
+        });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
             let close = move |_: &mut Window, cx: &mut App| {
@@ -1619,9 +2007,15 @@ impl Render for ThreadPanel {
             .flatten();
         let composer = self.render_composer(mode_bar, window, cx);
         let phone = crate::state::on_phone(cx);
+        let completion = self.render_autocomplete(px(if phone { 10. } else { 12. }), cx);
+        let attach_menu = self.render_attach_menu(cx);
         let view = cx.weak_entity();
         v_flex()
             .id("thread-panel")
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let files = this.attachments.clone();
+                files.update(cx, |files, cx| files.stage_paths(paths.paths(), cx));
+            }))
             .track_focus(&self.focus_handle)
             .relative()
             .w(drawer_width(
@@ -1686,6 +2080,7 @@ impl Render for ThreadPanel {
             }))
             .child(
                 div()
+                    .relative()
                     .map(|el| {
                         if phone {
                             let below = px(8.) + crate::views::phone::insets().bottom;
@@ -1695,10 +2090,13 @@ impl Render for ThreadPanel {
                         }
                     })
                     .children(unsent)
+                    .children(completion)
                     .child(composer),
             )
             .children(menu)
             .children(picker)
+            .children(board)
+            .children(attach_menu)
             .children(viewer)
     }
 }

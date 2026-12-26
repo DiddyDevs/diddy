@@ -133,6 +133,7 @@ impl SettingsView {
         match screen {
             Screen::Profile => self.refresh_profile(window, cx),
             Screen::ProfileEdit(tab) => self.show_profile_tab(*tab, cx),
+            Screen::Devices => self.devices_page.reload(&self.state, cx),
             Screen::Device(_) => self.leave_device(),
             Screen::Clip(_) => {
                 self.soundboard.cancel_edit();

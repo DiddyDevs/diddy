@@ -830,6 +830,14 @@ impl TrackHandle {
 
     /// Jumps to `position`. Returns whether the track could do it: a track
     /// that is over has to be started again.
+    #[cfg(target_family = "wasm")]
+    pub fn seek(&self, _: Duration) -> bool {
+        // Rodio waits for its audio callback synchronously. Ask the UI to
+        // restart at the new position instead on a single-threaded platform.
+        false
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn seek(&self, position: Duration) -> bool {
         let Some(sink) = self.0.sink.get().filter(|sink| !sink.empty()) else {
             return false;

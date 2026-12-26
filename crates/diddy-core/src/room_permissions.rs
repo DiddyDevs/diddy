@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use crate::call_permissions::CallEventType;
-use crate::senders::{POWER_LEVEL_TAGS_EVENT, PowerTag, parse_tags, power_tag};
+use crate::senders::{POWER_LEVEL_TAGS_EVENT, PowerTag, parse_tags, power_tag, tag_icon_key};
 
 /// The largest integer Matrix events may carry (and its negative).
 const MAX_LEVEL: i64 = (1 << 53) - 1;
@@ -367,6 +367,8 @@ pub struct NewRole {
     pub level: i64,
     pub name: String,
     pub color: Option<String>,
+    /// An emoji or the `mxc://` address of a picture.
+    pub icon: Option<String>,
 }
 
 /// What taking away the name a room gave a level comes to.
@@ -578,6 +580,7 @@ pub fn check_new_role(
     name: &str,
     level: &str,
     color: Option<&str>,
+    icon: Option<&str>,
 ) -> Result<NewRole, String> {
     let name = check_role_name(name)?;
     let level: i64 = level
@@ -607,6 +610,7 @@ pub fn check_new_role(
         level,
         name,
         color: color.map(str::to_owned),
+        icon: icon.map(str::to_owned),
     })
 }
 
@@ -616,6 +620,7 @@ pub fn check_edited_role(
     level: i64,
     name: &str,
     color: Option<&str>,
+    icon: Option<&str>,
 ) -> Result<NewRole, String> {
     let name = check_role_name(name)?;
     let tag = room.tag(level);
@@ -626,6 +631,7 @@ pub fn check_edited_role(
         level,
         name: if kept { tag.name } else { name },
         color: color.map(str::to_owned),
+        icon: icon.map(str::to_owned),
     })
 }
 
@@ -647,7 +653,7 @@ fn split_role(tags: &Value, level: i64) -> (Map<String, Value>, Map<String, Valu
 }
 
 /// The content of the tags event with `role` added or changed; everything
-/// else in it, such as the icons of roles, is kept.
+/// else in it is kept.
 pub(crate) fn with_role(tags: &Value, role: &NewRole) -> Value {
     let (mut content, mut tag) = split_role(tags, role.level);
     tag.insert("name".to_owned(), json!(role.name));
@@ -655,6 +661,13 @@ pub(crate) fn with_role(tags: &Value, role: &NewRole) -> Value {
         Some(color) => tag.insert("color".to_owned(), json!(color)),
         None => tag.remove("color"),
     };
+    let (known, icon) = (tag_icon_key(&json!(tag)).map(str::to_owned), &role.icon);
+    if known != *icon {
+        match icon {
+            Some(key) => tag.insert("icon".to_owned(), json!({"key": key})),
+            None => tag.remove("icon"),
+        };
+    }
     content.insert(role.level.to_string(), Value::Object(tag));
     Value::Object(content)
 }
@@ -819,7 +832,7 @@ mod tests {
         assert_eq!(room.own_level, None);
         assert_eq!(room.assignable().len(), 3);
         assert_eq!(room.locked(9001), None);
-        assert!(check_new_role(&room, "Owner", "9000", None).is_ok());
+        assert!(check_new_role(&room, "Owner", "9000", None, None).is_ok());
     }
 
     #[test]
@@ -829,16 +842,17 @@ mod tests {
             json!({"30": {"name": "Helper"}}),
         );
         assert_eq!(
-            check_new_role(&room, " Bot ", " 75 ", Some("#888888")),
+            check_new_role(&room, " Bot ", " 75 ", Some("#888888"), Some("🤖")),
             Ok(NewRole {
                 level: 75,
                 name: "Bot".to_owned(),
                 color: Some("#888888".to_owned()),
+                icon: Some("🤖".to_owned()),
             })
         );
         // A level that is in use but has no name yet can be named.
-        assert!(check_new_role(&room, "Regular", "20", None).is_ok());
-        assert!(check_new_role(&room, "Muted", "-1", None).is_ok());
+        assert!(check_new_role(&room, "Regular", "20", None, None).is_ok());
+        assert!(check_new_role(&room, "Muted", "-1", None, None).is_ok());
         for (name, level, error) in [
             ("  ", "75", "Give the role a name."),
             ("Bot", "", "Enter a whole number as the power, such as 75."),
@@ -857,12 +871,12 @@ mod tests {
             ("Bot", "101", "The power can be at most your own, 100."),
         ] {
             assert_eq!(
-                check_new_role(&room, name, level, None),
+                check_new_role(&room, name, level, None, None),
                 Err(error.to_owned()),
                 "{name:?} {level:?}"
             );
         }
-        assert!(check_new_role(&room, &"x".repeat(41), "75", None).is_err());
+        assert!(check_new_role(&room, &"x".repeat(41), "75", None, None).is_err());
     }
 
     #[test]
@@ -872,35 +886,37 @@ mod tests {
             level: 75,
             name: "Bot".to_owned(),
             color: None,
+            icon: Some("mxc://x.org/bot".to_owned()),
         };
         assert_eq!(
             with_role(&tags, &role),
             json!({
                 "100": {"name": "Boss", "icon": {"key": "👑"}},
-                "75": {"name": "Bot"},
+                "75": {"name": "Bot", "icon": {"key": "mxc://x.org/bot"}},
             })
         );
         assert_eq!(
             with_role(&Value::Null, &role),
-            json!({"75": {"name": "Bot"}})
+            json!({"75": {"name": "Bot", "icon": {"key": "mxc://x.org/bot"}}})
         );
     }
 
     #[test]
-    fn a_changed_role_keeps_its_icon_and_what_we_do_not_know() {
+    fn a_changed_role_keeps_what_we_do_not_know() {
         let tags = json!({
-            "75": {"name": "Bot", "color": "#888888", "icon": {"key": "🤖"}, "x.y": 1},
+            "75": {"name": "Bot", "color": "#888888", "icon": {"key": "🤖", "z": 2}, "x.y": 1},
             "30": {"name": "Helper"},
         });
         let role = |color: Option<&str>| NewRole {
             level: 75,
             name: "Robot".to_owned(),
             color: color.map(str::to_owned),
+            icon: Some("🤖".to_owned()),
         };
         assert_eq!(
             with_role(&tags, &role(None)),
             json!({
-                "75": {"name": "Robot", "icon": {"key": "🤖"}, "x.y": 1},
+                "75": {"name": "Robot", "icon": {"key": "🤖", "z": 2}, "x.y": 1},
                 "30": {"name": "Helper"},
             })
         );
@@ -911,7 +927,24 @@ mod tests {
         // Another spelling of the level is the same role.
         assert_eq!(
             with_role(&json!({"075": {"name": "Bot"}}), &role(None)),
-            json!({"75": {"name": "Robot"}})
+            json!({"75": {"name": "Robot", "icon": {"key": "🤖"}}})
+        );
+        // An icon that is taken away or changed.
+        let icon = |icon: Option<&str>| {
+            let icon = icon.map(str::to_owned);
+            with_role(&tags, &NewRole { icon, ..role(None) })["75"]["icon"].clone()
+        };
+        assert_eq!(icon(None), Value::Null);
+        assert_eq!(icon(Some("👑")), json!({"key": "👑"}));
+        // One that cannot be shown is not lost to a new colour.
+        let strange = json!({"75": {"name": "Bot", "icon": {"key": "x".repeat(300)}}});
+        let recoloured = NewRole {
+            icon: None,
+            ..role(Some("#0088ff"))
+        };
+        assert_eq!(
+            with_role(&strange, &recoloured)["75"]["icon"],
+            strange["75"]["icon"]
         );
         assert_eq!(without_role(&tags, 75), json!({"30": {"name": "Helper"}}));
         assert_eq!(without_role(&Value::Null, 75), json!({}));
@@ -923,11 +956,12 @@ mod tests {
             json!({"users": {ME: 100}}),
             json!({"75": {"name": "Bot"}, "50": {"name": "Helper"}}),
         );
-        let checked = |level, name: &str| check_edited_role(&room, level, name, Some("#f00"));
+        let checked = |level, name: &str| check_edited_role(&room, level, name, Some("#f00"), None);
         let role = |level, name: &str| NewRole {
             level,
             name: name.to_owned(),
             color: Some("#f00".to_owned()),
+            icon: None,
         };
         assert_eq!(checked(75, " Robot "), Ok(role(75, "Robot")));
         assert_eq!(checked(75, "Bot"), Ok(role(75, "Bot")));

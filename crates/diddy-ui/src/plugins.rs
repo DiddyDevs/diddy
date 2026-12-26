@@ -37,19 +37,20 @@ const REMEMBERED_EVENTS: usize = 2048;
 pub(crate) const WATCH_TOGETHER: &str = "watch-together";
 
 /// The plugins that ship with Diddy, built by `cargo xtask plugins`.
-#[cfg(target_family = "wasm")]
-fn builtins() -> Vec<Builtin> {
-    Vec::new()
-}
-#[cfg(not(target_family = "wasm"))]
 fn builtins() -> Vec<Builtin> {
     let games = Builtin::new(
         include_bytes!("../../../assets/plugins/games.json"),
+        #[cfg(not(target_family = "wasm"))]
         include_bytes!("../../../assets/plugins/games.wasm"),
+        #[cfg(target_family = "wasm")]
+        b"games",
     );
     let watch_together = Builtin::new(
         include_bytes!("../../../assets/plugins/watch-together.json"),
+        #[cfg(not(target_family = "wasm"))]
         include_bytes!("../../../assets/plugins/watch-together.wasm"),
+        #[cfg(target_family = "wasm")]
+        b"watch-together",
     );
     [games, watch_together]
         .into_iter()

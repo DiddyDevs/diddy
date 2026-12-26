@@ -10,7 +10,7 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::unsent_model::{self, Place, Unsent};
 
 /// `None` if no message of `place` waits. `put_back` gets the one to put back
-/// into the composer.
+/// into the composer, or to send again if it is a voice message.
 pub fn unsent_bar(
     place: &Place,
     put_back: impl Fn(Unsent, &mut Window, &mut App) + Clone + 'static,
@@ -20,7 +20,10 @@ pub fn unsent_bar(
     let waiting: Vec<_> = store
         .read(cx)
         .at(place)
-        .map(|(id, message)| (id, message.summary(), message.error_text()))
+        .map(|(id, message)| {
+            let voice = message.voice.is_some();
+            (id, voice, message.summary(), message.error_text())
+        })
         .collect();
     if waiting.is_empty() {
         return None;
@@ -32,9 +35,18 @@ pub fn unsent_bar(
             store.take(id)
         })
     };
-    let rows = waiting.into_iter().map(|(id, summary, error)| {
+    let rows = waiting.into_iter().map(|(id, voice, summary, error)| {
         let button = |name: &'static str, glyph, tip| {
             IconButton::new((name, id as usize), glyph, tip).size(IconButtonSize::Small)
+        };
+        let (back, glyph, tip) = if voice {
+            ("unsent-retry", Icon::Reload, diddy_i18n::t!("Try again"))
+        } else {
+            (
+                "unsent-edit",
+                Icon::Pencil,
+                diddy_i18n::t!("Edit: back into the composer"),
+            )
         };
         h_flex()
             .gap(px(8.))
@@ -58,21 +70,14 @@ pub fn unsent_bar(
                             .child(error),
                     ),
             )
-            .child(
-                button(
-                    "unsent-edit",
-                    Icon::Pencil,
-                    diddy_i18n::t!("Edit: back into the composer"),
-                )
-                .on_click({
-                    let (take, put_back) = (take.clone(), put_back.clone());
-                    move |_, window, cx| {
-                        if let Some(message) = take(id, cx) {
-                            put_back(message, window, cx);
-                        }
+            .child(button(back, glyph, tip).on_click({
+                let (take, put_back) = (take.clone(), put_back.clone());
+                move |_, window, cx| {
+                    if let Some(message) = take(id, cx) {
+                        put_back(message, window, cx);
                     }
-                }),
-            )
+                }
+            }))
             .child(
                 button("unsent-discard", Icon::Delete, diddy_i18n::t!("Discard")).on_click({
                     let take = take.clone();
