@@ -541,14 +541,17 @@ impl Core {
     pub fn send_sticker(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         sticker: StickerRef,
         reply_to: Option<String>,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let room_id = RoomId::parse(&room_id)?;
+            // Before the first wait: the thread may be closed meanwhile.
+            let timeline = core
+                .scoped_timeline(&room_id, thread_root.as_deref())
+                .await?;
             let reply_to = reply_to.map(EventId::parse).transpose()?;
-            let (timeline, _) = core.timeline_for(&room_id).await?;
             let mut sticker = sticker;
             let info = &sticker.info;
             if !info.has_dimensions() || info.mimetype.is_none() || info.size.is_none() {
