@@ -86,6 +86,9 @@ pub struct JoinOptions {
     /// What runs on the microphone (echo cancellation, noise suppression,
     /// automatic gain).
     pub voice: VoiceSettings,
+    /// How loud people play for us, by user ID and whether it is the sound of
+    /// their screen share; at full volume who is not in it.
+    pub volumes: HashMap<(String, bool), f32>,
     /// Send what the computer plays along with a screen share.
     pub share_system_sound: bool,
     /// Exchange media keys only with devices cross-signed by their owner, and
@@ -99,6 +102,7 @@ enum Command {
     SetMuted(bool),
     SetDeafened(bool),
     SetVoice(VoiceSettings),
+    SetVolumes(HashMap<(String, bool), f32>),
     /// A member's voice (`screen_share` false) or screen share volume, for us.
     SetVolume {
         member: String,
@@ -185,8 +189,14 @@ impl CallHandle {
         self.send(Command::SetVoice(voice))
     }
 
+    /// Replaces [`JoinOptions::volumes`].
+    pub fn set_volumes(&self, volumes: HashMap<(String, bool), f32>) -> Result<()> {
+        self.send(Command::SetVolumes(volumes))
+    }
+
     /// Plays `member`'s voice, or with `screen_share` their screen share, at
-    /// `volume` (0 to 1) on this device only. Nothing is sent.
+    /// `volume` (0 to 1) on this device only, whatever is set for the person.
+    /// Nothing is sent.
     pub fn set_participant_volume(
         &self,
         member: String,
@@ -519,6 +529,7 @@ pub async fn join(
         playback,
         speaker_watchdog: Watchdog::new(Instant::now()),
         volumes: HashMap::new(),
+        people_volumes: options.volumes,
         shares: ShareWatch::default(),
         share_requests: HashMap::new(),
         remote: HashMap::new(),
@@ -708,6 +719,8 @@ struct Actor {
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
     volumes: HashMap<(String, bool), f32>,
+    /// The same by (user, screen share), for all their devices.
+    people_volumes: HashMap<(String, bool), f32>,
     /// The screen shares we chose to watch.
     shares: ShareWatch,
     /// What we last asked the server about each member's share.
@@ -1012,6 +1025,10 @@ impl Actor {
                 }
                 self.publish();
             }
+            Command::SetVolumes(volumes) => {
+                self.people_volumes = volumes;
+                self.apply_volumes();
+            }
             Command::SetVolume {
                 member,
                 screen_share,
@@ -1164,15 +1181,33 @@ impl Actor {
     }
 
     fn apply_volumes(&self) {
-        let Some(playback) = &self.playback else {
+        for (member, kind) in self.remote.keys() {
+            self.apply_volume(member, *kind);
+        }
+    }
+
+    /// Before the first sound of a stream too, so that nobody who is muted or
+    /// quiet is loud for a moment.
+    fn apply_volume(&self, member: &str, kind: MediaStreamKind) {
+        let screen_share = match kind {
+            MediaStreamKind::Microphone => false,
+            MediaStreamKind::ScreenShareAudio => true,
+            _ => return,
+        };
+        let (Some(playback), Some(call)) = (&self.playback, &self.call) else {
             return;
         };
-        for ((member, screen_share), volume) in &self.volumes {
-            if *screen_share {
-                playback.set_gain(&pcm::screen_share_queue(member), *volume);
-            } else {
-                playback.set_gain(member, *volume);
-            }
+        let user = || {
+            let mut participants = call.participants().into_iter();
+            let user_id = participants.find(|p| p.member_id == member)?.user_id;
+            self.people_volumes.get(&(user_id, screen_share)).copied()
+        };
+        let volume = self.volumes.get(&(member.to_owned(), screen_share));
+        let volume = volume.copied().or_else(user).unwrap_or(1.);
+        if screen_share {
+            playback.set_gain(&pcm::screen_share_queue(member), volume);
+        } else {
+            playback.set_gain(member, volume);
         }
     }
 
@@ -1456,6 +1491,7 @@ impl Actor {
                     return;
                 };
                 let mix: PlaybackMix = playback.mix();
+                self.apply_volume(member, kind);
                 // A shared sound plays beside the same person's voice.
                 let queue = if kind == MediaStreamKind::ScreenShareAudio {
                     pcm::screen_share_queue(member)

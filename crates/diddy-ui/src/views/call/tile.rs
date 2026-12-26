@@ -335,11 +335,13 @@ fn drawn(size: Size<Pixels>, shown: Size<Pixels>, scale: f32, fills: bool) -> Op
 impl CallView {
     /// Who a tile's menu is about; the person still being called and our own
     /// screen have none.
-    pub(super) fn tile_user(&self, tile: &Tile) -> Option<(UserRef, String, Sound)> {
-        let (member_id, sound) = match (tile.key.strip_prefix("p:"), tile.key.strip_prefix("s:")) {
-            (Some(member_id), _) => (member_id, Sound::Voice),
-            (_, Some(member_id)) => (member_id, Sound::Stream),
-            _ => return None,
+    pub(super) fn tile_user(&self, tile: &Tile) -> Option<(UserRef, Sound)> {
+        let sound = if tile.key.starts_with("p:") {
+            Sound::Voice
+        } else if tile.key.starts_with("s:") {
+            Sound::Stream
+        } else {
+            return None;
         };
         let person = self.person(&tile.user_id);
         let user = UserRef {
@@ -347,7 +349,7 @@ impl CallView {
             name: person.name,
             avatar_url: person.avatar_url,
         };
-        Some((user, member_id.to_owned(), sound))
+        Some((user, sound))
     }
 
     /// The name plate in the lower left corner, readable on any picture.

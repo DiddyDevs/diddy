@@ -7,26 +7,27 @@ use gpui::{
     div, px, relative,
 };
 
-use super::{CallView, CallViewEvent, run_command};
+use super::{CallView, CallViewEvent};
 use crate::audio_model::seek_fraction;
-use crate::call_volume_model::{MemberVolume, Sound};
+use crate::call_volume_model::{self, MemberVolume, Sound};
 use crate::components::finger::follow_finger;
 use crate::components::{ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::phone_model::TOUCH_TARGET;
+use crate::settings;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::user_menu::user_menu;
 
 impl CallView {
     pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let (position, user, member_id, sound) = self.user_menu.clone()?;
+        let (position, user, sound) = self.user_menu.clone()?;
         let is_me = self.state.read(cx).own_user_id() == Some(user.id.as_str());
         let volume = (!is_me).then(|| match sound {
-            Sound::Voice => self.volume_row(&member_id, Sound::Voice, cx),
+            Sound::Voice => self.volume_row(&user.id, Sound::Voice, cx),
             Sound::Stream => v_flex()
                 .gap(px(4.))
-                .child(self.volume_row(&member_id, Sound::Stream, cx))
-                .child(self.volume_row(&member_id, Sound::Voice, cx))
+                .child(self.volume_row(&user.id, Sound::Stream, cx))
+                .child(self.volume_row(&user.id, Sound::Voice, cx))
                 .into_any_element(),
         });
         let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
@@ -61,52 +62,39 @@ impl CallView {
     pub(super) fn show_person_menu(
         &mut self,
         position: Point<Pixels>,
-        (user, member_id, sound): (UserRef, String, Sound),
+        (user, sound): (UserRef, Sound),
         cx: &mut Context<Self>,
     ) {
-        self.user_menu = Some((position, user, member_id, sound));
+        self.user_menu = Some((position, user, sound));
         cx.notify();
     }
 
-    /// Changes how loud `member_id`'s voice or stream plays for us and tells
-    /// the call.
+    /// Changes how loud the voice or stream of `user_id` plays for us, in this
+    /// call and in later ones.
     fn change_volume(
         &mut self,
-        member_id: &str,
+        user_id: &str,
         sound: Sound,
         change: impl FnOnce(MemberVolume) -> MemberVolume,
         cx: &mut Context<Self>,
     ) {
-        let key = (member_id.to_owned(), sound);
-        let before = self.volumes.get(&key).copied().unwrap_or_default();
+        let before = settings::get(cx).call_volumes.of(user_id, sound);
         let after = change(before);
-        if after == before {
-            return;
+        if after != before {
+            settings::edit(cx, |s| s.call_volumes.set(user_id, sound, after));
+            cx.notify();
         }
-        self.volumes.insert(key, after);
-        if after.effective() != before.effective() {
-            let member_id = member_id.to_owned();
-            let state = self.state.clone();
-            run_command(&state, cx, move |core| {
-                core.set_call_participant_volume(member_id, sound.is_stream(), after.effective())
-            });
-        }
-        cx.notify();
     }
 
-    fn volume_row(&self, member_id: &str, sound: Sound, cx: &mut Context<Self>) -> AnyElement {
+    fn volume_row(&self, user_id: &str, sound: Sound, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let volume = self
-            .volumes
-            .get(&(member_id.to_owned(), sound))
-            .copied()
-            .unwrap_or_default();
+        let volume = settings::get(cx).call_volumes.of(user_id, sound);
         let silent = volume.is_silent();
-        let (mute_member, slide_member) = (member_id.to_owned(), member_id.to_owned());
+        let (mute_user, slide_user) = (user_id.to_owned(), user_id.to_owned());
         let view = cx.weak_entity();
         let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
         let mute = div()
-            .id(if sound.is_stream() {
+            .id(if sound == Sound::Stream {
                 "call-stream-volume-mute"
             } else {
                 "call-volume-mute"
@@ -120,7 +108,9 @@ impl CallView {
             .cursor_pointer()
             .when(silent, |el| el.bg(muted_bg))
             .hover(move |el| el.bg(hover))
-            .tooltip(move |_, cx| Tooltip::text(volume.mute_button_label(sound), cx))
+            .tooltip(move |_, cx| {
+                Tooltip::text(call_volume_model::mute_button_label(volume, sound), cx)
+            })
             .child(
                 icon(
                     if silent {
@@ -138,7 +128,7 @@ impl CallView {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.change_volume(&mute_member, sound, MemberVolume::toggled, cx);
+                this.change_volume(&mute_user, sound, MemberVolume::toggled, cx);
             }));
         let fill = volume.effective();
         let track = div()
@@ -158,7 +148,7 @@ impl CallView {
                     .bg(theme.primary),
             );
         let slider = div()
-            .id(if sound.is_stream() {
+            .id(if sound == Sound::Stream {
                 "call-stream-volume-slider"
             } else {
                 "call-volume-slider"
@@ -183,7 +173,7 @@ impl CallView {
                         let at = move |x: Pixels| {
                             seek_fraction(x.into(), bounds.left().into(), bounds.size.width.into())
                         };
-                        let (down_view, down_member) = (view.clone(), slide_member.clone());
+                        let (down_view, down_user) = (view.clone(), slide_user.clone());
                         window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble
                                 && event.button == MouseButton::Left
@@ -193,7 +183,7 @@ impl CallView {
                                 down_view
                                     .update(cx, |this, cx| {
                                         this.change_volume(
-                                            &down_member,
+                                            &down_user,
                                             sound,
                                             |v| v.with_level(level),
                                             cx,
@@ -202,18 +192,18 @@ impl CallView {
                                     .ok();
                             }
                         });
-                        let (touch_view, touch_member) = (view.clone(), slide_member.clone());
-                        let key = format!("volume {sound:?} {slide_member}");
+                        let (touch_view, touch_user) = (view.clone(), slide_user.clone());
+                        let key = format!("volume {sound:?} {slide_user}");
                         follow_finger(key, bounds, window, move |_, position, _, cx| {
                             let level = at(position.x);
                             touch_view
                                 .update(cx, |this, cx| {
                                     let level = |v: MemberVolume| v.with_level(level);
-                                    this.change_volume(&touch_member, sound, level, cx)
+                                    this.change_volume(&touch_user, sound, level, cx)
                                 })
                                 .ok();
                         });
-                        let (drag_view, drag_member) = (view.clone(), slide_member.clone());
+                        let (drag_view, drag_user) = (view.clone(), slide_user.clone());
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble
                                 && event.pressed_button == Some(MouseButton::Left)
@@ -223,7 +213,7 @@ impl CallView {
                                 drag_view
                                     .update(cx, |this, cx| {
                                         this.change_volume(
-                                            &drag_member,
+                                            &drag_user,
                                             sound,
                                             |v| v.with_level(level),
                                             cx,
@@ -245,12 +235,16 @@ impl CallView {
                 h_flex()
                     .justify_between()
                     .gap(px(8.))
-                    .child(div().text_size(fs(font_size::BODY)).child(sound.title()))
+                    .child(
+                        div()
+                            .text_size(fs(font_size::BODY))
+                            .child(call_volume_model::title(sound)),
+                    )
                     .child(
                         div()
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
-                            .child(volume.label()),
+                            .child(call_volume_model::label(volume)),
                     ),
             )
             .child(h_flex().gap(px(8.)).child(mute).child(slider))

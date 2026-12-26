@@ -18,7 +18,7 @@ use image::{Frame, RgbaImage};
 
 use crate::audio::Audio;
 use crate::call_state::{self, CallPrefs, CallUiState};
-use crate::call_volume_model::{MemberVolume, Sound};
+use crate::call_volume_model::Sound;
 use crate::companion_model::press_phone_microphone;
 use crate::components::v_flex;
 use crate::state::{AppState, StateChange, redraw_on};
@@ -354,13 +354,8 @@ pub struct CallView {
     /// The user said "OK" to the hint that this device is not verified.
     pub(super) dismissed_unverified_hint: bool,
     /// The right-click menu of a person on the stage: where it was opened,
-    /// who, their call member ID and whether it was opened on their screen
-    /// share's tile.
-    pub(super) user_menu: Option<(Point<Pixels>, UserRef, String, Sound)>,
-    /// How loud each call member's voice and screen share play for us (#88),
-    /// by member ID. The call keeps the volumes until we leave it, so they
-    /// are forgotten then too.
-    pub(super) volumes: HashMap<(String, Sound), MemberVolume>,
+    /// who, and whether it was opened on their screen share's tile.
+    pub(super) user_menu: Option<(Point<Pixels>, UserRef, Sound)>,
 }
 
 /// What the call view asks of the workspace.
@@ -388,7 +383,6 @@ impl CallView {
                 this.preview_hidden = false;
             }
             if session.is_none() {
-                this.volumes.clear();
                 this.people = People::default();
             }
             // The microphone does not stay open for a room left behind.
@@ -446,7 +440,6 @@ impl CallView {
             dismissed_unverified_hint: false,
             preview_hidden: false,
             user_menu: None,
-            volumes: HashMap::new(),
         }
     }
 

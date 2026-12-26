@@ -15,6 +15,7 @@ pub mod bot_card;
 pub mod bot_commands;
 mod call;
 mod call_permissions;
+pub mod call_volumes;
 pub mod child_order;
 pub mod closed_dms;
 pub mod companion;

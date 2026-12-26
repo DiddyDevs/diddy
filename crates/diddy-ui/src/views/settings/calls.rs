@@ -2,6 +2,7 @@
 //! to an agent. Watch together's settings are the plugin's (Settings → Plugins).
 
 use diddy_audio::AppSound;
+use diddy_core::call_volumes::CallVolumes;
 use diddy_core::settings::{AgentMute, InputMode, NoiseSuppressionLevel};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, PathPromptOptions, SharedString, Window, div, px};
@@ -272,6 +273,19 @@ impl SettingsView {
                 )
                 .error(options.error.map(Into::into))
             }
+            Setting::CallVolumes => {
+                let row = row.note(diddy_i18n::t!(
+                    "Right-click a person in a call to set how loud they are for you, in later calls too."
+                ));
+                if s.call_volumes.is_empty() {
+                    return Some(row);
+                }
+                let reset = diddy_i18n::t!("Reset volumes");
+                row.button("reset-call-volumes", reset, Tone::Secondary, |_, _, cx| {
+                    prefs::edit(cx, |s| s.call_volumes = CallVolumes::default())
+                })
+                .action(reset)
+            }
             Setting::SoundVolume => row
                 .note(diddy_i18n::t!(
                     "App sounds and the soundboard, as you hear them."
@@ -378,22 +392,11 @@ impl SettingsView {
             cx,
         );
         let calls = section(diddy_i18n::t!("Calls"), vec![card(cx, rows)]);
+        let volumes = self.desktop_rows(&[Setting::CallVolumes], window, cx);
+        let device_rows = std::iter::once(self.devices.clone().into_any_element()).chain(volumes);
         let devices = section(
             diddy_i18n::t!("Microphone, speakers & camera"),
-            vec![card(
-                cx,
-                vec![
-                    self.devices.clone().into_any_element(),
-                    row(
-                        cx,
-                        diddy_i18n::t!("Volumes of people"),
-                        Some(
-                            diddy_i18n::t!("Right-click a person in a call to set how loud they are for you. It lasts until you leave the call.").into(),
-                        ),
-                        None,
-                    ),
-                ],
-            )],
+            vec![card(cx, device_rows.collect())],
         );
         let encryption = self.desktop_rows(&[Setting::CallTrust], window, cx);
         let encryption = section(diddy_i18n::t!("Encryption"), vec![card(cx, encryption)]);
