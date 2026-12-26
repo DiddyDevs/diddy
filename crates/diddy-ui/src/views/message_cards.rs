@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::assets;
 use crate::assets::MONO_FONT;
-use crate::components::{h_flex, v_flex};
+use crate::components::{Tooltip, h_flex, v_flex};
 use crate::link_cache;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs};
@@ -1441,6 +1441,13 @@ fn preview_button(key: &str, preview: &str, cx: &mut App) -> AnyElement {
         _ => (false, 0.),
     };
     let loading = matches!(state, Playback::Loading);
+    let tooltip = match state {
+        Playback::Failed(error) => {
+            diddy_i18n::t!("Could not play: {{error}}", error = error)
+        }
+        _ if playing => diddy_i18n::t!("Pause").to_owned(),
+        _ => diddy_i18n::t!("Play").to_owned(),
+    };
     let ring = playing.then(|| progress_ring(progress));
     div()
         .id(ElementId::Name(SharedString::from(format!(
@@ -1456,6 +1463,7 @@ fn preview_button(key: &str, preview: &str, cx: &mut App) -> AnyElement {
         .bg(hsla(0., 0., 1., 0.16))
         .hover(|style| style.bg(hsla(0., 0., 1., 0.24)))
         .when(loading, |el| el.opacity(0.6))
+        .tooltip(move |_, cx| Tooltip::text(tooltip.clone(), cx))
         .on_click(move |_, _, cx| {
             // The card itself opens the song; the button only plays.
             cx.stop_propagation();

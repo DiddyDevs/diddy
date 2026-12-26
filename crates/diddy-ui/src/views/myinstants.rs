@@ -324,6 +324,10 @@ impl MyInstantsImport {
                 // Another preview stops this one, and has its own handle.
                 if this.preview.as_ref().is_some_and(|p| p.path == path) {
                     this.preview = None;
+                    if handle.unavailable() {
+                        let reason = diddy_i18n::t!("Audio output is not available.");
+                        this.error = Some(model::preview_failed(reason).into());
+                    }
                     cx.notify();
                 }
             });

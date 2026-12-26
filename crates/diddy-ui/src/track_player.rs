@@ -180,6 +180,24 @@ fn record_failure(ui: &mut TrackUi, source: TrackKey, error: String) {
     ui.failed.insert(source, error);
 }
 
+/// Drops the current track at its end, at once, so that what is held of its
+/// samples does not stay in memory. With `no_output` it did not end: nothing
+/// played it, or its device went away. Its message says so, and the next click
+/// goes on where it was.
+fn end_track(ui: &mut TrackUi, no_output: bool) {
+    let Some(current) = ui.current.take() else {
+        return;
+    };
+    if no_output {
+        ui.put_away = Some((current.source.clone(), current.handle.position()));
+        record_failure(
+            ui,
+            current.source,
+            diddy_i18n::t!("Audio output is not available.").to_owned(),
+        );
+    }
+}
+
 fn put_away_later(cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         cx.background_executor().timer(KEEP_PAUSED).await;
@@ -551,10 +569,9 @@ fn ensure_ticker(cx: &mut App) {
                         }
                         true
                     }
-                    Some(_) => {
-                        // Drop the finished feed immediately so what is held
-                        // of the decoded PCM does not stay pinned in RAM.
-                        ui.current = None;
+                    Some(current) => {
+                        let no_output = current.handle.unavailable();
+                        end_track(ui, no_output);
                         ui.ticking = false;
                         // One more redraw after the end shows the idle state.
                         cx.refresh_windows();
@@ -572,4 +589,42 @@ fn ensure_ticker(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing(key: &TrackKey) -> TrackUi {
+        TrackUi {
+            current: Some(Current {
+                source: key.clone(),
+                handle: TrackHandle::default(),
+                feed: PcmFeed::decode(std::io::Cursor::new(Vec::new()), None, ""),
+                length: None,
+                download: None,
+            }),
+            ..TrackUi::default()
+        }
+    }
+
+    #[test]
+    fn a_track_that_nothing_plays_says_so_instead_of_ending() {
+        let key = TrackKey::Preview("https://example.org/a.mp3".into());
+
+        let mut ui = playing(&key);
+        end_track(&mut ui, false);
+        assert!(ui.current.is_none());
+        assert!(ui.failed.is_empty());
+        assert!(ui.put_away.is_none());
+
+        let mut ui = playing(&key);
+        end_track(&mut ui, true);
+        assert!(ui.current.is_none());
+        assert_eq!(
+            ui.failed.get(&key).map(String::as_str),
+            Some("Audio output is not available.")
+        );
+        assert_eq!(ui.put_away, Some((key, Duration::ZERO)));
+    }
 }
