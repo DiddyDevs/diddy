@@ -9,7 +9,7 @@ use web_time::Instant;
 use diddy_core::retention::now_ms;
 use diddy_core::{
     Core, CoreEvent, CoreFuture, EventContent, EventItem, ItemKind, RoomPermissions, RoomSenders,
-    SendState, SyncState, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
+    SendState, StickerRef, SyncState, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -22,7 +22,7 @@ use gpui::{
 use super::attachments::{Attachments, AttachmentsEvent};
 use super::media_message::render_media;
 use super::message_actions::{
-    self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
+    self as actions, ActionHandler, FloatingBoard, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
@@ -43,7 +43,7 @@ use crate::components::focus;
 use crate::components::{
     Avatar, ContextMenu, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
 };
-use crate::emoji;
+use crate::emoji::{self, EmojiBoardEvent, PickedEmoji};
 use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
@@ -134,6 +134,7 @@ pub struct ThreadPanel {
     /// The reaction viewer, while open.
     viewer: Option<ReactionViewer>,
     picker: Option<ReactionPicker>,
+    board: Option<FloatingBoard>,
     rich: Bodies,
     /// Polls whose last vote could not be sent.
     failed_votes: std::collections::HashSet<String>,
@@ -429,6 +430,7 @@ impl ThreadPanel {
             read_only: false,
             viewer: None,
             picker: None,
+            board: None,
             rich: Bodies::default(),
             failed_votes: Default::default(),
             spacing: crate::settings::get(cx).message_spacing,
@@ -821,14 +823,7 @@ impl ThreadPanel {
         self.error = None;
         match event {
             VoiceEvent::Recorded { clip, .. } => {
-                let mode = match self.writing.mode() {
-                    mode @ ComposerMode::Reply { .. } => mode.clone(),
-                    _ => ComposerMode::Send,
-                };
-                if !mode.is_send() {
-                    // What is typed was not sent with it.
-                    self.writing.cancel();
-                }
+                let mode = self.take_reply();
                 self.send_voice(clip.clone(), mode, window, cx);
             }
             VoiceEvent::Started | VoiceEvent::Discarded => {}
@@ -977,26 +972,75 @@ impl ThreadPanel {
         self.follow_end(cx);
     }
 
-    /// The emoji picker of the composer, at the click that opened it.
-    fn open_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker = Some(ReactionPicker::open(
-            String::new(),
+    /// The emoji and stickers of the composer, at the click that opened them.
+    fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.board = Some(FloatingBoard::open(
             &self.core,
             self.room_id.clone(),
             window,
             cx,
-            |this: &mut Self, _, picked, window, cx| {
-                if let Some(emoji) = picked {
-                    let text = emoji.write(this.mentions_mut());
-                    this.composer
-                        .update(cx, |input, cx| input.insert(&text, window, cx));
-                    this.composer.focus_handle(cx).focus(window, cx);
-                }
-                this.picker = None;
-                cx.notify();
-            },
+            Self::on_board_event,
         ));
         cx.notify();
+    }
+
+    fn on_board_event(
+        &mut self,
+        event: &EmojiBoardEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match event {
+            EmojiBoardEvent::Emoji(emoji) => Some(emoji.clone()),
+            EmojiBoardEvent::CustomEmoji(picked) => {
+                Some(PickedEmoji::Custom(picked.clone()).write(self.mentions_mut()))
+            }
+            EmojiBoardEvent::Sticker(sticker) => {
+                self.send_sticker(sticker.clone(), cx);
+                None
+            }
+            EmojiBoardEvent::TabChanged(_) | EmojiBoardEvent::Dismissed => None,
+        };
+        if let Some(text) = text {
+            self.composer
+                .update(cx, |input, cx| input.insert(&text, window, cx));
+        }
+        self.board = None;
+        focus::offer(&self.composer.focus_handle(cx), window, cx);
+        cx.notify();
+    }
+
+    /// Sends a sticker, as a reply if one is being written.
+    fn send_sticker(&mut self, sticker: StickerRef, cx: &mut Context<Self>) {
+        self.error = None;
+        let reply_to = self.take_reply().reply_id();
+        let request = self.core.send_sticker(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            sticker,
+            reply_to,
+        );
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = request.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("{err:#}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        self.follow_end(cx);
+    }
+
+    /// Ends a reply for something that is not text. What is typed stays.
+    fn take_reply(&mut self) -> ComposerMode {
+        let mode = self.writing.mode().clone();
+        if !matches!(mode, ComposerMode::Reply { .. }) {
+            return ComposerMode::Send;
+        }
+        self.writing.cancel();
+        mode
     }
 
     /// The composer, framed like the one of the room: emoji, text and send,
@@ -1037,6 +1081,13 @@ impl ThreadPanel {
                 .justify_center()
                 .child(icon(Icon::Plus, px(20.)).color(theme.muted_foreground))
                 .on_click(cx.listener(|this, _, _, cx| this.attach(Default::default(), cx)));
+            let emoji = h_flex()
+                .id("thread-emoji")
+                .flex_none()
+                .size(px(42.))
+                .justify_center()
+                .child(icon(Icon::Smile, px(23.)).color(theme.muted_foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx)));
             // As in the room, see `phone_composer_row` there.
             let field = h_flex()
                 .w_full()
@@ -1047,6 +1098,7 @@ impl ThreadPanel {
                 .when(!recording, |el| {
                     el.child(add)
                         .child(div().flex_1().min_w_0().child(self.composer.clone()))
+                        .child(emoji)
                 })
                 .map(|el| {
                     if empty || recording {
@@ -1099,12 +1151,16 @@ impl ThreadPanel {
                     .child(div().flex_none().mb(px(8.)).child(self.voice.clone()))
                     .when(!recording, |row| {
                         row.child(slot(
-                            IconButton::new("thread-emoji", Icon::Smile, diddy_i18n::t!("Emoji"))
-                                .on_click(move |_, window, cx| {
-                                    emoji
-                                        .update(cx, |this, cx| this.open_emoji(window, cx))
-                                        .ok();
-                                }),
+                            IconButton::new(
+                                "thread-emoji",
+                                Icon::Smile,
+                                diddy_i18n::t!("Emojis & Stickers"),
+                            )
+                            .on_click(move |_, window, cx| {
+                                emoji
+                                    .update(cx, |this, cx| this.open_board(window, cx))
+                                    .ok();
+                            }),
                         ))
                         .child(slot(
                             IconButton::new("thread-send", Icon::Send, diddy_i18n::t!("Send"))
@@ -1880,6 +1936,17 @@ impl Render for ThreadPanel {
             };
             reaction_viewer::render(viewer, &handlers, window, cx)
         });
+        let board = self.board.as_ref().map(|board| {
+            let view = cx.weak_entity();
+            let close = move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.board = None;
+                    cx.notify();
+                })
+                .ok();
+            };
+            board.render(close, cx)
+        });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
             let close = move |_: &mut Window, cx: &mut App| {
@@ -2023,6 +2090,7 @@ impl Render for ThreadPanel {
             )
             .children(menu)
             .children(picker)
+            .children(board)
             .children(attach_menu)
             .children(viewer)
     }

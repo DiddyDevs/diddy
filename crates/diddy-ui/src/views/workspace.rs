@@ -658,6 +658,7 @@ impl Workspace {
                             let reply_to = this.take_reply_target();
                             let request = this.state.read(cx).core().send_sticker(
                                 room_id,
+                                None,
                                 sticker.clone(),
                                 reply_to,
                             );
