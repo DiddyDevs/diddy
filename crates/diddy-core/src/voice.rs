@@ -1,12 +1,12 @@
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::attachment::{AttachmentInfo, BaseAudioInfo};
 use matrix_sdk::ruma::{EventId, UInt};
-use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 
 use crate::media_message::{MediaKind, check_upload_size, kind_for_mime};
-use crate::service::message_actions::look_up;
+use crate::service::message_actions::file_reply;
 use crate::service::{Core, CoreFuture};
 
 /// Largest waveform value (MSC1767 amplitudes run from 0 to 1024).
@@ -212,9 +212,9 @@ impl Core {
             check_clip(&clip)?;
             let max = core.max_upload_size().await.ok().flatten();
             check_upload_size(clip.bytes.len() as u64, max)?;
-            if let Some(event_id) = &in_reply_to {
-                look_up(timeline.room(), event_id).await?;
-            }
+            let reply =
+                file_reply(&timeline, thread_root.as_deref(), in_reply_to.as_deref()).await?;
+            let room = timeline.room();
             let mime: mime::Mime = clip
                 .mime_type
                 .parse()
@@ -225,19 +225,11 @@ impl Core {
             let filename = voice_filename(&clip.mime_type, now);
             let config = AttachmentConfig {
                 info: Some(voice_info(&clip)),
-                in_reply_to,
+                reply,
                 ..Default::default()
             };
-            timeline
-                .send_attachment(
-                    AttachmentSource::Data {
-                        bytes: clip.bytes,
-                        filename,
-                    },
-                    mime,
-                    config,
-                )
-                .use_send_queue()
+            room.send_queue()
+                .send_attachment(filename, mime, clip.bytes, config)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())

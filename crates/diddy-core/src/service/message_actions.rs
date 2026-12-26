@@ -8,22 +8,28 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::reply_relation::{file_answer, text_answer};
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
 use matrix_sdk::config::RequestConfig;
+use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::{IncludeRelations, RelationsOptions};
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_room_event;
-use matrix_sdk::ruma::events::relation::RelationType;
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+use matrix_sdk::ruma::events::relation::{RelationType, Thread};
+use matrix_sdk::ruma::events::room::message::{
+    AddMentions, Relation, ReplyWithinThread, RoomMessageEventContentWithoutRelation,
+};
 use matrix_sdk::ruma::events::{MessageLikeEventType, StateEventType};
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
-    RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
+    RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, TimelineItemContent,
+    default_event_filter,
 };
 use serde_json::{Map, Value};
 use tracing::{debug, warn};
@@ -145,12 +151,46 @@ const LOOK_UP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Makes sure that the message an answer or an edit is about can be had. The SDK asks for it while
 /// it builds the event, and goes on for minutes if the server is down. Until then what was written
 /// is nowhere to be seen: not in the composer any more and not in the timeline yet.
-pub(crate) async fn look_up(room: &Room, event_id: &EventId) -> Result<()> {
+pub(crate) async fn look_up(room: &Room, event_id: &EventId) -> Result<TimelineEvent> {
     let config = RequestConfig::new().retry_limit(2).timeout(LOOK_UP_TIMEOUT);
     room.load_or_fetch_event(event_id, Some(config))
         .await
-        .map_err(crate::tasks::error)?;
-    Ok(())
+        .map_err(crate::tasks::error)
+}
+
+/// What a file for `timeline` says about another message: it answers
+/// `in_reply_to`, or in the thread `thread_root` comes after its last message.
+pub(crate) async fn file_reply(
+    timeline: &Timeline,
+    thread_root: Option<&str>,
+    in_reply_to: Option<&EventId>,
+) -> Result<Option<Reply>> {
+    if let Some(event_id) = in_reply_to {
+        let answered = look_up(timeline.room(), event_id).await?;
+        return file_answer(answered.raw(), thread_root.is_some()).map(Some);
+    }
+    let Some(root) = thread_root else {
+        return Ok(None);
+    };
+    // After a sticker the SDK would not find the thread, see `reply_relation`.
+    let last = last_message(timeline, |content| !content.is_sticker()).await;
+    Ok(Some(Reply {
+        event_id: last.map_or_else(|| EventId::parse(root), Ok)?,
+        enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+        add_mentions: AddMentions::No,
+    }))
+}
+
+/// The last message on the server that is `wanted`.
+async fn last_message(
+    timeline: &Timeline,
+    wanted: impl Fn(&TimelineItemContent) -> bool,
+) -> Option<OwnedEventId> {
+    let items = timeline.items().await;
+    items.iter().rev().find_map(|item| {
+        let event = item.as_event().filter(|event| wanted(event.content()))?;
+        event.event_id().map(ToOwned::to_owned)
+    })
 }
 
 fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation {
@@ -190,9 +230,16 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let in_reply_to = EventId::parse(&in_reply_to)?;
-            look_up(timeline.room(), &in_reply_to).await?;
+            let room = timeline.room();
+            let answered = look_up(room, &in_reply_to).await?;
+            let content = text_answer(
+                without_relation(message),
+                answered.raw(),
+                room.own_user_id(),
+                timeline.is_threaded(),
+            )?;
             timeline
-                .send_reply(without_relation(message), in_reply_to)
+                .send(content.into())
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -474,9 +521,14 @@ impl Core {
             if !timeline.is_threaded() {
                 bail!("not a thread timeline");
             }
-            // A threaded timeline adds the thread relation itself.
+            // For clients without threads it answers the last message.
+            let root = EventId::parse(&root_event_id)?;
+            let last = last_message(&timeline, |_| true).await;
+            let last = last.unwrap_or_else(|| root.clone());
+            let mut content = text_content(message);
+            content.relates_to = Some(Relation::Thread(Thread::plain(root, last)));
             timeline
-                .send(text_content(message).into())
+                .send(content.into())
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
