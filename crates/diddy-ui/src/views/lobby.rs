@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use diddy_core::SpaceChild;
+use diddy_core::{AskFirst, SpaceChild};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Entity, ListAlignment, ListState, Pixels, SharedString, Window, div,
@@ -221,16 +221,27 @@ impl LobbyView {
             .join_room_at(child.address.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.joining.remove(&child.room_id);
                 if let Err(err) = result {
-                    this.error = Some(format!("{}: {err:#}", child.name).into());
+                    match err.downcast_ref::<AskFirst>() {
+                        Some(ask) => this.ask(child, ask.asked, window, cx),
+                        None => this.error = Some(format!("{}: {err:#}", child.name).into()),
+                    }
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Offers to ask the members of a room for an invite.
+    fn ask(&self, child: SpaceChild, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (dialogs, _) = self.sidebar.read(cx).room_actions();
+        dialogs.update(cx, |dialogs, cx| {
+            dialogs.open_ask(child.address, Some(child.name), asked, window, cx)
+        });
     }
 
     /// Goes to a room or sub-space the user is in.

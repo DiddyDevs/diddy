@@ -165,11 +165,12 @@ pub fn rows_up_to(
 
 /// "4 joined · 4 invited · 2 left · 2 changes".
 pub fn summarize_updates(kinds: &[StateKind]) -> String {
-    let (mut joined, mut invited, mut left, mut other) = (0, 0, 0, 0);
+    let (mut joined, mut invited, mut asked, mut left, mut other) = (0, 0, 0, 0, 0);
     for kind in kinds {
         match kind {
             StateKind::Join => joined += 1,
             StateKind::Invite => invited += 1,
+            StateKind::Knock => asked += 1,
             StateKind::Leave
             | StateKind::Kick
             | StateKind::Ban
@@ -185,6 +186,9 @@ pub fn summarize_updates(kinds: &[StateKind]) -> String {
     }
     if invited > 0 {
         parts.push(diddy_i18n::t!("{{invited}} invited", invited = invited).to_owned());
+    }
+    if asked > 0 {
+        parts.push(diddy_i18n::t!("{{asked}} asked to join", asked = asked).to_owned());
     }
     if left > 0 {
         parts.push(diddy_i18n::t!("{{left}} left", left = left).to_owned());
@@ -437,6 +441,11 @@ mod tests {
         assert_eq!(
             summarize_updates(&runs[0].kinds),
             "1 joined · 1 invited · 1 change"
+        );
+        // Somebody waits for an answer: not one of the other changes.
+        assert_eq!(
+            summarize_updates(&[StateKind::Join, StateKind::Knock]),
+            "1 joined · 1 asked to join"
         );
     }
 

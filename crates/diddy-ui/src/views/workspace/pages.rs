@@ -49,7 +49,8 @@ impl Workspace {
         let page = state.page.clone();
         let core = state.core().clone();
         if page == Some(Page::Explore) && self.pages.explore.is_none() {
-            self.pages.explore = Some(cx.new(|cx| ExploreView::new(window, cx)));
+            let dialogs = self.membership.dialogs.clone();
+            self.pages.explore = Some(cx.new(|cx| ExploreView::new(dialogs, window, cx)));
             cx.notify();
         }
         if page == Some(Page::CreateChat) && self.pages.create_chat.is_none() {

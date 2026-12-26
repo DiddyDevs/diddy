@@ -173,8 +173,8 @@ pub use media_message::{
 };
 pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
-    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
+    AskFirst, CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
+    MemberSort, MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
@@ -230,7 +230,7 @@ pub use service::{
 };
 pub use service::{DeviceAccountAction, device_account_url};
 pub use space_access::{AllowedMembers, JoinRuleSupport};
-pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_hierarchy::{ChildEntry, SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use threads::{

@@ -31,8 +31,8 @@ use crate::create_options::{
     RoomAccess, RoomVersions, creation_content, join_rules, sort_versions,
 };
 use crate::membership::{
-    CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning, NewRoom,
-    OtherMember, alias_local_part, leave_warning, rate_limited_message,
+    AskFirst, CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning,
+    NewRoom, OtherMember, alias_local_part, leave_warning, rate_limited_message,
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 
@@ -116,18 +116,14 @@ impl Core {
             if let Some(room) = joined_room(&client, &target) {
                 return Ok(room.room_id().to_string());
             }
-            let via: Vec<OwnedServerName> = address
-                .via
-                .iter()
-                .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
-                .collect();
+            let via = servers_of(&address);
             let room = match crate::other_servers::join(&client, &target, &via).await {
                 Ok(room) => room,
                 Err(err) => {
                     warn!("joining {target} failed: {err:#}");
                     let refusal = JoinRefusal::of(&err);
                     // The join rule, if the server will tell, says why.
-                    let access = if refusal == JoinRefusal::Forbidden {
+                    let access = if refusal.may_be_the_rule() {
                         client
                             .get_room_preview(&target, via)
                             .await
@@ -137,12 +133,34 @@ impl Core {
                     } else {
                         None
                     };
+                    if refusal.may_ask(access) {
+                        let asked = has_asked(&client, &target).await;
+                        return Err(AskFirst { asked }.into());
+                    }
                     bail!(refusal.message(access));
                 }
             };
             wait_for_room(&client, room.room_id(), false).await;
             core.emit_room_state(&client).await;
             Ok(room.room_id().to_string())
+        })
+    }
+
+    /// Asks the members of the room at `address` for an invite ("knocks"),
+    /// where a join says [`AskFirst`].
+    pub fn ask_to_join(&self, address: RoomAddress, reason: Option<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let target = RoomOrAliasId::parse(&address.target)?;
+            let via = servers_of(&address);
+            if let Err(err) = client.knock(target.clone(), reason, via).await {
+                warn!("asking to join {target} failed: {err:#}");
+                let refusal = JoinRefusal::of(&err);
+                bail!(refusal.message(None));
+            }
+            core.emit_room_state(&client).await;
+            Ok(())
         })
     }
 
@@ -525,6 +543,29 @@ pub(super) async fn create_dm(
 pub(super) fn find_room(client: &Client, room_id: &str) -> Result<Room> {
     let room_id = RoomId::parse(room_id)?;
     client.get_room(&room_id).context("unknown room")
+}
+
+/// The servers `address` names to reach the room through.
+fn servers_of(address: &RoomAddress) -> Vec<OwnedServerName> {
+    address
+        .via
+        .iter()
+        .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
+        .collect()
+}
+
+/// Whether the user has already asked to join the room and got no answer.
+async fn has_asked(client: &Client, target: &RoomOrAliasId) -> bool {
+    let room_id = match <&RoomId>::try_from(target) {
+        Ok(room_id) => room_id.to_owned(),
+        Err(alias) => match client.resolve_room_alias(alias).await {
+            Ok(response) => response.room_id,
+            Err(_) => return false,
+        },
+    };
+    client
+        .get_room(&room_id)
+        .is_some_and(|room| room.state() == RoomState::Knocked)
 }
 
 fn joined_room(client: &Client, target: &RoomOrAliasId) -> Option<Room> {

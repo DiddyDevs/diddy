@@ -152,21 +152,22 @@ impl ProfileCard {
         })
     }
 
-    /// Unban or Cancel Invite on the notice: no question, as in the previous
+    /// Unban, Cancel Invite or the answer to a request to join on the notice:
+    /// no question, as in the previous
     /// client.
     fn notice_action(&mut self, action: ModerationAction, cx: &mut Context<Self>) {
-        if self.notice_busy {
+        if self.notice_busy.is_some() {
             return;
         }
         let Some(task) = self.moderate(action, None, cx) else {
             return;
         };
-        self.notice_busy = true;
+        self.notice_busy = Some(action);
         self.error = None;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                this.notice_busy = false;
+                this.notice_busy = None;
                 match result {
                     Ok(()) => this.follow_change(AwaitedChange::after(action), cx),
                     Err(err) => this.error = Some(format!("{err:#}").into()),
@@ -314,19 +315,18 @@ impl ProfileCard {
                     .child(label)
                     .child(div().font_weight(FontWeight::BOLD).child(value))
             };
-            let action = notice.action.map(|action| {
-                let critical = !notice.positive;
-                Button::new("profile-notice-action", button_label(action))
-                    .loading(self.notice_busy)
-                    .map(|button| {
-                        if critical {
-                            button.primary()
-                        } else {
-                            button.secondary()
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.notice_action(action, cx)))
+            let actions = notice.actions.into_iter().enumerate().map(|(ix, offer)| {
+                let action = offer.action;
+                let button = Button::new(("profile-notice-action", ix), offer.label)
+                    .loading(self.notice_busy == Some(action))
+                    .on_click(cx.listener(move |this, _, _, cx| this.notice_action(action, cx)));
+                if offer.primary {
+                    button.primary()
+                } else {
+                    button.secondary()
+                }
             });
+            let actions = v_flex().gap_1().children(actions);
             notices.push(
                 notice_box(notice.positive, &theme)
                     .child(notice_title(notice.title, when))
@@ -339,7 +339,7 @@ impl ProfileCard {
                             .child(diddy_i18n::t!("No Reason Provided."))
                             .into_any_element(),
                     })
-                    .children(action)
+                    .child(actions)
                     .into_any_element(),
             );
         }

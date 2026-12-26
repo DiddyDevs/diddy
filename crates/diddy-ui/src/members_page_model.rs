@@ -26,6 +26,7 @@ pub fn member_detail(member: &MemberSummary, since: Option<&str>) -> String {
     let verb = match member.membership {
         Membership::Joined => diddy_i18n::t!("Joined"),
         Membership::Invited => diddy_i18n::t!("Invited"),
+        Membership::Knocked => diddy_i18n::t!("Asked to join"),
         Membership::Left => diddy_i18n::t!("Left"),
         Membership::Kicked => diddy_i18n::t!("Kicked"),
         Membership::Banned => diddy_i18n::t!("Banned"),
@@ -44,6 +45,13 @@ pub fn member_detail(member: &MemberSummary, since: Option<&str>) -> String {
 /// The count under the filter: "12 members", "1 member".
 pub fn count_label(membership: Membership, count: usize) -> String {
     let filter = match membership {
+        Membership::Knocked => {
+            return diddy_i18n::tn!(
+                "{{count}} person asked to join",
+                "{{count}} people asked to join",
+                count
+            );
+        }
         Membership::Joined => diddy_i18n::t!("Joined"),
         Membership::Invited => diddy_i18n::t!("Invited"),
         Membership::Left => diddy_i18n::t!("Left"),
@@ -150,6 +158,14 @@ mod tests {
         assert_eq!(count_label(Membership::Joined, 12), "12 joined members");
         assert_eq!(count_label(Membership::Banned, 1), "1 banned person");
         assert_eq!(count_label(Membership::Invited, 0), "0 invited people");
+        assert_eq!(
+            count_label(Membership::Knocked, 1),
+            "1 person asked to join"
+        );
+        assert_eq!(
+            count_label(Membership::Knocked, 3),
+            "3 people asked to join"
+        );
     }
 
     #[test]

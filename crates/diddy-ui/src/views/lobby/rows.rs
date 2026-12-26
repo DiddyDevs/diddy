@@ -381,7 +381,7 @@ impl LobbyView {
     fn child_button(&self, child: SpaceChild, cx: &mut Context<Self>) -> AnyElement {
         let id = ElementId::Name(format!("lobby-{}", child.room_id).into());
         let joined = self.state.read(cx).is_joined(&child.room_id);
-        match child_action(joined, child.invite_only) {
+        match child_action(joined, child.entry) {
             ChildAction::Open => {
                 let room_id = child.room_id.clone();
                 let is_space = child.is_space;
@@ -401,6 +401,12 @@ impl LobbyView {
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
+            // The join says whether the user has asked already.
+            ChildAction::Ask => Button::new(id, t!("Ask to Join"))
+                .soft()
+                .loading(self.joining.contains(&child.room_id))
+                .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
+                .into_any_element(),
             ChildAction::InviteOnly => Button::new(id, t!("Invite only"))
                 .soft()
                 .disabled(true)
