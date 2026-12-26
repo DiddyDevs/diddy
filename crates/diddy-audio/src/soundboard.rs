@@ -1,9 +1,12 @@
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{self, File, OpenOptions};
+#[cfg(not(target_family = "wasm"))]
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use tempfile::NamedTempFile;
 
 use crate::AudioFailure;
@@ -73,12 +76,7 @@ pub fn prepare_download(bytes: Vec<u8>, extension: &str) -> Result<DownloadedCli
         Some(format) if !left_out && bytes.len() as u64 <= MAX_BYTES => (bytes, format),
         _ => (wav(&pcm), Format::Wav),
     };
-    ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
-        AudioFailure::ClipTooLarge {
-            megabytes: MAX_BYTES / 1024 / 1024
-        }
-    );
+    check_size(&bytes)?;
     Ok(DownloadedClip { bytes, format, pcm })
 }
 
@@ -208,6 +206,16 @@ impl Soundboard {
         &self.directory
     }
 
+    #[cfg(target_family = "wasm")]
+    pub fn list(&self) -> Result<Vec<Clip>> {
+        let path = self.directory.join("soundboard.json");
+        match crate::browser_storage::read(&path)? {
+            Some(data) => Ok(serde_json::from_slice(&data)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn list(&self) -> Result<Vec<Clip>> {
         let file = match File::open(self.directory.join("soundboard.json")) {
             Ok(file) => file,
@@ -218,10 +226,20 @@ impl Soundboard {
     }
 
     /// Copy and validate a clip, deriving its initial display name from the source file.
+    #[cfg(not(target_family = "wasm"))]
     pub fn import(&self, source: impl AsRef<Path>) -> Result<Clip> {
         let source = source.as_ref();
         let format = Format::from_path(source)?;
-        let bytes = read_clip(source)?;
+        self.import_bytes(source, format, read_clip(source)?)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn import_chosen(&self, source: &Path, bytes: Vec<u8>) -> Result<Clip> {
+        self.import_bytes(source, Format::from_path(source)?, bytes)
+    }
+
+    fn import_bytes(&self, source: &Path, format: Format, bytes: Vec<u8>) -> Result<Clip> {
+        check_size(&bytes)?;
         let pcm = decode::decode(bytes.clone(), format.extension()).map_err(failure::unusable)?;
         let name = source
             .file_stem()
@@ -239,6 +257,7 @@ impl Soundboard {
             hotkey: None,
             format,
         };
+        #[cfg(not(target_family = "wasm"))]
         let _lock = self.lock()?;
         let clips = self.list()?;
         self.store(clips, clip, &bytes)
@@ -252,6 +271,7 @@ impl Soundboard {
         download: DownloadedClip,
     ) -> Result<Added> {
         let name = clip_name(name);
+        #[cfg(not(target_family = "wasm"))]
         let _lock = self.lock()?;
         let mut clips = self.list()?;
         if let Some(index) = existing(&clips, &name, source) {
@@ -278,12 +298,17 @@ impl Soundboard {
     /// Writes the file of `clip` and appends it to `clips`. The caller holds
     /// the lock.
     fn store(&self, mut clips: Vec<Clip>, clip: Clip, bytes: &[u8]) -> Result<Clip> {
-        let mut file = NamedTempFile::new_in(&self.directory)?;
-        file.write_all(bytes)?;
-        file.as_file().sync_all()?;
         let path = self.clip_path(&clip);
-        file.persist_noclobber(&path)
-            .context("store soundboard clip")?;
+        #[cfg(target_family = "wasm")]
+        crate::browser_storage::write(&path, "", bytes)?;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mut file = NamedTempFile::new_in(&self.directory)?;
+            file.write_all(bytes)?;
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&path)
+                .context("store soundboard clip")?;
+        }
         clips.push(clip.clone());
         if let Err(error) = self.save(&clips) {
             remove_clip_file(&path);
@@ -317,6 +342,7 @@ impl Soundboard {
     }
 
     pub fn delete(&self, id: ClipId) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
         let _lock = self.lock()?;
         let mut clips = self.list()?;
         let index = clips
@@ -362,6 +388,10 @@ impl Soundboard {
 
     fn decode_stored_clip(&self, clip: &Clip) -> Result<PcmClip> {
         let path = self.clip_path(clip);
+        // Browser clip IDs are immutable and a delete evicts the cache.
+        #[cfg(target_family = "wasm")]
+        let stamp = Some((0, None));
+        #[cfg(not(target_family = "wasm"))]
         let stamp = fs::metadata(&path)
             .ok()
             .map(|meta| (meta.len(), meta.modified().ok()));
@@ -380,6 +410,7 @@ impl Soundboard {
     }
 
     fn update(&self, id: ClipId, change: impl FnOnce(&mut Clip)) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
         let _lock = self.lock()?;
         let mut clips = self.list()?;
         let clip = clips
@@ -390,6 +421,7 @@ impl Soundboard {
         self.save(&clips)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.directory).context("create soundboard directory")?;
         // Lock a separate file because publishing metadata replaces the JSON file.
@@ -403,6 +435,16 @@ impl Soundboard {
         Ok(file)
     }
 
+    #[cfg(target_family = "wasm")]
+    fn save(&self, clips: &[Clip]) -> Result<()> {
+        crate::browser_storage::write(
+            &self.directory.join("soundboard.json"),
+            "",
+            &serde_json::to_vec(clips)?,
+        )
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn save(&self, clips: &[Clip]) -> Result<()> {
         let mut file = NamedTempFile::new_in(&self.directory)?;
         serde_json::to_writer_pretty(file.as_file_mut(), clips)?;
@@ -510,21 +552,34 @@ fn clip_cache_remove(path: &Path) {
 }
 
 fn read_clip(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path).context(AudioFailure::Unreadable)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .context(AudioFailure::Unreadable)?;
+    #[cfg(target_family = "wasm")]
+    let bytes = crate::browser_storage::read(path)?.context(AudioFailure::Unreadable)?;
+    #[cfg(not(target_family = "wasm"))]
+    let bytes = {
+        let file = File::open(path).context(AudioFailure::Unreadable)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .context(AudioFailure::Unreadable)?;
+        bytes
+    };
+    check_size(&bytes)?;
+    Ok(bytes)
+}
+fn check_size(bytes: &[u8]) -> Result<()> {
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
         AudioFailure::ClipTooLarge {
             megabytes: MAX_BYTES / 1024 / 1024
         }
     );
-    Ok(bytes)
+    Ok(())
 }
 
 fn remove_clip_file(path: &Path) {
+    #[cfg(target_family = "wasm")]
+    let _ = crate::browser_storage::remove(path);
+    #[cfg(not(target_family = "wasm"))]
     if let Err(error) = fs::remove_file(path)
         && error.kind() != ErrorKind::NotFound
     {

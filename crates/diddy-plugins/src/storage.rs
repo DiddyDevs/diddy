@@ -4,8 +4,11 @@
 //! fill the disk: plugins are untrusted, and they get no other way to write.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::io;
+#[cfg(not(target_family = "wasm"))]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -98,6 +101,7 @@ impl Storage {
 /// Reads a JSON file of this crate: `None` when there is none, or when it is
 /// damaged and a copy of it was kept, so that it may be written over. An error
 /// when it must not be written.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -116,6 +120,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T
 
 /// Writes `contents` of `path` to `<name>.unreadable` (`.unreadable-2` and so
 /// on), unless a copy of them is there already.
+#[cfg(not(target_family = "wasm"))]
 fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<()> {
     for number in 1..100 {
         let mut name = path.as_os_str().to_owned();
@@ -138,6 +143,7 @@ fn keep_copy(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// Replaces `path` through a temporary file, so a crash leaves the old or the
 /// new content and never half of one.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -149,6 +155,30 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Windows cannot rename over an existing file with `fs::rename` on every
     // filesystem, std handles it (MoveFileEx with replace), so one call is enough.
     fs::rename(&temporary, path)
+}
+
+#[cfg(target_family = "wasm")]
+fn browser_storage() -> io::Result<web_sys::Storage> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .ok_or_else(|| io::Error::other("Browser storage unavailable"))
+}
+#[cfg(target_family = "wasm")]
+pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    browser_storage()?
+        .get_item(&format!("diddy:{}", path.display()))
+        .map_err(|_| io::Error::other("Cannot read plugin settings"))?
+        .map(|s| serde_json::from_str(&s).map_err(io::Error::other))
+        .transpose()
+}
+#[cfg(target_family = "wasm")]
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    browser_storage()?
+        .set_item(
+            &format!("diddy:{}", path.display()),
+            std::str::from_utf8(bytes).map_err(io::Error::other)?,
+        )
+        .map_err(|_| io::Error::other("Cannot save plugin settings"))
 }
 
 #[cfg(test)]

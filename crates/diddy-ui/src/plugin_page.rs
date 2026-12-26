@@ -26,10 +26,11 @@ use crate::plugin_page_model::{
 use crate::state::AppState;
 use crate::{plugin_calls, plugins};
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-#[path = "page_embed_wry.rs"]
+#[cfg(any(target_os = "macos", target_os = "windows", target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", path = "page_embed_browser.rs")]
+#[cfg_attr(not(target_family = "wasm"), path = "page_embed_wry.rs")]
 mod embed;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_family = "wasm")))]
 #[path = "page_embed_none.rs"]
 mod embed;
 
@@ -76,6 +77,14 @@ impl Server {
             })
             .ok()?;
         let origin = page.origin().to_owned();
+        #[cfg(target_family = "wasm")]
+        let origin = if plugin == crate::plugins::WATCH_TOGETHER {
+            web_sys::window()
+                .and_then(|w| w.location().origin().ok())
+                .unwrap_or(origin)
+        } else {
+            origin
+        };
         let plugin = plugin.to_owned();
         let listener = cx.spawn(async move |cx| {
             while let Ok(report) = reports.recv().await {
@@ -258,6 +267,14 @@ pub(crate) fn set_page(plugin: &str, html: String, cx: &mut App) {
     cx.update_global::<PluginPages, _>(|state, _| {
         let Some(page) = state.pages.get_mut(plugin) else {
             return;
+        };
+        // The fixed player needs an origin for the YouTube IFrame API.
+        // Never give the application origin to HTML received from a plugin.
+        #[cfg(target_family = "wasm")]
+        let html = if plugin == crate::plugins::WATCH_TOGETHER {
+            "watch-together".to_owned()
+        } else {
+            html
         };
         page.document = Some(PageDocument {
             html: html.into(),

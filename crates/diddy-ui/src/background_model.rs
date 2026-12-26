@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
 use std::{fs, io};
 
 use diddy_core::settings::{GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, Settings, stored_color};
@@ -95,6 +98,7 @@ pub fn locate(file: &str, data: &Path) -> String {
 
 /// Copies `chosen` into the folder `data` in place of the background kept there, and returns what
 /// the settings note of it. `stamp` tells it from the one before, which may have the same name.
+#[cfg(not(target_family = "wasm"))]
 pub fn keep(chosen: &Path, data: &Path, stamp: u128) -> io::Result<String> {
     let name = chosen.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let folder = PathBuf::from(KEPT).join(stamp.to_string());
@@ -111,6 +115,7 @@ pub fn keep(chosen: &Path, data: &Path, stamp: u128) -> io::Result<String> {
 }
 
 /// Deletes the background kept in the folder `data`, if there is one.
+#[cfg(not(target_family = "wasm"))]
 pub fn forget(data: &Path) {
     let _ = fs::remove_dir_all(data.join(KEPT));
 }

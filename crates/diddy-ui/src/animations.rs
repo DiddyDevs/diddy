@@ -24,7 +24,9 @@ use web_time::{Duration, Instant};
 use async_channel::{Sender, bounded};
 use diddy_core::image_limits::{self, Measure};
 use diddy_core::{FetchFormat, MediaSourceRef};
-use gpui::{App, AppContext as _, EntityId, Global, ImageFormat, RenderImage};
+#[cfg(not(target_family = "wasm"))]
+use gpui::AppContext as _;
+use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
 use image::codecs::png::PngDecoder;
 use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
@@ -387,7 +389,18 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         }
         Reel::File(path) => {
             let path = path.clone();
-            Box::pin(cx.background_spawn(async move { Ok(Arc::new(std::fs::read(path)?)) }))
+            #[cfg(target_family = "wasm")]
+            {
+                Box::pin(async move {
+                    Ok(Arc::new(
+                        diddy_core::chosen_files::background::read(&path.to_string_lossy()).await?,
+                    ))
+                })
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                Box::pin(cx.background_spawn(async move { Ok(Arc::new(std::fs::read(path)?)) }))
+            }
         }
     };
     cx.spawn(async move |cx| {

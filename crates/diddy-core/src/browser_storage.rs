@@ -90,3 +90,21 @@ pub fn remove_dir_all(path: impl AsRef<Path>) -> Result<()> {
     }
     Ok(())
 }
+
+/// Names directly below a virtual directory, without opening their contents.
+pub fn files(dir: &Path) -> Result<Vec<std::path::PathBuf>> {
+    let storage = storage()?;
+    let prefix = format!("{}/", key(dir));
+    let failed = |_| Error::other("cannot list browser records");
+    let mut paths = Vec::new();
+    for index in 0..storage.length().map_err(failed)? {
+        if let Some(key) = storage.key(index).map_err(failed)?
+            && let Some(name) = key.strip_prefix(&prefix)
+            && !name.is_empty()
+            && !name.contains('/')
+        {
+            paths.push(dir.join(name));
+        }
+    }
+    Ok(paths)
+}

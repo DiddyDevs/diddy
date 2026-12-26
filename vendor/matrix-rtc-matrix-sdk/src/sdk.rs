@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use async_trait::async_trait;
 use matrix_rtc_core::{
@@ -46,11 +46,18 @@ use matrix_sdk::ruma::{
 use matrix_sdk::{Client, Room, RoomMemberships};
 
 use crate::rtc_requests;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk_base::crypto::{CollectStrategy, OlmError, SessionRecipientCollectionError};
+#[cfg(target_family = "wasm")]
+use matrix_sdk_common::{
+    executor::{JoinHandle, spawn},
+    sleep::sleep,
+};
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
-use tokio::task::{JoinHandle, JoinSet};
+#[cfg(not(target_family = "wasm"))]
+use tokio::{spawn, task::JoinHandle, time::sleep};
 
 // The sticky duration for `m.rtc.member` comes from the core
 // (`JoinSessionParams::sticky_duration_ms`), which re-sends the membership at
@@ -338,7 +345,7 @@ fn sdk_backend_error(error: &impl ClientApiError) -> BackendError {
             let delay = match retry_after {
                 RetryAfter::Delay(delay) => *delay,
                 RetryAfter::DateTime(at) => at
-                    .duration_since(std::time::SystemTime::now())
+                    .duration_since(web_time::SystemTime::now())
                     .unwrap_or_default(),
             };
             delay.as_millis() as u64
@@ -635,6 +642,7 @@ async fn resolve_to_device_encryption(client: &Client, info: &EncryptionInfo) ->
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 impl MatrixBackend for SdkMatrixBackend {
@@ -958,7 +966,7 @@ impl MatrixBackend for SdkMatrixBackend {
             guards.push(self.client.event_handler_drop_guard(handle));
         }
 
-        let task = tokio::spawn(feed_room_subjects(room, subjects, sink));
+        let task = spawn(feed_room_subjects(room, subjects, sink));
         Ok(Arc::new(SdkSubscription::new(task, guards)))
     }
 
@@ -1014,7 +1022,7 @@ impl MatrixBackend for SdkMatrixBackend {
                         // A keys query inside the handler would stall the sync
                         // loop; resolve it on the side.
                         Some(info) if sender_trust_pending(&client, &info).await => {
-                            tokio::spawn(async move {
+                            spawn(async move {
                                 deliver(resolve_to_device_encryption(&client, &info).await)
                             });
                         }
@@ -1026,7 +1034,7 @@ impl MatrixBackend for SdkMatrixBackend {
         );
         let guard = self.client.event_handler_drop_guard(handle);
         Ok(Arc::new(SdkSubscription::new(
-            tokio::spawn(std::future::pending()),
+            spawn(std::future::pending()),
             vec![guard],
         )))
     }
@@ -1149,20 +1157,20 @@ impl SdkMatrixBackend {
             }
         }
         let mut unknown = unknown.into_iter();
-        let mut queries = JoinSet::new();
+        let mut queries = FuturesUnordered::new();
         loop {
             while queries.len() < KEY_QUERIES_AT_ONCE
                 && let Some(user) = unknown.next()
             {
                 log::debug!("querying the keys of {user} for a media key");
                 let client = self.client.clone();
-                queries.spawn(async move {
+                queries.push(async move {
                     if let Err(error) = client.encryption().request_user_identity(&user).await {
                         log::warn!("keys query for {user} failed: {error}");
                     }
                 });
             }
-            if queries.join_next().await.is_none() {
+            if queries.next().await.is_none() {
                 return;
             }
         }
@@ -1243,14 +1251,14 @@ async fn feed_room_subjects(room: Room, subjects: RoomSubjects, sink: Arc<dyn Ro
         let woken = tokio::select! {
             result = sticky.recv() => keep_going(result),
             result = updates.recv() => keep_going(result),
-            _ = tokio::time::sleep(RETRY_AFTER), if !all_read => true,
+            _ = sleep(RETRY_AFTER), if !all_read => true,
             () = refilter(&mut refilters, &room_id) => true,
-            _ = tokio::time::sleep(filter_again.unwrap_or_default()), if filter_again.is_some() => true,
+            _ = sleep(filter_again.unwrap_or_default()), if filter_again.is_some() => true,
         };
         if !woken {
             break;
         }
-        tokio::time::sleep(WAKE_DEBOUNCE).await;
+        sleep(WAKE_DEBOUNCE).await;
     }
 
     log::info!("[{room_id}] room subscription stopped");

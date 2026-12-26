@@ -27,6 +27,10 @@ diddy-to-device = { path = "../../crates/diddy-to-device" }
 # runtime.
 tokio = { version = "1", features = ["rt", "sync"] }
 
+web-time = "1"
+futures-util = "0.3"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Upstream matrix-rust-sdk (rev in the workspace manifest). Keeps its default
 # features (e2e-encryption, sqlite, rustls-aws-lc-rs,
 # automatic-room-key-forwarding). See `sdk`.
@@ -61,6 +65,24 @@ ruma = { version = "0.18.0", features = ["client-api-c", "unstable-msc4195"] }
 # to `encrypt_and_send_raw_to_device`); matrix-sdk does not re-export it.
 # `e2e-encryption` gates the `crypto` re-export.
 matrix-sdk-base = { workspace = true, features = ["e2e-encryption"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+ruma = { version = "0.18.0", features = ["client-api-c", "unstable-msc4195"] }
+matrix-sdk-common = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["js"] }
+matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "indexeddb", "unstable-msc4354",
+    "e2e-encryption",
+    "automatic-room-key-forwarding",
+    "markdown",
+    "qrcode",
+    "experimental-send-custom-to-device",
+] }
+matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "e2e-encryption",
+] }
+
 
 [dev-dependencies]
 matrix-rtc-core = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554", features = ["testing"] }

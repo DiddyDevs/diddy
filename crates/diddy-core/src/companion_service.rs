@@ -27,7 +27,7 @@ use crate::service::{Core, CoreFuture};
 
 const TICK: Duration = Duration::from_secs(1);
 /// How long leaving a call or the session waits for the phone to be told.
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 const FLUSH_WITHIN: Duration = Duration::from_secs(3);
 
 /// The phone of this account's call, owned by [`Core`].
@@ -343,7 +343,7 @@ impl Core {
 
     /// The call of `room_id` is the one we are in now (`None`: none): a phone
     /// that works for another one leaves.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     pub(crate) fn companion_follows_call(&self, room_id: Option<&str>) {
         self.update_companion(|companion| match companion.view() {
             Some(view) if Some(view.room_id.as_str()) != room_id => companion.end(),
@@ -353,7 +353,7 @@ impl Core {
 
     /// Ends the companion and waits a moment for the phone to be told, before
     /// the session or the app goes away.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     pub(crate) async fn close_companion(&self) {
         self.end_companion();
         match crate::tasks::time::timeout(FLUSH_WITHIN, self.companion_outbox_empty()).await {

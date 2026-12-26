@@ -1,7 +1,45 @@
+#[cfg(target_family = "wasm")]
+use browser::{Receiver, Sender};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::RecvTimeoutError;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc::{self, Receiver, Sender};
+
+#[cfg(target_family = "wasm")]
+mod browser {
+    use super::{Duration, RecvTimeoutError};
+    use futures_util::future::{Either, select};
+
+    pub(super) struct Sender<T>(pub async_channel::Sender<T>);
+    impl<T> Clone for Sender<T> {
+        fn clone(&self) -> Self {
+            Self(self.0.clone())
+        }
+    }
+    impl<T> Sender<T> {
+        pub fn send(&self, value: T) -> Result<(), async_channel::TrySendError<T>> {
+            self.0.try_send(value)
+        }
+    }
+    pub(super) type Receiver<T> = async_channel::Receiver<T>;
+    pub async fn receive<T>(
+        rx: &Receiver<T>,
+        wait: Option<Duration>,
+    ) -> Result<T, RecvTimeoutError> {
+        let receive = async { rx.recv().await.map_err(|_| RecvTimeoutError::Disconnected) };
+        let Some(wait) = wait else {
+            return receive.await;
+        };
+        let timer = gloo_timers::future::TimeoutFuture::new(wait.as_millis().max(1) as u32);
+        match select(std::pin::pin!(receive), timer).await {
+            Either::Left((command, _)) => command,
+            Either::Right(_) => Err(RecvTimeoutError::Timeout),
+        }
+    }
+}
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(not(target_family = "wasm"))]
 use std::thread;
 use std::time::Duration;
 
@@ -21,12 +59,21 @@ use crate::{
 #[derive(Clone)]
 pub struct AudioPlayer(Sender<Command>);
 
+#[cfg(target_family = "wasm")]
+impl Default for AudioPlayer {
+    fn default() -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        wasm_bindgen_futures::spawn_local(run(rx));
+        Self(Sender(tx))
+    }
+}
+#[cfg(not(target_family = "wasm"))]
 impl Default for AudioPlayer {
     fn default() -> Self {
         let (sender, receiver) = mpsc::channel();
         if let Err(error) = thread::Builder::new()
             .name("diddy-audio".into())
-            .spawn(move || run(receiver))
+            .spawn(move || futures_executor::block_on(run(receiver)))
         {
             tracing::warn!(%error, "could not start audio thread");
         }
@@ -375,7 +422,7 @@ impl OutputSlot {
     }
 }
 
-fn run(commands: Receiver<Command>) {
+async fn run(commands: Receiver<Command>) {
     let mut output = OutputSlot::new();
     let mut config = AudioConfig::default();
     let mut app_sounds = HashMap::<AppSound, Sink>::new();
@@ -407,45 +454,46 @@ fn run(commands: Receiver<Command>) {
                 background.fail();
             }
         }
-        let command = if let Some(wait) = output.next_check() {
-            match commands.recv_timeout(wait) {
-                Ok(command) => command,
-                Err(RecvTimeoutError::Timeout) => {
-                    if last_command.elapsed() < IDLE_OUTPUT_TIMEOUT {
-                        continue;
-                    }
-                    app_sounds.retain(|_, sink| !sink.empty());
-                    if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
-                        preview = None;
-                    }
-                    if audition.as_ref().is_some_and(Sink::empty) {
-                        audition = None;
-                    }
-                    if track.as_ref().is_some_and(TrackHandle::finished) {
-                        track = None;
-                    }
-                    if listening.as_ref().is_some_and(TrackHandle::finished) {
-                        listening = None;
-                    }
-                    backgrounds.retain(WeakTrack::is_active);
-                    if app_sounds.is_empty()
-                        && preview.is_none()
-                        && audition.is_none()
-                        && track.is_none()
-                        && listening.is_none()
-                        && backgrounds.is_empty()
-                    {
-                        output.close_if_open();
-                    }
+        let wait = output.next_check();
+        #[cfg(not(target_family = "wasm"))]
+        let received = match wait {
+            Some(wait) => commands.recv_timeout(wait),
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        #[cfg(target_family = "wasm")]
+        let received = browser::receive(&commands, wait).await;
+        let command = match received {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => {
+                if last_command.elapsed() < IDLE_OUTPUT_TIMEOUT {
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => break,
+                app_sounds.retain(|_, sink| !sink.empty());
+                if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
+                    preview = None;
+                }
+                if audition.as_ref().is_some_and(Sink::empty) {
+                    audition = None;
+                }
+                if track.as_ref().is_some_and(TrackHandle::finished) {
+                    track = None;
+                }
+                if listening.as_ref().is_some_and(TrackHandle::finished) {
+                    listening = None;
+                }
+                backgrounds.retain(WeakTrack::is_active);
+                if app_sounds.is_empty()
+                    && preview.is_none()
+                    && audition.is_none()
+                    && track.is_none()
+                    && listening.is_none()
+                    && backgrounds.is_empty()
+                {
+                    output.close_if_open();
+                }
+                continue;
             }
-        } else {
-            match commands.recv() {
-                Ok(command) => command,
-                Err(_) => break,
-            }
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         last_command = Instant::now();
 

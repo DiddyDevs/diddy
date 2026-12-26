@@ -155,15 +155,21 @@ async fn rooms_with_missing_events(
 /// messages, so the timelines stay as they are.
 async fn hand_to_sdk(client: &Client, rooms: &[&RoomId]) -> Result<()> {
     let sync = client
-        .sliding_sync(CONNECTION)?
+        .sliding_sync(CONNECTION)
+        .map_err(crate::tasks::error)?
         .poll_timeout(Duration::ZERO)
         .network_timeout(REQUEST_TIMEOUT)
         .with_sticky_events_extension(sticky_events())
         .build()
-        .await?;
+        .await
+        .map_err(crate::tasks::error)?;
     sync.add_room_subscriptions(rooms, Some(subscription()), false);
     let mut answers = std::pin::pin!(sync.sync());
-    answers.next().await.context("the sync ended")??;
+    answers
+        .next()
+        .await
+        .context("the sync ended")?
+        .map_err(crate::tasks::error)?;
     Ok(())
 }
 

@@ -29,6 +29,10 @@ use crate::video_model::{
 };
 use crate::watchers::{self, Watched};
 
+#[cfg(target_family = "wasm")]
+#[path = "browser_video.rs"]
+pub(crate) mod browser;
+
 /// What the player of one video shows.
 #[derive(Clone)]
 pub enum VideoPlayback {
@@ -82,6 +86,10 @@ struct Current {
 
 #[derive(Default)]
 struct VideoUi {
+    #[cfg(target_family = "wasm")]
+    browser: Option<browser::Player>,
+    #[cfg(target_family = "wasm")]
+    pending_video: Option<Task<()>>,
     current: Option<Current>,
     loading: Vec<MediaSourceRef>,
     failed: HashMap<MediaSourceRef, VideoFailure>,
@@ -132,6 +140,8 @@ impl VideoUi {
 /// Drops a paused (or finished) video player when the app is unwatched (tray or
 /// idle), releasing its decoder, audio feed and last frame immediately.
 pub(crate) fn release_paused(cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    browser::release(cx);
     if !cx.has_global::<VideoUi>() {
         return;
     }
@@ -194,6 +204,10 @@ impl Current {
 }
 
 pub fn playback(source: &MediaSourceRef, cx: &mut App) -> VideoPlayback {
+    #[cfg(target_family = "wasm")]
+    if let Some(view) = browser::view(source, cx) {
+        return view;
+    }
     let ui = cx.default_global::<VideoUi>();
     if let Some(current) = ui.active(source) {
         return VideoPlayback::Active {
@@ -255,6 +269,10 @@ pub fn end_scrub(media: &MediaContent, fraction: f32, cx: &mut App) {
 
 /// Plays, pauses or resumes the video.
 pub fn toggle(media: &MediaContent, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    if browser::control(&media.source, "toggle", 0., cx) {
+        return;
+    }
     let ui = cx.default_global::<VideoUi>();
     let now = Instant::now();
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
@@ -282,7 +300,15 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
 /// Stops `source` where it is, playing or still opening: what showed it is
 /// gone.
 pub fn pause(source: &MediaSourceRef, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    if browser::control(source, "pause", 0., cx) {
+        return;
+    }
     let ui = cx.default_global::<VideoUi>();
+    #[cfg(target_family = "wasm")]
+    if ui.loading.contains(source) {
+        ui.pending_video = None;
+    }
     ui.loading.retain(|loading| loading != source);
     let Some(current) = ui
         .current
@@ -337,6 +363,10 @@ fn put_away_later(cx: &mut App) {
 
 /// Jumps to `fraction` of the video, starting it if it is not playing.
 pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    if browser::control(&media.source, "seek", f64::from(fraction), cx) {
+        return;
+    }
     let ui = cx.default_global::<VideoUi>();
     let now = Instant::now();
     if let Some(current) = ui.current.as_mut().filter(|c| c.source == media.source) {
@@ -370,6 +400,8 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
 pub fn toggle_mute(cx: &mut App) {
     let ui = cx.default_global::<VideoUi>();
     ui.muted = !ui.muted;
+    #[cfg(target_family = "wasm")]
+    browser::mute(ui.muted);
     let volume = if ui.muted { 0. } else { 1. };
     if let Some(sound) = ui.current.as_ref().and_then(|c| c.sound.as_ref()) {
         sound.set_volume(volume);
@@ -383,6 +415,15 @@ pub fn toggle_mute(cx: &mut App) {
 pub fn painted(source: &MediaSourceRef, size: (f32, f32), window: &mut Window, cx: &mut App) {
     watchers::note(Watched::Video, window, cx);
     let ui = cx.default_global::<VideoUi>();
+    #[cfg(target_family = "wasm")]
+    if let Some(player) = ui
+        .browser
+        .as_mut()
+        .filter(|player| &player.source == source)
+    {
+        player.size = decode_size(size);
+        player.painted = player.frame.is_some();
+    }
     for image in ui.stale.drain(..) {
         let _ = window.drop_image(image);
     }
@@ -429,6 +470,10 @@ fn open(
 
 /// Downloads, opens and starts the video at `start`.
 fn start(media: &MediaContent, start: Duration, cx: &mut App) {
+    #[cfg(target_family = "wasm")]
+    if cfg!(target_family = "wasm") {
+        return browser::start(media, start, cx);
+    }
     let source = media.source.clone();
     let download = AppState::global(cx)
         .read(cx)
@@ -702,4 +747,15 @@ fn ensure_ticker(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn stop_browser_video(cx: &mut App) {
+    if cx.has_global::<VideoUi>() {
+        let ui = cx.global_mut::<VideoUi>();
+        ui.pending_video = None;
+        ui.loading.clear();
+        browser::retire(ui);
+        ui.put_away = None;
+    }
 }

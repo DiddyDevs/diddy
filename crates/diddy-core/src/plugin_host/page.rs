@@ -711,19 +711,60 @@ mod tests {
 }
 
 #[cfg(target_family = "wasm")]
-pub enum PageServer {}
+pub use browser::PageServer;
 #[cfg(target_family = "wasm")]
-impl PageServer {
-    pub fn url(&self) -> &str {
-        match *self {}
+mod browser {
+    use super::*;
+    use web_sys::wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name=diddyPage)]
+        fn document(id: &str, html: &str, report: &Closure<dyn Fn(Option<String>)>);
+        #[wasm_bindgen(js_name=diddyPagePost)]
+        fn post(id: &str, message: &str);
     }
-    pub fn origin(&self) -> &str {
-        match *self {}
+    pub struct PageServer {
+        id: String,
+        report: Closure<dyn Fn(Option<String>)>,
     }
-    pub fn set_document(&self, _: Option<PageDocument>) {
-        match *self {}
+    impl PageServer {
+        pub fn start() -> (Self, async_channel::Receiver<PageReport>) {
+            let (tx, rx) = async_channel::bounded(REPORT_BUFFER);
+            let report = Closure::new(move |text: Option<String>| {
+                if text.as_ref().is_some_and(|s| s.len() > MAX_MESSAGE_BYTES) {
+                    return;
+                }
+                let _ = tx.try_send(text.map_or(PageReport::Connected, PageReport::Message));
+            });
+            (
+                Self {
+                    id: format!("page-{}", rand::random::<u64>()),
+                    report,
+                },
+                rx,
+            )
+        }
+        pub fn url(&self) -> &str {
+            &self.id
+        }
+        pub fn origin(&self) -> &str {
+            "null"
+        }
+        pub fn set_document(&self, page: Option<PageDocument>) {
+            document(
+                &self.id,
+                page.as_ref().map_or("", |doc| doc.html.as_ref()),
+                &self.report,
+            );
+        }
+        pub fn post(&self, message: String) {
+            post(&self.id, &message)
+        }
     }
-    pub fn post(&self, _: String) {
-        match *self {}
+    impl Drop for PageServer {
+        fn drop(&mut self) {
+            self.set_document(None);
+        }
     }
 }

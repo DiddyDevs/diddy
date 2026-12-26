@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Diddy plugin</title>
+<script>
+// This response is sandboxed by HTTP header as well as by its parent.
+// Only the embedding window can supply a document and the private channel.
+addEventListener("message", function start(event) {
+  if (parent === self || event.source !== parent || event.origin !== new URL(location.href).origin ||
+      !event.ports[0] || typeof event.data !== "string") return;
+  removeEventListener("message", start);
+  const channel = event.ports[0];
+  document.open();
+  window.diddy = {
+    send(text) { if (typeof text === "string" && text.length <= 65536) channel.postMessage(text); },
+    listen(callback) { channel.onmessage = event => callback(event.data); }
+  };
+  document.write(event.data.replace('<script src="diddy.js"><\/script>', ""));
+  document.close();
+  channel.postMessage(null);
+});
+</script>

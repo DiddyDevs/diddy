@@ -6,7 +6,7 @@
 //! only adds who is speaking, our own local flags and wording for the UI.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use matrix_rtc_call::{
     CallEnd, CallIntent, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify,

@@ -98,7 +98,7 @@ pub mod room_permissions;
 pub mod room_settings;
 mod room_state;
 pub mod room_upgrade;
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 mod running_calls;
 pub mod saved_messages;
 pub mod scheduled;

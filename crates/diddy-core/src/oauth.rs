@@ -226,18 +226,25 @@ pub(crate) async fn discover(client: &Client, ids: &ClientIds) -> LoginOptions {
 /// the registered `http://127.0.0.1/` against the port-specific redirect URI,
 /// so both address families are listed without a port (RFC 8252, section 7.3).
 pub fn client_metadata() -> Result<Raw<ClientMetadata>> {
-    let loopback_v4 = Url::parse(&format!("http://{}/", Ipv4Addr::LOCALHOST))?;
-    let loopback_v6 = Url::parse(&format!("http://[{}]/", Ipv6Addr::LOCALHOST))?;
+    #[cfg(target_family = "wasm")]
+    let (application, redirect_uris) = (ApplicationType::Web, vec![browser::uri()?]);
+    #[cfg(not(target_family = "wasm"))]
+    let (application, redirect_uris) = {
+        let loopback_v4 = Url::parse(&format!("http://{}/", Ipv4Addr::LOCALHOST))?;
+        let loopback_v6 = Url::parse(&format!("http://[{}]/", Ipv6Addr::LOCALHOST))?;
+        (ApplicationType::Native, vec![loopback_v4, loopback_v6])
+    };
+    #[cfg(target_family = "wasm")]
+    let client_uri = Localized::new(browser::uri()?.join("/")?, None);
+    #[cfg(not(target_family = "wasm"))]
     let client_uri = Localized::new(Url::parse(CLIENT_URI)?, None);
     let metadata = ClientMetadata {
         client_name: Some(Localized::new(CLIENT_NAME.to_owned(), [])),
         policy_uri: Some(client_uri.clone()),
         tos_uri: Some(client_uri.clone()),
         ..ClientMetadata::new(
-            ApplicationType::Native,
-            vec![OAuthGrantType::AuthorizationCode {
-                redirect_uris: vec![loopback_v4, loopback_v6],
-            }],
+            application,
+            vec![OAuthGrantType::AuthorizationCode { redirect_uris }],
             client_uri,
         )
     };
@@ -269,7 +276,11 @@ impl ClientIds {
     /// A missing or unreadable file is an empty store: the cost is one more
     /// registration, never a failed login.
     pub fn load(path: &Path) -> Self {
-        match std::fs::read(path) {
+        #[cfg(target_family = "wasm")]
+        use crate::browser_storage::read;
+        #[cfg(not(target_family = "wasm"))]
+        use std::fs::read;
+        match read(path) {
             Ok(data) => serde_json::from_slice(&data).unwrap_or_else(|err| {
                 warn!(
                     "ignoring the unreadable OAuth client ids in {}: {err}",
@@ -286,6 +297,9 @@ impl ClientIds {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
+        #[cfg(target_family = "wasm")]
+        crate::browser_storage::write(path, serde_json::to_string(self)?)?;
+        #[cfg(not(target_family = "wasm"))]
         crate::private_file::write(path, serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
@@ -979,19 +993,57 @@ mod tests {
 }
 
 #[cfg(target_family = "wasm")]
-pub(crate) enum LoopbackListener {}
+pub(crate) use browser::LoopbackListener;
+
 #[cfg(target_family = "wasm")]
-impl LoopbackListener {
-    pub async fn bind() -> Result<Self> {
-        anyhow::bail!("Loopback login requires the desktop app")
+mod browser {
+    use super::*;
+    use web_sys::wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name=diddyRedirectUri)]
+        fn redirect_uri() -> String;
+        #[wasm_bindgen(catch,js_name=diddyListen)]
+        fn listen(state: &str, send: &Closure<dyn Fn(String)>) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(js_name=diddyCloseListener)]
+        fn close(channel: &JsValue);
     }
-    pub fn redirect_uri(&self) -> Url {
-        match *self {}
+    pub(super) fn uri() -> Result<Url> {
+        Ok(Url::parse(&redirect_uri())?)
     }
-    pub async fn wait(self, _: &str) -> Result<Redirect> {
-        match self {}
+
+    // Dropping a cancelled or timed-out wait must release the JS callback.
+    struct Listener(JsValue);
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            close(&self.0)
+        }
     }
-    pub async fn wait_with(self, _: &str, _: RedirectParser) -> Result<Redirect> {
-        match self {}
+
+    pub(crate) struct LoopbackListener(Url);
+    impl LoopbackListener {
+        pub async fn bind() -> Result<Self> {
+            Ok(Self(uri()?))
+        }
+        pub fn redirect_uri(&self) -> Url {
+            self.0.clone()
+        }
+        pub async fn wait(self, state: &str) -> Result<Redirect> {
+            self.wait_with(state, parse_redirect).await
+        }
+        pub async fn wait_with(self, state: &str, parse: RedirectParser) -> Result<Redirect> {
+            let (tx, rx) = async_channel::bounded(1);
+            let expected = state.to_owned();
+            let receive = Closure::new(move |target: String| {
+                if let Some(redirect) = parse(&target, &expected) {
+                    let _ = tx.try_send(redirect);
+                }
+            });
+            let _listener = Listener(
+                listen(state, &receive)
+                    .map_err(|_| anyhow::anyhow!("Cannot receive the sign-in response"))?,
+            );
+            Ok(rx.recv().await?)
+        }
     }
 }

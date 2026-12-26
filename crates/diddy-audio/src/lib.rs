@@ -1,6 +1,8 @@
 //! App sounds, local soundboard playback and voice message recording,
 //! independent of the UI and Matrix.
 
+#[cfg(target_family = "wasm")]
+mod browser_storage;
 mod custom_sounds;
 mod decode;
 mod failure;
@@ -11,6 +13,10 @@ mod in_use;
 mod mp4;
 mod notification;
 mod playback;
+#[cfg(not(target_family = "wasm"))]
+mod recorder;
+#[cfg(target_family = "wasm")]
+#[path = "browser_recorder.rs"]
 mod recorder;
 mod soundboard;
 mod synthesis;

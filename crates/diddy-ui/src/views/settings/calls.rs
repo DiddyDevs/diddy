@@ -926,12 +926,15 @@ impl SettingsView {
         else {
             return;
         };
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Replace").into()),
-        });
+        let paths = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Replace").into()),
+            },
+        );
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
@@ -941,7 +944,16 @@ impl SettingsView {
             };
             let result = cx
                 .background_executor()
-                .spawn(async move { custom.set(sound, &path) })
+                .spawn(async move {
+                    #[cfg(target_family = "wasm")]
+                    {
+                        custom.set_chosen(sound, &path, diddy_core::chosen_files::take(&path)?)
+                    }
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        custom.set(sound, &path)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| this.sound_changed(sound, result, true, cx));
         })

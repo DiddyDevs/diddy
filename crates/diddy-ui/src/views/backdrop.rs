@@ -1,3 +1,4 @@
+#[cfg_attr(target_family = "wasm", path = "backdrop/browser_video.rs")]
 mod video;
 mod wallpaper;
 
@@ -229,6 +230,7 @@ fn clear_file_error(cx: &mut App) {
 }
 
 /// The background is used where the user has it, so it may be gone.
+#[cfg(not(target_family = "wasm"))]
 fn file_metadata(path: &str) -> anyhow::Result<std::fs::Metadata> {
     std::fs::metadata(path).map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => {

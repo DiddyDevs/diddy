@@ -110,7 +110,7 @@ impl Core {
                 .context("cannot start the page's local server")
         }
         #[cfg(target_family = "wasm")]
-        anyhow::bail!("Plugin pages require the desktop app")
+        Ok(PageServer::start())
     }
 
     /// An HTTPS GET for a plugin that may fetch from `hosts` (see [`http::get`]).

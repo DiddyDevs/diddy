@@ -31,6 +31,14 @@ use crate::call_view::{
 use crate::manifest::Permission;
 use crate::settings::SettingValue;
 use crate::storage::Storage;
+#[cfg(target_family = "wasm")]
+mod wit {
+    pub use crate::{CallDevice, SettingValue, call_view::CallView};
+}
+#[cfg(target_family = "wasm")]
+fn call_view(view: CallView) -> CallView {
+    view
+}
 
 /// Longest log line, in bytes, that reaches the application log.
 const MAX_LOG_BYTES: usize = 1024;
@@ -355,38 +363,51 @@ fn call_view(view: wit::CallView) -> CallView {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub struct HostState {
     config: HostConfig,
     storage: Option<Storage>,
     /// The room of the call in progress.
     room: Option<String>,
     effects: Vec<Effect>,
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) limits: StoreLimits,
+    #[cfg(not(target_family = "wasm"))]
     wasi: WasiCtx,
+    #[cfg(not(target_family = "wasm"))]
     table: ResourceTable,
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl HostState {
-    pub(crate) fn new(config: HostConfig, limits: StoreLimits) -> Self {
+    pub(crate) fn new(
+        config: HostConfig,
+        #[cfg(not(target_family = "wasm"))] limits: StoreLimits,
+    ) -> Self {
         let storage = config
             .permissions
             .contains(&Permission::Storage)
             .then(|| Storage::open(&config.storage_path));
+        #[cfg(not(target_family = "wasm"))]
         let wasi = WasiCtx::builder().wall_clock(config.clock.clone()).build();
         Self {
             config,
             storage,
             room: None,
             effects: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
             limits,
             // Nothing is granted: no preopened folders, environment, arguments
             // or sockets. Only clocks and randomness, which Rust's standard
             // library needs and which expose nothing about the machine.
+            #[cfg(not(target_family = "wasm"))]
             wasi,
+            #[cfg(not(target_family = "wasm"))]
             table: ResourceTable::new(),
         }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn browser_settings(&self) -> Vec<(String, SettingValue)> {
+        lock(&self.config.settings).clone()
     }
 
     pub(crate) fn begin_call(&mut self, room: Option<String>) {
@@ -595,6 +616,58 @@ impl Host for HostState {
         content: String,
         to: Vec<wit::CallDevice>,
     ) -> Result<(), String> {
+        HostState::send_call_message(self, event_type, content, to)
+    }
+
+    fn send_encrypted_call_message(
+        &mut self,
+        event_type: String,
+        content: String,
+        to: Vec<wit::CallDevice>,
+    ) -> Result<(), String> {
+        HostState::send_encrypted_call_message(self, event_type, content, to)
+    }
+
+    fn display_name(&mut self, user_id: String) -> Result<Option<String>, String> {
+        HostState::display_name(self, user_id)
+    }
+
+    fn encrypted_devices(&mut self) -> Result<Vec<wit::CallDevice>, String> {
+        HostState::encrypted_devices(self)
+    }
+
+    fn language(&mut self) -> String {
+        HostState::language(self)
+    }
+
+    fn set_ticks(&mut self, interval_ms: Option<u32>) -> Result<(), String> {
+        HostState::set_ticks(self, interval_ms)
+    }
+
+    fn http_get(&mut self, url: String) -> Result<u64, String> {
+        HostState::http_get(self, url)
+    }
+
+    fn set_page(&mut self, html: String) -> Result<(), String> {
+        HostState::set_page(self, html)
+    }
+
+    fn page_post(&mut self, message: String) -> Result<(), String> {
+        HostState::page_post(self, message)
+    }
+
+    fn set_call_view(&mut self, view: wit::CallView) -> Result<(), String> {
+        HostState::set_call_view(self, view)
+    }
+}
+
+impl HostState {
+    pub(crate) fn send_call_message(
+        &mut self,
+        event_type: String,
+        content: String,
+        to: Vec<wit::CallDevice>,
+    ) -> Result<(), String> {
         let to = self.check_call_send(&event_type, &content, to)?;
         self.take_call_budget()?;
         self.queue(Effect::SendCallMessage {
@@ -604,7 +677,7 @@ impl Host for HostState {
         })
     }
 
-    fn send_encrypted_call_message(
+    pub(crate) fn send_encrypted_call_message(
         &mut self,
         event_type: String,
         content: String,
@@ -622,7 +695,7 @@ impl Host for HostState {
         })
     }
 
-    fn display_name(&mut self, user_id: String) -> Result<Option<String>, String> {
+    pub(crate) fn display_name(&mut self, user_id: String) -> Result<Option<String>, String> {
         self.require(Permission::Call)?;
         let call = self.call_info();
         Ok(call_display_name(
@@ -632,7 +705,7 @@ impl Host for HostState {
         ))
     }
 
-    fn encrypted_devices(&mut self) -> Result<Vec<wit::CallDevice>, String> {
+    pub(crate) fn encrypted_devices(&mut self) -> Result<Vec<wit::CallDevice>, String> {
         self.require(Permission::Call)?;
         let call = self.call_info().ok_or("there is no call")?;
         let devices = encrypted_devices(&call, &lock(&self.config.people));
@@ -645,11 +718,11 @@ impl Host for HostState {
             .collect())
     }
 
-    fn language(&mut self) -> String {
+    pub(crate) fn language(&mut self) -> String {
         diddy_i18n::active_language()
     }
 
-    fn set_ticks(&mut self, interval_ms: Option<u32>) -> Result<(), String> {
+    pub(crate) fn set_ticks(&mut self, interval_ms: Option<u32>) -> Result<(), String> {
         self.require(Permission::Call)?;
         if interval_ms.is_some_and(|ms| ms < MIN_TICK_MS) {
             return Err(format!("ticks come at most every {MIN_TICK_MS} ms"));
@@ -657,7 +730,7 @@ impl Host for HostState {
         self.queue(Effect::SetTicks(interval_ms))
     }
 
-    fn http_get(&mut self, url: String) -> Result<u64, String> {
+    pub(crate) fn http_get(&mut self, url: String) -> Result<u64, String> {
         self.require(Permission::Network)?;
         check_url(&url, &self.config.hosts)?;
         if !allowed(&self.config.http_limit, &self.config.clock) {
@@ -668,19 +741,19 @@ impl Host for HostState {
         Ok(id)
     }
 
-    fn set_page(&mut self, html: String) -> Result<(), String> {
+    pub(crate) fn set_page(&mut self, html: String) -> Result<(), String> {
         self.require(Permission::Page)?;
         check_page(&html)?;
         self.queue(Effect::SetPage(html))
     }
 
-    fn page_post(&mut self, message: String) -> Result<(), String> {
+    pub(crate) fn page_post(&mut self, message: String) -> Result<(), String> {
         self.require(Permission::Page)?;
         check_page_message(&message)?;
         self.queue(Effect::PagePost(message))
     }
 
-    fn set_call_view(&mut self, view: wit::CallView) -> Result<(), String> {
+    pub(crate) fn set_call_view(&mut self, view: wit::CallView) -> Result<(), String> {
         self.require(Permission::Page)?;
         let view = call_view(view);
         {

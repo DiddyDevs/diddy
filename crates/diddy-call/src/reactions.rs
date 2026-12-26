@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use matrix_rtc_call::{DEFAULT_REACTION_ACTIVE_MS, ReactionError};
 use unicode_segmentation::UnicodeSegmentation as _;

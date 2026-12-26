@@ -107,6 +107,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
             && real(a).is_some_and(|a| Some(a) == real(b)))
 }
 
+#[cfg(target_family = "wasm")]
+fn read_text(path: &Path, name: &str) -> Result<String> {
+    let text = crate::browser_storage::read_to_string(path)?;
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(too_big(name));
+    }
+    Ok(text)
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn read_text(path: &Path, name: &str) -> Result<String> {
     let unreadable = || format!("Could not read {name}");
     let metadata = std::fs::metadata(path).with_context(unreadable)?;
@@ -146,10 +156,13 @@ fn read_stored(path: &Path) -> Result<LocaleFile, BrokenFile> {
 /// broken ones, by file name. Call once at start, before the language is
 /// picked.
 pub fn load_stored(dir: &Path) -> Vec<BrokenFile> {
+    #[cfg(target_family = "wasm")]
+    let paths = crate::browser_storage::files(dir).unwrap_or_default();
+    #[cfg(not(target_family = "wasm"))]
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) => {
-            // No file was ever loaded, or this is the browser, which has none.
+            // No file was ever loaded.
             if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::Unsupported) {
                 warn!(path = %dir.display(), "could not read the language files: {err}");
             }
@@ -157,13 +170,14 @@ pub fn load_stored(dir: &Path) -> Vec<BrokenFile> {
         }
     };
     let mut broken = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    #[cfg(not(target_family = "wasm"))]
+    let paths = entries
+        .flatten()
+        .filter(|entry| !entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path());
+    for path in paths {
         // Hidden files are those of the system or an editor (`._de.json`).
-        if path.extension().is_none_or(|ext| ext != "json")
-            || file_name(&path).starts_with('.')
-            || entry.file_type().is_ok_and(|kind| kind.is_dir())
-        {
+        if path.extension().is_none_or(|ext| ext != "json") || file_name(&path).starts_with('.') {
             continue;
         }
         match read_stored(&path) {
@@ -212,16 +226,27 @@ impl Core {
         let dir = self.languages_dir();
         self.run(async move {
             let name = file_name(&path);
-            let size = crate::tasks::fs::metadata(&path)
-                .await
-                .with_context(|| format!("Could not open {name}"))?
-                .len();
-            if size > MAX_FILE_BYTES {
-                return Err(too_big(&name));
-            }
-            let text = crate::tasks::fs::read_to_string(&path)
-                .await
-                .with_context(|| format!("Could not read {name}"))?;
+            #[cfg(target_family = "wasm")]
+            let text = {
+                let data = crate::chosen_files::take(&path)?;
+                if data.len() as u64 > MAX_FILE_BYTES {
+                    return Err(too_big(&name));
+                }
+                String::from_utf8(data)?
+            };
+            #[cfg(not(target_family = "wasm"))]
+            let text = {
+                let size = crate::tasks::fs::metadata(&path)
+                    .await
+                    .with_context(|| format!("Could not open {name}"))?
+                    .len();
+                if size > MAX_FILE_BYTES {
+                    return Err(too_big(&name));
+                }
+                crate::tasks::fs::read_to_string(&path)
+                    .await
+                    .with_context(|| format!("Could not read {name}"))?
+            };
             let file = read_file(&text, &name)?;
             let code = file.meta.code.clone();
             // The copy is indented, so it can be bigger than the file.

@@ -197,3 +197,35 @@ mod browser {
         Url::revoke_object_url(&url)
     }
 }
+
+#[cfg(target_family = "wasm")]
+pub mod background {
+    use std::{io, path::Path};
+    use web_sys::{js_sys::Uint8Array, wasm_bindgen::prelude::*};
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name=diddyKeepBackground,catch)]
+        fn keep_file(path: &str, bytes: &[u8]) -> Result<web_sys::js_sys::Promise, JsValue>;
+        #[wasm_bindgen(js_name=diddyReadBackground,catch)]
+        async fn read_file(path: &str) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(js_name=diddyForgetBackground)]
+        pub fn forget();
+    }
+    pub async fn keep(path: &Path, stamp: u128) -> io::Result<String> {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let key = format!("browser-{stamp}-{}", name.to_string_lossy());
+        let bytes = super::take(path)?;
+        let failed = |_| io::Error::other("Cannot save the background in browser storage");
+        let saved = keep_file(&key, &bytes).map_err(failed)?;
+        wasm_bindgen_futures::JsFuture::from(saved)
+            .await
+            .map_err(failed)?;
+        Ok(key)
+    }
+    pub async fn read(path: &str) -> io::Result<Vec<u8>> {
+        let data = read_file(path)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::NotFound))?;
+        Ok(Uint8Array::new(&data).to_vec())
+    }
+}

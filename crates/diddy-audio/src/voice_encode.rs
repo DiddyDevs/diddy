@@ -14,6 +14,7 @@ pub const MIME_TYPE: &str = "audio/ogg";
 /// Linear-interpolating resampler for one channel, fed in chunks of any size.
 /// Good enough for speech from the usual 44.1/48 kHz microphones.
 #[derive(Debug)]
+#[cfg(not(target_family = "wasm"))]
 pub struct Resampler {
     /// Input samples per output sample.
     step: f64,
@@ -23,6 +24,7 @@ pub struct Resampler {
     prev: f32,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Resampler {
     pub fn new(from: u32, to: u32) -> Self {
         Self {
@@ -59,6 +61,7 @@ impl Resampler {
 }
 
 /// Averages interleaved samples of `channels` channels into one.
+#[cfg(not(target_family = "wasm"))]
 pub fn downmix(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
     let channels = channels.max(1);
     out.extend(

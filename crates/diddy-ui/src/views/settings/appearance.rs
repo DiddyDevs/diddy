@@ -29,7 +29,9 @@ use super::kit::{
 use super::layout::Setting;
 use super::rows::Row;
 use crate::app_icon;
-use crate::background_model::{file_hint, forget, is_video, keep};
+use crate::background_model::{file_hint, is_video};
+#[cfg(not(target_family = "wasm"))]
+use crate::background_model::{forget, keep};
 use crate::components::{IconButton, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::custom_theme_model::{all_themes, from_hsl, theme_def, to_hsl};
 use crate::emoji_font_model;
@@ -653,12 +655,15 @@ impl SettingsView {
     }
 
     fn load_language_file(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(t!("Load language file").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(t!("Load language file").into()),
+            },
+        );
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
             let path = match picked.await {
@@ -1067,7 +1072,10 @@ impl SettingsView {
                         Tone::Quiet,
                         |_, _, cx| {
                             prefs::edit(cx, |s| s.background_file = None);
+                            #[cfg(not(target_family = "wasm"))]
                             forget(&prefs::data_folder(cx));
+                            #[cfg(target_family = "wasm")]
+                            diddy_core::chosen_files::background::forget();
                         },
                     ))
                     .child(choose)
@@ -1142,13 +1150,17 @@ impl SettingsView {
     }
 
     fn choose_background(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose background").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Choose background").into()),
+            },
+        );
         // A phone hands over a copy that does not last.
+        #[cfg(not(target_family = "wasm"))]
         let folder = crate::native::native(cx).map(|_| prefs::data_folder(cx));
         cx.spawn(async move |this, cx| {
             let chosen = match picked.await {
@@ -1163,6 +1175,21 @@ impl SettingsView {
                 _ => None,
             };
             let Some(chosen) = chosen else { return Ok(()) };
+            #[cfg(target_family = "wasm")]
+            let file = {
+                let stamp = web_time::SystemTime::now()
+                    .duration_since(web_time::UNIX_EPOCH)
+                    .map_or(0, |t| t.as_millis());
+                let limit = if is_video(chosen.to_str()) { 128 } else { 64 };
+                match diddy_core::chosen_files::metadata(&chosen) {
+                    Ok(meta) if meta.len <= limit * 1024 * 1024 => {
+                        diddy_core::chosen_files::background::keep(&chosen, stamp).await
+                    }
+                    Ok(_) => Err(std::io::Error::other("Background file too large")),
+                    Err(err) => Err(err),
+                }
+            };
+            #[cfg(not(target_family = "wasm"))]
             let file = match folder {
                 Some(folder) => {
                     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH);
