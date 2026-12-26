@@ -2,5 +2,5 @@
 # channel dropped all of them at every Rust release. Dependabot proposes the next version
 # (.github/dependabot.yml); the workflows install this one (.github/actions/rust-toolchain).
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
