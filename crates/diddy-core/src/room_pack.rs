@@ -19,7 +19,7 @@ use crate::account_lists::fetch;
 use crate::service::{Core, CoreFuture};
 use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, global_pack_refs};
 use crate::user_pack::{
-    PackImage, Uploaded, pack_images, shortcode_problem, upload_images, with_images, without_image,
+    PackImage, Uploaded, pack_images, upload_images, with_edited, with_images, without_image,
 };
 
 static WRITES: Mutex<()> = Mutex::const_new(());
@@ -149,29 +149,7 @@ fn changed_pack(
             old,
             shortcode,
             usage,
-        } => {
-            if let Some(problem) = shortcode_problem(shortcode) {
-                bail!("{problem}");
-            }
-            let mut next = current.clone();
-            let images = next["images"]
-                .as_object_mut()
-                .context(diddy_i18n::t!("The pack no longer exists."))?;
-            ensure!(
-                old == shortcode || !images.contains_key(shortcode),
-                diddy_i18n::t!(
-                    "There is already an emoji called :{{shortcode}}:.",
-                    shortcode = shortcode
-                )
-            );
-            let mut image = images
-                .remove(old)
-                .filter(Value::is_object)
-                .context(diddy_i18n::t!("The image no longer exists."))?;
-            image["usage"] = usage.json();
-            images.insert(shortcode.to_owned(), image);
-            Ok(next)
-        }
+        } => with_edited(current, old, shortcode, *usage).map_err(anyhow::Error::msg),
         PackChange::Remove(code) => {
             without_image(current, code).context(diddy_i18n::t!("The image no longer exists."))
         }

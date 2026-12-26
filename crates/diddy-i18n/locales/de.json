@@ -1166,6 +1166,8 @@
     "Delete Pack": "Pack löschen",
     "Nobody can pick its images any more.": "Niemand kann seine Bilder noch auswählen.",
     "Choose a pack name of up to 255 bytes.": "Wähle einen Paketnamen mit höchstens 255 Bytes.",
+    "Image": "Bild",
+    "Use as": "Verwenden als",
     "Shortcode": "Shortcode",
     "Loading packs…": "Packs werden geladen…",
     "Reopen this page to try again.": "Öffne diese Seite erneut, um es noch einmal zu versuchen.",

@@ -182,6 +182,37 @@ pub fn without_image(content: &Value, shortcode: &str) -> Option<Value> {
     Some(Value::Object(object))
 }
 
+/// The content with the picture under another shortcode and for another use.
+/// What else is known about it stays. `Err` is a message for the user.
+pub(crate) fn with_edited(
+    content: &Value,
+    old: &str,
+    shortcode: &str,
+    usage: PackUsage,
+) -> Result<Value, String> {
+    if let Some(problem) = shortcode_problem(shortcode) {
+        return Err(problem.to_owned());
+    }
+    let mut object = editable(content);
+    let images = object
+        .get_mut("images")
+        .and_then(Value::as_object_mut)
+        .expect("editable makes images an object");
+    if old != shortcode && images.contains_key(shortcode) {
+        return Err(diddy_i18n::t!(
+            "There is already an emoji called :{{shortcode}}:.",
+            shortcode = shortcode
+        ));
+    }
+    let mut image = images
+        .remove(old)
+        .filter(Value::is_object)
+        .ok_or_else(|| diddy_i18n::t!("The image no longer exists.").to_owned())?;
+    image["usage"] = usage.json();
+    images.insert(shortcode.to_owned(), image);
+    Ok(Value::Object(object))
+}
+
 /// A picture that is on the server but in no pack yet.
 #[derive(Clone, Debug)]
 pub(crate) struct Uploaded {
@@ -285,6 +316,26 @@ impl Core {
         })
     }
 
+    /// Gives a picture of the user's own pack another shortcode and use.
+    pub fn edit_user_pack_image(
+        &self,
+        old: String,
+        shortcode: String,
+        usage: PackUsage,
+    ) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let edit = move |current: &Value| {
+                let next =
+                    with_edited(current, &old, &shortcode, usage).map_err(anyhow::Error::msg)?;
+                Ok((next != *current).then_some(next))
+            };
+            core.change_account_list(&client, USER_EMOTES, edit).await?;
+            Ok(())
+        })
+    }
+
     /// Removes a picture from the user's own emoji pack (#80). Removing one
     /// that is gone already is not an error.
     pub fn remove_user_pack_image(&self, shortcode: String) -> CoreFuture<()> {
@@ -350,6 +401,35 @@ mod tests {
         // The first pictures of a pack that does not exist yet.
         let first = with_images(&Value::Null, &images[..1], PackUsage::Both).unwrap();
         assert_eq!(pack_images(&first).len(), 1);
+    }
+
+    #[test]
+    fn an_edited_picture_keeps_what_else_is_known_about_it() {
+        let pack = json!({
+            "pack": { "display_name": "Mine" },
+            "images": {
+                "cat": { "url": "mxc://s/c", "info": { "w": 1 }, "usage": ["sticker"] },
+                "dog": { "url": "mxc://s/d" },
+            },
+        });
+        let edit = |old, new| with_edited(&pack, old, new, PackUsage::Emoji);
+        assert_eq!(
+            edit("cat", "kitten").unwrap(),
+            json!({
+                "pack": { "display_name": "Mine" },
+                "images": {
+                    "kitten": { "url": "mxc://s/c", "info": { "w": 1 }, "usage": ["emoticon"] },
+                    "dog": { "url": "mxc://s/d" },
+                },
+            })
+        );
+        // Only the use changes.
+        let same = edit("cat", "cat").unwrap();
+        assert_eq!(same["images"]["cat"]["usage"], json!(["emoticon"]));
+        assert_eq!(same["images"].as_object().unwrap().len(), 2);
+        for (old, new) in [("cat", "dog"), ("cat", "a b"), ("cat", ""), ("gone", "new")] {
+            assert!(edit(old, new).is_err(), "{old} to {new:?}");
+        }
     }
 
     #[test]

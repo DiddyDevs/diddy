@@ -16,7 +16,7 @@ use super::kit::{
 };
 use super::layout::Screen;
 use super::phone::Ask;
-use crate::components::{IconButton, InputEvent, TextInput, icon};
+use crate::components::{InputEvent, TextInput, h_flex, icon};
 use crate::icons::Icon;
 use crate::native::{FieldKind, Haptic, haptic};
 use crate::state::AppState;
@@ -43,6 +43,16 @@ pub struct EmojisState {
     busy: bool,
     /// The image whose "Remove" was clicked once.
     confirm_remove: Option<String>,
+    edit: Option<ImageEdit>,
+}
+
+/// The picture of the user's pack that is being edited.
+struct ImageEdit {
+    /// As the pack has it.
+    image: PackImage,
+    shortcode: Entity<TextInput>,
+    /// Chosen, on a desktop not saved yet.
+    usage: PackUsage,
 }
 
 impl EmojisState {
@@ -133,6 +143,16 @@ impl SettingsView {
 
     /// Runs an upload or removal, then reloads the pack.
     fn run_pack_edit(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+        self.run_pack_edit_then(request, |_| {}, cx);
+    }
+
+    /// The same, with `done` once the server has the change.
+    fn run_pack_edit_then(
+        &mut self,
+        request: diddy_core::CoreFuture<()>,
+        done: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.emojis.busy = true;
         self.emojis.error = None;
         cx.notify();
@@ -140,6 +160,9 @@ impl SettingsView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.emojis.busy = false;
+                if result.is_ok() {
+                    done(this);
+                }
                 let state = this.state.clone();
                 this.emojis.refresh(&state, cx);
                 // After the refresh, which clears the error line.
@@ -151,7 +174,98 @@ impl SettingsView {
         .detach();
     }
 
-    /// The pictures of the user's pack with Upload and Remove.
+    fn start_image_edit(&mut self, image: PackImage, window: &mut Window, cx: &mut Context<Self>) {
+        let phone = crate::state::on_phone(cx);
+        let shortcode = cx.new(|cx| {
+            let input = TextInput::new(window, cx).placeholder(diddy_i18n::t!("Shortcode"));
+            if phone {
+                cells::sized(input, cx)
+            } else {
+                input.text_size(kit::field_size(cx))
+            }
+        });
+        shortcode.update(cx, |input, cx| {
+            input.set_value(image.shortcode.clone(), window, cx)
+        });
+        cx.subscribe(&shortcode, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.save_image_edit(cx);
+            }
+        })
+        .detach();
+        self.emojis.confirm_remove = None;
+        self.emojis.error = None;
+        self.emojis.edit = Some(ImageEdit {
+            usage: image.usage,
+            image,
+            shortcode,
+        });
+        cx.notify();
+    }
+
+    /// Saves the picture as it is typed and chosen. A desktop closes the editor then, the page
+    /// of a phone goes on with the picture as it is now.
+    fn save_image_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.emojis.edit.as_ref().filter(|_| !self.emojis.busy) else {
+            return;
+        };
+        let old = edit.image.shortcode.clone();
+        let changed = PackImage {
+            shortcode: edit.shortcode.read(cx).value().trim().to_owned(),
+            usage: edit.usage,
+            ..edit.image.clone()
+        };
+        let phone = crate::state::on_phone(cx);
+        let request = self.state.read(cx).core().edit_user_pack_image(
+            old.clone(),
+            changed.shortcode.clone(),
+            changed.usage,
+        );
+        let done = move |this: &mut Self| match &mut this.emojis.edit {
+            // Another one may be open by now.
+            Some(edit) if edit.image.shortcode == old && phone => edit.image = changed,
+            Some(edit) if edit.image.shortcode == old => this.emojis.edit = None,
+            _ => {}
+        };
+        self.run_pack_edit_then(request, done, cx);
+    }
+
+    /// The row under a picture that is being edited.
+    fn image_edit_row(&self, edit: &ImageEdit, cx: &mut Context<Self>) -> AnyElement {
+        let on_usage = Self::index_handler(cx, |this, index, cx| {
+            if let Some(edit) = &mut this.emojis.edit {
+                edit.usage = PackUsage::ALL[index];
+            }
+            cx.notify();
+        });
+        let usage = kit::segmented(
+            cx,
+            "pack-image-usage",
+            &PackUsage::LABELS.map(diddy_i18n::text),
+            edit.usage.index(),
+            on_usage,
+        );
+        let save = if self.emojis.busy {
+            disabled_button(cx, "pack-image-save", diddy_i18n::t!("Save"), Tone::Primary)
+        } else {
+            button(
+                cx,
+                "pack-image-save",
+                diddy_i18n::t!("Save"),
+                Tone::Primary,
+                cx.listener(|this, _, _, cx| this.save_image_edit(cx)),
+            )
+        };
+        h_flex()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(div().min_w_0().flex_1().child(edit.shortcode.clone()))
+            .child(usage)
+            .child(save)
+            .into_any_element()
+    }
+
+    /// The pictures of the user's pack with Upload, Edit and Remove.
     fn pack_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.emojis.busy;
         let upload = if busy {
@@ -192,10 +306,10 @@ impl SettingsView {
             Some(usage),
         ));
         match &self.emojis.images {
-            None => rows.push(hint(cx, diddy_i18n::t!("Loading…"))),
+            None => rows.push(kit::padded(hint(cx, diddy_i18n::t!("Loading…")))),
             Some(Err(_)) => {}
             Some(Ok(images)) if images.is_empty() => {
-                rows.push(hint(cx, diddy_i18n::t!("No emojis yet.")));
+                rows.push(kit::padded(hint(cx, diddy_i18n::t!("No emojis yet."))));
             }
             Some(Ok(images)) => {
                 for (index, image) in images.clone().into_iter().enumerate() {
@@ -246,13 +360,41 @@ impl SettingsView {
                             }),
                         )
                     };
+                    let open = self.emojis.edit.as_ref();
+                    let open = open.filter(|edit| edit.image.shortcode == image.shortcode);
+                    let label = if open.is_some() {
+                        diddy_i18n::t!("Cancel")
+                    } else {
+                        diddy_i18n::t!("Edit")
+                    };
+                    let edit = if busy {
+                        disabled_button(cx, ("pack-edit", index), label, Tone::Secondary)
+                    } else {
+                        let (image, open) = (image.clone(), open.is_some());
+                        button(
+                            cx,
+                            ("pack-edit", index),
+                            label,
+                            Tone::Secondary,
+                            cx.listener(move |this, _, window, cx| {
+                                if open {
+                                    this.leave_pack_image();
+                                    cx.notify();
+                                } else {
+                                    this.start_image_edit(image.clone(), window, cx);
+                                }
+                            }),
+                        )
+                    };
+                    let controls = h_flex().gap(px(8.)).child(edit).child(remove);
                     rows.push(row_between(
                         cx,
                         Some(before),
                         format!(":{}:", image.shortcode),
                         Some(diddy_i18n::text(PackUsage::LABELS[image.usage.index()]).into()),
-                        Some(remove.into_any_element()),
+                        Some(controls.into_any_element()),
                     ));
+                    rows.extend(open.map(|edit| self.image_edit_row(edit, cx)));
                 }
             }
         }
@@ -487,6 +629,7 @@ impl SettingsView {
             Tone::Secondary,
             cx.listener(|this, _, _, cx| {
                 this.emojis.editing = !this.emojis.editing;
+                this.leave_pack_image();
                 if this.emojis.editing {
                     this.emojis.images = None;
                     let state = this.state.clone();
@@ -687,31 +830,90 @@ impl SettingsView {
             crate::images::thumbnail(&image.mxc_uri, PICTURE as u32, Some(cx.entity_id()), cx);
         let picture = picture.map(|picture| img(ImageSource::from(picture)).size(px(PICTURE)));
         let name = format!(":{}:", image.shortcode);
-        let title = name.clone();
-        let remove = IconButton::new(
-            ("pack-remove", index),
-            Icon::Delete,
-            diddy_i18n::t!("Remove"),
-        )
-        .disabled(self.emojis.busy)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let shortcode = image.shortcode.clone();
-            this.ask(
-                Ask::new(diddy_i18n::t!("Remove"), move |this, _, cx| {
-                    let core = this.state.read(cx).core();
-                    let request = core.remove_user_pack_image(shortcode.clone());
-                    this.run_pack_edit(request, cx);
-                })
-                .title(title.clone()),
-                cx,
-            )
-        }));
         Cell::new(("pack-image", index), name)
             .picture(div().size(px(PICTURE)).children(picture), PICTURE)
             .detail(Some(
                 diddy_i18n::text(PackUsage::LABELS[image.usage.index()]).into(),
             ))
-            .end(End::Own(remove.into_any_element()))
+            .end(End::Chevron)
+            .on_press(cx.listener(move |this, _, window, cx| {
+                this.start_image_edit(image.clone(), window, cx);
+                this.push(Screen::PackImage, window, cx);
+            }))
+    }
+
+    pub(super) fn edited_image_name(&self) -> Option<String> {
+        let edit = self.emojis.edit.as_ref()?;
+        Some(format!(":{}:", edit.image.shortcode))
+    }
+
+    pub(super) fn leave_pack_image(&mut self) {
+        self.emojis.edit = None;
+    }
+
+    pub(super) fn pack_image_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
+        let theme = cx.theme().clone();
+        let Some(edit) = &self.emojis.edit else {
+            return vec![Cells::new().note(diddy_i18n::t!("The image no longer exists."))];
+        };
+        let save = cells::word(
+            "pack-image-save",
+            diddy_i18n::t!("Save"),
+            !self.emojis.busy,
+            &theme,
+            cx.listener(|this, _, _, cx| this.save_image_edit(cx)),
+        );
+        let name = Cells::titled(diddy_i18n::t!("Shortcode"))
+            .cell(cells::field(
+                "pack-image-code",
+                None,
+                edit.shortcode.clone(),
+                End::Own(save),
+                &theme,
+            ))
+            .error(self.emojis.error.clone());
+        let usage = PackUsage::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, usage)| {
+                Cell::new(
+                    ("pack-image-usage", index),
+                    diddy_i18n::text(PackUsage::LABELS[index]),
+                )
+                .end(End::Check(edit.usage == usage))
+                .on_press(cx.listener(move |this, _, _, cx| {
+                    if let Some(edit) = &mut this.emojis.edit
+                        && !this.emojis.busy
+                    {
+                        haptic(Haptic::Selection, cx);
+                        edit.usage = usage;
+                        this.save_image_edit(cx);
+                    }
+                }))
+            });
+        let usage: Vec<_> = usage.collect();
+        let usage = Cells::titled(diddy_i18n::t!("Use as")).cells(usage);
+        let title = format!(":{}:", edit.image.shortcode);
+        let code = edit.image.shortcode.clone();
+        let remove = Cell::new("pack-image-remove", diddy_i18n::t!("Remove"))
+            .color(theme.danger)
+            .on_press(cx.listener(move |this, _, _, cx| {
+                let code = code.clone();
+                this.ask(
+                    Ask::new(diddy_i18n::t!("Remove"), move |this, window, cx| {
+                        if this.emojis.busy {
+                            return;
+                        }
+                        let core = this.state.read(cx).core();
+                        let request = core.remove_user_pack_image(code.clone());
+                        this.leave_page(window, cx);
+                        this.run_pack_edit(request, cx);
+                    })
+                    .title(title.clone()),
+                    cx,
+                )
+            }));
+        vec![name, usage, Cells::new().cell(remove)]
     }
 
     /// The search for packs is opened.

@@ -161,6 +161,7 @@ impl SettingsView {
             Screen::Clip(_) => {
                 self.soundboard.cancel_edit();
             }
+            Screen::PackImage => self.leave_pack_image(),
             _ => {}
         }
         phone::layers_changed();
@@ -347,6 +348,7 @@ impl SettingsView {
         let named = match screen {
             Screen::Plugin(id) => self.plugin_name(id, cx),
             Screen::Clip(id) => self.clip_name(*id),
+            Screen::PackImage => self.edited_image_name(),
             Screen::Fact(id) => self.fact_title(id, cx).map(str::to_owned),
             _ => None,
         };
@@ -640,6 +642,7 @@ impl SettingsView {
             (Own::PicturePlaces, _) => vec![self.places_cells(cx)],
             (Own::Packs, _) => self.packs_cells(cx),
             (Own::MyPack, _) => self.own_pack_cells(cx),
+            (Own::PackImage, _) => self.pack_image_cells(cx),
             (Own::FindPacks, _) => self.pack_search_cells(cx),
             (Own::RoomPacks, Screen::RoomPacks(id)) => vec![self.room_packs_cells(id, cx)],
             (Own::Languages, _) => {
