@@ -2055,6 +2055,8 @@ impl SettingsView {
                         .child(avatar)
                         .child(
                             v_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .gap(px(8.))
                                 .child(h_flex().gap(px(8.)).child(choose).children(remove))
                                 .child(kit::hint(
