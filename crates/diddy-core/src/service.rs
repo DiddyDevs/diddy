@@ -1262,7 +1262,7 @@ impl Core {
                 let user_presence = UserPresence {
                     user_id: event.sender.to_string(),
                     state: Presence::from_matrix(content.presence, false),
-                    status_msg: content.status_msg,
+                    status_msg: crate::visible_text::clean_name(content.status_msg.as_deref()),
                     last_active_ago,
                 };
                 let _ = events.try_send(CoreEvent::Presence(user_presence));

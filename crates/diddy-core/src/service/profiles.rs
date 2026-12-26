@@ -315,7 +315,7 @@ impl Core {
             core.emit(CoreEvent::Presence(UserPresence {
                 user_id,
                 state: Presence::from_matrix(response.presence, false),
-                status_msg: response.status_msg,
+                status_msg: crate::visible_text::clean_name(response.status_msg.as_deref()),
                 last_active_ago: response.last_active_ago.map(|ago| ago.as_millis() as u64),
             }));
             Ok(true)
