@@ -495,7 +495,8 @@ impl Render for StickerPicker {
             };
         // Without packs there is nothing to jump to or to name.
         let empty = !self.loading && self.packs.is_empty();
-        let footer = self.footer(&grid, cx);
+        // A finger rests on nothing, so a phone has no preview at the foot.
+        let footer = theme.cell.is_none().then(|| self.footer(&grid, cx));
         let board = ui::board(&theme)
             .capture_action(cx.listener(|this, _: &InputLeft, _, cx| {
                 cx.stop_propagation();
@@ -518,7 +519,7 @@ impl Render for StickerPicker {
             .child(search)
             .when(!empty, |el| el.child(packs))
             .child(body)
-            .when(!empty, |el| el.child(footer));
+            .when(!empty, |el| el.children(footer));
         if !self.framed {
             return board.into_any_element();
         }

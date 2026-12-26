@@ -37,7 +37,8 @@ pub(crate) struct Step {
     pub title: &'static str,
     pub intro: Option<&'static str>,
     /// Numbered rows: a short title and a line under it.
-    pub bullets: &'static [(&'static str, &'static str)],
+    /// A title and a line each, with the sign a phone puts beside them.
+    pub bullets: &'static [(Icon, &'static str, &'static str)],
     /// A framed note instead of a list.
     pub notice: Option<&'static str>,
     /// The step opens the profile settings with this label.
@@ -51,16 +52,19 @@ pub(crate) const STEPS: [Step; 4] = [
         intro: Some(t_mark!("A Matrix client with a few extras on top.")),
         bullets: &[
             (
+                Icon::User,
                 t_mark!("Profiles with style"),
                 t_mark!("Name fonts, colors, effects and badges that other Diddy users can see."),
             ),
             (
+                Icon::Headphone,
                 t_mark!("Soundboard and better calls"),
                 t_mark!(
                     "Play sounds in calls, share your screen and pick your devices more easily."
                 ),
             ),
             (
+                Icon::Sun,
                 t_mark!("Themes"),
                 t_mark!("Make the app look the way you like."),
             ),
@@ -96,6 +100,7 @@ pub(crate) const STEPS: [Step; 4] = [
         intro: None,
         bullets: &[
             (
+                Icon::Headphone,
                 t_mark!("Music sounds glitchy?"),
                 t_mark!(
                     "Voice processing is made for speech. Settings > Calls & Audio explains how \
@@ -103,6 +108,7 @@ pub(crate) const STEPS: [Step; 4] = [
                 ),
             ),
             (
+                Icon::Setting,
                 t_mark!("Pick your devices"),
                 t_mark!(
                     "Next to the microphone and headphones buttons in a call you can choose the \
@@ -110,6 +116,7 @@ pub(crate) const STEPS: [Step; 4] = [
                 ),
             ),
             (
+                Icon::VolumeHigh,
                 t_mark!("Soundboard"),
                 t_mark!("Open the soundboard in a call to play short sounds for everyone."),
             ),
@@ -581,6 +588,8 @@ impl OnboardingGuide {
             .into_any_element();
         let ring = theme.foreground;
         let swatches = h_flex()
+            // The name in its colour goes under them where it does not fit beside.
+            .flex_wrap()
             .gap(px(8.))
             .children(NAME_COLORS.iter().enumerate().map(|(index, hex)| {
                 let hex = *hex;
@@ -620,7 +629,8 @@ impl OnboardingGuide {
             .children(STATUS_OPTIONS.iter().enumerate().map(|(index, option)| {
                 let choice = option.presence;
                 let button =
-                    Button::new(("onboarding-status", index), option.label).disabled(self.saving);
+                    Button::new(("onboarding-status", index), diddy_i18n::text(option.label))
+                        .disabled(self.saving);
                 let button = if choice == presence {
                     button.soft()
                 } else {
@@ -851,13 +861,19 @@ impl OnboardingGuide {
     fn join_panel(&self, rooms: &[DiddyRoom], theme: &Theme) -> AnyElement {
         let soft = theme.foreground.opacity(0.75);
         let all_joined = rooms.iter().all(|room| room.joined);
-        let list = v_flex()
-            .overflow_hidden()
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_variant.opacity(0.7))
-            .children(rooms.iter().enumerate().map(|(index, room)| {
+        let phone = theme.cell.is_some();
+        let framed = |el: gpui::Div| {
+            if phone {
+                el.rounded(px(16.)).bg(theme.foreground.opacity(0.06))
+            } else {
+                el.rounded(radius::ROW)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.surface_variant.opacity(0.7))
+            }
+        };
+        let list = framed(v_flex().overflow_hidden()).children(rooms.iter().enumerate().map(
+            |(index, room)| {
                 h_flex()
                     .justify_between()
                     .items_center()
@@ -895,20 +911,17 @@ impl OnboardingGuide {
                             .text_color(soft)
                             .child(room_status(room)),
                     )
-            }));
+            },
+        ));
         v_flex()
             .gap(px(12.))
             .child(header(&STEPS[1], diddy_i18n::text(JOIN_TEXT), theme))
             .child(list)
             .when(all_joined, |el| {
                 el.child(
-                    div()
+                    framed(div())
                         .py(px(12.))
                         .px(px(16.))
-                        .rounded(radius::ROW)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.surface_variant.opacity(0.7))
                         .text_size(fs(13.))
                         .child(t!("Connected: profiles of other Diddy users will show up")),
                 )
@@ -930,7 +943,74 @@ fn footer_row(theme: &Theme) -> gpui::Div {
         .border_color(theme.border)
 }
 
+/// A step on a phone: what is new as the system introduces it, a sign beside each point.
+fn phone_step_body(step: &Step, theme: &Theme) -> AnyElement {
+    let points = step.bullets.iter().map(|&(glyph, title, line)| {
+        h_flex()
+            .items_start()
+            .gap(px(16.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .size(px(36.))
+                    .justify_center()
+                    .child(icon(glyph, px(30.)).color(theme.primary)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(fs(16.))
+                            .line_height(fs(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(diddy_i18n::text(title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(15.))
+                            .line_height(fs(20.))
+                            .text_color(theme.muted_foreground)
+                            .child(diddy_i18n::text(line)),
+                    ),
+            )
+    });
+    v_flex()
+        .pt(px(32.))
+        .gap(px(36.))
+        .child(header(
+            step,
+            step.intro.map(diddy_i18n::text).unwrap_or_default(),
+            theme,
+        ))
+        .when(!step.bullets.is_empty(), |el| {
+            el.child(v_flex().gap(px(24.)).px(px(8.)).children(points))
+        })
+        .children(step.notice.map(|notice| {
+            div()
+                .p(px(16.))
+                .rounded(px(16.))
+                .bg(theme.foreground.opacity(0.06))
+                .child(small_text(diddy_i18n::text(notice), theme.muted_foreground))
+        }))
+        .children(step.profile_button.map(|label| {
+            h_flex().justify_center().child(
+                Button::new("onboarding-profile", diddy_i18n::text(label))
+                    .soft()
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(OpenProfileSettings), cx)
+                    }),
+            )
+        }))
+        .into_any_element()
+}
+
 fn step_body(step: &Step, theme: &Theme) -> AnyElement {
+    if theme.cell.is_some() {
+        return phone_step_body(step, theme);
+    }
     let soft = theme.foreground.opacity(0.75);
     let panel = |el: gpui::Div| {
         el.overflow_hidden()
@@ -949,7 +1029,7 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
         .when(!step.bullets.is_empty(), |el| {
             el.child(
                 panel(v_flex()).children(step.bullets.iter().enumerate().map(
-                    |(index, (title, line))| {
+                    |(index, (_, title, line))| {
                         h_flex()
                             .items_start()
                             .gap(px(12.))
@@ -1006,6 +1086,7 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
 
 /// A step's icon, title and one line about it.
 fn header(step: &Step, intro: &'static str, theme: &Theme) -> gpui::Div {
+    let phone = theme.cell.is_some();
     v_flex()
         .items_center()
         .gap(px(8.))
@@ -1022,10 +1103,14 @@ fn header(step: &Step, intro: &'static str, theme: &Theme) -> gpui::Div {
         )
         .child(
             div()
-                .text_size(fs(20.))
-                .line_height(fs(26.))
+                .text_size(fs(if phone { 30. } else { 20. }))
+                .line_height(fs(if phone { 36. } else { 26. }))
                 .text_center()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(if phone {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
                 .child(diddy_i18n::text(step.title)),
         )
         .when(!intro.is_empty(), |el| {
@@ -1125,7 +1210,7 @@ mod tests {
     fn the_places_named_in_the_steps_exist() {
         assert_eq!(STEPS[MAKE_IT_YOURS].title, "Make it yours");
         // The calls tip names the settings page as the navigation does.
-        let calls_tip = STEPS[LAST_STEP].bullets[0].1;
+        let calls_tip = STEPS[LAST_STEP].bullets[0].2;
         let page = format!("Settings > {} ", Page::Calls.name());
         assert!(calls_tip.contains(&page), "{calls_tip}");
     }

@@ -27,6 +27,8 @@ const COLUMNS: usize = 9;
 const CELL: f32 = 36.;
 const TITLE: f32 = 28.;
 const LIST: f32 = 300.;
+/// How high the preview under the grid is.
+const PREVIEW: f32 = 48.;
 const SEARCH_LIMIT: usize = 180;
 
 const GROUPS: [(EmojiCategory, &str, Icon); 9] = [
@@ -639,51 +641,7 @@ impl EmojiPicker {
             }
             None => (None, String::new(), None),
         };
-        let tone = Self::tone(cx);
-        let hand = |tone: SkinTone| {
-            emojis::get("\u{270b}")
-                .map(|hand| hand.with_skin_tone(tone).unwrap_or(hand).as_str())
-                .unwrap_or("\u{270b}")
-        };
-        let tone_button = ui::glyph_button("skin-tone", hand(tone), self.tones_open, &theme)
-            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Skin tone"), cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.tones_open = !this.tones_open;
-                cx.notify();
-            }));
-        let tones = self.tones_open.then(|| {
-            let choices = TONES
-                .into_iter()
-                .enumerate()
-                .map(|(index, (choice, label))| {
-                    ui::glyph_button(("skin-tone", index), hand(choice), choice == tone, &theme)
-                        .tooltip(move |_, cx| Tooltip::text(diddy_i18n::text(label), cx))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.choose_tone(choice, window, cx)
-                        }))
-                });
-            let row = h_flex()
-                .p(px(4.))
-                .gap(px(2.))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(theme.rim)
-                .bg(theme.menu)
-                .shadow(theme.shadow_2())
-                .children(choices);
-            div()
-                .absolute()
-                .bottom(gpui::relative(1.))
-                .right(px(8.))
-                .mb(px(4.))
-                .occlude()
-                .child(motion::appear(
-                    row,
-                    "skin-tones",
-                    motion::QUICK,
-                    motion::From::Below,
-                ))
-        });
+        let tones = self.skin_tones(true, cx);
         let hint = preview.is_none();
         h_flex()
             .relative()
@@ -720,6 +678,69 @@ impl EmojiPicker {
                         .child(code)
                 }))
             }))
+            .child(tones)
+    }
+
+    /// The hand that shows the skin tone, and the row of tones it opens `above` or below it.
+    fn skin_tones(&self, above: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let tone = Self::tone(cx);
+        let hand = |tone: SkinTone| {
+            emojis::get("\u{270b}")
+                .map(|hand| hand.with_skin_tone(tone).unwrap_or(hand).as_str())
+                .unwrap_or("\u{270b}")
+        };
+        let tone_button = ui::glyph_button("skin-tone", hand(tone), self.tones_open, &theme)
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Skin tone"), cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tones_open = !this.tones_open;
+                cx.notify();
+            }));
+        let tones = self.tones_open.then(|| {
+            let choices = TONES
+                .into_iter()
+                .enumerate()
+                .map(|(index, (choice, label))| {
+                    ui::glyph_button(("skin-tone", index), hand(choice), choice == tone, &theme)
+                        .tooltip(move |_, cx| Tooltip::text(diddy_i18n::text(label), cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.choose_tone(choice, window, cx)
+                        }))
+                });
+            let row = h_flex()
+                .p(px(4.))
+                .gap(px(2.))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(theme.rim)
+                .bg(theme.menu)
+                .shadow(theme.shadow_2())
+                .children(choices);
+            div()
+                .absolute()
+                .map(|el| {
+                    if above {
+                        el.bottom(gpui::relative(1.)).mb(px(4.))
+                    } else {
+                        el.top(gpui::relative(1.)).mt(px(4.))
+                    }
+                })
+                .right(px(0.))
+                .occlude()
+                .child(motion::appear(
+                    row,
+                    "skin-tones",
+                    motion::QUICK,
+                    if above {
+                        motion::From::Below
+                    } else {
+                        motion::From::Here
+                    },
+                ))
+        });
+        div()
+            .relative()
+            .flex_none()
             .child(tone_button)
             .children(tones)
     }
@@ -794,10 +815,16 @@ impl Render for EmojiPicker {
         let grid = self.grid(cx);
         let theme = cx.theme().clone();
         let rem = f32::from(window.rem_size());
+        // Without a preview at its foot, a phone's grid has that room too.
+        let list = if theme.cell.is_some() {
+            LIST + PREVIEW
+        } else {
+            LIST
+        };
         let height = px(grid::list_height(
             window.viewport_size().height.into(),
             rem / 16.,
-            LIST,
+            list,
         ));
         let search = ui::search_field(
             self.search_input.clone(),
@@ -841,7 +868,20 @@ impl Render for EmojiPicker {
             } else {
                 self.rows(grid.clone(), height, cx)
             };
-        let footer = self.footer(&grid, cx);
+        // A finger rests on nothing, so a phone has no preview at the foot; the skin tone
+        // stands beside the search.
+        let phone = theme.cell.is_some();
+        let footer = (!phone).then(|| self.footer(&grid, cx));
+        let search = if phone {
+            h_flex()
+                .flex_none()
+                .pr(px(10.))
+                .child(div().flex_1().min_w_0().child(search))
+                .child(div().pt(px(8.)).child(self.skin_tones(false, cx)))
+                .into_any_element()
+        } else {
+            search.into_any_element()
+        };
         let picker = ui::board(&theme)
             .key_context("EmojiPicker")
             // The arrows walk the grid, not the text of the search field.
@@ -866,7 +906,7 @@ impl Render for EmojiPicker {
             .child(search)
             .child(categories)
             .child(body)
-            .child(footer);
+            .children(footer);
         if !self.framed {
             return picker.into_any_element();
         }

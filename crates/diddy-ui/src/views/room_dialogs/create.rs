@@ -404,8 +404,8 @@ impl RoomDialogs {
 
         // One child per part, so that Tab scrolls to where it is.
         let mut parts: Vec<AnyElement> = vec![
-            field(t!("Name"), form.name.clone()).into_any_element(),
-            field(t!("Topic (Optional)"), form.topic.clone()).into_any_element(),
+            field(t!("Name"), form.name.clone(), &theme).into_any_element(),
+            field(t!("Topic (Optional)"), form.topic.clone(), &theme).into_any_element(),
         ];
         if !form.type_fixed {
             parts.push(self.type_cards(kind, window, cx));
@@ -540,7 +540,7 @@ impl RoomDialogs {
             window,
             cx,
         );
-        field(t!("Type"), cards).into_any_element()
+        field(t!("Type"), cards, &cx.theme().clone()).into_any_element()
     }
 
     fn access_cards(
@@ -578,7 +578,7 @@ impl RoomDialogs {
             window,
             cx,
         );
-        field(t!("Access"), cards).into_any_element()
+        field(t!("Access"), cards, &cx.theme().clone()).into_any_element()
     }
 
     fn address_field(&self, form: &CreateForm, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -620,6 +620,7 @@ impl RoomDialogs {
                         .text_color(note.1)
                         .child(note.0),
                 ),
+            theme,
         )
     }
 

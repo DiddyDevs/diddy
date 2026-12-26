@@ -116,14 +116,15 @@ impl Render for CreateChatView {
             .w_full()
             .max_w(px(CONTENT_WIDTH))
             .gap(px(16.))
-            .child(
+            // A phone's title says it; the field says what goes in.
+            .children((theme.cell.is_none()).then(|| {
                 div()
                     .text_size(fs(font_size::BODY))
                     .text_color(theme.muted_foreground)
                     .child(diddy_i18n::t!(
                         "Start a direct chat with somebody you know or with any Matrix ID."
-                    )),
-            )
+                    ))
+            }))
             .child(self.people.clone())
             .when(self.invalid_user_id, |el| {
                 el.child(warning(
@@ -159,7 +160,13 @@ impl Render for CreateChatView {
                     .child(
                         Button::new("create-chat-submit", diddy_i18n::t!("Start Chat"))
                             .primary()
-                            .tall()
+                            .map(|button| {
+                                if crate::state::on_phone(cx) {
+                                    button.large()
+                                } else {
+                                    button.tall()
+                                }
+                            })
                             .loading(self.busy)
                             .disabled(self.busy || !ready)
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
@@ -209,7 +216,7 @@ impl Render for CreateChatView {
                         h_flex()
                             .justify_center()
                             .px(px(16.))
-                            .py(px(24.))
+                            .py(px(if crate::state::on_phone(cx) { 8. } else { 24. }))
                             .child(form),
                     ),
             )

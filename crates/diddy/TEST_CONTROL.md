@@ -42,10 +42,10 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 | `select_devices` | `input?`, `output?` | Device names from `list_devices`; `""` is the system default; absent leaves it. Stored in the settings like the device menu does. |
 | `list_devices` | | `inputs[]`, `outputs[]`, selected devices, `test_audio_input` |
 | `call_state` | | See below. |
-| `touch` | `phase` (`started`, `moved`, `ended`, `cancelled`), `x`, `y` | One step of a finger, as a phone reports it. A window narrower than 700 px has the layout of a phone. |
+| `touch` | `phase` (`started`, `moved`, `ended`, `cancelled`), `x`, `y` | One step of a finger, as a phone reports it. A window narrower than 700 px has the layout of a phone, and so has one of a phone on its side (844 × 390). |
 | `pinch` | `phase` (as above), `x`, `y`, `percent` | Two fingers around that point, spread to `percent` of their distance since the last step. |
 | `back_gesture` | `phase` (as above), `percent` | The swipe from the left edge, so far across. Replies whether something `claimed` it. |
-| `insets` | `top`, `bottom`, `keyboard?` | What a notch, a home indicator and a keyboard cover, in px, from now on. |
+| `insets` | `top`, `bottom`, `keyboard?`, `left?`, `right?` | What a notch, a home indicator and a keyboard cover, in px, from now on. `left` and `right` are those of a phone on its side. |
 | `sharing` | | From now on the picture viewer has its buttons to share and to save to the photos, as on an iPhone. |
 | `wake` | | What waking from sleep, or coming back from the background on a phone, does: the sync starts afresh. |
 | `open_settings` | `page?` (as `notifications`) | Opens the settings. |

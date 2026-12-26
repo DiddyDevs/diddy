@@ -399,6 +399,8 @@ pub struct Modal {
     body: Vec<AnyElement>,
     error: Option<SharedString>,
     footer: Vec<AnyElement>,
+    /// Which of the footer's buttons only close the dialog.
+    dismissals: Vec<usize>,
     /// Per footer button: its variant and press handler, for Enter.
     footer_keys: Vec<(ButtonVariant, Option<ClickHandler>)>,
     on_close: Option<ClickHandler>,
@@ -416,6 +418,7 @@ impl Modal {
             body: Vec::new(),
             error: None,
             footer: Vec::new(),
+            dismissals: Vec::new(),
             footer_keys: Vec::new(),
             on_close: None,
             on_escape: None,
@@ -444,6 +447,13 @@ impl Modal {
         }
         self.footer.push(button.into_pill());
         self
+    }
+
+    /// A footer button that does no more than the round close button, such as "Cancel". A
+    /// phone, which has that button at the top of the sheet, leaves it out.
+    pub fn dismiss_button(mut self, button: impl FooterButton) -> Self {
+        self.dismissals.push(self.footer.len());
+        self.footer(button)
     }
 
     /// Shows the round close button in the header, which Escape presses too.
@@ -622,21 +632,41 @@ impl Modal {
                     Rc::new(move |_, _, cx| handle.close(close.clone(), cx)),
                 )
             }));
-        let has_footer = !self.footer.is_empty();
+        let mut buttons = self.footer;
+        if close.is_some() {
+            let dismissals = self.dismissals;
+            let mut place = 0;
+            buttons.retain(|_| {
+                place += 1;
+                !dismissals.contains(&(place - 1))
+            });
+        }
+        let has_footer = !buttons.is_empty();
         let ends = has_footer || self.error.is_some();
         let error = self
             .error
             .map(|error| error_part(error, font_size::BODY, has_footer, &theme));
         let footer = has_footer.then(|| {
-            v_flex()
-                .flex_col_reverse()
-                .items_stretch()
+            let row = div()
+                .flex()
                 .flex_none()
                 .gap(px(8.))
                 .pt(px(12.))
                 .px(px(20.))
-                .pb(px(12.))
-                .children(self.footer)
+                .pb(px(12.));
+            if crate::views::phone::on_its_side(window) {
+                // Beside each other, the main one at the end: there is no height to give away.
+                return row
+                    .children(
+                        buttons
+                            .into_iter()
+                            .map(|button| v_flex().flex_1().min_w_0().child(button)),
+                    )
+                    .into_any_element();
+            }
+            row.flex_col_reverse()
+                .items_stretch()
+                .children(buttons)
                 .into_any_element()
         });
         let (body, parts, scroll) = scroll_body(
@@ -819,7 +849,7 @@ impl RenderOnce for Alert {
             surface(&theme)
                 .map(|el| {
                     if at_the_bottom {
-                        el.w_full()
+                        el.w_full().max_w(px(sheet::WIDEST))
                     } else {
                         el.w(ALERT_WIDTH)
                     }

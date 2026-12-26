@@ -103,6 +103,35 @@ pub struct MemberList {
     pub matched: usize,
 }
 
+impl MemberList {
+    /// The same people in the same order as one list, for a phone: what somebody is stands in
+    /// their row there. Only those who are offline still begin with a title, after the others.
+    pub fn in_one(mut self) -> Self {
+        let rows = std::mem::take(&mut self.rows);
+        let before_offline = |ix: usize| {
+            matches!(
+                rows.get(ix + 1),
+                Some(MemberRow::Member { offline: true, .. })
+            )
+        };
+        self.rows = (rows.iter().enumerate())
+            .filter(|(ix, row)| match row {
+                MemberRow::Header { .. } => *ix > 0 && before_offline(*ix),
+                MemberRow::Member { .. } => true,
+            })
+            .map(|(_, row)| row.clone())
+            .collect();
+        self
+    }
+}
+
+/// What stands in the row of a member whose power level is `power`: nothing for one who is
+/// nothing special in the room.
+pub fn role_note(power: i64, tags: &BTreeMap<i64, PowerTag>) -> Option<String> {
+    let label = member_tag(power, tags).label();
+    (label != member_tag(0, tags).label()).then_some(label)
+}
+
 /// The group a power level puts a member in: the creators' tag for room
 /// creators, else the room's or the default tag of the level.
 pub fn member_tag(power: i64, tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
@@ -421,6 +450,42 @@ mod tests {
         assert_eq!(waiting_requests(&list, Membership::Knocked), None);
         list.can_invite = false;
         assert_eq!(waiting_requests(&list, Membership::Joined), None);
+    }
+
+    #[test]
+    fn a_phone_has_one_list_with_a_title_for_those_who_are_offline() {
+        let members = members();
+        let all = member_rows(&members, &no_tags(), &query(""), UNKNOWN).in_one();
+        assert_eq!(
+            names(&members, &all),
+            ["Ann", "Rex", "Root", "Mod", "Alice", "bob", "zoe"]
+        );
+        let away = member_rows(&members, &no_tags(), &query(""), |user_id| {
+            if user_id.contains("ann") {
+                Standing::Online
+            } else {
+                Standing::Offline
+            }
+        });
+        let grouped = names(&members, &away);
+        let one = names(&members, &away.clone().in_one());
+        assert_eq!(one.iter().filter(|row| row.contains('—')).count(), 1);
+        assert!(one.iter().any(|row| row.starts_with("Offline")));
+        // Nobody is lost and nobody moves.
+        let people = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .filter(|row| !row.contains('—'))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(people(&one), people(&grouped));
+    }
+
+    #[test]
+    fn a_row_says_only_what_sets_somebody_apart() {
+        assert_eq!(role_note(0, &no_tags()), None);
+        assert_eq!(role_note(50, &no_tags()).as_deref(), Some("Moderator"));
+        assert_eq!(role_note(100, &no_tags()).as_deref(), Some("Admin"));
     }
 
     #[test]

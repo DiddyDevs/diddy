@@ -91,9 +91,9 @@ impl State {
 
     fn move_by(&mut self, by: (f32, f32)) {
         if self.finger {
-            self.seen.swipes.get_or_insert(by.0 > by.1.abs());
+            self.seen.swipes.get_or_insert(-by.0 > by.1.abs());
             if self.seen.swipes == Some(true) {
-                self.seen.travel += by.0;
+                self.seen.travel -= by.0;
                 if self.seen.travel < THRESHOLD - DISARM_MARGIN {
                     self.seen.ticked = false;
                 }
@@ -215,7 +215,7 @@ impl Model for Phone {
             }
             Action::Coast => {
                 s.events += 1;
-                s.move_by((FAR, 0.));
+                s.move_by((-FAR, 0.));
             }
             Action::Stop => {
                 s.momentum = false;

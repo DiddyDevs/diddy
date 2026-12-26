@@ -9,11 +9,12 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, Rems, SharedString, StyleRefinement, UniformListScrollHandle,
-    WeakEntity, Window, div, px, uniform_list,
+    WeakEntity, Window, div, px, relative, uniform_list,
 };
 
 use super::phone;
 use super::user_menu::{message_user, user_menu};
+use super::workspace::header::count_label as people_label;
 use crate::components::bounce::bounce;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
@@ -24,10 +25,10 @@ use crate::members_page_model::count_label;
 use crate::membership_model::{
     MemberList, MemberQuery, MemberRow, MemberSearchIndex, Standing, compact_count, filter_title,
     groups_offline, member_badge, member_result_label, member_rows_indexed, member_subtitle,
-    member_tag, no_members_label, waiting_requests,
+    member_tag, no_members_label, role_note, waiting_requests,
 };
 use crate::native::FieldKind;
-use crate::phone_model::{drawer_width, is_phone};
+use crate::phone_model::drawer_width;
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
@@ -41,6 +42,8 @@ const HEADER_HEIGHT: Pixels = px(54.);
 /// Grows with the text size.
 const ROW_HEIGHT: Rems = fs(44.);
 const AVATAR_SIZE: Pixels = px(32.);
+/// As [`ROW_HEIGHT`], on a phone.
+const PHONE_ROW: f32 = 56.;
 
 pub enum MemberPanelEvent {
     Close,
@@ -86,6 +89,8 @@ pub struct MemberPanel {
     filter: Membership,
     /// What the list shows, with section headers.
     list: Rc<MemberList>,
+    /// It is without the headers, as a phone shows it.
+    one_list: bool,
     /// Who is online, by member, as the list was last grouped; to notice
     /// when somebody comes or goes.
     presence: Vec<Standing>,
@@ -183,6 +188,7 @@ impl MemberPanel {
             loading_historic: false,
             filter: Membership::Joined,
             list: Rc::default(),
+            one_list: false,
             presence: Vec::new(),
             presence_generation: 0,
             watched: Rc::from([]),
@@ -357,13 +363,15 @@ impl MemberPanel {
                 Standing::Unknown
             }
         };
-        self.list = Rc::new(member_rows_indexed(
+        let rows = member_rows_indexed(
             &list.members,
             &self.search_index,
             &list.power_tags,
             &query,
             standing,
-        ));
+        );
+        self.one_list = state.phone;
+        self.list = Rc::new(if state.phone { rows.in_one() } else { rows });
         self.watched_rows = 0..0;
         cx.notify();
     }
@@ -467,7 +475,9 @@ impl MemberPanel {
                         .items_end()
                         .pb(px(6.))
                         .text_size(fs(font_size::CAPTION2))
-                        .when(theme.cell.is_some(), |el| el.h(fs(50.)).text_size(fs(13.)))
+                        .when(theme.cell.is_some(), |el| {
+                            el.h(fs(PHONE_ROW)).text_size(fs(13.))
+                        })
                         .line_height(fs(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
@@ -488,14 +498,18 @@ impl MemberPanel {
                         let tag = member_tag(member.power_level, &members.power_tags)
                             .label()
                             .into();
-                        render_member(member, row, tag, &state, &panel, &theme, cx)
+                        let note = theme
+                            .cell
+                            .and_then(|_| role_note(member.power_level, &members.power_tags));
+                        render_member(member, row, tag, note, &state, &panel, &theme, cx)
                     }
                 })
                 .collect::<Vec<_>>()
         })
         .track_scroll(&self.scroll)
         .flex_1()
-        .px(px(8.));
+        .px(px(8.))
+        .pb(phone::insets().bottom);
         bounce("member-list-ends", self.scroll.clone(), rows).into_any_element()
     }
 
@@ -560,7 +574,7 @@ impl MemberPanel {
             .flex_none()
             .px(px(8.))
             .pt(px(8.))
-            .when(phone, |el| el.pl(px(16.)).pr(px(10.)).pt(px(6.)))
+            .when(phone, |el| el.pl(px(16.)).pr(px(10.)).pt(px(6.)).pb(px(8.)))
             .gap(px(4.))
             .child(field)
             .child(
@@ -603,7 +617,7 @@ impl MemberPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.set_filter(Membership::Joined, cx)));
             h_flex()
                 .flex_none()
-                .px(px(8.))
+                .px(px(if theme.cell.is_some() { 16. } else { 8. }))
                 .pt(px(8.))
                 .child(chip)
                 .into_any_element()
@@ -640,7 +654,7 @@ impl MemberPanel {
         Some(
             div()
                 .flex_none()
-                .px(px(8.))
+                .px(px(if theme.cell.is_some() { 16. } else { 8. }))
                 .pt(px(8.))
                 .child(line)
                 .into_any_element(),
@@ -677,14 +691,20 @@ impl MemberPanel {
 
 /// Rows in the shape of members while the list loads.
 fn loading_rows(theme: &Theme) -> AnyElement {
+    let phone = theme.cell.is_some();
+    let (row, picture) = if phone {
+        (fs(PHONE_ROW), px(42.))
+    } else {
+        (ROW_HEIGHT, AVATAR_SIZE)
+    };
     v_flex()
         .px(px(8.))
         .children([120., 90., 140., 100., 130., 80.].map(|width| {
             h_flex()
-                .h(ROW_HEIGHT)
+                .h(row)
                 .px(px(8.))
-                .gap(px(10.))
-                .child(skeleton_circle(AVATAR_SIZE, theme))
+                .gap(px(if phone { 12. } else { 10. }))
+                .child(skeleton_circle(picture, theme))
                 .child(skeleton(px(width), px(10.), theme))
         }))
         .into_any_element()
@@ -697,10 +717,12 @@ struct RowData {
     selected: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_member(
     member: &MemberSummary,
     row: RowData,
     tag: SharedString,
+    note: Option<String>,
     state: &Entity<AppState>,
     panel: &WeakEntity<MemberPanel>,
     theme: &Theme,
@@ -738,7 +760,7 @@ fn render_member(
         .seed(member.user_id.clone())
         .place(crate::avatar_motion_model::AvatarPlace::MemberList)
         .image(member.avatar_url.clone())
-        .size(if phone { px(38.) } else { AVATAR_SIZE })
+        .size(if phone { px(42.) } else { AVATAR_SIZE })
         .presence_ring(theme.side_panel);
     let avatar = match member_badge(shown_presence(matrix, status)) {
         Some(presence) => avatar.presence(presence),
@@ -756,7 +778,9 @@ fn render_member(
     // Offline members step back, but stay readable.
     let dimmed = row.offline && !row.selected;
     let name_color = if dimmed { color.opacity(0.72) } else { color };
+    // A phone says it in a word: nobody can point at a sign there to ask what it means.
     let role = match member.role() {
+        _ if phone => None,
         MemberRole::Admin => Some((theme.warning, true)),
         MemberRole::Moderator => Some((theme.muted_foreground, false)),
         MemberRole::Member => None,
@@ -814,8 +838,8 @@ fn render_member(
         .px(px(8.))
         .gap(px(10.))
         .rounded(corner)
-        .when(phone, |el| el.h(fs(46.)))
-        .when(row.selected, |el| el.bg(active))
+        .when(phone, |el| el.h(fs(54.)).gap(px(12.)))
+        .when(row.selected && !phone, |el| el.bg(active))
         .when(plate.is_some(), |el| el.overflow_hidden())
         .children(plate.map(|plate| {
             super::profile_decor::nameplate_backdrop(
@@ -839,8 +863,8 @@ fn render_member(
                 .child(
                     div()
                         .truncate()
-                        .text_size(fs(font_size::BODY))
-                        .line_height(fs(18.))
+                        .text_size(fs(if phone { 16. } else { font_size::BODY }))
+                        .line_height(fs(if phone { 21. } else { 18. }))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(name_color)
                         .child(super::styled_name::styled_name(
@@ -852,13 +876,22 @@ fn render_member(
                 .children(subtitle.map(|subtitle| {
                     div()
                         .truncate()
-                        .text_size(fs(font_size::CAPTION2))
-                        .line_height(fs(15.))
+                        .text_size(fs(if phone { 13. } else { font_size::CAPTION2 }))
+                        .line_height(fs(if phone { 17. } else { 15. }))
                         .text_color(theme.muted_foreground)
                         .child(subtitle)
                 })),
         )
         .when(row.typing, |el| el.child(typing_badge(theme)))
+        .children(note.map(|note| {
+            div()
+                .flex_none()
+                .max_w(relative(0.4))
+                .truncate()
+                .text_size(fs(13.))
+                .text_color(theme.muted_foreground)
+                .child(note)
+        }))
         .when_some(role, |el, (color, filled)| {
             el.child(
                 div()
@@ -878,7 +911,10 @@ fn render_member(
     // Keep uniform_list rows the same height, including the group headings.
     let element = focus::control(element, theme)
         .cursor_pointer()
-        .hover(move |el| el.bg(if row.selected { active } else { hover }))
+        // A finger points at nothing: what it touched last would stay marked.
+        .when(!phone, |el| {
+            el.hover(move |el| el.bg(if row.selected { active } else { hover }))
+        })
         .on_click(move |_, _, cx| {
             let user = user.clone();
             open.update(cx, |_, cx| cx.emit(MemberPanelEvent::MemberClicked(user)))
@@ -894,8 +930,8 @@ fn render_member(
         .into_any_element();
     if phone {
         div()
-            .h(fs(50.))
-            .pt(fs(2.))
+            .h(fs(PHONE_ROW))
+            .pt(fs(1.))
             .child(element)
             .into_any_element()
     } else {
@@ -928,6 +964,9 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 impl Render for MemberPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        if self.one_list != self.state.read(cx).phone {
+            self.rebuild_rows(cx);
+        }
         let theme = cx.theme().clone();
         let can_invite = self.members.as_ref().is_some_and(|list| list.can_invite);
         let incomplete = self.members.as_ref().is_some_and(|list| list.incomplete);
@@ -983,16 +1022,11 @@ impl Render for MemberPanel {
         let requests = self.render_requests(&theme, cx);
 
         v_flex()
-            .w(drawer_width(
-                window.viewport_size().width.into(),
-                PANEL_WIDTH,
-            ))
+            .w(drawer_width(phone::screen_width(window, cx), PANEL_WIDTH))
             .h_full()
             .flex_none()
             // Rightmost child of the card: its fill must follow the card's corner.
-            .when(!is_phone(window.viewport_size().width.into()), |el| {
-                el.rounded_r(radius::CARD_INNER)
-            })
+            .when(theme.cell.is_none(), |el| el.rounded_r(radius::CARD_INNER))
             .bg(theme.side_panel)
             .child(
                 match back {
@@ -1017,14 +1051,23 @@ impl Render for MemberPanel {
                         .line_height(fs(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .tooltip(move |_, cx| Tooltip::text(title_tooltip.clone(), cx))
-                        .child(div().min_w_0().truncate().child(diddy_i18n::t!("Members")))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.muted_foreground)
-                                .child(compact_count(joined)),
-                        ),
+                        .map(|el| {
+                            // One phrase in the middle of a phone's bar.
+                            let whole = phone
+                                .then(|| people_label(false, joined, None, None))
+                                .flatten();
+                            if let Some(whole) = whole {
+                                return el.child(div().min_w_0().truncate().child(whole));
+                            }
+                            el.child(div().min_w_0().truncate().child(diddy_i18n::t!("Members")))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(theme.muted_foreground)
+                                        .child(compact_count(joined)),
+                                )
+                        }),
                 )
                 .children(invite)
                 .when(phone && !can_invite, |el| {

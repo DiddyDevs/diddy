@@ -205,7 +205,7 @@ impl Workspace {
             .child(record_bounds(bounds.clone()))
             .child(self.attachments.clone())
             // Over the whole width on a phone, see below.
-            .children((!phone).then(|| self.render_mode_bar(cx)).flatten())
+            .children((!phone).then(|| self.render_mode_bar(false, cx)).flatten())
             .child(row)
             .children(self.toolbar_open.then(|| self.render_format_toolbar(cx)))
             .children(self.board.clone().map(|board| {
@@ -243,11 +243,17 @@ impl Workspace {
         v_flex()
             .flex_none()
             .when(phone, |el| {
-                el.child(self.render_seen_by(cx))
-                    .children(self.render_mode_bar(cx).map(|bar| match glass {
-                        Some(glass) => on_glass(glass.mode, bar),
-                        None => bar,
-                    }))
+                el.child(self.render_seen_by(cx)).children(
+                    self.render_mode_bar(glass.is_some(), cx)
+                        .map(|bar| match glass {
+                            Some(glass) => on_glass(glass.mode, bar),
+                            None => div()
+                                .mx(px(PHONE_MARGIN))
+                                .mb(px(6.))
+                                .child(bar)
+                                .into_any_element(),
+                        }),
+                )
             })
             .child(
                 v_flex()

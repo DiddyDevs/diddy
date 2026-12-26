@@ -40,12 +40,29 @@ pub(super) fn label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// As [`label`] over a part of a phone's form: the quiet title of a section.
+pub(super) fn section_label(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    if theme.cell.is_none() {
+        return label(text);
+    }
+    div()
+        .px(px(4.))
+        .text_size(fs(13.))
+        .line_height(fs(18.))
+        .text_color(theme.muted_foreground)
+        .child(text.into())
+}
+
 /// A part of the form under its label.
-pub(super) fn field(title: impl Into<SharedString>, content: impl IntoElement) -> Div {
+pub(super) fn field(
+    title: impl Into<SharedString>,
+    content: impl IntoElement,
+    theme: &Theme,
+) -> Div {
     v_flex()
         .flex_none()
         .gap(px(6.))
-        .child(label(title))
+        .child(section_label(title, theme))
         .child(content)
 }
 

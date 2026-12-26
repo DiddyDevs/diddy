@@ -459,7 +459,11 @@ impl Workspace {
     }
 
     /// The reply/edit chip at the top of the composer card.
-    pub(super) fn render_mode_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_mode_bar(
+        &self,
+        on_glass: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let senders = self.timeline.read(cx).senders().clone();
         let chip = match &self.message_ui.mode {
@@ -483,6 +487,7 @@ impl Workspace {
         let view = cx.weak_entity();
         Some(bars::composer_bar(
             chip,
+            on_glass,
             move |window, cx| {
                 view.update(cx, |this, cx| this.cancel_mode(window, cx))
                     .ok();

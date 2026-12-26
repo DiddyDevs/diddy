@@ -1855,8 +1855,9 @@ impl SettingsView {
                 .gap(px(6.))
                 .children(STATUS_OPTIONS.iter().enumerate().map(|(index, option)| {
                     let presence = option.presence;
-                    let button = Button::new(("profile-status", index), option.label)
-                        .disabled(self.profile.saving);
+                    let button =
+                        Button::new(("profile-status", index), diddy_i18n::text(option.label))
+                            .disabled(self.profile.saving);
                     let button = if presence == self.profile.presence {
                         button.primary()
                     } else {

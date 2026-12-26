@@ -45,6 +45,12 @@ pub enum RowChange {
     Update(usize),
 }
 
+/// Whether `change`, which left `len` rows, put new ones after all others.
+pub fn adds_at_end(change: &RowChange, len: usize) -> bool {
+    matches!(change, RowChange::Splice { range, count }
+        if *count > range.len() && range.start + count == len)
+}
+
 /// Applies `diff` to `items` and says which rows of the list changed. Indices
 /// outside the vector are clamped instead of panicking, since a bad diff must
 /// not take the UI down.
@@ -2422,10 +2428,10 @@ mod tests {
                 assert_eq!(PickerRange::new(ms, ms, ms, &tz).is_some(), known);
                 let seconds = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
                 // Whole seconds: the first value past the end rounds back into it.
-                post_date_label(&tz, seconds);
+                post_date_label(&tz, seconds, false);
             }
-            assert_eq!(post_date_label(&tz, i64::MAX), None);
-            assert_eq!(post_date_label(&tz, 8_210_266_876_799), None);
+            assert_eq!(post_date_label(&tz, i64::MAX, false), None);
+            assert_eq!(post_date_label(&tz, 8_210_266_876_799, false), None);
         }
         // The labels in the user's own zone.
         for (ms, known) in values {
@@ -2459,5 +2465,18 @@ mod tests {
         assert!(cache.headers.len() <= MAX_TIME_LABELS);
         assert!(cache.clocks.len() <= MAX_TIME_LABELS);
         assert!(cache.days.len() <= MAX_TIME_LABELS);
+    }
+
+    #[test]
+    fn only_rows_after_all_others_are_new_at_the_end() {
+        let splice = |range, count| RowChange::Splice { range, count };
+        assert!(adds_at_end(&splice(9..9, 1), 10));
+        // The last one is sent and gets a neighbour in one go.
+        assert!(adds_at_end(&splice(8..9, 2), 10));
+        // Older history, one replaced, one deleted, one edited.
+        assert!(!adds_at_end(&splice(0..0, 5), 15));
+        assert!(!adds_at_end(&splice(9..10, 1), 10));
+        assert!(!adds_at_end(&splice(9..10, 0), 9));
+        assert!(!adds_at_end(&RowChange::Update(9), 10));
     }
 }

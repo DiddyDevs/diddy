@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use super::sidebar::Sidebar;
-use crate::components::bounce::bounce;
+use crate::components::bounce::{Scrolls, bounce};
 use crate::components::{Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::lobby_model::{changed_spaces, joined_children};
@@ -323,6 +323,7 @@ impl Render for LobbyView {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         self.sync_list(cx);
+        let below = px(48.) + crate::views::phone::insets().bottom;
         v_flex()
             .relative()
             .flex_1()
@@ -361,14 +362,14 @@ impl Render for LobbyView {
                     .on_drag_move(cx.listener(Self::scroll_while_dragging))
                     .child(bounce(
                         "lobby-ends",
-                        self.list.clone(),
+                        Scrolls::list(self.list.clone(), below),
                         list(
                             self.list.clone(),
                             cx.processor(|this, index, _window, cx| this.render_row(index, cx)),
                         )
                         .flex_1()
                         .w_full()
-                        .pb(px(48.) + crate::views::phone::insets().bottom),
+                        .pb(below),
                     )),
             )
             .children(self.reordering.then(|| drag::reordering_pill(&theme)))

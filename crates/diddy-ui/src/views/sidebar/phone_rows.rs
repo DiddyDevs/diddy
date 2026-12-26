@@ -5,8 +5,8 @@
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Point, SharedString, Stateful,
-    Window, div, px,
+    AnyElement, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, Point, SharedString,
+    Stateful, Window, div, px,
 };
 
 use super::membership::Menu;
@@ -58,7 +58,52 @@ fn round_button(id: &'static str, glyph: Icon, theme: &Theme) -> Stateful<gpui::
         )
 }
 
+/// What stands where a picture would, for something that has none.
+fn tile(glyph: Icon, color: Hsla, background: Hsla) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .size(px(PICTURE))
+        .justify_center()
+        .rounded_full()
+        .bg(background)
+        .child(icon(glyph, px(22.)).color(color))
+}
+
 impl Sidebar {
+    /// The invites as the first of the chats.
+    pub(super) fn render_phone_invites_row(
+        &self,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .id("home-invites")
+            .relative()
+            .w_full()
+            .items_center()
+            .gap(px(12.))
+            .pl(px(16.))
+            .pr(px(14.))
+            .py(px(10.))
+            .child(tile(Icon::Mail, theme.primary, theme.primary.opacity(0.16)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(fs(16.))
+                    .line_height(fs(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(diddy_i18n::t!("Invites")),
+            )
+            .child(count_badge(count, theme.window, &theme))
+            .child(icon(Icon::ChevronRight, px(16.)).color(faint(&theme)))
+            .child(press_mark(&theme))
+            .on_click(cx.listener(|this, _, _, cx| this.open_invites(cx)))
+            .into_any_element()
+    }
+
     /// The title of the tab with its buttons, in the Spaces tab under the row of spaces, and the
     /// field that opens the search.
     pub(super) fn render_phone_list_header(
@@ -67,6 +112,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
+        let on_side = phone::on_its_side(window);
         let mut round = |id: &'static str,
                          glyph: Icon,
                          label: &'static str,
@@ -124,15 +170,16 @@ impl Sidebar {
                 .font_weight(FontWeight::BOLD)
                 .child(text)
         };
+        let large = if on_side { 22. } else { 34. };
         let (rail, title, button) = match &selection {
             RailSelection::Home => (
                 None,
-                title(diddy_i18n::t!("Chats").into(), 34.).into_any_element(),
+                title(diddy_i18n::t!("Chats").into(), large).into_any_element(),
                 add,
             ),
             RailSelection::Inbox => (
                 None,
-                title(diddy_i18n::t!("Activity").into(), 34.).into_any_element(),
+                title(diddy_i18n::t!("Activity").into(), large).into_any_element(),
                 notifications,
             ),
             RailSelection::Space(_) => {
@@ -150,7 +197,8 @@ impl Sidebar {
                             this.open_menu(Point::default(), menu, cx);
                         }
                     }));
-                (Some(phone::server_rail(cx)), name.into_any_element(), lobby)
+                let rail = (!on_side).then(|| phone::server_rail(false, cx));
+                (rail, name.into_any_element(), lobby)
             }
         };
         let searches = selection != RailSelection::Inbox;
@@ -158,13 +206,36 @@ impl Sidebar {
             phone::search_field(&theme)
                 .id("list-search")
                 .relative()
-                .mx(px(16.))
-                .mb(px(8.))
+                .map(|el| {
+                    if on_side {
+                        el.flex_1().min_w_0()
+                    } else {
+                        el.mx(px(16.)).mb(px(8.))
+                    }
+                })
                 .pr(px(14.))
                 .child(rounded_press_mark(px(22.), theme.ghost_active))
                 .child(diddy_i18n::t!("Search"))
                 .on_click(|_, window, cx| phone::open_search(window, cx))
         });
+        if on_side {
+            // One line for all of it leaves the height to the rows.
+            return h_flex()
+                .flex_none()
+                .w_full()
+                .pt(phone::insets().top + px(6.))
+                .pb(px(4.))
+                .pl(px(18.))
+                .pr(px(10.))
+                .gap(px(14.))
+                .child(div().flex_none().max_w(gpui::relative(0.45)).child(title))
+                .child(match field {
+                    Some(field) => field.into_any_element(),
+                    None => div().flex_1().into_any_element(),
+                })
+                .child(button)
+                .into_any_element();
+        }
         let large = rail.is_none();
         v_flex()
             .flex_none()
@@ -192,12 +263,7 @@ impl Sidebar {
         in_call: usize,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
-        let row = if matches!(self.state.read(cx).rail, RailSelection::Space(_)) && !room.is_direct
-        {
-            self.render_channel_row(room, in_call, cx)
-        } else {
-            self.render_chat_row(room, in_call, cx)
-        };
+        let row = self.render_chat_row(room, in_call, cx);
         let room_id = room.id.clone();
         let menu = Menu::Room {
             room_id: room.id.clone(),
@@ -261,14 +327,14 @@ impl Sidebar {
             }
         };
         // Which space a channel is from, where that is not said already.
-        let line = match state
-            .spaces
-            .iter()
-            .find(|space| !room.is_direct && room.parent_space_ids.contains(&space.id))
-        {
-            Some(space) => format!("{} · {line}", space.name),
-            None => line,
-        };
+        let in_space = matches!(state.rail, RailSelection::Space(_));
+        let line =
+            match state.spaces.iter().find(|space| {
+                !in_space && !room.is_direct && room.parent_space_ids.contains(&space.id)
+            }) {
+                Some(space) => format!("{} · {line}", space.name),
+                None => line,
+            };
         let warning = room
             .latest
             .as_ref()
@@ -286,6 +352,16 @@ impl Sidebar {
         if let Some(presence) = presence {
             avatar = avatar.presence(presence);
         }
+        let avatar = if room.is_call_room && room.avatar_url.is_none() {
+            let tone = if in_call > 0 {
+                theme.success
+            } else {
+                theme.muted_foreground
+            };
+            tile(Icon::VolumeHigh, tone, theme.foreground.opacity(0.075)).into_any_element()
+        } else {
+            avatar.into_any_element()
+        };
         let quiet = theme.muted_foreground;
         let first = h_flex()
             .gap(px(8.))
@@ -362,69 +438,5 @@ impl Sidebar {
                     .child(first)
                     .child(second),
             )
-    }
-
-    /// A channel of a space: its sign and name on one line.
-    fn render_channel_row(
-        &self,
-        room: &RoomSummary,
-        in_call: usize,
-        cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
-        let theme = cx.theme().clone();
-        let unread = Unread::of(room);
-        let muted = room.is_muted();
-        let new = !unread.is_empty() && !muted;
-        let glyph = if room.is_call_room {
-            Icon::VolumeHigh
-        } else {
-            Icon::Hash
-        };
-        h_flex()
-            .id(gpui::ElementId::Name(room.id.clone().into()))
-            .relative()
-            .w_full()
-            .min_h(px(44.))
-            .gap(px(10.))
-            .px(px(18.))
-            .child(icon(glyph, px(20.)).color(if in_call > 0 {
-                theme.success
-            } else {
-                faint(&theme)
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(fs(16.))
-                    .line_height(fs(22.))
-                    .text_color(if new {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .when(new, |el| el.font_weight(FontWeight::SEMIBOLD))
-                    .child(room.title().to_owned()),
-            )
-            .when(in_call > 0, |el| {
-                el.child(live::live_badge(in_call, &theme))
-            })
-            .when(muted, |el| {
-                el.child(icon(Icon::BellMute, px(13.)).color(faint(&theme)))
-            })
-            .map(|el| {
-                if unread.highlights > 0 {
-                    el.child(count_badge(
-                        unread.highlights as usize,
-                        theme.window,
-                        &theme,
-                    ))
-                } else if new {
-                    el.child(unread_dot(&theme))
-                } else {
-                    el
-                }
-            })
     }
 }

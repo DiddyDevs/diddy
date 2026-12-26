@@ -2,7 +2,7 @@
 //! share, so that they look like one family.
 
 use gpui::prelude::*;
-use gpui::{Div, FontWeight, Hsla, SharedString, div};
+use gpui::{Div, FontWeight, Hsla, SharedString, div, px};
 
 use crate::components::v_flex;
 use crate::theme::{Theme, font_size, fs, radius};
@@ -15,12 +15,20 @@ pub const CARD_PADDING: f32 = 12.;
 /// The frame of a card: a fill that shows on the timeline, on a message under
 /// the pointer and in a bubble alike.
 pub fn shell(theme: &Theme) -> Div {
+    // A phone draws its cards as filled shapes, without a line around them.
+    let phone = theme.cell.is_some();
     v_flex()
         .max_w_full()
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(theme.foreground.opacity(0.08))
-        .bg(theme.foreground.opacity(0.05))
+        .map(|el| {
+            if phone {
+                el.rounded(px(16.)).bg(theme.foreground.opacity(0.07))
+            } else {
+                el.rounded(radius::ROW)
+                    .border_1()
+                    .border_color(theme.foreground.opacity(0.08))
+                    .bg(theme.foreground.opacity(0.05))
+            }
+        })
         .text_color(theme.foreground)
 }
 

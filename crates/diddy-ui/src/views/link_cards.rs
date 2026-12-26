@@ -426,7 +426,12 @@ fn shell(
         .w(px(width))
         .overflow_hidden()
         // GPUI cannot colour one side of a border: the stripe is its own box.
-        .child(div().w(px(3.)).flex_none().bg(accent))
+        .children(
+            theme
+                .cell
+                .is_none()
+                .then(|| div().w(px(3.)).flex_none().bg(accent)),
+        )
 }
 
 /// The column next to the stripe.
@@ -702,7 +707,7 @@ fn post_body(
     let stats = post_stats(post);
     let date = post
         .created
-        .and_then(|seconds| post_date_label(&chrono::Local, seconds));
+        .and_then(|seconds| post_date_label(&chrono::Local, seconds, crate::settings::hour24(cx)));
     v_flex()
         .gap(px(4.))
         .child(

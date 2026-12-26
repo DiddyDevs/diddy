@@ -444,6 +444,62 @@ impl ExploreView {
                 .bg(theme.foreground.opacity(0.08))
                 .child(diddy_i18n::t!("Space"))
         });
+        if theme.cell.is_some() {
+            // A phone lists them as it lists chats: picture, who it is, and the way in.
+            let meta = [
+                data.member_count.map(members_label),
+                data.is_space.then(|| diddy_i18n::t!("Space").to_owned()),
+                data.alias.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let detail = |text: String| {
+                div()
+                    .truncate()
+                    .text_size(fs(13.))
+                    .line_height(fs(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+            };
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .py(px(4.))
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            Avatar::new(data.name.clone())
+                                .seed(data.room_id.clone().unwrap_or_else(|| data.key.clone()))
+                                .image(data.avatar_url.clone())
+                                .size(px(48.)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(fs(16.))
+                                        .line_height(fs(21.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(data.name.clone()),
+                                )
+                                .when(!meta.is_empty(), |el| el.child(detail(meta)))
+                                .when(!data.topic.is_empty(), |el| {
+                                    el.child(detail(data.topic.clone()))
+                                }),
+                        )
+                        .child(button),
+                )
+                .children(error)
+                .into_any_element();
+        }
         let line = font_size::CAPTION * 1.45;
         card(theme)
             .flex_1()

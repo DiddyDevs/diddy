@@ -100,7 +100,10 @@ fn keyboard_for(workspace_shown: bool, settings_open: bool, intro_open: bool) ->
 impl DiddyRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        let phone = |window: &Window| is_phone(window.viewport_size().width.into());
+        let phone = |window: &Window| {
+            let size = window.viewport_size();
+            is_phone(size.width.into(), size.height.into())
+        };
         state.update(cx, |state, cx| state.set_phone(phone(window), cx));
         let settings = prefs::get(cx).clone();
         theme::apply(window.appearance(), &settings, cx);
@@ -665,11 +668,17 @@ impl Render for DiddyRoot {
                 let open = settings.update(cx, |settings, cx| settings.next_frame(window, cx));
                 let (_, aside) = crate::phone_model::slide(open);
                 let content = behind_screen(content, open >= 1., &mut self.hidden, cx);
-                div()
+                let content = div()
                     .relative()
                     .left(gpui::relative(aside))
                     .size_full()
                     .flex()
+                    .child(content);
+                // It does not show beside the notch of a phone on its side.
+                div()
+                    .size_full()
+                    .flex()
+                    .overflow_hidden()
                     .child(content)
                     .into_any_element()
             }
@@ -797,9 +806,25 @@ impl Render for DiddyRoot {
                         .child(text),
                 )
             });
+        // Beside the notch of a phone on its side goes on what the screen shows.
+        let around = if narrow {
+            let state = self.state.read(cx);
+            let messages = workspace_shown
+                && !self.settings_open
+                && state.page.is_none()
+                && !state.show_members
+                && (state.selected_room().is_some() || state.calls.screen().is_some());
+            if messages {
+                theme.background
+            } else {
+                theme.window
+            }
+        } else {
+            theme.window_bg
+        };
         div()
             .size_full()
-            .bg(theme.window_bg)
+            .bg(around)
             .pt(top)
             .pr(covered.right)
             .pb(bottom)

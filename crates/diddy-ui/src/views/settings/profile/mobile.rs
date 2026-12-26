@@ -135,7 +135,7 @@ impl SettingsView {
         if let Some(notice) = &self.profile.notice {
             parts.push(kit::hint(cx, notice.clone()));
         }
-        let width = f32::from(window.viewport_size().width) - 2. * cells::MARGIN;
+        let width = f32::from(crate::views::phone::width(window)) - 2. * cells::MARGIN;
         match screen {
             Screen::Profile => {
                 let form = self.profile.form(cx);

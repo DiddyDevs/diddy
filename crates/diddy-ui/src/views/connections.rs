@@ -342,15 +342,23 @@ impl ConnectionsView {
             .disabled(self.busy)
             .on_click(cx.listener(move |this, _, _, cx| this.delete(delete_id.clone(), cx)))
         });
+        // A phone has its rows filled, and marks the account one is on with a check.
+        let phone = theme.cell.is_some();
+        let checked = phone && profile.current;
         h_flex()
             .gap_3()
             .p_3()
             .rounded(radius::ROW)
-            .border_1()
-            .border_color(if profile.current {
-                theme.primary
-            } else {
-                theme.border
+            .map(|el| {
+                if phone {
+                    el.rounded(px(14.)).bg(theme.foreground.opacity(0.06))
+                } else {
+                    el.border_1().border_color(if profile.current {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                }
             })
             .child(
                 v_flex()
@@ -382,7 +390,13 @@ impl ConnectionsView {
                             .child(hint),
                     ),
             )
-            .child(open)
+            .map(|el| {
+                if checked {
+                    el.child(icon(Icon::Check, px(20.)).color(theme.primary))
+                } else {
+                    el.child(open)
+                }
+            })
             .children(delete)
     }
 }
@@ -494,7 +508,7 @@ impl Render for ConnectionsView {
                     .clone()
                     .map(|error| auth::problem_line(cx, error)),
             )
-            .footer(
+            .dismiss_button(
                 Button::new("connections-close", diddy_i18n::t!("Close"))
                     .ghost()
                     .disabled(self.busy)

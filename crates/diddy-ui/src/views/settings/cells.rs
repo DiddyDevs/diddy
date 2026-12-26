@@ -350,7 +350,7 @@ impl Cells {
             return None;
         }
         let theme = cx.theme();
-        let width = f32::from(window.viewport_size().width);
+        let width = f32::from(phone::width(window));
         let room = width - 4. * MARGIN;
         let scale = f32::from(crate::settings::get(cx).font_scale) / 100.;
         let gray = |text: SharedString| {

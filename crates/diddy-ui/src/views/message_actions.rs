@@ -855,14 +855,18 @@ pub enum ComposerChip {
     Edit,
 }
 
+/// The corners of the bar over the field of a phone.
+pub const PHONE_BAR_CORNER: f32 = 22.;
+
 pub fn composer_bar(
     chip: ComposerChip,
+    on_glass: bool,
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
     if theme.cell.is_some() {
-        return phone_composer_bar(chip, on_cancel, theme);
+        return phone_composer_bar(chip, on_glass, on_cancel, theme);
     }
     let line = || {
         h_flex()
@@ -944,49 +948,78 @@ pub fn composer_bar(
 }
 
 /// One quiet line over the field of a phone: what the next message is about, and the way out.
+/// What is answered or changed, over the field of a phone and as round as it is. On the glass of
+/// the system it needs no fill.
 fn phone_composer_bar(
     chip: ComposerChip,
+    on_glass: bool,
     on_cancel: impl Fn(&mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
-    let (glyph, text, name) = match chip {
+    let (accent, what, name, text) = match chip {
         ComposerChip::Reply {
-            name, in_thread, ..
+            name,
+            color,
+            text,
+            in_thread,
         } => (
-            Icon::ReplyArrow,
+            color,
             if in_thread {
                 diddy_i18n::t!("Replying in thread to")
             } else {
                 diddy_i18n::t!("Replying to")
             },
             Some(name),
+            Some(text).filter(|text| !text.is_empty()),
         ),
-        ComposerChip::Edit => (Icon::Pencil, diddy_i18n::t!("Editing message"), None),
+        ComposerChip::Edit => (theme.primary, diddy_i18n::t!("Editing message"), None, None),
     };
+    let title = h_flex()
+        .min_w_0()
+        .gap(px(4.))
+        .child(div().flex_none().child(what))
+        .children(name.map(|name| {
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child(name)
+        }));
     h_flex()
         .w_full()
-        .pl(px(14.))
+        .min_h(px(PHONE_BAR_CORNER * 2.))
+        .pl(px(16.))
         .pr(px(4.))
-        .gap(px(8.))
-        .bg(theme.surface_variant)
+        .py(px(6.))
+        .gap(px(10.))
+        .when(!on_glass, |el| {
+            el.rounded(px(PHONE_BAR_CORNER)).bg(theme.surface_variant)
+        })
         .text_size(px(13.))
-        .line_height(px(18.))
+        .line_height(px(17.))
         .text_color(muted)
-        .child(icon(glyph, px(16.)).color(muted))
         .child(
-            h_flex()
+            div()
+                .flex_none()
+                .w(px(3.))
+                .h(px(if text.is_some() { 32. } else { 18. }))
+                .rounded_full()
+                .bg(accent),
+        )
+        .child(
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(4.))
-                .child(div().flex_none().child(text))
-                .children(name.map(|name| {
+                .child(title)
+                .children(text.map(|text| {
                     div()
-                        .min_w_0()
                         .truncate()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(14.))
+                        .line_height(px(18.))
                         .text_color(theme.foreground)
-                        .child(name)
+                        .child(text)
                 })),
         )
         .child(

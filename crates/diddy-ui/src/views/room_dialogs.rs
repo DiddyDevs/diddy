@@ -528,7 +528,7 @@ impl RoomDialogs {
     ) -> Modal {
         Modal::new("room-dialog", title)
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
-            .footer(
+            .dismiss_button(
                 Button::new("room-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
@@ -611,14 +611,16 @@ impl Render for RoomDialogs {
                         .text_color(theme.muted_foreground)
                         .child(diddy_i18n::t!("Enter the address of a room or space.")),
                 )
-                .child(field(diddy_i18n::t!("Address"), address.clone()).children(
-                    self.error.clone().map(|error| {
-                        div()
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.danger)
-                            .child(error)
-                    }),
-                ))
+                .child(
+                    field(diddy_i18n::t!("Address"), address.clone(), &theme).children(
+                        self.error.clone().map(|error| {
+                            div()
+                                .text_size(fs(font_size::CAPTION))
+                                .text_color(theme.danger)
+                                .child(error)
+                        }),
+                    ),
+                )
                 .child(
                     v_flex()
                         .gap(px(2.))
@@ -653,7 +655,11 @@ impl Render for RoomDialogs {
                         .text_color(theme.muted_foreground)
                         .child(AskFirst { asked: *asked }.to_string()),
                 )
-                .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
+                .child(field(
+                    diddy_i18n::t!("Reason (Optional)"),
+                    reason.clone(),
+                    &theme,
+                ))
                 .error(self.error.clone())
                 .into_any_element(),
             Dialog::Asked => Modal::new("room-dialog", diddy_i18n::t!("Request Sent"))
@@ -721,7 +727,11 @@ impl Render for RoomDialogs {
                     cx,
                 )
                 .child(people.clone())
-                .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
+                .child(field(
+                    diddy_i18n::t!("Reason (Optional)"),
+                    reason.clone(),
+                    &theme,
+                ))
                 .children(
                     invited
                         .clone()

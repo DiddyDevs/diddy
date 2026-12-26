@@ -1,15 +1,17 @@
 //! The member panel, the room header menu and the room dialogs as seen from
 //! the workspace, which lays them out.
 
-use diddy_core::{MatrixLink, RoomLink};
+use diddy_core::{MatrixLink, RoomLink, RoomSummary};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, Pixels, Point, Window};
+use gpui::{AnyElement, Entity, FontWeight, Pixels, Point, Window, div, px};
 
 use super::Workspace;
-use crate::components::ContextMenu;
+use super::header::{count_label, dm_avatar_seed};
+use crate::components::{Avatar, ContextMenu, v_flex};
 use crate::icons::Icon;
 use crate::membership_model::{drawer_room, members_shown};
 use crate::rich_text::MentionContext;
+use crate::theme::{ActiveTheme as _, fs};
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::message_body::intent_of;
 use crate::views::profile_card::ProfileCard;
@@ -180,6 +182,7 @@ impl Workspace {
         let mut menu = ContextMenu::new(position, dismiss.clone()).align_end();
         // What the narrow header has no room for.
         if self.state.read(cx).phone {
+            menu = menu.header(self.room_introduction(room, cx));
             let members = cx.weak_entity();
             let (threads, pins) = (cx.weak_entity(), cx.weak_entity());
             menu = menu
@@ -227,6 +230,42 @@ impl Workspace {
             dismiss,
             cx,
         ))
+    }
+
+    /// The room at the head of its menu on a phone: its picture, name and who is there.
+    fn room_introduction(&self, room: &RoomSummary, cx: &gpui::App) -> AnyElement {
+        const PICTURE: f32 = 72.;
+        let theme = cx.theme().clone();
+        let (picture, presence) = self.room_picture(room, cx);
+        let detail = count_label(room.is_direct, room.member_count, None, presence);
+        v_flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                Avatar::new(room.title().to_owned())
+                    .seed(dm_avatar_seed(room).unwrap_or(&room.id).to_owned())
+                    .image(picture)
+                    .size(px(PICTURE)),
+            )
+            .child(
+                div()
+                    .pt(px(8.))
+                    .max_w_full()
+                    .text_center()
+                    .line_clamp(2)
+                    .text_size(fs(20.))
+                    .line_height(fs(25.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(room.title().to_owned()),
+            )
+            .children(detail.map(|detail| {
+                div()
+                    .text_size(fs(13.))
+                    .line_height(fs(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(detail)
+            }))
+            .into_any_element()
     }
 
     pub(super) fn member_panel(&self, width: Pixels) -> Option<AnyElement> {

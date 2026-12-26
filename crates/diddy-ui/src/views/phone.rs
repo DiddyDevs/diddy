@@ -58,6 +58,24 @@ thread_local! {
     static OUTSIDE: Cell<Edges<Pixels>> = Cell::default();
 }
 
+/// How wide a screen of a phone is: the window without what the notch covers of a phone on its
+/// side.
+pub fn width(window: &Window) -> Pixels {
+    let outside = OUTSIDE.get();
+    window.viewport_size().width - outside.left - outside.right
+}
+
+/// The width of what fills the screen of a phone; `None` elsewhere.
+pub fn screen_width(window: &Window, cx: &App) -> Option<Pixels> {
+    crate::state::on_phone(cx).then(|| width(window))
+}
+
+/// Whether this is a phone on its side, with little height for bars.
+pub fn on_its_side(window: &Window) -> bool {
+    let size = window.viewport_size();
+    crate::phone_model::is_on_its_side(size.width.into(), size.height.into())
+}
+
 /// Dims all of the window, the first child of what covers the app: the edges that the window keeps
 /// clear of on a tablet as well.
 pub fn dim(color: Hsla) -> Div {
@@ -132,7 +150,7 @@ pub fn in_message(width: f32) -> f32 {
 
 /// What the screens keep clear of from this frame on, and what the window does so for all of them.
 pub(super) fn set_insets(insets: Insets, outside: Edges<Pixels>, phone: bool, window: &mut Window) {
-    let width = window.viewport_size().width.into();
+    let width = (window.viewport_size().width - outside.left - outside.right).into();
     let scale = f32::from(window.rem_size()) / 16.;
     let most = phone.then(|| crate::timeline_model::phone_message_width(width, scale));
     let moved = MESSAGE_WIDTH.replace(most) != most;
@@ -145,23 +163,24 @@ pub(super) fn set_insets(insets: Insets, outside: Edges<Pixels>, phone: bool, wi
 
 #[cfg(feature = "test-control")]
 thread_local! {
-    static PRETENDED: Cell<Option<(f32, f32, f32)>> = const { Cell::new(None) };
+    static PRETENDED: Cell<Option<(Edges<f32>, f32)>> = const { Cell::new(None) };
 }
 
 /// Lets the headless display of a test have a notch, a home indicator and a keyboard.
 #[cfg(feature = "test-control")]
-pub fn pretend_insets(top: f32, bottom: f32, keyboard: f32) {
-    PRETENDED.set(Some((top, bottom, keyboard)));
+pub fn pretend_insets(covered: Edges<f32>, keyboard: f32) {
+    PRETENDED.set(Some((covered, keyboard)));
 }
 
 /// What the system says is covered.
 pub(super) fn covered(window: &Window) -> Edges<Pixels> {
     #[cfg(feature = "test-control")]
-    if let Some((top, bottom, keyboard)) = PRETENDED.get() {
+    if let Some((covered, keyboard)) = PRETENDED.get() {
         return Edges {
-            top: px(top),
-            bottom: px(bottom.max(keyboard)),
-            ..Edges::default()
+            top: px(covered.top),
+            right: px(covered.right),
+            bottom: px(covered.bottom.max(keyboard)),
+            left: px(covered.left),
         };
     }
     window.insets().effective()
@@ -170,7 +189,7 @@ pub(super) fn covered(window: &Window) -> Edges<Pixels> {
 /// Whether the keyboard is what covers the bottom.
 pub(super) fn keyboard_shown(window: &Window) -> bool {
     #[cfg(feature = "test-control")]
-    if let Some((_, _, keyboard)) = PRETENDED.get() {
+    if let Some((_, keyboard)) = PRETENDED.get() {
         return keyboard > 0.;
     }
     window.insets().ime.bottom > px(0.)

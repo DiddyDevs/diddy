@@ -483,6 +483,8 @@ impl RoomSettingsDialog {
         let shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
         let rows: Vec<AnyElement> = visible_pages(kind, crate::settings::get(cx).developer_tools)
             .into_iter()
+            // A phone lists the members of a room one tap before this, with the same filters.
+            .filter(|page| !(phone && kind == RoomKind::Room && *page == Page::Members))
             .map(|page| self.nav_row(page, page == shown, cx))
             .collect();
 

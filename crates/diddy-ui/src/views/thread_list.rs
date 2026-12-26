@@ -410,7 +410,7 @@ impl Render for ThreadList {
 
         v_flex()
             .w(drawer_width(
-                window.viewport_size().width.into(),
+                crate::views::phone::screen_width(window, cx),
                 PANEL_WIDTH,
             ))
             .h_full()

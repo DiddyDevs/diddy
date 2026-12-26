@@ -13,7 +13,9 @@ use gpui::{
     point, px,
 };
 
-use crate::components::{Alert, Avatar, Button, EmptyState, h_flex, icon, v_flex};
+use crate::components::{
+    Alert, Avatar, Button, EmptyState, SegmentedControl, h_flex, icon, v_flex,
+};
 use crate::icons::Icon;
 use crate::inbox_model::{
     InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, SortedInvites, bulk_confirmation, invite_badges,
@@ -281,6 +283,9 @@ impl InvitesView {
     }
 
     fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        if theme.cell.is_some() {
+            return self.render_segments(cx);
+        }
         let chips = InviteGroup::ALL.map(|group| {
             let selected = self.filter == group;
             let count = self.invites.count(group);
@@ -313,6 +318,30 @@ impl InvitesView {
         h_flex().flex_wrap().gap(px(8.)).children(chips)
     }
 
+    /// The filters as a phone switches between lists: one control across the screen.
+    fn render_segments(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let labels = InviteGroup::ALL
+            .iter()
+            .map(|group| match self.invites.count(*group) {
+                0 => SharedString::from(group.label()),
+                count => format!("{} ({count})", group.label()).into(),
+            })
+            .collect();
+        let selected = InviteGroup::ALL
+            .iter()
+            .position(|group| *group == self.filter)
+            .unwrap_or_default();
+        let this = cx.weak_entity();
+        h_flex().w_full().child(
+            SegmentedControl::new("invites-filter", labels, selected).on_select(
+                move |index, _, cx| {
+                    this.update(cx, |this, cx| this.set_filter(InviteGroup::ALL[index], cx))
+                        .ok();
+                },
+            ),
+        )
+    }
+
     fn render_card(
         &self,
         invite: &InviteSummary,
@@ -341,7 +370,7 @@ impl InvitesView {
             .seed(invite.room_id.clone())
             .tinted()
             .radius(radius::ROW)
-            .size(px(40.));
+            .size(px(if theme.cell.is_some() { 52. } else { 40. }));
         let avatar = if self.filter.shows_avatars() {
             avatar.image(invite.avatar_url.clone())
         } else {
@@ -423,13 +452,34 @@ impl InvitesView {
                                     })),
                             ),
                     )
-                    .child(
+                    .child(if theme.cell.is_some() {
+                        // As wide as the card together, the one to take last, by the thumb.
+                        let half = |button: Button| v_flex().flex_1().min_w_0().child(button);
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .child(half(
+                                Button::new(id("invite-decline"), diddy_i18n::t!("Decline"))
+                                    .secondary()
+                                    .large()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.decline(decline_id.clone(), cx)
+                                    })),
+                            ))
+                            .child(half(
+                                Button::new(id("invite-accept"), diddy_i18n::t!("Accept"))
+                                    .primary()
+                                    .large()
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.accept(accept_id.clone(), cx)
+                                    })),
+                            ))
+                    } else {
                         h_flex()
                             .flex_1()
                             .justify_end()
-                            .when(theme.cell.is_some(), |el| {
-                                el.flex_wrap().w_full().flex_none()
-                            })
                             .gap(px(8.))
                             .child(
                                 Button::new(id("invite-decline"), diddy_i18n::t!("Decline"))
@@ -446,8 +496,8 @@ impl InvitesView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.accept(accept_id.clone(), cx)
                                     })),
-                            ),
-                    ),
+                            )
+                    }),
             )
             .into_any_element()
     }

@@ -160,9 +160,16 @@ pub fn floating(
         .bottom_0()
         .left_0()
         .w_full()
+        .items_center()
         .children(veil)
-        .children(above)
-        .child(bar)
+        .child(
+            // In the middle of a phone on its side.
+            v_flex()
+                .w_full()
+                .max_w(px(crate::components::sheet::WIDEST))
+                .children(above)
+                .child(bar),
+        )
 }
 
 fn place_of_bar() -> gpui::Div {
@@ -300,7 +307,7 @@ const TILE: f32 = 48.;
 
 /// The spaces side by side over the channels of the one on screen, and at the end the ways to
 /// more of them.
-pub fn server_rail(cx: &mut Context<Sidebar>) -> AnyElement {
+pub fn server_rail(upright: bool, cx: &mut Context<Sidebar>) -> AnyElement {
     let theme = cx.theme().clone();
     let state = AppState::global(cx);
     let app = state.read(cx);
@@ -347,7 +354,7 @@ pub fn server_rail(cx: &mut Context<Sidebar>) -> AnyElement {
                 .rounded(px(20.))
                 .border_2()
                 .border_color(if selected {
-                    theme.foreground
+                    theme.primary
                 } else {
                     gpui::transparent_black()
                 })
@@ -372,17 +379,26 @@ pub fn server_rail(cx: &mut Context<Sidebar>) -> AnyElement {
             .rounded_full()
             .bg(theme.cell.unwrap_or(theme.surface_variant))
             .child(rounded_press_mark(px(TILE / 2.), theme.ghost_active))
-            .child(icon(glyph, px(22.)).color(theme.success))
+            .child(icon(glyph, px(22.)).color(theme.foreground))
     };
-    h_flex()
+    let rail = div()
         .id("space-rail")
+        .flex()
         .flex_none()
-        .w_full()
-        .h(px(72.))
-        .px(px(12.))
-        .gap(px(4.))
-        .overflow_x_scroll()
-        .children(tiles)
+        .items_center()
+        .gap(px(4.));
+    // Beside the rooms on a phone on its side, which has no height to give away.
+    let rail = if upright {
+        rail.flex_col()
+            .w(px(76.))
+            .h_full()
+            .pt(insets().top + px(6.))
+            .pb(tab_bar_room(cx))
+            .overflow_y_scroll()
+    } else {
+        rail.w_full().h(px(72.)).px(px(12.)).overflow_x_scroll()
+    };
+    rail.children(tiles)
         .child(
             round("spaces-add", Icon::Plus)
                 .on_click(cx.listener(|this, _, _, cx| this.open_space_menu(cx))),

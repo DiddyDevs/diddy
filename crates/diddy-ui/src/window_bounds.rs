@@ -34,6 +34,10 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
 }
 
 pub(crate) fn min_size() -> Size<Pixels> {
+    // A test makes it as low as a phone on its side.
+    if cfg!(feature = "test-control") {
+        return size(px(320.), px(320.));
+    }
     size(px(MIN_SIZE.0 as f32), px(MIN_SIZE.1 as f32))
 }
 
