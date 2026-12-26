@@ -240,7 +240,9 @@ pub fn switch_results(
         return switch_items(spaces.iter().map(Target::Space), spaces);
     }
     let wanted = |target: &Target<'_>| query.kind.is_none_or(|kind| target.kind() == kind);
-    let rooms = rooms.iter().map(Target::Room).filter(wanted);
+    // The new room of one that was replaced has the same name.
+    let rooms = rooms.iter().filter(|room| !room.is_replaced);
+    let rooms = rooms.map(Target::Room).filter(wanted);
     if query.text.is_empty() {
         return switch_items(rooms.take(RECENT_LIMIT), spaces);
     }
@@ -989,6 +991,7 @@ mod tests {
             is_favourite: false,
             is_call_room: false,
             is_closed: false,
+            is_replaced: false,
             latest: None,
         }
     }

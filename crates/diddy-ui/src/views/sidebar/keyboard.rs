@@ -65,7 +65,7 @@ impl Sidebar {
         let elsewhere = state
             .rooms
             .iter()
-            .filter(|room| !room.is_closed && Some(&room.id) != selected.as_ref())
+            .filter(|room| room.is_listed() && Some(&room.id) != selected.as_ref())
             .find(|room| !crate::rail::Unread::of(room).is_empty())
             .map(|room| room.id.clone());
         if let Some(room_id) = elsewhere {

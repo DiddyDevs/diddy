@@ -405,7 +405,7 @@ impl Workspace {
                 let matches = state
                     .rooms
                     .iter()
-                    .filter(|room| !room.is_direct)
+                    .filter(|room| !room.is_direct && !room.is_replaced)
                     .filter_map(|room| {
                         let rank = rank_room(room.title(), room.alias.as_deref(), &typed)?;
                         Some((rank, room))
