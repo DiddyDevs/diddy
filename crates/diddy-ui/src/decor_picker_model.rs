@@ -46,6 +46,17 @@ pub fn picker_copy(slot: Slot) -> PickerCopy {
     }
 }
 
+/// The value beside the name of a decoration in the phone settings.
+pub fn choice_value(decor: &Decorations, slot: Slot) -> &'static str {
+    let Some(id) = decor.selected(slot) else {
+        return diddy_i18n::t!("None");
+    };
+    slot.presets()
+        .into_iter()
+        .find_map(|(key, label)| (key == id).then_some(label))
+        .unwrap_or_else(|| diddy_i18n::t!("Custom"))
+}
+
 /// The line that says what is chosen: the preset's name, "None", or that it
 /// is an import.
 pub fn choice_line(decor: &Decorations, slot: Slot) -> String {
@@ -132,9 +143,11 @@ mod tests {
             "No profile effect chosen."
         );
         assert!(!can_clear(&decor, Slot::Effect));
+        assert_eq!(choice_value(&decor, Slot::Effect), "None");
 
         decor.select(Slot::Effect, Some("snow"));
         assert_eq!(choice_line(&decor, Slot::Effect), "Using Snow.");
+        assert_eq!(choice_value(&decor, Slot::Effect), "Snow");
         decor.select(Slot::Frame, Some("gold"));
         assert_eq!(choice_line(&decor, Slot::Frame), "Using Gold.");
         assert!(can_clear(&decor, Slot::Frame));
@@ -147,7 +160,9 @@ mod tests {
             choice_line(&decor, Slot::Nameplate),
             "Using your own nameplate."
         );
+        assert_eq!(choice_value(&decor, Slot::Nameplate), "Custom");
         decor.select(Slot::Nameplate, Some("nonsense"));
+        assert_eq!(choice_value(&decor, Slot::Nameplate), "Custom");
         assert_eq!(
             choice_line(&decor, Slot::Nameplate),
             "Using your own nameplate."

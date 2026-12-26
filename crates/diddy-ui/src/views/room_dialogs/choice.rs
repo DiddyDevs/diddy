@@ -1,5 +1,5 @@
 //! The parts the dialogs are made of: a labelled field, a row with a switch,
-//! and radio cards that sit side by side. A group of cards is one stop for
+//! and a group of choices. A group of cards is one stop for
 //! Tab; the arrows move inside it.
 
 use std::rc::Rc;
@@ -65,6 +65,9 @@ pub(in crate::views) fn switch_row(
         .py(px(8.))
         .rounded(radius::ROW)
         .bg(theme.surface_variant)
+        .when_some(theme.cell, |el, cell| {
+            el.bg(cell).rounded(px(18.)).px(px(16.)).py(px(12.))
+        })
         .child(
             v_flex()
                 .flex_1()
@@ -98,6 +101,7 @@ pub(super) fn radio_cards(
         handles.clone()
     });
     let theme = cx.theme().clone();
+    let phone = crate::state::on_phone(cx);
     let pick = Rc::new(pick);
     let cards = choices.into_iter().enumerate().map(|(ix, choice)| {
         let chosen = ix == selected;
@@ -131,6 +135,19 @@ pub(super) fn radio_cards(
                 theme.surface_variant_line
             })
             .bg(fill)
+            .when(phone, |el| {
+                el.flex_none()
+                    .w_full()
+                    .rounded(px(0.))
+                    .when(ix == 0, |el| el.rounded_t(px(14.)))
+                    .when(ix + 1 == count, |el| el.rounded_b(px(14.)))
+                    .border_0()
+                    .px(px(16.))
+                    .py(px(9.))
+                    .gap(px(2.))
+                    .bg(theme.cell.unwrap_or(theme.surface_variant))
+                    .when(ix > 0, |el| el.border_t_1().border_color(theme.border))
+            })
             .hover(move |el| el.bg(hover))
             .cursor_pointer()
             .child(
@@ -141,8 +158,13 @@ pub(super) fn radio_cards(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(!phone, |el| el.truncate())
+                            .when(phone, |el| el.text_size(fs(14.)).line_height(fs(19.)))
+                            .font_weight(if phone {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::SEMIBOLD
+                            })
                             .child(choice.title),
                     )
                     // Keeps its room when empty, so picking moves nothing.
@@ -155,6 +177,9 @@ pub(super) fn radio_cards(
                     .text_size(fs(font_size::CAPTION))
                     .line_height(fs(16.))
                     .text_color(theme.muted_foreground)
+                    .when(phone, |el| {
+                        el.pl(px(22.)).text_size(fs(12.)).line_height(fs(16.))
+                    })
                     .child(choice.text),
             )
             .on_click(move |_, window, cx| click(ix, window, cx))
@@ -174,6 +199,9 @@ pub(super) fn radio_cards(
         .flex_none()
         .items_stretch()
         .gap(px(8.))
+        .when(phone, |el| {
+            el.flex_col().gap_0().rounded(px(18.)).overflow_hidden()
+        })
         .children(cards)
 }
 

@@ -374,7 +374,8 @@ impl InvitesView {
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_w(px(280.))
+                            .when(theme.cell.is_none(), |el| el.min_w(px(280.)))
+                            .when(theme.cell.is_some(), |el| el.flex_none().w_full().min_w_0())
                             .gap(px(12.))
                             .items_start()
                             .child(avatar)
@@ -426,6 +427,9 @@ impl InvitesView {
                         h_flex()
                             .flex_1()
                             .justify_end()
+                            .when(theme.cell.is_some(), |el| {
+                                el.flex_wrap().w_full().flex_none()
+                            })
                             .gap(px(8.))
                             .child(
                                 Button::new(id("invite-decline"), diddy_i18n::t!("Decline"))

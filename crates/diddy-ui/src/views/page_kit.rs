@@ -8,11 +8,14 @@ use gpui::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, SharedString, Stateful, div, px,
 };
 
+use super::settings::cells::{RADIUS, pt};
 use super::sidebar::HEADER_HEIGHT;
+use crate::components::press::rounded_press_mark;
 use crate::components::{
     Avatar, Button, EmptyState, FieldFrame, TextInput, focus, h_flex, icon, skeleton, v_flex,
 };
 use crate::icons::Icon;
+use crate::phone_model::TOUCH_TARGET;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 /// The widest a page's column gets: lines stay short enough to read.
@@ -112,7 +115,10 @@ pub fn section_title(text: impl Into<SharedString>) -> Div {
 /// The surface the entries of a list sit on. Rows inside keep a little room
 /// to its edge, so their hover fill has round corners of its own.
 pub fn card(theme: &Theme) -> Div {
-    v_flex().rounded(radius::ROW).bg(theme.surface_variant)
+    match theme.cell {
+        Some(cell) => v_flex().rounded(px(RADIUS)).bg(cell),
+        None => v_flex().rounded(radius::ROW).bg(theme.surface_variant),
+    }
 }
 
 /// A [`card`] around [`list_row`]s.
@@ -132,6 +138,12 @@ pub fn list_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .rounded(radius::SMALL)
         .cursor_pointer()
         .hover(move |el| el.bg(hover));
+    let row = row.when(theme.cell.is_some(), |el| {
+        el.relative()
+            .min_h(px(TOUCH_TARGET))
+            .rounded(px(16.))
+            .child(rounded_press_mark(px(16.), theme.ghost_active))
+    });
     focus::control(row, theme)
 }
 
@@ -187,6 +199,14 @@ pub fn chip(
         .cursor_pointer()
         .when(!selected, |el| el.hover(move |el| el.bg(hover)))
         .child(label.into());
+    let chip = chip.when(theme.cell.is_some(), |el| {
+        el.relative()
+            .min_h(px(TOUCH_TARGET))
+            .border_0()
+            .bg(if selected { fill } else { theme.secondary })
+            .text_size(pt(15.))
+            .child(rounded_press_mark(px(22.), theme.ghost_active))
+    });
     focus::control(chip, theme)
 }
 
@@ -207,6 +227,13 @@ pub fn pill(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |el| el.bg(hover));
+    let pill = pill.when(theme.cell.is_some(), |el| {
+        el.relative()
+            .min_h(px(TOUCH_TARGET))
+            .text_size(pt(15.))
+            .max_w_full()
+            .child(rounded_press_mark(px(22.), theme.ghost_active))
+    });
     focus::control(pill, theme)
 }
 
@@ -217,6 +244,16 @@ pub fn search_field(
     trailing: Option<AnyElement>,
     theme: &Theme,
 ) -> FieldFrame {
+    if theme.cell.is_some() {
+        return FieldFrame::new(
+            input.clone(),
+            super::phone::search_field(theme)
+                .flex_none()
+                .pr(px(6.))
+                .child(div().flex_1().min_w_0().child(input.clone()))
+                .children(trailing),
+        );
+    }
     FieldFrame::new(
         input.clone(),
         h_flex()

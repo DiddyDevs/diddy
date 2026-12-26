@@ -2,8 +2,10 @@
 //! phone leaves out. A computer has one long page for each [`Page`]; a phone has short ones that
 //! lead to each other. Both draw the same rows (`rows.rs`), so a setting is described once.
 
+use crate::profile_editor_model::EditorTab;
 use diddy_audio::AppSound;
 use diddy_core::NotifyTarget;
+use diddy_core::profile_decor::Slot as DecorSlot;
 use diddy_core::settings::{CallDeviceKind, Settings, ThemeMode};
 use diddy_i18n::t_mark;
 
@@ -163,6 +165,9 @@ impl Setting {
 pub enum Screen {
     Root,
     Profile,
+    ProfileEdit(EditorTab),
+    ProfileDecor(DecorSlot),
+    ProfilePreview,
     Accounts,
     Devices,
     /// A device by its ID.
@@ -214,10 +219,20 @@ pub enum Screen {
 }
 
 impl Screen {
+    pub fn is_profile(&self) -> bool {
+        matches!(
+            self,
+            Self::Profile | Self::ProfileEdit(_) | Self::ProfileDecor(_) | Self::ProfilePreview
+        )
+    }
+
     pub fn title(&self) -> &'static str {
         diddy_i18n::text(match self {
             Self::Root => t_mark!("Settings"),
             Self::Profile => t_mark!("Profile"),
+            Self::ProfileEdit(tab) => return tab.phone_title(),
+            Self::ProfileDecor(slot) => return crate::decor_picker_model::picker_copy(*slot).title,
+            Self::ProfilePreview => t_mark!("Preview"),
             Self::Accounts => t_mark!("Accounts"),
             Self::Devices => t_mark!("Devices"),
             Self::Device(_) => t_mark!("Device"),
@@ -345,7 +360,9 @@ impl Screen {
                 ];
                 PARTS
             }
-            Self::Profile => &[Part::Own(Own::Profile)],
+            Self::Profile | Self::ProfileEdit(_) | Self::ProfileDecor(_) | Self::ProfilePreview => {
+                &[Part::Own(Own::Profile)]
+            }
             Self::Accounts => &[Part::Own(Own::Accounts), Part::Own(Own::Address)],
             Self::Devices => {
                 const PARTS: &[Part] = &[

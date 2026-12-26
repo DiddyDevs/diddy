@@ -26,6 +26,7 @@ pub(super) struct BadgeEditor {
 
 impl BadgeEditor {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let phone = crate::state::on_phone(cx);
         let mut input = |placeholder: &'static str| {
             let input = cx.new(|cx| {
                 TextInput::new(window, cx)
@@ -44,7 +45,11 @@ impl BadgeEditor {
             input
         };
         Self {
-            search: input(diddy_i18n::t!("Search by badge name or emoji")),
+            search: input(if phone {
+                diddy_i18n::t!("Search")
+            } else {
+                diddy_i18n::t!("Search by badge name or emoji")
+            }),
             name: input(diddy_i18n::t!("New badge name")),
             emoji: input(diddy_i18n::t!("Emoji (optional)")),
             color: input(diddy_i18n::t!("Colour, e.g. #7aa2f7")),
@@ -198,6 +203,19 @@ impl SettingsView {
                     })
                     .when(selected, |el| el.bg(theme.primary_container))
                     .text_size(fs(12.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.flex()
+                            .items_center()
+                            .min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .max_w_full()
+                            .text_size(super::pt(15.))
+                            .border_0()
+                            .bg(if selected {
+                                theme.primary_container
+                            } else {
+                                theme.foreground.opacity(0.06)
+                            })
+                    })
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.ghost_hover))
                     .child(label(badge))

@@ -36,7 +36,7 @@ pub fn member_detail(member: &MemberSummary, since: Option<&str>) -> String {
             "{{id}} · {{verb}} {{date}}",
             id = member.user_id,
             verb = verb,
-            date = date
+            date = date.replace(' ', "\u{a0}")
         ),
         None => member.user_id.clone(),
     }
@@ -142,6 +142,10 @@ mod tests {
         assert_eq!(
             member_detail(&banned, Some("3/4/2026")),
             "@bob:example.org · Banned 3/4/2026"
+        );
+        assert_eq!(
+            member_detail(&banned, Some("26 Dec 2026")),
+            "@bob:example.org · Banned 26\u{a0}Dec\u{a0}2026"
         );
         assert_eq!(member_detail(&banned, None), "@bob:example.org");
         assert_eq!(member_detail(&banned, Some("")), "@bob:example.org");

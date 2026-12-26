@@ -52,10 +52,10 @@ const DESKTOP: Shape = Shape {
     track: (40., 24.),
     knob: 18.,
 };
-/// The size of the switch of iOS.
+/// A compact track inside the phone touch target.
 const PHONE: Shape = Shape {
-    track: (51., 31.),
-    knob: 27.,
+    track: (44., 26.),
+    knob: 22.,
 };
 
 impl Shape {
@@ -104,14 +104,16 @@ impl RenderOnce for Toggle {
                 },
             )
         };
-        let control = div()
-            .id(self.id)
+        let track = div()
             .relative()
             .flex_none()
             .w(px(shape.track.0))
             .h(px(shape.track.1))
             .rounded_full()
             .bg(track)
+            .when(!phone && !self.disabled, |el| {
+                el.hover(move |el| el.bg(track_hover))
+            })
             .child(
                 div()
                     .absolute()
@@ -132,12 +134,19 @@ impl RenderOnce for Toggle {
                         |el, left| el.left(left),
                     ),
             );
+        let control = div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .flex_none()
+            .w(px(shape.track.0))
+            .when(phone, |el| el.min_h(px(crate::phone_model::TOUCH_TARGET)))
+            .child(track);
         if self.disabled {
             return control.opacity(0.5);
         }
         focus::control(control, theme)
             .cursor_pointer()
-            .hover(move |el| el.bg(track_hover))
             .when_some(self.on_change, |el, handler| {
                 el.on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();

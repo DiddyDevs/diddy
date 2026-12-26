@@ -86,7 +86,7 @@ fn input(
             .kind(FieldKind::Name)
             .placeholder(placeholder)
             .bare(true)
-            .text_size(13.)
+            .text_size(kit::field_size(cx))
     });
     cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
         InputEvent::PressEnter { .. } => this.save_role(cx),
@@ -193,22 +193,42 @@ impl RoomSettingsDialog {
                 }),
             )
         };
+        let phone = crate::state::on_phone(cx);
+        let apply_label = if phone {
+            diddy_i18n::t!("Save")
+        } else {
+            diddy_i18n::t!("Apply Changes")
+        };
         let apply = if self.busy.is_some() {
             let label = if self.busy == Some(RoomSetting::Permissions) {
                 diddy_i18n::t!("Applying…")
             } else {
-                diddy_i18n::t!("Apply Changes")
+                apply_label
             };
             disabled_button(cx, "room-permissions-apply", label, Tone::Primary)
         } else {
             button(
                 cx,
                 "room-permissions-apply",
-                diddy_i18n::t!("Apply Changes"),
+                apply_label,
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.apply_permissions(cx)),
             )
         };
+        if phone {
+            return Some(
+                h_flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(8.))
+                    .child(reset)
+                    .child(apply)
+                    .into_any_element(),
+            );
+        }
         let bar = h_flex()
             .flex_wrap()
             .px(px(16.))
@@ -675,14 +695,15 @@ fn dot(color: Option<&str>, size: gpui::Pixels, cx: &gpui::App) -> AnyElement {
 
 fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedString>) -> gpui::Div {
     h_flex()
-        .h(fs(28.))
+        .max_w_full()
+        .min_h(fs(28.))
         .px(px(10.))
         .gap(px(6.))
         .rounded(radius::SMALL)
         .bg(cx.theme().secondary)
         .text_size(fs(13.))
         .children(before)
-        .child(label.into())
+        .child(div().min_w_0().child(label.into()))
 }
 
 /// "Moderator (50)".

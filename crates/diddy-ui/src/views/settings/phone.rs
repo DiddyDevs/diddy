@@ -120,6 +120,9 @@ impl SettingsView {
     pub(super) fn push(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         // Nobody types into what is covered now.
         self.focus.focus(window, cx);
+        if screen.is_profile() {
+            self.profile.notice = None;
+        }
         self.phone.stack.push(screen.clone());
         phone::layers_changed();
         self.entered(&screen, window, cx);
@@ -129,6 +132,7 @@ impl SettingsView {
     fn entered(&mut self, screen: &Screen, window: &mut Window, cx: &mut Context<Self>) {
         match screen {
             Screen::Profile => self.refresh_profile(window, cx),
+            Screen::ProfileEdit(tab) => self.show_profile_tab(*tab, cx),
             Screen::Device(_) => self.leave_device(),
             Screen::Clip(_) => {
                 self.soundboard.cancel_edit();
@@ -148,7 +152,14 @@ impl SettingsView {
     /// Leaves the topmost page, which stays until it has slid out.
     pub(super) fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.phone.stack.back(Instant::now());
+        if self.screen() == Some(&Screen::Profile) && self.confirm_leaving_profile(cx) {
+            self.phone.stack.stay(Instant::now());
+        } else {
+            if self.screen().is_some_and(Screen::is_profile) {
+                self.profile.notice = None;
+            }
+            self.phone.stack.back(Instant::now());
+        }
         cx.notify();
     }
 
@@ -383,19 +394,26 @@ impl SettingsView {
                 this.update(cx, |this, cx| this.go_back(window, cx)).ok();
             })
             .unwrap_or_else(|| back.into_any_element());
-        let bar = cells::bar(back, (!root || scrolled).then(|| title.clone()), &theme);
+        let action = if screen.is_profile() && below == 0 {
+            self.profile_action(screen, window, cx)
+        } else {
+            None
+        };
+        let bar = cells::bar(
+            back,
+            (!root || scrolled).then(|| title.clone()),
+            action,
+            &theme,
+        );
         // What is typed stays above the keyboard.
         let insets = phone::insets();
         let page = v_flex()
             .size_full()
             .when(insets.keyboard, |el| el.pb(insets.bottom))
             .child(bar);
-        if *screen == Screen::Profile {
-            return page
-                .children(self.profile_page(window, cx))
-                .into_any_element();
-        }
-        let content = if root {
+        let content = if screen.is_profile() {
+            self.profile_page(Some(screen), window, cx)
+        } else if root {
             self.root_parts(title, window, cx)
         } else {
             self.parts(screen, window, cx)
@@ -405,7 +423,7 @@ impl SettingsView {
             .px(px(MARGIN))
             .pt(px(if root { 0. } else { 12. }))
             .pb(px(36.) + phone::home_indicator())
-            .gap(px(26.))
+            .gap(px(if screen.is_profile() { 14. } else { 20. }))
             .children(content);
         page.child(bounce(
             ("settings-page-ends", self.phone.stack.depth() - below),

@@ -58,13 +58,38 @@ pub struct MessageSearchView {
     filter: SearchFilter,
     list: SearchList,
     scroll: ScrollHandle,
-    /// Where the order menu is open.
-    order_menu: Option<Point<Pixels>>,
+    /// Only one menu can cover the results at a time.
+    menu: Option<(FilterMenu, Point<Pixels>)>,
     /// The "Select Rooms" popover, while open.
     picker: Option<RoomPicker>,
     /// The power tags of the rooms with results, for the colour of the
     /// senders' names; empty until a room's have loaded.
     senders: HashMap<String, RoomSenders>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FilterMenu {
+    Scope,
+    Order,
+}
+
+/// A room overrides Home and Global. Show the effective scope, even when
+/// some of the rooms selected earlier are no longer joined.
+fn scope_title(base: &str, global: bool, picked: &[(String, String)]) -> String {
+    match picked {
+        [] if global => diddy_i18n::t!("Global").to_owned(),
+        [] => base.to_owned(),
+        [(_, name)] => name.clone(),
+        many => format!("{} ({})", diddy_i18n::t!("Rooms"), many.len()),
+    }
+}
+
+fn sort_title(order: SearchOrder, phone: bool) -> &'static str {
+    if phone && order == SearchOrder::Recent {
+        diddy_i18n::t!("Newest")
+    } else {
+        order_label(order)
+    }
 }
 
 /// The rooms being picked before "Save" applies them.
@@ -121,7 +146,7 @@ impl MessageSearchView {
             filter,
             list: SearchList::default(),
             scroll: ScrollHandle::new(),
-            order_menu: None,
+            menu: None,
             picker: None,
             senders: HashMap::new(),
         };
@@ -138,7 +163,7 @@ impl MessageSearchView {
         };
         // Only written back once taken: writing runs the observers again.
         cx.set_global(PendingSearch(handoff));
-        self.order_menu = None;
+        self.menu = None;
         self.term
             .update(cx, |input, cx| input.set_value(&term, window, cx));
         self.term.focus_handle(cx).focus(window, cx);
@@ -255,7 +280,7 @@ impl MessageSearchView {
     }
 
     fn set_order(&mut self, order: SearchOrder, cx: &mut Context<Self>) {
-        self.order_menu = None;
+        self.menu = None;
         if self.filter.order != order {
             self.filter.order = order;
             self.refresh(cx);
@@ -315,7 +340,11 @@ impl MessageSearchView {
         let filled = !self.term.read(cx).value().is_empty() || !self.list.term().is_empty();
         let trailing = if filled {
             IconButton::new("message-search-clear", Icon::Cross, diddy_i18n::t!("Clear"))
-                .size(IconButtonSize::Small)
+                .size(if theme.cell.is_some() {
+                    IconButtonSize::Medium
+                } else {
+                    IconButtonSize::Small
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx)))
                 .into_any_element()
         } else {
@@ -338,6 +367,59 @@ impl MessageSearchView {
             .collect();
         let global = self.filter.global;
         let order = self.filter.order;
+        if let Some(cell) = theme.cell {
+            let scope = scope_title(&base, global, &picked);
+            let button = |id: &'static str, menu, glyph, title: String| {
+                h_flex()
+                    .id(id)
+                    .relative()
+                    .min_w_0()
+                    .min_h(px(crate::phone_model::TOUCH_TARGET))
+                    .gap(px(7.))
+                    .px(px(12.))
+                    .text_size(fs(13.))
+                    .text_color(theme.foreground)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(5.))
+                            .bottom(px(5.))
+                            .rounded(px(11.))
+                            .bg(cell)
+                            .child(crate::components::press::rounded_press_mark(
+                                px(11.),
+                                theme.ghost_active,
+                            )),
+                    )
+                    .child(icon(glyph, px(15.)).color(theme.muted_foreground))
+                    .child(div().min_w_0().truncate().child(title))
+                    .child(icon(Icon::ChevronBottom, px(14.)).color(theme.muted_foreground))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.menu = Some((menu, event.position()));
+                        cx.notify();
+                    }))
+            };
+            return h_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    button("search-scope", FilterMenu::Scope, Icon::Hash, scope)
+                        .flex_1()
+                        .justify_between(),
+                )
+                .child(
+                    button(
+                        "search-order",
+                        FilterMenu::Order,
+                        Icon::Sort,
+                        sort_title(order, true).to_owned(),
+                    )
+                    .max_w(gpui::relative(0.47)),
+                )
+                .into_any_element();
+        }
         // Picked rooms replace the base and Global.
         let none_picked = picked.is_empty();
         let room_chips = picked.into_iter().enumerate().map(|(index, (id, name))| {
@@ -399,7 +481,7 @@ impl MessageSearchView {
                     .child(order_label(order))
                     .child(icon(Icon::ChevronBottom, px(12.)))
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                        this.order_menu = Some(event.position());
+                        this.menu = Some((FilterMenu::Order, event.position()));
                         cx.notify();
                     })),
             )
@@ -574,6 +656,7 @@ impl MessageSearchView {
         };
         if self.list.hits().is_empty() {
             match self.list.status() {
+                SearchStatus::Idle if theme.cell.is_some() => return div().into_any_element(),
                 SearchStatus::Idle => {
                     return EmptyState::new(Icon::Search, diddy_i18n::t!("Search Messages"))
                         .text(diddy_i18n::t!(
@@ -632,23 +715,62 @@ impl MessageSearchView {
             .into_any_element()
     }
 
-    fn render_order_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
-        let position = self.order_menu?;
+    fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let (kind, position) = self.menu?;
         let view = cx.weak_entity();
         let menu = ContextMenu::new(position, move |_, cx| {
             view.update(cx, |this, cx| {
-                this.order_menu = None;
+                this.menu = None;
                 cx.notify();
             })
             .ok();
         });
         let mut menu = menu;
+        if kind == FilterMenu::Scope {
+            let state = self.state.read(cx);
+            let base = base_label(&self.filter.base, &state.spaces).to_owned();
+            let picked = self
+                .filter
+                .rooms
+                .iter()
+                .any(|id| state.rooms.iter().any(|room| room.id == *id));
+            for (global, label) in [(false, base), (true, diddy_i18n::t!("Global").to_owned())] {
+                menu = menu
+                    .item(
+                        label,
+                        None,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.filter.rooms.clear();
+                            this.filter.global = global;
+                            this.refresh(cx);
+                        }),
+                    )
+                    .checked(!picked && self.filter.global == global);
+            }
+            return Some(
+                menu.separator()
+                    .item_with_icon(
+                        diddy_i18n::t!("Select Rooms"),
+                        Icon::Filter,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_picker(position, window, cx)
+                        }),
+                    )
+                    .checked(picked),
+            );
+        }
         for order in [SearchOrder::Recent, SearchOrder::Relevance] {
             let view = cx.weak_entity();
             menu = menu
-                .item(order_label(order), None, false, move |_, _, cx| {
-                    view.update(cx, |this, cx| this.set_order(order, cx)).ok();
-                })
+                .item(
+                    sort_title(order, crate::state::on_phone(cx)),
+                    None,
+                    false,
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.set_order(order, cx)).ok();
+                    },
+                )
                 .checked(order == self.filter.order);
         }
         Some(menu)
@@ -675,6 +797,7 @@ impl MessageSearchView {
                 )
                 .flex_none()
                 .h(fs(36.))
+                .when(theme.cell.is_some(), |el| el.h_auto().min_h(px(50.)))
                 .py(px(0.))
                 .gap(px(8.))
                 .when(selected, |el| {
@@ -757,6 +880,8 @@ impl MessageSearchView {
             .child(
                 h_flex()
                     .justify_between()
+                    .flex_wrap()
+                    .gap(px(6.))
                     .flex_row_reverse()
                     .child(
                         Button::new(
@@ -831,7 +956,7 @@ impl Render for MessageSearchView {
             .gap(px(20.))
             .child(
                 v_flex()
-                    .gap(px(12.))
+                    .gap(px(if theme.cell.is_some() { 5. } else { 12. }))
                     .child(self.render_search_field(&theme, cx))
                     .child(self.render_filters(&theme, cx))
                     .child(
@@ -861,7 +986,26 @@ impl Render for MessageSearchView {
                     .track_scroll(&self.scroll)
                     .child(column),
             ))
-            .children(self.render_order_menu(cx))
+            .children(self.render_filter_menu(cx))
             .children(self.render_picker(&theme, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_scope_follows_the_rooms_being_searched() {
+        let rooms = [
+            ("!a".to_owned(), "Alpha".to_owned()),
+            ("!b".to_owned(), "Beta".to_owned()),
+        ];
+        assert_eq!(scope_title("Work", false, &[]), "Work");
+        assert_eq!(scope_title("Work", true, &[]), diddy_i18n::t!("Global"));
+        for global in [true, false] {
+            assert_eq!(scope_title("Work", global, &rooms[..1]), "Alpha");
+            assert!(scope_title("Work", global, &rooms).contains('2'));
+        }
     }
 }

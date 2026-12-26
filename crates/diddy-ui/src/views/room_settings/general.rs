@@ -59,7 +59,11 @@ impl GeneralState {
             name: input(RoomSetting::Name, diddy_i18n::t!("Room name"), window, cx),
             topic: input(
                 RoomSetting::Topic,
-                diddy_i18n::t!("What is this room about?"),
+                if crate::state::on_phone(cx) {
+                    diddy_i18n::t!("Topic (Optional)")
+                } else {
+                    diddy_i18n::t!("What is this room about?")
+                },
                 window,
                 cx,
             ),
@@ -122,7 +126,7 @@ fn input(
             .kind(FieldKind::Prose)
             .placeholder(placeholder)
             .bare(true)
-            .text_size(13.)
+            .text_size(kit::field_size(cx))
     });
     cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
         InputEvent::PressEnter { .. } => this.save_text(setting, cx),
@@ -158,6 +162,11 @@ impl RoomSettingsDialog {
                     Some(partner) => vec![partner_row(partner, cx)],
                     None => Vec::new(),
                 },
+                GeneralPart::Notifications if crate::state::on_phone(cx) => {
+                    let row = self.notifications_row(window, cx);
+                    sections.push(Section::Whole(kit::card(cx, vec![row])));
+                    continue;
+                }
                 GeneralPart::Notifications => vec![self.notifications_row(window, cx)],
                 GeneralPart::JoinRule => vec![self.join_rule_row(settings, is_space, window, cx)],
                 GeneralPart::History => vec![self.history_row(settings, window, cx)],
@@ -491,7 +500,10 @@ impl RoomSettingsDialog {
                             .min_w_0()
                             .child(kit::field(cx, input.clone())),
                     )
-                    .child(save)
+                    .when(
+                        !crate::state::on_phone(cx) || changed || self.busy == Some(setting),
+                        |el| el.child(save),
+                    )
                     .into_any_element()
             }
             _ => div()

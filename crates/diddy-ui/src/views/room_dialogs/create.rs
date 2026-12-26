@@ -662,9 +662,16 @@ impl RoomDialogs {
                 .gap(px(4.))
                 .px(px(10.))
                 .min_h(fs(28.))
+                .when(theme.cell.is_some(), |el| {
+                    el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                        .max_w_full()
+                        .text_size(fs(14.))
+                })
                 .rounded_full()
-                .text_size(fs(font_size::CAPTION))
-                .child(text)
+                .when(theme.cell.is_none(), |el| {
+                    el.text_size(fs(font_size::CAPTION))
+                })
+                .child(div().min_w_0().truncate().child(text))
         };
         let picked: Vec<_> = form
             .founders
@@ -689,9 +696,16 @@ impl RoomDialogs {
                     .id(SharedString::from(format!("create-suggest-{user_id}")))
                     .px(px(8.))
                     .min_h(fs(28.))
+                    .when(theme.cell.is_some(), |el| {
+                        el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .max_w_full()
+                            .text_size(fs(14.))
+                    })
                     .rounded(radius::CONTROL)
-                    .text_size(fs(font_size::CAPTION))
-                    .child(user_id);
+                    .when(theme.cell.is_none(), |el| {
+                        el.text_size(fs(font_size::CAPTION))
+                    })
+                    .child(div().min_w_0().truncate().child(user_id));
                 focus::control(row, theme)
                     .cursor_pointer()
                     .hover(move |el| el.bg(hover))
@@ -750,6 +764,11 @@ impl RoomDialogs {
                     .px(px(10.))
                     .min_w(px(32.))
                     .min_h(fs(28.))
+                    .when(theme.cell.is_some(), |el| {
+                        el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .max_w_full()
+                            .text_size(fs(14.))
+                    })
                     .rounded(radius::SMALL)
                     .border_1()
                     .border_color(if selected {
@@ -757,7 +776,13 @@ impl RoomDialogs {
                     } else {
                         theme.surface_variant_line
                     })
-                    .text_size(fs(font_size::CAPTION))
+                    .when(theme.cell.is_none(), |el| {
+                        el.text_size(fs(font_size::CAPTION))
+                    })
+                    .when(theme.cell.is_some(), |el| {
+                        el.min_w(px(crate::phone_model::TOUCH_TARGET))
+                            .rounded(px(12.))
+                    })
                     .child(version.clone());
                 focus::control(chip, theme)
                     .cursor_pointer()

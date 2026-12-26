@@ -1965,6 +1965,10 @@ impl Render for TextInput {
                     .focus(|style| style.border_color(theme.ring))
                     .when(!multiline, |el| el.h(fs(36.)))
                     .when(multiline, |el| el.min_h(fs(36.)).py(px(7.)))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .rounded(px(12.))
+                    })
             })
             .when(self.bare, |el| {
                 el.when(!multiline, |el| el.h(fs(48.)))
@@ -1975,6 +1979,9 @@ impl Render for TextInput {
             })
             .map(|el| match self.text_size {
                 Some(size) => el.text_size(fs(size)),
+                None if !self.bare && !multiline && crate::state::on_phone(cx) => {
+                    el.text_size(fs(16.))
+                }
                 None => el.text_sm(),
             })
             .when(multiline, |el| {

@@ -580,7 +580,7 @@ impl Render for RoomSettingsDialog {
         let phone = self.state.read(cx).phone;
         let column = v_flex()
             .gap(px(24.))
-            .pt(px(24.))
+            .pt(px(if phone { 12. } else { 24. }))
             .pb(px(64.) + phone::insets().bottom)
             .children(sections);
         let page = div()

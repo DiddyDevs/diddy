@@ -446,7 +446,7 @@ impl SettingsView {
             }
             // The next one leaves a field, and the one after closes.
             "escape" if !self.focus.is_focused(window) => self.focus.focus(window, cx),
-            "escape" => self.close(cx),
+            "escape" => self.go_back(window, cx),
             // "/" jumps to the search field, unless something else is being typed in.
             "/" if !self.appearance_only && !modified && self.focus.is_focused(window) => {
                 self.search.focus_handle(cx).focus(window, cx);
@@ -682,7 +682,7 @@ impl SettingsView {
             Page::Notifications => (self.notifications_page(window, cx), vec![]),
             Page::Calls => (self.calls_page(window, cx), vec![]),
             Page::Privacy => (self.privacy_page(window, cx), vec![]),
-            Page::Profile => (self.profile_page(window, cx), self.profile_header(cx)),
+            Page::Profile => (self.profile_page(None, window, cx), self.profile_header(cx)),
             Page::Account => (self.account_page(window, cx), vec![]),
             Page::Devices => (self.devices_page(window, cx), vec![]),
             Page::Emojis => (self.emojis_page(window, cx), vec![]),

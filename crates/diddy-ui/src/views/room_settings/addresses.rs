@@ -36,7 +36,7 @@ impl AddressesState {
             TextInput::new(window, cx)
                 .placeholder("name")
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe_in(
             &input,

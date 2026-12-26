@@ -24,11 +24,11 @@ use crate::theme::{ActiveTheme as _, Theme};
 use crate::views::phone;
 
 /// The corners of a card.
-pub const RADIUS: f32 = 22.;
+pub const RADIUS: f32 = 15.;
 /// From the edge of the screen to a card, and from a card's edge to its text.
 pub const MARGIN: f32 = 16.;
 /// The side of a sign, and where the text after it starts.
-const SIGN: f32 = 29.;
+pub(super) const SIGN: f32 = 25.;
 const AFTER_SIGN: f32 = MARGIN + SIGN + 13.;
 
 /// A text size of iOS in points, which the "Text Size" setting scales. A message is 16 points on
@@ -173,13 +173,13 @@ impl Cell {
             .relative()
             .w_full()
             .min_h(px(if self.sign.is_some() || self.picture.is_some() {
-                52.
+                46.
             } else {
                 TOUCH_TARGET
             }))
             .px(px(MARGIN))
-            .text_size(pt(17.))
-            .line_height(pt(22.))
+            .text_size(pt(15.5))
+            .line_height(pt(20.))
             .when(press.is_some(), |el| el.child(press_mark(theme)))
             .when_some(press, |el, press| {
                 el.on_click(move |event, window, cx| {
@@ -248,7 +248,7 @@ impl Cell {
                             .py(px(if self.detail.is_some() || value_below.is_some() {
                                 8.
                             } else {
-                                11.
+                                9.
                             }))
                             .gap(px(1.))
                             .child(
@@ -668,7 +668,12 @@ pub fn slider(
 const BAR: f32 = 48.;
 
 /// The bar over a page: the way back, and the title in the middle once `shown`.
-pub fn bar(back: impl IntoElement, title: Option<SharedString>, theme: &Theme) -> gpui::Div {
+pub fn bar(
+    back: impl IntoElement,
+    title: Option<SharedString>,
+    action: Option<AnyElement>,
+    theme: &Theme,
+) -> gpui::Div {
     const SIDE: f32 = 52.;
     let top = phone::insets().top;
     h_flex()
@@ -687,12 +692,18 @@ pub fn bar(back: impl IntoElement, title: Option<SharedString>, theme: &Theme) -
                 .min_w_0()
                 .truncate()
                 .text_center()
-                .text_size(px(17.))
-                .line_height(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(16.))
+                .line_height(px(21.))
+                .font_weight(FontWeight::MEDIUM)
                 .children(title),
         )
-        .child(div().flex_none().w(px(SIDE)))
+        .child(
+            h_flex()
+                .flex_none()
+                .justify_end()
+                .w(px(SIDE))
+                .children(action),
+        )
 }
 
 #[cfg(test)]

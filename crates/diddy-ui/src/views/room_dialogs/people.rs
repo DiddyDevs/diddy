@@ -253,6 +253,9 @@ impl Render for PeoplePicker {
                     .flex_none()
                     .max_w(px(220.))
                     .min_h(fs(28.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                    })
                     .pl(px(4.))
                     .pr(px(8.))
                     .gap(px(6.))

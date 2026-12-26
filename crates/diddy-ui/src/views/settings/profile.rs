@@ -1,5 +1,6 @@
 mod badges;
 mod decor;
+mod mobile;
 
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ use gpui::{
 use self::decor::Crop;
 use super::cells::{self, Cell, Cells, pt};
 use super::kit::{self, Tone, button, disabled_button, fs};
-use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView, search};
+use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView, layout::Screen, search};
 use crate::components::{
     Avatar, Button, IconButton, InputEvent, STATUS_OPTIONS, Spinner, TextInput, focus, h_flex,
     icon, v_flex,
@@ -157,7 +158,8 @@ pub struct ProfileState {
     saving: bool,
     pub(super) error: Option<SharedString>,
     /// Saved, but with something the user should know.
-    notice: Option<SharedString>,
+    pub(super) notice: Option<SharedString>,
+    picture_menu: bool,
 }
 
 fn input(
@@ -254,6 +256,7 @@ impl ProfileState {
             saving: false,
             error: None,
             notice: None,
+            picture_menu: false,
         }
     }
 
@@ -264,6 +267,7 @@ impl ProfileState {
         self.data_rooms.clear();
         self.error = None;
         self.notice = None;
+        self.picture_menu = false;
         self.avatar = Picture::Keep;
         self.banner = Picture::Keep;
         self.decor = Decorations::default();
@@ -342,8 +346,7 @@ impl ProfileState {
     }
 }
 
-/// A section card of the editor (`SettingsCard`): 24 px padding, 16 px on a
-/// compact page.
+/// Insets for a profile section on phones, compact windows and wide windows.
 fn panel(cx: &App, compact: bool) -> gpui::Div {
     let theme = cx.theme();
     let card = v_flex()
@@ -353,7 +356,7 @@ fn panel(cx: &App, compact: bool) -> gpui::Div {
         .gap(px(16.))
         .bg(kit::card_fill(theme));
     if crate::state::on_phone(cx) {
-        return card.rounded(px(cells::RADIUS));
+        return card.p(px(14.)).gap(px(12.)).rounded(px(cells::RADIUS));
     }
     card.rounded(radius::CARD)
         .border_1()
@@ -381,9 +384,9 @@ fn heading_with(
             .gap(px(2.))
             .child(
                 div()
-                    .text_size(pt(17.))
-                    .line_height(pt(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(pt(15.))
+                    .line_height(pt(20.))
+                    .font_weight(FontWeight::MEDIUM)
                     .child(title.to_owned()),
             )
             .child(
@@ -507,17 +510,36 @@ fn counter((count, over): (String, bool), theme: &Theme) -> AnyElement {
 }
 
 /// A field that is a switch, which stays at the end of its line on a phone.
-fn switch_field(cx: &App, label: &'static str, switch: AnyElement, compact: bool) -> AnyElement {
+fn switch_field(
+    cx: &App,
+    label: &'static str,
+    hint: Option<&'static str>,
+    switch: AnyElement,
+    compact: bool,
+) -> AnyElement {
     if !crate::state::on_phone(cx) {
-        return field_row(cx, label, None, switch, compact);
+        return field_row(cx, label, hint, switch, compact);
     }
     h_flex()
         .w_full()
+        .gap(px(12.))
         .min_h(px(TOUCH_TARGET))
-        .justify_between()
-        .text_size(pt(17.))
-        .line_height(pt(22.))
-        .child(label)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .text_size(pt(17.))
+                .line_height(pt(22.))
+                .child(label)
+                .children(hint.map(|text| {
+                    div()
+                        .text_size(pt(13.))
+                        .line_height(pt(18.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text)
+                })),
+        )
         .child(switch)
         .into_any_element()
 }
@@ -725,6 +747,9 @@ impl SettingsView {
             Ok(update) => update,
             Err(message) => {
                 self.profile.error = Some(message.into());
+                if let Some(scroll) = self.page_scroll() {
+                    scroll.set_offset(Default::default());
+                }
                 cx.notify();
                 return;
             }
@@ -767,6 +792,9 @@ impl SettingsView {
                     }
                     Err(err) => {
                         this.profile.error = Some(format!("{err:#}").into());
+                        if let Some(scroll) = this.page_scroll() {
+                            scroll.set_offset(Default::default());
+                        }
                         // Part of the change may have gone through.
                         this.load_profile(false, window, cx);
                     }
@@ -1052,39 +1080,6 @@ impl SettingsView {
         buttons
     }
 
-    /// What the header of a computer has, at the end of a phone's page.
-    fn transfer_cells(&self, cx: &mut Context<Self>) -> Cells {
-        let theme = cx.theme().clone();
-        let busy = self.profile.saving;
-        let mut cells = Cells::new();
-        if busy {
-            return cells;
-        }
-        cells = cells
-            .cell(
-                Cell::new("profile-export", diddy_i18n::t!("Export"))
-                    .color(theme.primary)
-                    .on_press(
-                        cx.listener(|this, _, window, cx| this.export_profile_file(window, cx)),
-                    ),
-            )
-            .cell(
-                Cell::new("profile-import", diddy_i18n::t!("Import"))
-                    .color(theme.primary)
-                    .on_press(
-                        cx.listener(|this, _, window, cx| this.import_profile_file(window, cx)),
-                    ),
-            );
-        if !self.profile.form(cx).is_default() {
-            cells = cells.cell(
-                Cell::new("profile-reset", diddy_i18n::t!("Reset to Default"))
-                    .color(theme.danger)
-                    .on_press(cx.listener(|this, _, window, cx| this.reset_profile(window, cx))),
-            );
-        }
-        cells
-    }
-
     /// The card that sets up sharing, while there is no room for profile
     /// cards yet.
     fn share_setup(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1186,12 +1181,13 @@ impl SettingsView {
     /// The cards of the open tab.
     fn tab_cards(
         &self,
+        tab: EditorTab,
         stored: &UserProfile,
         compact: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        match self.profile.tab {
+        match tab {
             EditorTab::Identity => self.identity_cards(stored, compact, window, cx),
             EditorTab::Card => self.card_cards(stored, compact, cx),
             EditorTab::Avatar => self.avatar_cards(stored, compact, cx),
@@ -1357,7 +1353,7 @@ impl SettingsView {
                 card_theme,
                 compact,
             ))
-            .child(field_row(
+            .child(switch_field(
                 cx,
                 diddy_i18n::t!("Glass effect"),
                 Some(diddy_i18n::t!(
@@ -1366,7 +1362,7 @@ impl SettingsView {
                 glass,
                 compact,
             ))
-            .child(field_row(
+            .child(switch_field(
                 cx,
                 diddy_i18n::t!("Calm card"),
                 Some(diddy_i18n::t!("No hover animations.")),
@@ -1560,7 +1556,7 @@ impl SettingsView {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .h(px(96.))
+                .h(px(if crate::state::on_phone(cx) { 64. } else { 96. }))
                 .px(px(12.))
                 .items_center()
                 .justify_center()
@@ -1571,8 +1567,8 @@ impl SettingsView {
                     div()
                         .max_w_full()
                         .truncate()
-                        .text_size(fs(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(fs(if crate::state::on_phone(cx) { 17. } else { 22. }))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(styled_name(
                             preview.name().to_owned(),
                             &style,
@@ -1590,29 +1586,34 @@ impl SettingsView {
             .child(sample(Theme::light(None), diddy_i18n::t!("Light")))
             .child(sample(Theme::dark(None), diddy_i18n::t!("Dark")))
             .into_any_element();
-        let name_card = panel(cx, compact)
-            .child(heading(
-                cx,
-                Icon::Eye,
-                diddy_i18n::t!("Display name"),
-                diddy_i18n::t!("How your name looks to others, in light and dark."),
-            ))
-            .child(samples)
-            .child(field_row(
-                cx,
-                diddy_i18n::t!("Display name"),
-                None,
-                kit::field(cx, self.profile.name.clone()),
-                compact,
-            ))
-            .child(field_row(
-                cx,
-                diddy_i18n::t!("Pronouns"),
-                Some(diddy_i18n::t!("Shown next to your name on the card.")),
-                kit::field(cx, self.profile.pronouns.clone()),
-                compact,
-            ))
-            .into_any_element();
+        let phone = crate::state::on_phone(cx);
+        let name_card = if phone {
+            samples
+        } else {
+            panel(cx, compact)
+                .child(heading(
+                    cx,
+                    Icon::Eye,
+                    diddy_i18n::t!("Display name"),
+                    diddy_i18n::t!("How your name looks to others, in light and dark."),
+                ))
+                .child(samples)
+                .child(field_row(
+                    cx,
+                    diddy_i18n::t!("Display name"),
+                    None,
+                    kit::field(cx, self.profile.name.clone()),
+                    compact,
+                ))
+                .child(field_row(
+                    cx,
+                    diddy_i18n::t!("Pronouns"),
+                    Some(diddy_i18n::t!("Shown next to your name on the card.")),
+                    kit::field(cx, self.profile.pronouns.clone()),
+                    compact,
+                ))
+                .into_any_element()
+        };
 
         // Name style: font, effect, bold, italic.
         let style = self.profile.style.clone();
@@ -1662,12 +1663,14 @@ impl SettingsView {
         let bold = toggle(cx, "name-bold", style.bold, true);
         let italic = toggle(cx, "name-italic", style.italic, false);
         let style_card = panel(cx, compact)
-            .child(heading(
-                cx,
-                Icon::Alphabet,
-                diddy_i18n::t!("Name style"),
-                diddy_i18n::t!("Font, effect and weight of your name."),
-            ))
+            .when(!phone, |el| {
+                el.child(heading(
+                    cx,
+                    Icon::Alphabet,
+                    diddy_i18n::t!("Name style"),
+                    diddy_i18n::t!("Font, effect and weight of your name."),
+                ))
+            })
             .child(field_row(cx, diddy_i18n::t!("Font"), None, font, compact))
             .child(field_row(
                 cx,
@@ -1676,8 +1679,20 @@ impl SettingsView {
                 div().max_w_full().child(effects).into_any_element(),
                 compact,
             ))
-            .child(switch_field(cx, diddy_i18n::t!("Bold"), bold, compact))
-            .child(switch_field(cx, diddy_i18n::t!("Italic"), italic, compact))
+            .child(switch_field(
+                cx,
+                diddy_i18n::t!("Bold"),
+                None,
+                bold,
+                compact,
+            ))
+            .child(switch_field(
+                cx,
+                diddy_i18n::t!("Italic"),
+                None,
+                italic,
+                compact,
+            ))
             .into_any_element();
 
         // Name colour: a solid colour or a gradient.
@@ -2047,7 +2062,13 @@ impl SettingsView {
                     diddy_i18n::t!("The picture across the top of your profile card."),
                 ))
                 .child(banner)
-                .child(h_flex().gap(px(8.)).child(choose).children(remove))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(choose)
+                        .children(remove),
+                )
                 .child(kit::hint(
                     cx,
                     diddy_i18n::t!("A wide picture works best; it is cropped to fit. Up to 8 MB."),
@@ -2056,16 +2077,10 @@ impl SettingsView {
         ]
     }
 
-    /// The Avatar tab: the profile picture.
-    fn avatar_cards(
-        &self,
-        stored: &UserProfile,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn avatar_picture(&self, stored: &UserProfile, size: f32) -> (AnyElement, bool) {
         let avatar = match &self.profile.avatar {
             Picture::Replace(picked) => img(ImageSource::from(picked.preview.clone()))
-                .size(px(96.))
+                .size(px(size))
                 .rounded_full()
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
@@ -2077,7 +2092,7 @@ impl SettingsView {
                         .clone()
                         .filter(|_| matches!(edit, Picture::Keep)),
                 )
-                .size(px(96.))
+                .size(px(size))
                 .into_any_element(),
         };
         let has_avatar = match &self.profile.avatar {
@@ -2085,6 +2100,16 @@ impl SettingsView {
             Picture::Remove => false,
             Picture::Replace(_) => true,
         };
+        (avatar, has_avatar)
+    }
+
+    fn avatar_cards(
+        &self,
+        stored: &UserProfile,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (avatar, has_avatar) = self.avatar_picture(stored, 96.);
         let choose = button(
             cx,
             "pick-avatar",
@@ -2153,19 +2178,24 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
-        let bio = panel(cx, compact)
-            .child(heading(
-                cx,
-                Icon::Message,
-                diddy_i18n::t!("Bio"),
-                diddy_i18n::t!("A few words on your card, under your name."),
-            ))
-            .child(kit::field(cx, self.profile.bio.clone()))
-            .child(counter(
-                bio_count(self.profile.bio.read(cx).value()),
-                &theme,
-            ))
-            .into_any_element();
+        let mut cards = Vec::new();
+        if !crate::state::on_phone(cx) {
+            cards.push(
+                panel(cx, compact)
+                    .child(heading(
+                        cx,
+                        Icon::Message,
+                        diddy_i18n::t!("Bio"),
+                        diddy_i18n::t!("A few words on your card, under your name."),
+                    ))
+                    .child(kit::field(cx, self.profile.bio.clone()))
+                    .child(counter(
+                        bio_count(self.profile.bio.read(cx).value()),
+                        &theme,
+                    ))
+                    .into_any_element(),
+            );
+        }
         let facts = panel(cx, compact)
             .child(heading(
                 cx,
@@ -2261,7 +2291,14 @@ impl SettingsView {
                         .into_any_element()
                     } else {
                         // Keeps the fields aligned.
-                        div().flex_none().size(px(32.)).into_any_element()
+                        div()
+                            .flex_none()
+                            .size(px(if crate::state::on_phone(cx) {
+                                TOUCH_TARGET
+                            } else {
+                                32.
+                            }))
+                            .into_any_element()
                     })
                     .into_any_element()
             })
@@ -2313,6 +2350,17 @@ impl SettingsView {
                     .border_color(if shown { theme.primary } else { theme.border })
                     .when(shown, |el| el.bg(theme.primary_container))
                     .text_size(fs(12.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.min_h(px(TOUCH_TARGET))
+                            .max_w_full()
+                            .text_size(pt(15.))
+                            .border_0()
+                            .bg(if shown {
+                                theme.primary_container
+                            } else {
+                                theme.foreground.opacity(0.06)
+                            })
+                    })
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.ghost_hover))
                     .when(shown, |el| el.child(icon(Icon::Check, px(12.))))
@@ -2334,7 +2382,7 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let mut cards = vec![bio, facts, interests, activity, links];
+        cards.extend([facts, interests, activity, links]);
         if !chips.is_empty() {
             cards.push(
                 panel(cx, compact)
@@ -2358,6 +2406,7 @@ impl SettingsView {
         &self,
         stored: &UserProfile,
         compact: bool,
+        phone_width: Option<f32>,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<f64>) {
         let theme = cx.theme().clone();
@@ -2379,6 +2428,41 @@ impl SettingsView {
         let large = target == PreviewTarget::Window;
         let look = card_theme(Some(&preview), cx);
         let surface = card_surface(&look);
+        let labels: Vec<&str> = PreviewTarget::ALL.iter().map(|t| t.label()).collect();
+        let selected = PreviewTarget::ALL
+            .iter()
+            .position(|t| *t == target)
+            .unwrap_or(0);
+        let pick = Self::index_handler(cx, |this, index, cx| {
+            this.profile.preview = PreviewTarget::ALL[index];
+            cx.notify();
+        });
+        let switch = kit::segmented(cx, "profile-preview-target", &labels, selected, pick);
+        let diddy = preview.diddy.as_ref();
+        let frame = profile_frame(diddy);
+        let effect = profile_effect(diddy);
+        let preferred = if large { LARGE_CARD_WIDTH } else { CARD_WIDTH };
+        let mut width = phone_width.unwrap_or(preferred).min(preferred);
+        if let Some(frame) = &frame {
+            // The column minus the panel's and the stage's padding and borders.
+            let available = if phone_width.is_none()
+                && self
+                    .profile
+                    .page_layout
+                    .is_some_and(|mode| mode.two_columns)
+            {
+                PREVIEW_COLUMN - 2. * 25. - 2. * 13.
+            } else {
+                width
+            };
+            width = fit_card_width(width, available, frame.geometry());
+        }
+        let elapsed = self.profile.preview_opened.elapsed().as_secs_f64() * 1000.;
+        let overlay = effect
+            .as_ref()
+            .map(|effect| effect_overlay(effect, width, elapsed, cx.entity_id(), cx));
+        let next_change = overlay.as_ref().and_then(|overlay| overlay.next_change_in);
+        let mut overlay = overlay.map(|overlay| overlay.element);
         let card = card_body(
             CardData {
                 user_id: &stored.user_id,
@@ -2396,38 +2480,16 @@ impl SettingsView {
             },
             CardParts {
                 large,
+                banner_effect: if phone_width.is_some() {
+                    overlay.take()
+                } else {
+                    None
+                },
                 ..CardParts::default()
             },
             cx.entity_id(),
             cx,
         );
-        let labels: Vec<&str> = PreviewTarget::ALL.iter().map(|t| t.label()).collect();
-        let selected = PreviewTarget::ALL
-            .iter()
-            .position(|t| *t == target)
-            .unwrap_or(0);
-        let pick = Self::index_handler(cx, |this, index, cx| {
-            this.profile.preview = PreviewTarget::ALL[index];
-            cx.notify();
-        });
-        let switch = kit::segmented(cx, "profile-preview-target", &labels, selected, pick);
-        let diddy = preview.diddy.as_ref();
-        let frame = profile_frame(diddy);
-        let effect = profile_effect(diddy);
-        let mut width = if large { LARGE_CARD_WIDTH } else { CARD_WIDTH };
-        if let Some(frame) = &frame {
-            // The column minus the panel's and the stage's padding and borders.
-            let available = if self
-                .profile
-                .page_layout
-                .is_some_and(|mode| mode.two_columns)
-            {
-                PREVIEW_COLUMN - 2. * 25. - 2. * 13.
-            } else {
-                width
-            };
-            width = fit_card_width(width, available, frame.geometry());
-        }
         let card_box = div()
             .w_full()
             .overflow_hidden()
@@ -2447,31 +2509,18 @@ impl SettingsView {
             .bg(surface)
             .text_color(look.foreground)
             .child(card);
-        let elapsed = self.profile.preview_opened.elapsed().as_secs_f64() * 1000.;
-        let overlay = effect
-            .as_ref()
-            .map(|effect| effect_overlay(effect, width, elapsed, cx.entity_id(), cx));
-        let next_change = overlay.as_ref().and_then(|overlay| overlay.next_change_in);
         let mut shown = div()
             .relative()
             .flex_none()
             .w(px(width))
             .max_w_full()
             .child(card_box)
-            .children(overlay.map(|overlay| overlay.element))
+            .children(overlay)
             .into_any_element();
         if let Some(frame) = &frame {
             shown = framed(shown, frame, width, cx.entity_id(), cx);
         }
-        let stage = h_flex()
-            .w_full()
-            .justify_center()
-            .p(px(if compact { 8. } else { 12. }))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .child(shown);
+        let stage = h_flex().w_full().justify_center().child(shown);
         // How a row in the member list looks with the nameplate.
         let plate = nameplate_of(Some(&preview), cx).map(|layers| {
             let background = theme.background;
@@ -2492,14 +2541,11 @@ impl SettingsView {
                     cx.entity_id(),
                     cx,
                 ))
-                .child(
-                    Avatar::new(name.clone())
-                        .seed(stored.user_id.clone())
-                        .image(stored.avatar_url.clone())
-                        .size(px(28.)),
-                )
+                .child(self.avatar_picture(&preview, 28.).0)
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(fs(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(SharedString::from(name.clone())),
@@ -2513,6 +2559,23 @@ impl SettingsView {
                 ))
                 .child(row)
         });
+        if phone_width.is_some() {
+            return (
+                v_flex()
+                    .gap(px(18.))
+                    .child(switch)
+                    .child(stage)
+                    .children(plate)
+                    .into_any_element(),
+                next_change,
+            );
+        }
+        let stage = stage
+            .p(px(if compact { 8. } else { 12. }))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background);
         let panel = panel(cx, compact)
             .child(heading_with(
                 cx,
@@ -2543,41 +2606,20 @@ impl SettingsView {
     /// onto further lines where there is no room for all.
     fn tab_strip(&self, changed: &[EditorTab], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let phone = self.state.read(cx).phone;
         h_flex()
             .id("profile-tabs")
-            .map(|el| {
-                if phone {
-                    // One line, up to the edges of the screen.
-                    el.mx(px(-cells::MARGIN))
-                        .px(px(cells::MARGIN))
-                        .overflow_x_scroll()
-                        // A swipe up the page is not one along the tabs.
-                        .restrict_scroll_to_axis()
-                } else {
-                    el.w_full().flex_wrap()
-                }
-            })
+            .w_full()
+            .flex_wrap()
             .gap(px(4.))
             .children(EditorTab::ALL.into_iter().enumerate().map(|(index, tab)| {
                 let selected = tab == self.profile.tab;
                 let tile = div()
                     .id(("profile-tab", index))
-                    .map(|el| {
-                        if phone {
-                            el.h(px(TOUCH_TARGET))
-                                .flex_none()
-                                .px(px(16.))
-                                .rounded_full()
-                                .text_size(pt(15.))
-                        } else {
-                            el.h(fs(32.))
-                                .px(px(12.))
-                                .rounded(radius::CONTROL)
-                                .text_size(fs(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                        }
-                    })
+                    .h(fs(32.))
+                    .px(px(12.))
+                    .rounded(radius::CONTROL)
+                    .text_size(fs(13.))
+                    .font_weight(FontWeight::MEDIUM)
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2594,7 +2636,7 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn show_profile_tab(&mut self, tab: EditorTab, cx: &mut Context<Self>) {
+    pub(super) fn show_profile_tab(&mut self, tab: EditorTab, cx: &mut Context<Self>) {
         self.profile.tab = tab;
         if tab == EditorTab::About {
             self.load_badges(cx);
@@ -2700,6 +2742,7 @@ impl SettingsView {
 
     pub(super) fn profile_page(
         &mut self,
+        screen: Option<&Screen>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -2739,14 +2782,14 @@ impl SettingsView {
             Some(Ok(stored)) => stored.clone(),
         };
 
+        if let Some(screen) = screen {
+            return self.phone_profile(screen, &stored, window, cx);
+        }
+
         // The page's own width: the window less the sheet's inset and the
         // page list.
         let window_width = f32::from(window.viewport_size().width);
-        let beside = if self.state.read(cx).phone {
-            0.
-        } else {
-            2. * SHEET_INSET + SIDEBAR_WIDTH
-        };
+        let beside = 2. * SHEET_INSET + SIDEBAR_WIDTH;
         let page_width = (window_width - beside).min(PAGE_MAX_WIDTH);
         let mode = sticky_editor_layout(page_width, self.profile.page_layout);
         self.profile.page_layout = Some(mode);
@@ -2770,25 +2813,18 @@ impl SettingsView {
         if let Some(notice) = self.profile.notice.clone() {
             editor.push(kit::hint(cx, notice));
         }
-        editor.extend(self.tab_cards(&stored, compact, window, cx));
+        editor.extend(self.tab_cards(self.profile.tab, &stored, compact, window, cx));
 
-        let (preview_card, effect_change) = self.preview_panel(&stored, compact, cx);
+        let (preview_card, effect_change) = self.preview_panel(&stored, compact, None, cx);
         self.schedule_preview_effect(effect_change, cx);
         let mut preview = vec![preview_card];
         if let Some(Some(room)) = self.profile.data_room.clone() {
             preview.push(self.share_line(room, cx));
         }
 
-        if self.state.read(cx).phone {
-            editor.extend(self.transfer_cells(cx).draw(window, cx));
-        }
-        let bottom =
-            px(pad + if bar { SAVE_BAR_ROOM } else { 0. }) + crate::views::phone::home_indicator();
-        // On a phone the page of the stack knows where it is scrolled to.
-        let scroll = self.page_scroll().filter(|_| self.state.read(cx).phone);
+        let bottom = px(pad + if bar { SAVE_BAR_ROOM } else { 0. });
         let column = |id: &'static str, children: Vec<AnyElement>| {
             let column = div().id(id).h_full().overflow_y_scroll();
-            let column = column.when_some(scroll.as_ref(), |el, scroll| el.track_scroll(scroll));
             column.child(
                 v_flex()
                     .w_full()
