@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    Core, EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomSenders, ThreadUnread,
+    Core, EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomLink, RoomSenders, ThreadUnread,
     TrustWarning, UserRef,
 };
 use gpui::Action as _;
@@ -89,8 +89,8 @@ pub enum MessageIntent {
     },
     /// A sender's name or avatar, or a mention of a user, was clicked.
     OpenProfile(UserRef),
-    /// A mention of a room (its id or address) was clicked.
-    OpenRoom(String),
+    /// A mention of a room, or a link to a message in it, was clicked.
+    OpenRoom(RoomLink),
     /// "Invite Member" in the room intro.
     InviteToRoom(String),
     /// The JSON of an event; `thread_root` if it is in the thread panel.

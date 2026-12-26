@@ -84,7 +84,7 @@ pub(crate) fn devices_to_sign_out(ids: &[String], current: Option<&str>) -> Resu
     for id in ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
         if current == Some(id) {
             bail!(diddy_i18n::t!(
-                "This device cannot be signed out here. Use Logout instead."
+                "This device cannot be signed out here. Use “Log Out” instead."
             ));
         }
         if !out.iter().any(|known| known == id) {

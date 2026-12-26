@@ -23,7 +23,7 @@ use gpui::{
 use self::decor::Crop;
 use super::cells::{self, Cell, Cells, pt};
 use super::kit::{self, Tone, button, disabled_button, fs};
-use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
+use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView, search};
 use crate::components::{
     Avatar, Button, IconButton, InputEvent, STATUS_OPTIONS, Spinner, TextInput, focus, h_flex,
     icon, v_flex,
@@ -396,8 +396,9 @@ fn heading_with(
             .children(action.map(|action| h_flex().pt(px(10.)).child(action)))
             .into_any_element();
     }
-    h_flex()
+    let heading = h_flex()
         .w_full()
+        .rounded(px(4.))
         .gap(px(12.))
         .items_start()
         .child(
@@ -440,8 +441,8 @@ fn heading_with(
                 .min_h(px(36.))
                 .items_center()
                 .child(action)
-        }))
-        .into_any_element()
+        }));
+    kit::marked(cx, title, heading).into_any_element()
 }
 
 /// One field of a card (`Field`): the label, and a hint under it, on the
@@ -455,6 +456,7 @@ fn field_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let phone = crate::state::on_phone(cx);
+    let title = label;
     let label = v_flex()
         .min_w_0()
         .gap(px(2.))
@@ -478,7 +480,7 @@ fn field_row(
                 .text_color(theme.muted_foreground)
                 .child(hint)
         }));
-    if compact {
+    let row = if compact {
         v_flex().w_full().gap(px(8.)).child(label).child(control)
     } else {
         h_flex()
@@ -487,8 +489,8 @@ fn field_row(
             .gap(px(16.))
             .child(label.w(px(136.)).flex_none())
             .child(div().flex_1().min_w_0().child(control))
-    }
-    .into_any_element()
+    };
+    kit::marked(cx, title, row.rounded(px(4.))).into_any_element()
 }
 
 /// The "used/most" line under a field.
@@ -2587,18 +2589,27 @@ impl SettingsView {
                     .when(changed.contains(&tab), |el| {
                         el.child(div().size(px(6.)).rounded_full().bg(theme.primary))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.profile.tab = tab;
-                        if tab == EditorTab::About {
-                            this.load_badges(cx);
-                        }
-                        if let Some(target) = preview_target_for_tab(tab) {
-                            this.profile.preview = target;
-                        }
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_profile_tab(tab, cx)))
             }))
             .into_any_element()
+    }
+
+    fn show_profile_tab(&mut self, tab: EditorTab, cx: &mut Context<Self>) {
+        self.profile.tab = tab;
+        if tab == EditorTab::About {
+            self.load_badges(cx);
+        }
+        if let Some(target) = preview_target_for_tab(tab) {
+            self.profile.preview = target;
+        }
+        cx.notify();
+    }
+
+    /// Opens the tab that has what the search of the settings looks for.
+    pub(super) fn show_profile_tab_with(&mut self, query: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = search::profile_tab(query) {
+            self.show_profile_tab(tab, cx);
+        }
     }
 
     /// The bar at the bottom while something is unsaved or went wrong: what is

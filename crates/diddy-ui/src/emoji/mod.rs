@@ -14,6 +14,7 @@ use gpui::AppContext as _;
 use serde::{Deserialize, Serialize};
 
 mod board;
+mod drawn;
 mod grid;
 mod picker;
 mod sticker_picker;
@@ -22,6 +23,7 @@ mod words;
 use words::{Further, Local, LocalMatch};
 
 pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
+pub use drawn::look_at_fonts;
 pub use picker::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, PickedEmoji};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
 
@@ -84,6 +86,7 @@ fn search_in(language: &str, query: &str, limit: usize, tone: SkinTone) -> Vec<E
     let query = query.trim().trim_matches(':').to_lowercase();
     if query.is_empty() {
         return emojis::iter()
+            .filter(|emoji| drawn::is_offered(emoji))
             .take(limit)
             .filter_map(|emoji| match_for(emoji, tone, Rank::Listed))
             .collect();
@@ -92,6 +95,9 @@ fn search_in(language: &str, query: &str, limit: usize, tone: SkinTone) -> Vec<E
     let local = words::local(language);
     let mut hits = Vec::new();
     for (at, entry) in index().iter().enumerate() {
+        if !drawn::is_offered(entry.emoji) {
+            continue;
+        }
         let local = local.and_then(|local| local.get(at)?.as_ref());
         if let Some(rank) = entry.rank(&query, local)
             && let Some(hit) = match_for(entry.emoji, tone, rank)

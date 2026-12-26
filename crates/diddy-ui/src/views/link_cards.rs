@@ -18,6 +18,7 @@ use crate::link_cache::{self, CardState};
 use crate::link_card_model::{
     CARD_WIDTH, LinkFolds, PICTURE_INSET, PICTURE_MAX_HEIGHT, POST_PICTURE_MAX_HEIGHT, card_videos,
     parse_hex_color, picture_box, post_date_label, post_stats, row_opens, row_picture, row_texts,
+    whole_picture_box,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
@@ -62,7 +63,7 @@ pub(super) fn for_urls<V: 'static>(
         .to_owned();
     let theme = cx.theme().clone();
     let view = Some(cx.entity_id());
-    let states: Vec<_> = urls
+    let mut states: Vec<_> = urls
         .iter()
         .map(|url| {
             (
@@ -70,8 +71,16 @@ pub(super) fn for_urls<V: 'static>(
                 link_cache::card(url, event.timestamp_ms, encrypted, view, cx),
             )
         })
-        .filter(|(_, state)| !matches!(state, CardState::Empty))
         .collect();
+    states.retain(|(_, state)| match state {
+        CardState::Empty => false,
+        CardState::Loading => true,
+        // Nothing is left of a picture that cannot be shown.
+        CardState::Ready(card) => match &**card {
+            LinkCard::Picture(picture) => !link_cache::is_unreadable(picture, cx),
+            LinkCard::Page(_) | LinkCard::XPost(_) => true,
+        },
+    });
     if states.is_empty() {
         return None;
     }
@@ -338,6 +347,12 @@ fn row_details(
             })
             .children(page_picture(key, url, preview, width, view, cx))
             .into_any_element(),
+        LinkCard::Picture(picture) => v_flex()
+            .children(
+                linked_picture(key, url, picture, width - PICTURE_INSET, view, cx)
+                    .map(|picture| picture.mx(px(12.)).mb(px(12.))),
+            )
+            .into_any_element(),
         LinkCard::XPost(post) => v_flex()
             .px(px(12.))
             .pt(px(4.))
@@ -361,12 +376,30 @@ fn render_card(
     match state {
         // Nothing to show: the caller leaves these out.
         CardState::Empty => div().into_any_element(),
-        CardState::Loading => shell(id, width, theme.primary, theme)
-            .h(fs(84.))
-            .child(
-                // Still bars: a breathing skeleton would draw the whole
-                // timeline again and again.
-                column().p(px(12.)).gap(px(8.)).children(
+        CardState::Loading => loading_card(id, width, theme),
+        CardState::Ready(card) => match &**card {
+            LinkCard::Page(preview) => page_card(key, url, preview, width, theme, view, cx),
+            LinkCard::Picture(picture) => {
+                match linked_picture(key, url, picture, width, view, cx) {
+                    Some(picture) => picture.into_any_element(),
+                    None => loading_card(id, width, theme),
+                }
+            }
+            LinkCard::XPost(post) => post_card(id, key, post, width, theme, view, cx),
+        },
+    }
+}
+
+fn loading_card(id: ElementId, width: f32, theme: &Theme) -> AnyElement {
+    shell(id, width, theme.primary, theme)
+        .h(fs(84.))
+        .child(
+            // Still bars: a breathing skeleton would draw the whole
+            // timeline again and again.
+            column()
+                .p(px(12.))
+                .gap(px(8.))
+                .children(
                     [(80., 10.), (220., 12.), (180., 10.)].map(|(width, height)| {
                         div()
                             .w(px(width))
@@ -375,13 +408,8 @@ fn render_card(
                             .bg(theme.foreground.opacity(0.08))
                     }),
                 ),
-            )
-            .into_any_element(),
-        CardState::Ready(card) => match &**card {
-            LinkCard::Page(preview) => page_card(key, url, preview, width, theme, view, cx),
-            LinkCard::XPost(post) => post_card(id, key, post, width, theme, view, cx),
-        },
-    }
+        )
+        .into_any_element()
 }
 
 /// The frame of every card: surface fill, border, accent stripe on the left.
@@ -497,32 +525,56 @@ fn page_picture(
     cx: &mut App,
 ) -> Option<gpui::Stateful<gpui::Div>> {
     let picture = link_cache::picture(preview.image.as_ref()?, view, cx)?;
-    let (w, h) = picture_box(picture.size, width - PICTURE_INSET, PICTURE_MAX_HEIGHT);
-    let target = url.to_owned();
+    let size = picture_box(picture.size, width - PICTURE_INSET, PICTURE_MAX_HEIGHT);
     Some(
-        div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "card-picture-{key}"
-            ))))
-            .relative()
+        opening_picture(key, url, picture, size)
             .mx(px(12.))
             .mb(px(12.))
-            .w(px(w))
-            .h(px(h))
-            .flex_none()
-            .rounded(px(8.))
-            .overflow_hidden()
-            .cursor_pointer()
-            .hover(|style| style.opacity(0.9))
-            .child(
-                img(ImageSource::from(picture.image))
-                    .w(px(w))
-                    .h(px(h))
-                    .object_fit(ObjectFit::Cover),
-            )
-            .when(preview.video, |el| el.child(play_badge(48.)))
-            .on_click(move |_, _, cx| cx.open_url(&target)),
+            .when(preview.video, |el| el.child(play_badge(48.))),
     )
+}
+
+/// The picture a link leads to. `None` until it is there.
+fn linked_picture(
+    key: &str,
+    url: &str,
+    image: &PreviewImage,
+    width: f32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let picture = link_cache::picture(image, view, cx)?;
+    let size = whole_picture_box(picture.size, width, PICTURE_MAX_HEIGHT);
+    Some(opening_picture(key, url, picture, size))
+}
+
+/// A picture that opens `url`.
+fn opening_picture(
+    key: &str,
+    url: &str,
+    picture: link_cache::Picture,
+    (w, h): (f32, f32),
+) -> gpui::Stateful<gpui::Div> {
+    let target = url.to_owned();
+    div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "card-picture-{key}"
+        ))))
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .rounded(px(8.))
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.9))
+        .child(
+            img(ImageSource::from(picture.image))
+                .w(px(w))
+                .h(px(h))
+                .object_fit(ObjectFit::Cover),
+        )
+        .on_click(move |_, _, cx| cx.open_url(&target))
 }
 
 /// A round dark button with a play glyph, centred on its parent.

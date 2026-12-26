@@ -3,6 +3,7 @@ use std::ops::Range;
 use super::Page;
 use super::search_index::{INDEX, title_shown};
 use crate::planned_ui::SHOW_PLANNED_FEATURES;
+use crate::profile_editor_model::EditorTab;
 
 /// Lower-cases, strips accents and splits into words made of letters, digits,
 /// `@` and `#`.
@@ -141,6 +142,17 @@ impl TitleSearch {
     }
 }
 
+/// The tab of the profile page that `query` names something on. None if it is
+/// the page itself that is looked for: the tab that is open stays.
+pub fn profile_tab(query: &str) -> Option<EditorTab> {
+    if text_matches(Page::Profile.name(), query) {
+        return None;
+    }
+    EditorTab::with_title(|title| {
+        text_matches(title, query) || text_matches(diddy_i18n::text(title), query)
+    })
+}
+
 /// The page Enter opens among the results `pages`: the one `query` names,
 /// else the first.
 pub fn best_result(pages: &[Page], query: &str) -> Option<Page> {
@@ -184,6 +196,23 @@ mod tests {
     use diddy_i18n::file::{LocaleFile, Text};
 
     use super::*;
+
+    #[test]
+    fn what_the_profile_page_has_is_found_on_its_tab() {
+        assert_eq!(profile_tab("interests"), Some(EditorTab::About));
+        assert_eq!(profile_tab("banner"), Some(EditorTab::Card));
+        assert_eq!(profile_tab("profile frame"), Some(EditorTab::Avatar));
+        assert_eq!(profile_tab("profile"), None);
+        assert_eq!(profile_tab(""), None);
+
+        // These two are beside the tabs or above them.
+        let everywhere = ["Preview", "Share your profile with others"];
+        let entry = INDEX.iter().find(|entry| entry.page == Page::Profile);
+        for title in entry.unwrap().titles {
+            let found = profile_tab(title).is_some();
+            assert_eq!(found, !everywhere.contains(title), "{title}");
+        }
+    }
 
     #[test]
     fn words_start_words() {

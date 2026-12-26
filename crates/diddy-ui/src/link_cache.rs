@@ -238,6 +238,12 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
     None
 }
 
+/// Whether `image` came and is no picture we can read.
+pub fn is_unreadable(image: &PreviewImage, cx: &App) -> bool {
+    cx.try_global::<LinkUi>()
+        .is_some_and(|ui| matches!(ui.pictures.get(image), Some(Slot::Failed)))
+}
+
 pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
     cx.default_global::<LinkUi>().pictures.remove(key);
 }

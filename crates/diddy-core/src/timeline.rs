@@ -1060,6 +1060,10 @@ impl NameCache {
         if let Some(poll) = &stable_poll {
             content = EventContent::Poll(Box::new(poll.clone()));
         }
+        let broken = crate::broken_message::read(event);
+        if let Some(broken) = &broken {
+            content = broken.content.clone();
+        }
         if let EventContent::Media(media) = &mut content {
             media.spoiler = match event.original_json() {
                 Some(raw) => raw
@@ -1103,6 +1107,13 @@ impl NameCache {
         if let (Some(reply), Some(quote)) = (&mut relations.in_reply_to, self.quote_of(event)) {
             reply.state = quote;
         }
+        // The SDK does not look at the relation of a message it cannot read.
+        if let Some(root) = broken
+            .as_ref()
+            .and_then(|broken| broken.thread_root.clone())
+        {
+            relations.thread_root = Some(root);
+        }
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -1122,7 +1133,7 @@ impl NameCache {
             is_state,
             category: if call_membership.is_some() {
                 EventCategory::Call
-            } else if stable_poll.is_some() {
+            } else if stable_poll.is_some() || broken.is_some() {
                 EventCategory::Message
             } else {
                 category_of(event.content())
@@ -1550,6 +1561,10 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             geo_uri: c.geo_uri.clone(),
             live: false,
         },
+        // Of a kind nobody here knows: its text is there for this.
+        MessageType::_Custom(_) if !msgtype.body().trim().is_empty() => {
+            message(MessageStyle::Text, msgtype.body(), None)
+        }
         _ => EventContent::Unsupported,
     }
 }
@@ -1825,6 +1840,16 @@ mod tests {
             "org.matrix.msc4075.rtc.notification"
         ));
         assert!(!is_call_plumbing_event("m.rtc.member"));
+    }
+
+    #[test]
+    fn a_message_of_an_unknown_kind_shows_its_text() {
+        let shown = |body: &str| {
+            let msgtype = MessageType::new("org.example.wave", body.into(), Default::default());
+            map_message_type(&msgtype.unwrap(), false)
+        };
+        assert!(matches!(shown("waves"), EventContent::Message { body, .. } if body == "waves"));
+        assert_eq!(shown(" "), EventContent::Unsupported);
     }
 
     fn failed_to_parse(event_type: &str) -> TimelineItemContent {
