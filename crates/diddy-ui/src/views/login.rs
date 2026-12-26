@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use diddy_core::{
-    LoginOptions, LoginRequest, OAuthLoginRequest, SsoLoginRequest, normalize_reset_email,
+    ConnectionProfile, LoginOptions, LoginRequest, OAuthLoginRequest, SsoLoginRequest,
+    normalize_reset_email,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -222,6 +223,13 @@ fn shows_server_field(expanded: bool, problem: bool, server: &str) -> bool {
 /// The longest side of a provider's logo, for a button on a 2× screen.
 const ICON_SIDE: u32 = 64;
 
+/// The server and the Matrix ID this account was signed in with last, which its entry in the
+/// list of accounts keeps after signing out.
+fn last_sign_in(accounts: Vec<ConnectionProfile>) -> Option<(String, String)> {
+    let account = accounts.into_iter().find(|account| account.current)?;
+    (!account.server.is_empty()).then(|| (account.server, account.user_id.unwrap_or_default()))
+}
+
 pub struct LoginView {
     homeserver: Entity<TextInput>,
     username: Entity<TextInput>,
@@ -234,6 +242,8 @@ pub struct LoginView {
     /// The lookup for the homeserver as currently typed; `None` until the
     /// view is first shown.
     discovery: Option<Task<()>>,
+    /// Looks up who was signed in last; `None` until the view is first shown.
+    filling: Option<Task<()>>,
     browser_wait: oauth::BrowserWait,
     _window_activation: Subscription,
     /// Identity provider logos by URL; `None` while loading or if the
@@ -337,11 +347,38 @@ impl LoginView {
             problem: None,
             options: None,
             discovery: None,
+            filling: None,
             browser_wait: oauth::BrowserWait::default(),
             _window_activation: oauth::watch_window(window, cx),
             provider_icons: HashMap::new(),
             server_menu: ServerMenu::default(),
         }
+    }
+
+    /// Fills in who was signed in last, unless something was typed meanwhile,
+    /// and then asks the server.
+    fn fill_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.homeserver.read(cx).value().to_owned();
+        let accounts = AppState::global(cx).read(cx).core().connection_profiles();
+        self.filling = Some(cx.spawn_in(window, async move |this, cx| {
+            let last = accounts.await.ok().and_then(last_sign_in);
+            this.update_in(cx, |this, window, cx| {
+                let untouched = this.homeserver.read(cx).value() == before
+                    && this.username.read(cx).value().is_empty();
+                if let Some((server, user_id)) = last.filter(|_| untouched) {
+                    this.set_homeserver(&server, window, cx);
+                    this.username
+                        .update(cx, |input, cx| input.set_value(user_id, window, cx));
+                    if this.username.focus_handle(cx).contains_focused(window, cx) {
+                        this.focus(window, cx);
+                    }
+                }
+                if this.discovery.is_none() {
+                    this.discover(Duration::ZERO, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Asks the homeserver (after `delay`) whether it offers browser login
@@ -475,8 +512,14 @@ impl LoginView {
             .update(cx, |input, cx| input.set_value(server, window, cx));
     }
 
+    /// Puts the cursor into the first field left to fill in.
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        focus::offer(&self.username.focus_handle(cx), window, cx);
+        let input = if self.username.read(cx).value().is_empty() {
+            &self.username
+        } else {
+            &self.password
+        };
+        focus::offer(&input.focus_handle(cx), window, cx);
     }
 
     /// Enter in a field: on to the next empty one, else sign in.
@@ -699,8 +742,8 @@ impl Render for LoginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Not in `new`: the view also exists while a saved session is being
         // restored, and that must not contact the default homeserver.
-        if self.discovery.is_none() {
-            self.discover(Duration::ZERO, cx);
+        if self.filling.is_none() {
+            self.fill_in(window, cx);
             // The focus set in `new` is gone again by the time the page
             // shows: without this, typing does nothing until a click.
             if !cx.try_global::<IntroOpen>().is_some_and(|open| open.0) {
@@ -777,6 +820,32 @@ impl Render for LoginView {
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn the_last_sign_in_is_the_one_of_the_account_on_screen() {
+        let account = |id: &str, server: &str, user_id: Option<&str>| ConnectionProfile {
+            id: id.into(),
+            name: String::new(),
+            server: server.into(),
+            user_id: user_id.map(str::to_owned),
+            signed_in: false,
+            original: id == "main",
+            current: id == "here",
+        };
+        let other = account("main", "matrix.org", Some("@bob:matrix.org"));
+        let here = |server, user_id| vec![other.clone(), account("here", server, user_id)];
+        assert_eq!(
+            last_sign_in(here("example.org", Some("@alice:example.org"))),
+            Some(("example.org".into(), "@alice:example.org".into()))
+        );
+        // Added for a server, and never signed in.
+        assert_eq!(
+            last_sign_in(here("example.org", None)),
+            Some(("example.org".into(), String::new()))
+        );
+        assert_eq!(last_sign_in(here("", None)), None);
+        assert_eq!(last_sign_in(vec![other]), None);
+    }
 
     #[test]
     fn the_list_opens_under_the_field_at_its_width() {
