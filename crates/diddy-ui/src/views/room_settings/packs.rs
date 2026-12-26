@@ -4,7 +4,7 @@
 use diddy_core::RoomSettings;
 use diddy_core::room_pack::{PackChange, RoomPack, RoomPacks};
 use diddy_core::stickers::PackUsage;
-use diddy_core::user_pack::{PackImage, suggest_shortcode};
+use diddy_core::user_pack::PackImage;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Window, div, px};
 
@@ -112,7 +112,12 @@ impl RoomSettingsDialog {
                         this.packs.editing = None;
                         this.open_packs_page(cx);
                     }
-                    Err(err) => this.error = Some(format!("{err:#}").into()),
+                    Err(err) => {
+                        // Some of several pictures may have made it. The reload
+                        // clears the error.
+                        this.open_packs_page(cx);
+                        this.error = Some(format!("{err:#}").into());
+                    }
                 }
                 cx.notify();
             })
@@ -121,8 +126,8 @@ impl RoomSettingsDialog {
         .detach();
     }
 
-    fn upload_pack_image(&mut self, key: String, cx: &mut Context<Self>) {
-        let picked = crate::choose_picture(cx);
+    fn upload_pack_images(&mut self, key: String, cx: &mut Context<Self>) {
+        let picked = crate::choose_pictures(true, cx);
         cx.spawn(async move |this, cx| {
             let Ok(result) = picked.await else { return };
             this.update(cx, |this, cx| {
@@ -140,35 +145,11 @@ impl RoomSettingsDialog {
                         return;
                     }
                 };
-                let Some(path) = paths.and_then(|paths| paths.into_iter().next()) else {
-                    return;
-                };
-                let Some(pack) = this
-                    .packs
-                    .loaded
-                    .as_ref()
-                    .and_then(|list| list.packs.iter().find(|pack| pack.key == key))
-                else {
-                    return;
-                };
-                let taken: Vec<_> = pack
-                    .images
-                    .iter()
-                    .map(|image| image.shortcode.as_str())
-                    .collect();
-                let shortcode = suggest_shortcode(
-                    &path.file_name().unwrap_or_default().to_string_lossy(),
-                    &taken,
-                );
-                this.change_pack(
-                    key,
-                    PackChange::Add {
-                        shortcode,
-                        path,
-                        usage: PackUsage::Both,
-                    },
-                    cx,
-                );
+                let paths = paths.unwrap_or_default();
+                if !paths.is_empty() {
+                    let usage = PackUsage::Both;
+                    this.change_pack(key, PackChange::Add { paths, usage }, cx);
+                }
             })
             .ok();
         })
@@ -294,15 +275,15 @@ impl RoomSettingsDialog {
                 diddy_i18n::t!("Upload"),
                 Tone::Primary,
                 cx.listener(move |this, _, _, cx| {
-                    this.upload_pack_image(key.clone(), cx);
+                    this.upload_pack_images(key.clone(), cx);
                 }),
             );
             rows.push(row(
                 cx,
-                diddy_i18n::t!("Add Image"),
+                diddy_i18n::t!("Add Images"),
                 Some(
                     diddy_i18n::t!(
-                        "Upload a PNG, JPG, GIF or WebP. Edit its shortcode and usage below."
+                        "PNG, JPG, GIF or WebP, several at once if you like. Edit their shortcodes and usage below."
                     )
                     .into(),
                 ),
