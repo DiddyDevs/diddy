@@ -67,17 +67,8 @@ impl Core {
                 .client_builder()
                 .server_name_or_homeserver_url(homeserver);
             let client = super::homeserver::build(builder, homeserver).await?;
-            #[cfg(not(target_family = "wasm"))]
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
-            #[cfg(not(target_family = "wasm"))]
-            {
-                Ok(oauth::discover(&client, &ids).await)
-            }
-            #[cfg(target_family = "wasm")]
-            {
-                drop(client);
-                Ok(LoginOptions::password_only())
-            }
+            Ok(oauth::discover(&client, &ids).await)
         })
     }
 

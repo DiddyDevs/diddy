@@ -43,6 +43,7 @@ pub struct Track {
     length: Option<Duration>,
     /// The file's size as the message says, see `Core::stream_media`. Not part
     /// of the key: it does not tell one track from another.
+    #[cfg(not(target_family = "wasm"))]
     size: Option<u64>,
 }
 
@@ -53,6 +54,7 @@ impl Track {
             key: TrackKey::Media(media.source.clone()),
             hint: decode_hint(&media.filename, media.mimetype.as_deref()),
             length: media.duration_ms.map(Duration::from_millis),
+            #[cfg(not(target_family = "wasm"))]
             size: media.size,
         }
     }
@@ -63,6 +65,7 @@ impl Track {
             key: TrackKey::Preview(url.to_owned()),
             hint: preview_extension(url).to_owned(),
             length: None,
+            #[cfg(not(target_family = "wasm"))]
             size: None,
         }
     }
@@ -404,6 +407,12 @@ fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, c
     // A message's file plays while it downloads; a preview from the web is
     // short and comes whole.
     let opened: anyhow::Result<(Option<_>, Option<_>)> = match &source {
+        #[cfg(target_family = "wasm")]
+        TrackKey::Media(_) => Ok((
+            None::<diddy_core::media_stream::MediaStream>,
+            None::<PcmFeed>,
+        )),
+        #[cfg(not(target_family = "wasm"))]
         TrackKey::Media(media) => core.stream_media(media, track.size).map(|download| {
             let feed = PcmFeed::decode(download.reader(), None, &hint);
             (Some(download), Some(feed))
@@ -412,6 +421,11 @@ fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, c
     };
     let preview = match &source {
         TrackKey::Preview(url) => Some(core.fetch_music_preview(url.clone())),
+        #[cfg(target_family = "wasm")]
+        TrackKey::Media(media) => {
+            Some(core.fetch_media_source(media.clone(), diddy_core::FetchFormat::File))
+        }
+        #[cfg(not(target_family = "wasm"))]
         TrackKey::Media(_) => None,
     };
     let ui = cx.default_global::<TrackUi>();
@@ -504,6 +518,8 @@ fn play(
     download: Option<diddy_core::media_stream::MediaStream>,
     cx: &mut App,
 ) {
+    #[cfg(target_family = "wasm")]
+    crate::video_player::stop_browser_video(cx);
     let Some(audio) = cx.try_global::<Audio>() else {
         let ui = cx.default_global::<TrackUi>();
         record_failure(

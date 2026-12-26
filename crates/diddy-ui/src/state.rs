@@ -1953,6 +1953,8 @@ impl AppState {
                     self.notification_defaults = None;
                     self.threads = None;
                     crate::track_player::stop_all(cx);
+                    #[cfg(target_family = "wasm")]
+                    crate::video_player::stop_browser_video(cx);
                     self.sync_ringing(cx);
                 }
                 // Another account's order must not show for a moment.

@@ -51,12 +51,15 @@ pub fn clip_audio(soundboard: &Soundboard, id: ClipId, local_volume: u8) -> Resu
 /// Asks for audio files and copies them into the library. Cancelling the
 /// dialog is no error. Every file is tried; the first failure is reported.
 pub fn import_clips(soundboard: Soundboard, cx: &mut App) -> Task<Result<()>> {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: true,
-        prompt: Some(diddy_i18n::t!("Add sound").into()),
-    });
+    let paths = crate::choose_files(
+        cx,
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(diddy_i18n::t!("Add sound").into()),
+        },
+    );
     cx.spawn(async move |cx| {
         let paths = paths
             .await
@@ -66,7 +69,13 @@ pub fn import_clips(soundboard: Soundboard, cx: &mut App) -> Task<Result<()>> {
             .spawn(async move {
                 let mut failed = None;
                 for path in paths {
-                    if let Err(error) = soundboard.import(&path) {
+                    #[cfg(target_family = "wasm")]
+                    let result = diddy_core::chosen_files::take(&path)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|bytes| soundboard.import_chosen(&path, bytes));
+                    #[cfg(not(target_family = "wasm"))]
+                    let result = soundboard.import(&path);
+                    if let Err(error) = result {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
                         failed.get_or_insert_with(|| anyhow!("{name}: {}", error_text(&error)));
                     }

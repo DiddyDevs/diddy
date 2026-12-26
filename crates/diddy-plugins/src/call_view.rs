@@ -38,6 +38,11 @@ const MAX_ACTIONS: usize = 4;
 const MAX_CONTROLS: usize = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallView {
     pub button: Option<CallButton>,
     pub panel: Option<CallPanel>,
@@ -45,6 +50,11 @@ pub struct CallView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallButton {
     pub icon: String,
     pub label: String,
@@ -53,12 +63,22 @@ pub struct CallButton {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum ButtonPress {
     Action(String),
     Dialog(CallDialog),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallDialog {
     pub id: String,
     pub title: String,
@@ -68,6 +88,11 @@ pub struct CallDialog {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallPanel {
     pub icon: String,
     pub title: String,
@@ -82,6 +107,11 @@ pub struct CallPanel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum PanelAction {
     Button {
         id: String,
@@ -92,18 +122,33 @@ pub enum PanelAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PanelLink {
     pub label: String,
     pub url: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct PanelError {
     pub text: String,
     pub link: Option<PanelLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum PanelControl {
     Volume(VolumeControl),
     Choice(ChoiceControl),
@@ -111,6 +156,11 @@ pub enum PanelControl {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct VolumeControl {
     pub setting: String,
     pub mute_setting: Option<String>,
@@ -120,6 +170,11 @@ pub struct VolumeControl {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct ChoiceControl {
     pub setting: String,
     pub caption: String,
@@ -127,6 +182,11 @@ pub struct ChoiceControl {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallToast {
     pub id: u64,
     pub text: String,
@@ -134,6 +194,11 @@ pub struct CallToast {
 
 /// What the user pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct UiAction {
     pub id: String,
     pub value: Option<String>,

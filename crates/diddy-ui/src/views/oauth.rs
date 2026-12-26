@@ -171,9 +171,15 @@ fn follow<V: BrowserView, F: Future<Output = anyhow::Result<bool>>>(
     cx: &mut Context<V>,
     done: impl FnOnce(&mut V, anyhow::Result<bool>, &mut Context<V>) + 'static,
 ) {
+    #[cfg(target_family = "wasm")]
+    let tab = browser::open();
     cx.spawn(async move |this, cx| {
         let result = async {
-            let Some(url) = begin.await? else {
+            let result = begin.await;
+            #[cfg(target_family = "wasm")]
+            browser::navigate(&tab, result.as_ref().ok().and_then(|url| url.as_deref()))
+                .map_err(|_| anyhow::anyhow!("Cannot open the sign-in page"))?;
+            let Some(url) = result? else {
                 return Ok(false);
             };
             // Noted before the browser opens, which takes the focus away.
@@ -182,6 +188,7 @@ fn follow<V: BrowserView, F: Future<Output = anyhow::Result<bool>>>(
                 cx.notify();
             })
             .ok();
+            #[cfg(not(target_family = "wasm"))]
             cx.update(|cx| cx.open_url(&url));
             complete().await
         }
@@ -570,5 +577,17 @@ mod tests {
             server_label("http://localhost:8008").as_ref(),
             "localhost:8008"
         );
+    }
+}
+
+#[cfg(target_family = "wasm")]
+mod browser {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name=diddyLoginTab)]
+        pub fn open() -> JsValue;
+        #[wasm_bindgen(catch,js_name=diddyNavigate)]
+        pub fn navigate(tab: &JsValue, url: Option<&str>) -> Result<(), JsValue>;
     }
 }

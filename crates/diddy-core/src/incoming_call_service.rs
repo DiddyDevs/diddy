@@ -48,7 +48,7 @@ struct State {
     /// Each pending call's expiry timer and membership watcher.
     watchers: HashMap<String, AbortHandle>,
     /// The room this device is joining; invitations to it are moot.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     joining: Option<String>,
 }
 
@@ -216,7 +216,7 @@ impl Core {
 
         {
             let mut state = self.calls().incoming.lock();
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             if state.joining.as_deref() == Some(room_id) {
                 return;
             }
@@ -247,7 +247,7 @@ impl Core {
     async fn watch_incoming_call(self, room: Room, pending: Pending, remaining: Duration) {
         let members = async {
             // Calls in the legacy format are followed by `watch_room_calls`.
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             if !pending.legacy_format {
                 self.follow_call_members(&room).await;
             }
@@ -264,7 +264,7 @@ impl Core {
         );
     }
 
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn follow_call_members(&self, room: &Room) {
         let (sender, receiver) = async_channel::unbounded();
         let watch = diddy_call::observe::watch_call_members(room.clone(), sender);
@@ -343,13 +343,13 @@ impl Core {
 
     /// Called as this device starts joining the call in `room_id`: stops
     /// offering it and returns the invitation being answered, if any.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     pub(crate) fn begin_joining_call(&self, room_id: &str) -> Option<Pending> {
         self.calls().incoming.lock().joining = Some(room_id.to_owned());
         self.end_incoming_call(room_id, None, EndReason::Joined)
     }
 
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     pub(crate) fn finish_joining_call(&self) {
         self.calls().incoming.lock().joining = None;
     }

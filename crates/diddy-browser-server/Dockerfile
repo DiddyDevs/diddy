@@ -7,6 +7,24 @@
 # emulation the client would take hours. Cargo needs every workspace member's manifest and the
 # git dependencies of the lock file to resolve, but compiles only what is asked for.
 
+# Ship the pinned LiveKit SDK and encryption worker from the same origin.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS media
+WORKDIR /deps
+COPY crates/diddy-browser/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY assets/plugins/ ./plugins/
+RUN for id in games watch-together; do \
+        node_modules/.bin/jco transpile "plugins/$id.wasm" --instantiation sync -o "/plugins/$id" || exit 1; \
+    done && find /plugins -name '*.ts' -delete
+
+COPY crates/diddy-browser/web/ ./web/
+COPY crates/diddy-browser/tests/ ./tests/
+COPY crates/diddy-watch-together/src/page/player.html crates/diddy-browser/watch.mjs ./
+RUN node watch.mjs
+RUN ln -s /plugins web/plugins \
+    && cp node_modules/livekit-client/dist/livekit-client.umd.js web/livekit.js \
+    && node --test tests/media.mjs
+
 # Binaryen's wasm-opt, pinned by checksum, for the machine that builds.
 FROM scratch AS binaryen-amd64
 ADD --checksum=sha256:2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489 \
@@ -31,6 +49,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && test -n "$version" \
     && cargo install wasm-bindgen-cli --version "$version" --locked
 COPY . .
+COPY --from=media /plugins /app/plugins
+COPY --from=media /deps/web/watch.html /deps/web/player.js /app/
+COPY --from=media /deps/node_modules/livekit-client/dist/livekit-client.umd.js /app/livekit.js
+COPY --from=media /deps/node_modules/livekit-client/dist/livekit-client.e2ee.worker.js /app/livekit-worker.js
+COPY --from=media /deps/node_modules/livekit-client/LICENSE /app/licenses/livekit.txt
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,id=diddy-browser-target-${BUILDARCH},target=/src/target \

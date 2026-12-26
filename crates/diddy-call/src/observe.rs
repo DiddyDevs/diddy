@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use matrix_rtc_call::RtcClient;
-use matrix_rtc_call_sdk::SdkMatrixBackend;
 use matrix_rtc_core::RoomOptions;
 use matrix_rtc_core::compat::MembershipFormat;
+use matrix_rtc_matrix_sdk::SdkMatrixBackend;
+use matrix_sdk::timeout::timeout;
 
 use crate::session::SLOT_ID;
 use crate::view::CallMember;
@@ -35,7 +36,7 @@ pub async fn current_call_members(room: matrix_sdk::Room) -> Result<Vec<CallMemb
             result?;
             Ok(Vec::new())
         }
-        first = tokio::time::timeout(SNAPSHOT_TIMEOUT, receiver.recv()) => {
+        first = timeout(receiver.recv(), SNAPSHOT_TIMEOUT) => {
             Ok(first.ok().and_then(Result::ok).unwrap_or_default())
         }
     }
@@ -50,6 +51,7 @@ pub struct CallObserver {
     client: Arc<RtcClient<SdkMatrixBackend>>,
 }
 
+#[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
 impl CallObserver {
     /// Observes over `client`'s own Matrix connection.
     pub fn new(client: matrix_sdk::Client) -> Self {

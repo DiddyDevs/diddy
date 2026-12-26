@@ -102,6 +102,7 @@ impl Site {
 
     pub fn respond(&self, request: &Request<impl Sized>) -> Response<Full<Bytes>> {
         let head = request.method() == Method::HEAD;
+        let key = rules::lookup_key(request.uri().path());
         let mut response = if request.method() != Method::GET && !head {
             let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
             response
@@ -111,12 +112,17 @@ impl Site {
         } else if request.uri().path() == "/healthz" {
             plain(StatusCode::OK, "ok\n")
         } else {
-            match rules::lookup_key(request.uri().path()).and_then(|key| self.files.get(&key)) {
+            match key.as_ref().and_then(|key| self.files.get(key)) {
                 Some(file) => serve(file, request.headers()),
                 None => plain(StatusCode::NOT_FOUND, "Not Found\n"),
             }
         };
-        for (name, value) in rules::SECURITY_HEADERS {
+        let policy = match key.as_deref() {
+            Some("/plugin.html") => rules::PLUGIN_HEADERS,
+            Some("/watch.html") => rules::PLAYER_HEADERS,
+            _ => rules::SECURITY_HEADERS,
+        };
+        for (name, value) in policy {
             response.headers_mut().insert(
                 HeaderName::from_static(name),
                 HeaderValue::from_static(value),

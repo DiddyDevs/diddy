@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+#[cfg(not(target_family = "wasm"))]
 use gpui::prelude::*;
 use gpui::{Context, RenderImage, Task, Window};
 use image::imageops::FilterType;
@@ -41,6 +42,7 @@ fn covering(natural: (u32, u32), screen: (u32, u32)) -> Option<(u32, u32)> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
     let size = super::file_metadata(path)?.len();
     anyhow::ensure!(
@@ -48,7 +50,10 @@ fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
         diddy_i18n::t!("The picture exceeds 64 MiB.")
     );
     let bytes = std::fs::read(path)?;
-    let (_, mut picture) = diddy_core::image_limits::decode(&bytes).ok_or_else(|| {
+    decode_bytes(&bytes, screen)
+}
+fn decode_bytes(bytes: &[u8], screen: (u32, u32)) -> anyhow::Result<RenderImage> {
+    let (_, mut picture) = diddy_core::image_limits::decode(bytes).ok_or_else(|| {
         anyhow::anyhow!(diddy_i18n::t!(
             "The file is damaged, too big or not a picture."
         ))
@@ -61,6 +66,7 @@ fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
 }
 
 /// Whether the picture at `path` is a GIF, WebP or APNG that moves.
+#[cfg(not(target_family = "wasm"))]
 fn moves(path: &str) -> bool {
     std::fs::read(path).is_ok_and(|bytes| animations::moves(&bytes))
 }
@@ -108,6 +114,14 @@ impl BackdropView {
             });
             let source = path.clone();
             let load = cx.spawn(async move |this, cx| {
+                #[cfg(target_family = "wasm")]
+                let decoded = async {
+                    let bytes = diddy_core::chosen_files::background::read(&source).await?;
+                    anyhow::ensure!(bytes.len() as u64 <= MAX_BYTES, "Background file too large");
+                    anyhow::Ok((decode_bytes(&bytes, screen)?, animations::moves(&bytes)))
+                }
+                .await;
+                #[cfg(not(target_family = "wasm"))]
                 let decoded = cx
                     .background_spawn(async move {
                         let image = decode(&source, screen)?;

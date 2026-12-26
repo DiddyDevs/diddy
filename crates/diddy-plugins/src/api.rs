@@ -52,6 +52,11 @@ pub enum CommandReply {
 
 /// One device in the call.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallDevice {
     pub user_id: String,
     pub device_id: String,
@@ -59,6 +64,11 @@ pub struct CallDevice {
 
 /// The call the user is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallInfo {
     pub room_id: String,
     pub own_user_id: String,
@@ -91,6 +101,11 @@ impl fmt::Debug for Withheld<'_> {
 
 /// A to-device message from somebody in the call.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct CallMessage {
     pub event_type: String,
     pub sender: String,
@@ -99,6 +114,11 @@ pub struct CallMessage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
@@ -116,6 +136,11 @@ impl fmt::Debug for CallMessage {
 
 /// What the plugin's page says.
 #[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum PageReport {
     /// A page started (opened or reloaded); the page's origin.
     Connected(String),
@@ -134,6 +159,11 @@ impl fmt::Debug for PageReport {
 
 /// Something that happened, for the plugins whose permissions cover it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum PluginEvent {
     CallStarted(CallInfo),
     CallDevices(Vec<CallDevice>),

@@ -28,12 +28,12 @@
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 use crate::tasks::task::JoinHandle;
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 use anyhow::Context as _;
 use anyhow::Result;
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 use anyhow::bail;
 use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEvent, CallFailure, ClipAudio, MediaDevice,
@@ -43,11 +43,11 @@ use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{OwnedRoomId, UserId};
 use matrix_sdk::{Client, Room};
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 use matrix_sdk_ui::room_list_service::State as RoomList;
 use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::RecvError};
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 use tracing::{debug, warn};
 
 use crate::call_permissions::call_denial;
@@ -58,7 +58,7 @@ use crate::incoming_call_service::IncomingCalls;
 use crate::service::{Core, CoreFuture};
 use crate::settings::{CallDeviceKind, CallDevicePreferences};
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 use diddy_call::{
     CallStatus,
     session::{self, CallHandle, JoinOptions},
@@ -67,13 +67,13 @@ use diddy_call::{
 /// Handle to a room's call-watcher task. Closing `stop` asks it to close its
 /// `RtcRoom` cleanly instead of aborting and leaving the subscription attached
 /// to the shared `RtcClient`.
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 struct CallWatcher {
     task: JoinHandle<()>,
     stop: async_channel::Sender<()>,
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 impl CallWatcher {
     fn is_finished(&self) -> bool {
         self.task.is_finished()
@@ -88,13 +88,13 @@ impl CallWatcher {
 #[derive(Default)]
 pub(crate) struct Calls {
     /// Serialises joining and leaving, which take a while.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     lifecycle: tokio::sync::Mutex<()>,
     /// The running call, readable while another join is still in flight.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     current: StdMutex<Option<CallHandle>>,
     /// The running call is in the pre-2026 membership format.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     current_is_legacy: AtomicBool,
     /// Who is in each room's call in the current format, which matrix-sdk
     /// cannot read; the MatrixRTC SDK feeds it.
@@ -109,10 +109,10 @@ pub(crate) struct Calls {
     /// failed.
     checked_access: StdMutex<HashMap<OwnedRoomId, JoinPlan>>,
     /// Each room's current-format observation, while one runs.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     call_watchers: StdMutex<HashMap<OwnedRoomId, CallWatcher>>,
     /// The one MatrixRTC client every room's observation shares.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
     devices: StdMutex<CallDevicePreferences>,
     /// The microphone processing of Settings → Calls.
@@ -142,7 +142,7 @@ pub(crate) fn install_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 impl Calls {
     fn current(&self) -> Option<CallHandle> {
         self.current
@@ -160,7 +160,7 @@ impl Calls {
     }
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 impl Calls {
     fn devices(&self) -> CallDevicePreferences {
         self.devices
@@ -185,20 +185,20 @@ impl Core {
     /// The room of the call we are in, and whether that call is in the
     /// pre-2026 format.
     pub(crate) fn current_call(&self) -> Option<(String, bool)> {
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         {
             let calls = self.calls();
             let room_id = calls.current()?.room_id().to_owned();
             Some((room_id, calls.current_is_legacy.load(Ordering::Relaxed)))
         }
-        #[cfg(not(feature = "livekit"))]
+        #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
         None
     }
 
     /// Leaves the call if it is the one in `room_id`, e.g. before leaving
     /// that room.
     pub(crate) async fn leave_call_in(&self, room_id: &str) {
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if self
             .calls()
             .current()
@@ -207,7 +207,7 @@ impl Core {
             self.leave_call_inner().await;
         }
         // Without call support there is never a call to leave.
-        #[cfg(not(feature = "livekit"))]
+        #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
         let _ = room_id;
     }
 
@@ -237,11 +237,11 @@ impl Core {
 
     /// Enqueue synchronously so a rapid start and stop cannot change order.
     pub fn set_agent_audio(&self, room: &str, mask: CallAudio) {
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(call) = self.calls().current().filter(|c| c.room_id() == room) {
             let _ = call.agent_audio(mask);
         }
-        #[cfg(not(feature = "livekit"))]
+        #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
         let _ = (room, mask);
     }
 
@@ -278,7 +278,7 @@ impl Core {
             }
             stored.clone_from(&volumes);
         }
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(call) = self.calls().current()
             && let Err(err) = call.set_volumes(volumes)
         {
@@ -373,7 +373,7 @@ impl Core {
             }
             *stored = voice;
         }
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(call) = self.calls().current()
             && let Err(err) = call.set_voice_settings(voice)
         {
@@ -383,7 +383,10 @@ impl Core {
 
     /// Sets how loud calls play on this device, in percent, for later calls and
     /// the running one.
-    #[cfg_attr(not(feature = "livekit"), allow(clippy::needless_return))]
+    #[cfg_attr(
+        not(any(feature = "livekit", target_family = "wasm")),
+        allow(clippy::needless_return)
+    )]
     pub fn set_call_volume(&self, percent: u8) {
         let turned_down = 100 - percent.min(100);
         if self
@@ -394,7 +397,7 @@ impl Core {
         {
             return;
         }
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(call) = self.calls().current()
             && let Err(err) = call.set_volume(self.calls().volume())
         {
@@ -404,12 +407,15 @@ impl Core {
 
     /// Whether a screen share sends the system sound too, for later calls and
     /// the running one.
-    #[cfg_attr(not(feature = "livekit"), allow(clippy::needless_return))]
+    #[cfg_attr(
+        not(any(feature = "livekit", target_family = "wasm")),
+        allow(clippy::needless_return)
+    )]
     pub fn set_call_share_system_sound(&self, on: bool) {
         if self.calls().share_system_sound.swap(on, Ordering::Relaxed) == on {
             return;
         }
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(call) = self.calls().current()
             && let Err(err) = call.set_share_system_sound(on)
         {
@@ -445,7 +451,7 @@ impl Core {
     pub fn set_call_device(&self, kind: CallDeviceKind, id: Option<String>) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             let _lifecycle = core.calls().lifecycle.lock().await;
             core.switch_device(kind, id.clone()).await?;
             core.calls()
@@ -463,11 +469,11 @@ impl Core {
 
     pub fn call_camera_devices(&self) -> CoreFuture<Vec<MediaDevice>> {
         self.run(async move {
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             {
                 session::list_camera_devices().await
             }
-            #[cfg(not(feature = "livekit"))]
+            #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
             {
                 Ok(Vec::new())
             }
@@ -668,7 +674,7 @@ impl Core {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(room_id);
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         if let Some(watcher) = self
             .calls()
             .call_watchers
@@ -714,9 +720,9 @@ impl Core {
     /// Follows `room`'s call in the current format, which matrix-sdk cannot
     /// read, unless that already runs.
     fn watch_call(&self, room: &Room) {
-        #[cfg(feature = "livekit")]
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
         self.watch_current_call(room);
-        #[cfg(not(feature = "livekit"))]
+        #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
         let _ = room;
     }
 
@@ -748,7 +754,7 @@ impl Core {
             .clear();
     }
 
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     fn reset_call_watchers(&self) {
         for (_, watcher) in self
             .calls()
@@ -766,10 +772,10 @@ impl Core {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    #[cfg(not(feature = "livekit"))]
+    #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
     fn reset_call_watchers(&self) {}
 
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     fn watch_current_call(&self, room: &Room) {
         let mut watchers = self
             .calls()
@@ -808,7 +814,7 @@ impl Core {
     /// the full room state and member list on every sync update. Once a call
     /// ends and no live call memberships remain, the `RtcRoom` is closed and
     /// this task goes back to waiting for the next membership.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn watch_room_call(
         core: crate::service::WeakCore,
         room: Room,
@@ -829,7 +835,7 @@ impl Core {
     /// Observes an active call in `room` until it ends or `stop` resolves.
     /// Returns `true` when the call ended and the watcher should return to
     /// waiting for the next call, or `false` when the watcher itself stopped.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn forward_room_call(
         core: &crate::service::WeakCore,
         room: &Room,
@@ -888,7 +894,7 @@ impl Core {
     /// cannot be missed. A lagged receiver only means the map changed;
     /// looking again reads its whole current state. `false` once `stop` fires
     /// or the client goes away and no membership can arrive any more.
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn wait_for_call_membership(room: &Room, stop: &async_channel::Receiver<()>) -> bool {
         let sticky = room.sticky_events();
         let mut updates = sticky.subscribe();
@@ -899,7 +905,7 @@ impl Core {
         }
     }
 
-    #[cfg(feature = "livekit")]
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn set_current_members(&self, room: &Room, members: &[diddy_call::CallMember]) {
         let mut ids: Vec<String> = members
             .iter()
@@ -983,7 +989,7 @@ pub(crate) struct JoinPlan {
 /// format is settled already, nor when the synced sticky events, which is where that look would
 /// find a membership, have none (`has_membership`). They are not stored, so right after a start
 /// their absence says nothing until the room list has synced (`synced`).
-#[cfg(any(test, feature = "livekit"))]
+#[cfg(any(test, any(feature = "livekit", target_family = "wasm")))]
 fn asks_for_current_call(
     answering: bool,
     in_legacy_call: bool,
@@ -1038,12 +1044,15 @@ const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.r
 /// the one signal `wait_for_call_membership` waits for before starting the
 /// MatrixRTC observation (#594). The pre-2026 membership is room state
 /// matrix-sdk reads by itself and does not appear here.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "livekit", target_family = "wasm")),
+    allow(dead_code)
+)]
 pub(crate) fn is_call_membership(event_type: &str) -> bool {
     MEMBERSHIP_EVENT_TYPES.contains(&event_type)
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 fn has_call_membership(room: &Room) -> bool {
     room.sticky_events()
         .live()
@@ -1054,7 +1063,10 @@ fn has_call_membership(room: &Room) -> bool {
 /// Whether the MatrixRTC observation of a room can close and go back to waiting
 /// for a new call membership: nobody is in the call and no live sticky
 /// membership remains.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "livekit", target_family = "wasm")),
+    allow(dead_code)
+)]
 fn call_ended(members_empty: bool, has_sticky_membership: bool) -> bool {
     members_empty && !has_sticky_membership
 }
@@ -1063,7 +1075,10 @@ fn call_ended(members_empty: bool, has_sticky_membership: bool) -> bool {
 /// first change, then after every change of the sticky map. `updates` yields
 /// those changes; lagging only means something changed, and the next `live()`
 /// reads the whole current state. Ends `false` once the source closes.
-#[cfg_attr(not(feature = "livekit"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "livekit", target_family = "wasm")),
+    allow(dead_code)
+)]
 async fn wait_for_membership<T: Clone>(
     live: impl Fn() -> bool,
     updates: &mut broadcast::Receiver<T>,
@@ -1094,7 +1109,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
     ids
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 impl Core {
     async fn join_call_inner(&self, room_id: String, audio: CallAudio, video: bool) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
@@ -1277,25 +1292,29 @@ impl Core {
     }
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 async fn blocking_audio_devices() -> Result<AudioDevices> {
+    #[cfg(target_family = "wasm")]
+    return session::list_audio_devices().await;
+    #[cfg(not(target_family = "wasm"))]
     crate::tasks::task::spawn_blocking(session::list_audio_devices)
         .await
         .context("listing audio devices failed")?
 }
 
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
     crate::tasks::task::spawn_blocking(session::list_share_sources)
         .await
+        .map_err(crate::tasks::error)
         .context("listing share sources failed")
 }
 
 /// Stands in for the call handle so the commands above compile either way.
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 struct CallHandle;
 
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 impl CallHandle {
     fn set_muted(&self, _muted: bool) -> Result<()> {
         bail!(UNSUPPORTED)
@@ -1327,10 +1346,10 @@ impl CallHandle {
     }
 }
 
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 const UNSUPPORTED: CallFailure = CallFailure::Unsupported;
 
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 impl Core {
     async fn join_call_inner(&self, _room: String, _audio: CallAudio, _video: bool) -> Result<()> {
         warn!("{UNSUPPORTED}");
@@ -1374,12 +1393,12 @@ impl Core {
     }
 }
 
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 async fn blocking_audio_devices() -> Result<AudioDevices> {
     Ok(AudioDevices::default())
 }
 
-#[cfg(not(feature = "livekit"))]
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
     Ok(Vec::new())
 }

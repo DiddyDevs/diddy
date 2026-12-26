@@ -539,36 +539,4 @@ fn clean_commands(specs: Vec<wit::CommandSpec>) -> Vec<CommandSpec> {
 pub use browser::{LoadedPlugin, Runtime};
 
 #[cfg(target_family = "wasm")]
-mod browser {
-    use super::*;
-    pub enum Runtime {}
-    pub enum LoadedPlugin {}
-    impl Runtime {
-        pub fn with_cache(_: Limits, _: Option<&Path>) -> Result<Self> {
-            anyhow::bail!("WASI plugins are unavailable in the browser")
-        }
-        pub fn load(&self, _: &[u8], _: HostConfig) -> Result<LoadedPlugin> {
-            match *self {}
-        }
-    }
-    impl LoadedPlugin {
-        pub fn commands(&self) -> &[CommandSpec] {
-            match *self {}
-        }
-        pub fn on_message(&mut self, _: &MessageEvent) -> Result<Vec<Effect>, CallError> {
-            match *self {}
-        }
-        pub fn on_command(
-            &mut self,
-            _: &CommandInvocation,
-        ) -> Result<(CommandReply, Vec<Effect>), CallError> {
-            match *self {}
-        }
-        pub fn on_event(
-            &mut self,
-            _: &PluginEvent,
-        ) -> Result<(Result<(), String>, Vec<Effect>), CallError> {
-            match *self {}
-        }
-    }
-}
+mod browser;

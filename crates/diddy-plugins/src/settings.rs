@@ -67,6 +67,11 @@ pub struct ChoiceOption {
 
 /// The value of a setting, as the plugin gets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "tag", content = "val", rename_all = "kebab-case")
+)]
 pub enum SettingValue {
     Toggle(bool),
     Choice(String),

@@ -68,7 +68,7 @@ mod failing_sync_tests;
 #[cfg(test)]
 mod held_media_tests;
 #[cfg(test)]
-#[cfg(feature = "livekit")]
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
 mod running_call_tests;
 #[cfg(test)]
 mod store_lock_tests;
@@ -1369,7 +1369,7 @@ impl Core {
                 self.downgrade()
                     .keep_presence(client.clone(), keep_presence::Keeper::default()),
             ),
-            #[cfg(feature = "livekit")]
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
             self.spawn(crate::running_calls::find(
                 client.clone(),
                 self.inner.connected.subscribe(),

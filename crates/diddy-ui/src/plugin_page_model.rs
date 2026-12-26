@@ -22,7 +22,11 @@ pub enum Presentation {
 /// on macOS come with the system. On Linux it would be WebKitGTK, a heavy dependency that GPUI
 /// windows (Wayland and X11) cannot host as a child anyway, so Linux uses the browser.
 pub const fn embedding_available() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
+    cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_family = "wasm"
+    ))
 }
 
 /// The one decision "webview or browser": the webview where the platform has one, unless
@@ -517,7 +521,11 @@ mod tests {
         assert_eq!(presentation(false, true), Presentation::Browser);
         assert_eq!(
             embedding_available(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
+            cfg!(any(
+                target_os = "macos",
+                target_os = "windows",
+                target_family = "wasm"
+            ))
         );
     }
 
