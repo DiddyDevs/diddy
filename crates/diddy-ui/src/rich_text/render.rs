@@ -335,6 +335,11 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
             items,
         } => {
             let mut list = div().flex().flex_col();
+            let gutter = if *ordered {
+                number_gutter(*start, items.len())
+            } else {
+                LIST_INDENT
+            };
             for (item_index, item) in items.iter().enumerate() {
                 let mut here = path.to_vec();
                 here.push(item_index);
@@ -350,7 +355,7 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                         // The marker sits in the indent, so wrapped lines line up with the text.
                         .child(
                             div()
-                                .w(fs(LIST_INDENT))
+                                .w(fs(gutter))
                                 .flex_none()
                                 .flex()
                                 .justify_end()
@@ -364,29 +369,43 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
         }
         Block::HorizontalRule => div().h(px(1.)).w_full().bg(theme.border).into_any_element(),
         Block::Table(rows) => {
+            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+            // One grid, so that a column is as wide in every row. A column has room for its
+            // longest cell, less if all of them do not fit: then the text wraps.
             let mut table = div()
-                .flex()
-                .flex_col()
+                .grid()
+                .grid_cols_max_content(columns.min(u16::MAX as usize) as u16)
+                .min_w(fs(table_min_width(rows)))
                 .border_1()
                 .border_color(theme.border);
             for (row_index, row) in rows.iter().enumerate() {
-                let mut row_el = div().flex();
-                for (col_index, cell) in row.iter().enumerate() {
+                // A row with fewer cells must not pull up those of the next one.
+                for col_index in 0..columns {
                     let mut here = path.to_vec();
                     here.extend([row_index, col_index]);
-                    row_el = row_el.child(
+                    table = table.child(
                         div()
-                            .flex_1()
-                            .border_r_1()
+                            .min_w_0()
+                            .when(col_index + 1 < columns, |el| el.border_r_1())
+                            .when(row_index + 1 < rows.len(), |el| el.border_b_1())
                             .border_color(theme.border)
                             .px_2()
                             .py_1()
-                            .child(paragraph(cell, ctx, &here)),
+                            .children(row.get(col_index).map(|cell| paragraph(cell, ctx, &here))),
                     );
                 }
-                table = table.child(row_el);
             }
-            table.into_any_element()
+            let id = scope(path);
+            crate::views::phone::scrolls_sideways(
+                ElementId::Name(format!("table-sideways-{id}").into()),
+                div()
+                    .id(ElementId::Name(format!("table-{id}").into()))
+                    // As a flex item a small table is not stretched to the width of the message.
+                    .flex()
+                    .overflow_x_scroll()
+                    .child(table),
+            )
+            .into_any_element()
         }
         Block::Details {
             summary,
@@ -737,6 +756,34 @@ const LINE_HEIGHT: f32 = 22.;
 /// The width of the gutter a list's markers sit in.
 const LIST_INDENT: f32 = 24.;
 
+/// The width of the gutter for the numbers of a list, all as wide as the longest.
+fn number_gutter(start: u64, items: usize) -> f32 {
+    let last = start.saturating_add(items.saturating_sub(1) as u64);
+    // The dot and the space before the text.
+    (last.to_string().len() as f32 * CHAR_WIDTH + 11.).max(LIST_INDENT)
+}
+
+/// About how wide a letter or digit of message text is.
+const CHAR_WIDTH: f32 = 9.;
+
+/// No column of a table gets narrower than this for the others, unless what is in it is.
+const COLUMN_MIN_WIDTH: f32 = 96.;
+
+/// The width below which a table does not get narrower and is moved sideways instead.
+fn table_min_width(rows: &[Vec<Vec<InlineRun>>]) -> f32 {
+    let mut columns: Vec<f32> = Vec::new();
+    for row in rows {
+        columns.resize(columns.len().max(row.len()), 0.);
+        for (column, cell) in columns.iter_mut().zip(row) {
+            let letters: usize = cell.iter().map(|run| run.text.chars().count()).sum();
+            // With the padding and the line beside it.
+            let width = (letters as f32 * CHAR_WIDTH + 17.).min(COLUMN_MIN_WIDTH);
+            *column = column.max(width);
+        }
+    }
+    columns.iter().sum()
+}
+
 /// The marker of a list item: a bullet that changes with the nesting depth, or
 /// the item's number.
 fn list_marker(ordered: bool, start: u64, index: usize, depth: usize) -> String {
@@ -887,6 +934,37 @@ mod tests {
         assert_eq!(list_marker(false, 1, 0, 9), "▪");
         assert_eq!(list_marker(true, 1, 0, 0), "1.");
         assert_eq!(list_marker(true, 4, 2, 1), "6.");
+    }
+
+    #[test]
+    fn long_numbers_get_a_wider_gutter() {
+        assert_eq!(number_gutter(1, 3), LIST_INDENT);
+        // The last one decides.
+        assert_eq!(number_gutter(98, 3), number_gutter(100, 1));
+        assert!(number_gutter(2026, 1) > number_gutter(100, 1));
+        assert!(number_gutter(u64::MAX, 2) > 0.);
+    }
+
+    #[test]
+    fn a_table_gets_narrower_until_its_columns_are_hard_to_read() {
+        let cell = |text: &str| {
+            vec![InlineRun {
+                text: text.into(),
+                style: RunStyle::default(),
+                link: None,
+                image: None,
+            }]
+        };
+        // Short cells never need more than they have.
+        let short = table_min_width(&[vec![cell("a"), cell("b")]]);
+        assert_eq!(short, 2. * (CHAR_WIDTH + 17.));
+        // A long one may wrap, but keeps a readable width.
+        let long = cell("a sentence that wraps");
+        assert_eq!(
+            table_min_width(&[vec![long.clone()], vec![cell("a"), long]]),
+            2. * COLUMN_MIN_WIDTH
+        );
+        assert_eq!(table_min_width(&[]), 0.);
     }
 
     #[test]
