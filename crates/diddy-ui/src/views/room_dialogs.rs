@@ -634,7 +634,7 @@ impl Render for RoomDialogs {
                         .child(AskFirst { asked: *asked }.to_string()),
                 )
                 .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
-                .children(self.render_error(&theme))
+                .error(self.error.clone())
                 .into_any_element(),
             Dialog::Asked => Modal::new("room-dialog", diddy_i18n::t!("Request Sent"))
                 .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
@@ -707,7 +707,7 @@ impl Render for RoomDialogs {
                         .clone()
                         .map(|text| div().text_color(theme.success).child(text)),
                 )
-                .children(self.render_error(&theme))
+                .error(self.error.clone())
                 .into_any_element()
             }
             Dialog::Failed { title } => Modal::new("room-dialog", title.clone())

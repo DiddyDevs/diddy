@@ -350,12 +350,7 @@ impl SettingsView {
                         .child(summary),
                 )
                 .children(preview_box)
-                .children(dialog.error.clone().map(|error| {
-                    div()
-                        .text_size(fs(12.))
-                        .text_color(theme.danger)
-                        .child(error)
-                }))
+                .error(dialog.error.clone())
                 .footer(cancel)
                 .footer(save)
                 .into_any_element(),

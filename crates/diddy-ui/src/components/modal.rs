@@ -2,7 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
     KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Stateful, Styled,
     Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
     size,
@@ -284,11 +284,13 @@ impl BodyScroll {
 
 /// The body of a sheet or alert: scrolls between what is above and below it
 /// when the window is too short and follows the keyboard. A hairline shows
-/// where content is scrolled out, with a fade while more follows.
+/// where content is scrolled out, with a fade to `surface`, the colour it lies
+/// on, while more follows.
 fn scroll_body(
     id: &ElementId,
     content: Vec<AnyElement>,
     frame: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    surface: Hsla,
     theme: &Theme,
     window: &mut Window,
     cx: &mut App,
@@ -315,7 +317,7 @@ fn scroll_body(
             .track_scroll(&scroll)
             .children(pieces),
     );
-    let (surface, line) = (theme.menu, theme.border);
+    let line = theme.border;
     let watched = scroll.clone();
     let edges = canvas(
         |_, _, _| {},
@@ -358,6 +360,23 @@ fn scroll_body(
     (wrapper, parts, scroll)
 }
 
+/// The error of a sheet, between its body and its buttons. A long one, such as
+/// a line for each of many people, scrolls by itself.
+fn error_part(error: SharedString, size: f32, has_footer: bool, theme: &Theme) -> AnyElement {
+    div()
+        .id("dialog-error")
+        .flex_none()
+        .max_h(fs(120.))
+        .overflow_y_scroll()
+        .pt(px(8.))
+        .px(px(20.))
+        .pb(px(if has_footer { 0. } else { 20. }))
+        .text_size(fs(size))
+        .text_color(theme.danger)
+        .child(error)
+        .into_any_element()
+}
+
 /// A sheet: a header with the title and a round close button, the body and a
 /// row of pill buttons.
 ///
@@ -378,6 +397,7 @@ pub struct Modal {
     title: SharedString,
     width: Pixels,
     body: Vec<AnyElement>,
+    error: Option<SharedString>,
     footer: Vec<AnyElement>,
     /// Per footer button: its variant and press handler, for Enter.
     footer_keys: Vec<(ButtonVariant, Option<ClickHandler>)>,
@@ -394,6 +414,7 @@ impl Modal {
             title: title.into(),
             width: px(440.),
             body: Vec::new(),
+            error: None,
             footer: Vec::new(),
             footer_keys: Vec::new(),
             on_close: None,
@@ -405,6 +426,14 @@ impl Modal {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Why the last press of a button did not work, in red above the buttons.
+    /// It stays in view while the body scrolls: at the end of a long form it
+    /// would show up below the fold, as if nothing had happened.
+    pub fn error(mut self, error: Option<SharedString>) -> Self {
+        self.error = error;
         self
     }
 
@@ -505,6 +534,10 @@ impl RenderOnce for Modal {
             )
             .children(self.on_close.map(|on_close| close_button(&theme, on_close)));
         let has_footer = !self.footer.is_empty();
+        let ends = has_footer || self.error.is_some();
+        let error = self
+            .error
+            .map(|error| error_part(error, 14., has_footer, &theme));
         let footer = has_footer.then(|| {
             h_flex()
                 .flex_wrap()
@@ -524,8 +557,9 @@ impl RenderOnce for Modal {
                     .text_sm()
                     .pt(px(8.))
                     .px(px(20.))
-                    .pb(px(if has_footer { 8. } else { 20. }))
+                    .pb(px(if ends { 8. } else { 20. }))
             },
+            theme.menu,
             &theme,
             window,
             cx,
@@ -536,6 +570,7 @@ impl RenderOnce for Modal {
                 card.w(self.width)
                     .child(header)
                     .child(body)
+                    .children(error)
                     .children(footer),
                 "dialog-appears",
                 motion::CALM,
@@ -588,6 +623,10 @@ impl Modal {
                 )
             }));
         let has_footer = !self.footer.is_empty();
+        let ends = has_footer || self.error.is_some();
+        let error = self
+            .error
+            .map(|error| error_part(error, font_size::BODY, has_footer, &theme));
         let footer = has_footer.then(|| {
             v_flex()
                 .flex_col_reverse()
@@ -608,14 +647,16 @@ impl Modal {
                     .text_size(fs(font_size::BODY))
                     .pt(px(4.))
                     .px(px(20.))
-                    .pb(px(if has_footer { 8. } else { 20. }))
+                    .pb(px(if ends { 8. } else { 20. }))
             },
+            theme.surface_variant,
             &theme,
             window,
             cx,
         );
         let children = [header.into_any_element(), body.into_any_element()]
             .into_iter()
+            .chain(error)
             .chain(footer)
             .collect();
         let sheet = sheet::sheet(
@@ -762,6 +803,7 @@ impl RenderOnce for Alert {
             &self.id,
             content,
             |body| body.gap(px(12.)).px(px(20.)),
+            theme.menu,
             &theme,
             window,
             cx,
