@@ -296,6 +296,7 @@ impl Workspace {
             self.load_members_for_autocomplete(window, cx);
         }
         if query.trigger == Trigger::Emoji {
+            emoji::look_at_fonts(window);
             self.load_custom_emoji(window, cx);
         }
         if matches!(query.trigger, Trigger::BotCommand | Trigger::BotArgument) {
