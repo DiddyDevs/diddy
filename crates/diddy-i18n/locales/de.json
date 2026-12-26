@@ -1293,6 +1293,7 @@
     "I have saved it": "Ich habe ihn gespeichert",
     "A new recovery key replaces the current one, which stops working. Add a passphrase if you want to be able to unlock recovery with it.": "Ein neuer Wiederherstellungsschlüssel ersetzt den aktuellen, der dann nicht mehr funktioniert. Füge eine Passphrase hinzu, wenn du die Wiederherstellung damit öffnen können willst.",
     "Create new key": "Neuen Schlüssel erstellen",
+    "Accept with camera": "Mit Kamera annehmen",
     "Turn off recovery?": "Wiederherstellung deaktivieren?",
     "This deletes your recovery key and the key backup from the server. If you sign out of all your sessions afterwards, your encrypted history is gone for good.": "Das löscht deinen Wiederherstellungsschlüssel und die Schlüsselsicherung vom Server. Wenn du dich danach aus allen Sitzungen abmeldest, ist dein verschlüsselter Verlauf für immer weg.",
     "Reset identity?": "Identität zurücksetzen?",
