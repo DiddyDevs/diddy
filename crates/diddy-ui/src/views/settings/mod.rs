@@ -4,7 +4,7 @@ mod appearance;
 mod calls;
 pub(crate) mod cells;
 mod chat;
-mod controls;
+pub(crate) mod controls;
 mod developer;
 mod devices;
 mod diagnostics;

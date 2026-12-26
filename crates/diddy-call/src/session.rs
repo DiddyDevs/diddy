@@ -95,6 +95,8 @@ pub struct JoinOptions {
     /// How loud people play for us, by user ID and whether it is the sound of
     /// their screen share; at full volume who is not in it.
     pub volumes: HashMap<(String, bool), f32>,
+    /// How loud the call plays on this device, 0 to 1.
+    pub volume: f32,
     /// Send what the computer plays along with a screen share.
     pub share_system_sound: bool,
     /// Exchange media keys only with devices cross-signed by their owner, and
@@ -109,6 +111,8 @@ enum Command {
     SetDeafened(bool),
     SetVoice(VoiceSettings),
     SetVolumes(HashMap<(String, bool), f32>),
+    /// The whole call, for us.
+    SetCallVolume(f32),
     /// A member's voice (`screen_share` false) or screen share volume, for us.
     SetVolume {
         member: String,
@@ -199,6 +203,11 @@ impl CallHandle {
     /// Replaces [`JoinOptions::volumes`].
     pub fn set_volumes(&self, volumes: HashMap<(String, bool), f32>) -> Result<()> {
         self.send(Command::SetVolumes(volumes))
+    }
+
+    /// Plays the whole call at `volume` (0 to 1) on this device only.
+    pub fn set_volume(&self, volume: f32) -> Result<()> {
+        self.send(Command::SetCallVolume(volume))
     }
 
     /// Plays `member`'s voice, or with `screen_share` their screen share, at
@@ -493,10 +502,9 @@ pub async fn join(
         options.audio,
     );
 
-    if options.audio.deafened
-        && let Some(playback) = &playback
-    {
-        playback.set_deafened(true);
+    if let Some(playback) = &playback {
+        playback.set_volume(options.volume);
+        playback.set_deafened(options.audio.deafened);
     }
 
     let (commands_tx, commands_rx) = async_channel::unbounded();
@@ -540,6 +548,7 @@ pub async fn join(
         mic_watchdog: Watchdog::new(Instant::now()),
         playback,
         speaker_watchdog: Watchdog::new(Instant::now()),
+        volume: options.volume,
         volumes: HashMap::new(),
         people_volumes: options.volumes,
         shares: ShareWatch::default(),
@@ -733,6 +742,7 @@ struct Actor {
     volumes: HashMap<(String, bool), f32>,
     /// The same by (user, screen share), for all their devices.
     people_volumes: HashMap<(String, bool), f32>,
+    volume: f32,
     /// The screen shares we chose to watch.
     shares: ShareWatch,
     /// What we last asked the server about each member's share.
@@ -1028,6 +1038,12 @@ impl Actor {
                 self.publish();
             }
             Command::SetVoice(voice) => self.processing.configure(voice),
+            Command::SetCallVolume(volume) => {
+                self.volume = volume;
+                if let Some(playback) = &self.playback {
+                    playback.set_volume(volume);
+                }
+            }
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
                 let _ = self
@@ -1254,6 +1270,7 @@ impl Actor {
     fn move_to_playback(&mut self) {
         if let Some(playback) = &self.playback {
             playback.set_deafened(self.local.deafened || self.agent.deafened);
+            playback.set_volume(self.volume);
         }
         self.apply_volumes();
         // Soundboard clips follow the call to whichever device is open now.
