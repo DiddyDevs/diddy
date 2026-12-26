@@ -27,18 +27,18 @@ pub use crate::theme::fs;
 thread_local! {
     /// What the settings search looks for while a page is drawn.
     static SEARCH: RefCell<TitleSearch> = RefCell::default();
-    /// The top of the first row of the page that matches it.
+    /// The top of the first row or heading of the page that matches it.
     static MATCH_TOP: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
-/// Marks the rows built from now on whose title matches `query`; the empty
+/// Marks the rows and headings built from now on whose title matches `query`; the empty
 /// query marks none.
 pub fn set_search(query: &str) {
     SEARCH.set(TitleSearch::new(query, diddy_i18n::text));
     MATCH_TOP.set(None);
 }
 
-/// Where the first marked row of the last frame starts.
+/// Where the first marked row or heading of the last frame starts.
 pub fn match_top() -> Option<f32> {
     MATCH_TOP.get()
 }
@@ -112,7 +112,18 @@ pub fn centered(column: gpui::Div) -> gpui::Div {
 
 /// The title over a card: grey and small on a phone, as in the system's settings.
 #[derive(IntoElement)]
-struct Heading(SharedString);
+struct Heading {
+    title: SharedString,
+    /// The search looks for it. Known when the page is built, not when it is drawn.
+    searched: bool,
+}
+
+impl Heading {
+    fn new(title: SharedString) -> Self {
+        let searched = is_searched(&title);
+        Self { title, searched }
+    }
+}
 
 impl RenderOnce for Heading {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -122,14 +133,19 @@ impl RenderOnce for Heading {
                 .text_size(pt(13.))
                 .line_height(pt(18.))
                 .text_color(cx.theme().muted_foreground)
-                .child(self.0);
+                .child(self.title);
         }
-        div()
+        let heading = div()
             .px(px(2.))
             .text_size(fs(15.))
             .line_height(fs(20.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(self.0)
+            .child(self.title);
+        if self.searched {
+            mark(cx, heading.rounded(px(4.)))
+        } else {
+            heading
+        }
     }
 }
 
@@ -138,7 +154,7 @@ impl RenderOnce for Heading {
 pub fn section(title: impl Into<SharedString>, children: Vec<AnyElement>) -> AnyElement {
     v_flex()
         .gap(px(8.))
-        .child(Heading(title.into()))
+        .child(Heading::new(title.into()))
         .children(children)
         .into_any_element()
 }
@@ -157,7 +173,7 @@ pub fn section_with(
                 .justify_between()
                 .gap(px(8.))
                 .pr(px(2.))
-                .child(Heading(title.into()))
+                .child(Heading::new(title.into()))
                 .child(after),
         )
         .children(children)
@@ -274,11 +290,17 @@ fn row_head(
         .children(after.map(|after| div().flex_none().max_w_full().child(after)))
 }
 
-/// Tints a row the search looks for and remembers where it starts.
-fn marked(cx: &App, title: &str, row: gpui::Div) -> gpui::Div {
-    if !is_searched(title) {
-        return row;
+/// A row with its title, tinted if the search looks for it.
+pub fn marked(cx: &App, title: &str, row: gpui::Div) -> gpui::Div {
+    if is_searched(title) {
+        mark(cx, row)
+    } else {
+        row
     }
+}
+
+/// Tints a row or heading the search looks for and remembers where it starts.
+fn mark(cx: &App, row: gpui::Div) -> gpui::Div {
     row.relative().bg(cx.theme().primary.opacity(0.08)).child(
         canvas(
             |bounds: Bounds<Pixels>, _, _| {

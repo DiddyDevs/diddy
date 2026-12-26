@@ -464,13 +464,17 @@ impl SettingsView {
 
     /// Opens a page picked from the search results, at what was found.
     fn open_result(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        let searching = !self.search.read(cx).value().trim().is_empty();
+        let query = self.search.read(cx).value().to_owned();
+        let searching = !query.trim().is_empty();
         // A row of the page list picked with the keyboard keeps it, so that
         // Tab goes on from there.
         if window.last_input_was_keyboard() && !self.search.focus_handle(cx).is_focused(window) {
             self.switch_page(page, window, cx);
         } else {
             self.show_page(page, window, cx);
+        }
+        if page == Page::Profile && searching {
+            self.show_profile_tab_with(&query, cx);
         }
         self.jump = searching;
     }
@@ -647,7 +651,7 @@ impl SettingsView {
         .into_any_element()
     }
 
-    /// Scrolls the first row the search marked near the top, once it is drawn.
+    /// Scrolls the first row or heading the search marked near the top, once it is drawn.
     fn jump_to_match(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(window, |this, _, cx| {
             if !std::mem::take(&mut this.jump) {

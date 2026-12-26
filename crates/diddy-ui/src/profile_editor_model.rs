@@ -6,6 +6,7 @@
 use diddy_core::profile::{MAX_BIO_CHARS, MAX_INTERESTS, MAX_SHOWN_BADGES};
 use diddy_core::profile_layout::{CardLayout, CardLayoutSettings, CardModule, visible_modules};
 use diddy_core::{Presence, UserProfile};
+use diddy_i18n::t_mark;
 
 use crate::profile_model::{ProfileForm, profile_update};
 
@@ -43,6 +44,66 @@ impl EditorTab {
             EditorTab::Layout => diddy_i18n::t!("Layout"),
             EditorTab::Privacy => diddy_i18n::t!("Privacy"),
         }
+    }
+
+    /// What the search of the settings finds on this tab: its headings and the
+    /// fields people look for by name.
+    pub fn titles(self) -> &'static [&'static str] {
+        match self {
+            EditorTab::Identity => &[
+                t_mark!("Identity"),
+                t_mark!("Display name"),
+                t_mark!("Pronouns"),
+                t_mark!("Name style"),
+                t_mark!("Name colour"),
+            ],
+            EditorTab::Card => &[
+                t_mark!("Card"),
+                t_mark!("Header & accent"),
+                t_mark!("Accent colour"),
+                t_mark!("Banner"),
+            ],
+            EditorTab::Avatar => &[
+                t_mark!("Avatar"),
+                t_mark!("Profile picture"),
+                t_mark!("Nameplate"),
+                t_mark!("Profile effect"),
+                t_mark!("Profile frame"),
+            ],
+            EditorTab::About => &[
+                t_mark!("About me"),
+                t_mark!("Bio"),
+                t_mark!("About you"),
+                t_mark!("Interests"),
+                t_mark!("Activity"),
+                t_mark!("Links"),
+                t_mark!("Badges"),
+                t_mark!("Badge library"),
+                t_mark!("Create badge"),
+            ],
+            EditorTab::Status => &[t_mark!("Status"), t_mark!("Status message")],
+            EditorTab::Layout => &[
+                t_mark!("Layout"),
+                t_mark!("Card layout"),
+                t_mark!("Card theme"),
+                t_mark!("Big profile"),
+                t_mark!("Modules"),
+            ],
+            EditorTab::Privacy => &[
+                t_mark!("Privacy"),
+                t_mark!("Data room"),
+                t_mark!("What others see"),
+                t_mark!("Show my Diddy version"),
+                t_mark!("Diagnostics"),
+            ],
+        }
+    }
+
+    /// The first tab with a title that `matches`.
+    pub fn with_title(matches: impl Fn(&'static str) -> bool) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|tab| tab.titles().iter().any(|title| matches(title)))
     }
 
     /// The fields of `form` that this tab edits, put onto `base`.
