@@ -915,6 +915,7 @@
     "The call server refused the connection.": "The call server refused the connection.",
     "Could not connect to the call server.": "Could not connect to the call server.",
     "This homeserver does not support calls (no LiveKit token endpoint).": "This homeserver does not support calls (no LiveKit token endpoint).",
+    "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.": "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.",
     "Cancel": "Cancel",
     "Leave": "Leave",
     "Lower hand": "Lower hand",

@@ -2502,6 +2502,7 @@
     "The camera stopped. Turn it on to try again.": "Die Kamera hat angehalten. Schalte sie ein, um es erneut zu versuchen.",
     "The previous camera could not be restarted.": "Die vorherige Kamera konnte nicht wieder gestartet werden.",
     "The screen share ended: no screen was chosen, or the system stopped the capture.": "Die Bildschirmfreigabe wurde beendet: Es wurde kein Bildschirm gewählt, oder das System hat die Aufnahme gestoppt.",
+    "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.": "Diddy kann den Bildschirm nicht aufnehmen: Es wurde ohne die Erweiterung dafür installiert. Installiere Diddy neu und behalte die Erweiterungen.",
     "This device is not verified, so nobody in the call can hear or see you: calls only exchange keys with verified devices. Verify this device, or turn off \"Only verified devices\" in Settings → Calls.": "Dieses Gerät ist nicht verifiziert, deshalb kann dich niemand im Anruf hören oder sehen: Anrufe tauschen Schlüssel nur mit verifizierten Geräten aus. Verifiziere dieses Gerät oder schalte „Nur verifizierte Geräte“ unter Einstellungen → Anrufe aus.",
     "This build of Diddy was made without call support.": "Diese Version von Diddy wurde ohne Anrufunterstützung gebaut.",
     "The call has ended.": "Der Anruf ist beendet.",

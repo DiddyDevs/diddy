@@ -914,6 +914,34 @@ pub fn over_text(reason: CallEndReason, room_on_screen: bool) -> Option<&'static
     (reason != CallEndReason::EverybodyLeft || !room_on_screen).then(|| end_text(reason))
 }
 
+/// What a press on the button that shares the screen does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharePress {
+    Start,
+    Stop,
+    /// Nothing can record the screen: a share would stay black until it gave up.
+    NoRecorder,
+}
+
+/// `ask` has the system ask the user, where only the system can record the screen, and answers
+/// whether there is anything to record it with.
+pub fn press_share(sharing: bool, ask: Option<impl FnOnce() -> bool>) -> SharePress {
+    if sharing {
+        SharePress::Stop
+    } else if ask.is_none_or(|ask| ask()) {
+        SharePress::Start
+    } else {
+        SharePress::NoRecorder
+    }
+}
+
+/// Why the screen of a phone cannot be shared, see [`SharePress::NoRecorder`].
+pub fn no_recorder_text() -> &'static str {
+    diddy_i18n::t!(
+        "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions."
+    )
+}
+
 /// The button that leaves the call. While a ring is out, leaving withdraws it,
 /// so it reads "Cancel".
 pub fn leave_label(status: &CallStatus) -> &'static str {
@@ -2102,6 +2130,20 @@ pub(crate) mod tests {
             error_text(&denied),
             "You need permission to join calls in this room."
         );
+    }
+
+    /// The share was started all the same, and its tile waited for a stream that could not come.
+    #[test]
+    fn a_screen_that_nothing_can_record_is_not_shared() {
+        assert_eq!(press_share(false, Some(|| false)), SharePress::NoRecorder);
+        assert_eq!(press_share(false, Some(|| true)), SharePress::Start);
+        assert_eq!(press_share(false, None::<fn() -> bool>), SharePress::Start);
+    }
+
+    #[test]
+    fn stopping_a_share_does_not_ask_for_the_screen_again() {
+        let ask = || -> bool { panic!("the dialog of the system opened") };
+        assert_eq!(press_share(true, Some(ask)), SharePress::Stop);
     }
 
     #[test]

@@ -178,24 +178,31 @@ pub fn prepare_sound() -> Result<(), String> {
 
 /// Opens the system's dialog for recording the screen with Diddy's extension chosen. Only its own
 /// button can open it, so that is put into the window, out of sight, and pressed.
-pub fn ask_for_screen() {
+///
+/// `false` if Diddy was installed without the extension: some tools that sign apps leave extensions
+/// out. The dialog would open all the same and offer other apps, none of which records for Diddy.
+pub fn ask_for_screen() -> bool {
+    let Some(extension) = extension_id() else {
+        tracing::error!("the extension that records the screen was not installed");
+        return false;
+    };
     let Some(main) = MainThreadMarker::new() else {
         tracing::error!("the screen can only be asked for on the main thread");
-        return;
+        return false;
     };
     let Some(window) = key_window(main) else {
-        return;
+        return false;
     };
     let frame = CGRect::new(CGPoint::new(0., 0.), CGSize::new(44., 44.));
     let Some(class) = AnyClass::get(c"RPSystemBroadcastPickerView") else {
         tracing::error!("this system cannot record the screen");
-        return;
+        return false;
     };
     // SAFETY: a `UIView` made on the main thread, whose two properties have these types.
     let picker: Retained<UIView> = unsafe {
         let picker: Allocated<UIView> = msg_send![class, alloc];
         let picker: Retained<UIView> = msg_send![picker, initWithFrame: frame];
-        let () = msg_send![&*picker, setPreferredExtension: extension_id().as_deref()];
+        let () = msg_send![&*picker, setPreferredExtension: &*extension];
         let () = msg_send![&*picker, setShowsMicrophoneButton: false];
         picker
     };
@@ -206,8 +213,14 @@ pub fn ask_for_screen() {
         .into_iter()
         .find_map(|view| view.downcast::<UIButton>().ok());
     match button {
-        Some(button) => button.sendActionsForControlEvents(UIControlEvents::TouchUpInside),
-        None => tracing::error!("the system's dialog for recording the screen has no button"),
+        Some(button) => {
+            button.sendActionsForControlEvents(UIControlEvents::TouchUpInside);
+            true
+        }
+        None => {
+            tracing::error!("the system's dialog for recording the screen has no button");
+            false
+        }
     }
 }
 
