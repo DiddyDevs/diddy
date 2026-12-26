@@ -8,6 +8,8 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::default::{get_codecs, get_probe};
 
+use crate::AudioFailure;
+
 /// The longest a soundboard clip may be.
 pub(crate) const MAX_SECONDS: usize = 20;
 
@@ -144,7 +146,9 @@ fn read(
         let too_long = audio.frames() > room;
         ensure!(
             !too_long || mode == Mode::Cut,
-            "clips must be at most {max_seconds} seconds"
+            AudioFailure::TooLong {
+                seconds: max_seconds
+            }
         );
         scratch.clear();
         audio.copy_to_vec_interleaved::<f32>(&mut scratch);

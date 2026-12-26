@@ -188,7 +188,7 @@ pub fn saved_preview(text: &str) -> String {
 pub fn saved_heading(sender: Option<&str>, room: &str, is_direct: bool) -> String {
     match sender {
         Some(sender) if is_direct || sender.trim() == room.trim() => sender.to_owned(),
-        Some(sender) => format!("{sender} in {room}"),
+        Some(sender) => diddy_i18n::t!("{{sender}} in {{room}}", sender = sender, room = room),
         None => room.to_owned(),
     }
 }

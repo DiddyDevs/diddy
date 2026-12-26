@@ -3,6 +3,7 @@
 
 mod custom_sounds;
 mod decode;
+mod failure;
 mod feed;
 #[cfg(test)]
 mod hostile;
@@ -21,6 +22,7 @@ use std::collections::HashSet;
 
 pub use custom_sounds::{CustomSounds, MAX_CUSTOM_SOUND_BYTES};
 pub use decode::PcmClip;
+pub use failure::AudioFailure;
 pub use feed::{PcmFeed, SoundLength};
 pub use in_use::{Device, in_use};
 pub use notification::notification_wav;

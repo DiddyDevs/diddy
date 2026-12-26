@@ -43,15 +43,6 @@ impl NotificationLevel {
         Self::MentionsOnly,
         Self::Mute,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::AllMessages => "All messages",
-            Self::MentionsOnly => "Mentions and keywords",
-            Self::Mute => "Mute",
-        }
-    }
 }
 
 /// The two kinds of room that have their own account-wide default. For push

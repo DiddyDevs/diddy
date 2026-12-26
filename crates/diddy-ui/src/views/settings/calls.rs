@@ -903,14 +903,14 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let unusable = check.await;
             let _ = this.update(cx, |this, cx| {
-                for (sound, error) in unusable {
+                for (sound, failure) in unusable {
                     // Reset meanwhile.
                     let Some(name) = names.name(sound) else {
                         continue;
                     };
-                    this.sound_errors
-                        .entry(sound)
-                        .or_insert_with(|| unusable_sound(&name, &error).into());
+                    this.sound_errors.entry(sound).or_insert_with(|| {
+                        unusable_sound(&name, &crate::audio::failure_text(&failure)).into()
+                    });
                 }
                 cx.notify();
             });
@@ -982,7 +982,8 @@ impl SettingsView {
                 }
             }
             Err(error) => {
-                self.sound_errors.insert(sound, format!("{error:#}").into());
+                self.sound_errors
+                    .insert(sound, crate::audio::error_text(&error).into());
             }
         }
         cx.notify();
