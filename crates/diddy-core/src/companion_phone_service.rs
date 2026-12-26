@@ -224,7 +224,7 @@ impl Core {
                     muted: true,
                     deafened: true,
                 };
-                let joined = self.join_call(room_id, silent).await;
+                let joined = self.join_call(room_id, silent, false).await;
                 if let Err(err) = &joined {
                     warn!("joining the computer's call failed: {err:#}");
                 }

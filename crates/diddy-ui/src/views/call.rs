@@ -234,15 +234,15 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
         muted: !prefs.microphone || crate::push_to_talk::starts_closed(cx),
         deafened: !prefs.sound,
     };
-    let future = core.join_call(room_id.clone(), audio);
+    let video = prefs.video && CAMERA_CAPTURE_AVAILABLE;
+    let future = core.join_call(room_id.clone(), audio, video);
     let state = state.clone();
     cx.spawn(async move |cx| {
         let error = report(future).await;
         // The camera comes on once the call is up; microphone and sound were
         // set by the join itself.
         if error.is_none()
-            && prefs.video
-            && CAMERA_CAPTURE_AVAILABLE
+            && video
             && let Some((message, _)) = report(core.set_call_camera(true)).await
         {
             tracing::warn!("turning the camera on failed: {message}");

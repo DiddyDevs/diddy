@@ -204,6 +204,7 @@ impl Core {
                 .and_then(|member| member.avatar_url())
                 .map(ToString::to_string),
             room_name,
+            video: invite.video,
             expires_at: UNIX_EPOCH + Duration::from_millis(expires_at),
         };
         let pending = Pending {

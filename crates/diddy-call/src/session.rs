@@ -75,6 +75,9 @@ pub struct JoinOptions {
     /// We are starting the call, so tell the room (MSC4075). Off when joining
     /// or answering one. The SDK stays quiet anyway if somebody is already in.
     pub announce: bool,
+    /// What we start is a video call. The camera itself starts off, see
+    /// [`CallHandle::set_camera`].
+    pub video: bool,
     /// Device names from [`list_audio_devices`]; `None` is the system default.
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -418,7 +421,7 @@ pub async fn join(
             slot_id: SLOT_ID.to_owned(),
             application: APPLICATION.to_owned(),
             format,
-            kind: model::call_kind(options.direct, options.announce),
+            kind: model::call_kind(options.direct, options.announce, options.video),
             ..CALL_OPTIONS.clone()
         },
     )
