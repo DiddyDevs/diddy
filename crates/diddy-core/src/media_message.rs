@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
+use matrix_sdk::attachment::AttachmentConfig;
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
 };
@@ -22,11 +23,10 @@ use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 use matrix_sdk::ruma::{EventId, TransactionId, UInt};
 use matrix_sdk_ui::Timeline;
-use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
 use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
-use crate::service::message_actions::look_up;
+use crate::service::message_actions::file_reply;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 use crate::visible_text;
@@ -1114,7 +1114,7 @@ impl Core {
             prepare_ahead(
                 items,
                 |request| prepare_request(request, max),
-                |prepared| core.send_prepared(timeline.clone(), prepared),
+                |prepared| core.send_prepared(timeline.clone(), thread_root.clone(), prepared),
                 |index, err| {
                     // An error means nobody shows it any more.
                     let _ = failures.try_send((index, err));
@@ -1130,15 +1130,16 @@ impl Core {
     fn send_prepared(
         &self,
         timeline: Arc<Timeline>,
+        thread_root: Option<String>,
         (mut request, prepared): (Outgoing, Prepared),
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             core.link_rooms(&mut request.mentions).await;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
-            if let Some(event_id) = &in_reply_to {
-                look_up(timeline.room(), event_id).await?;
-            }
+            let reply =
+                file_reply(&timeline, thread_root.as_deref(), in_reply_to.as_deref()).await?;
+            let room = timeline.room();
             let (caption, mentions) = match request
                 .caption
                 .map(|c| c.trim().to_owned())
@@ -1160,19 +1161,11 @@ impl Core {
                 thumbnail: prepared.thumbnail,
                 caption,
                 mentions,
-                in_reply_to,
+                reply,
                 extra_content,
             };
-            timeline
-                .send_attachment(
-                    SdkSource::Data {
-                        bytes: prepared.bytes,
-                        filename: prepared.filename,
-                    },
-                    prepared.mime,
-                    config,
-                )
-                .use_send_queue()
+            room.send_queue()
+                .send_attachment(prepared.filename, prepared.mime, prepared.bytes, config)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
