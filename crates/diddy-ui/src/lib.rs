@@ -379,9 +379,9 @@ pub fn open_main_window(cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
-/// The window icon of the chosen app icon, which GPUI puts on an X11 window
-/// when it is created (other systems ignore it; the desktop integration in
-/// the `diddy` crate changes it afterwards). The installed icon is left alone
+/// The window icon of the chosen app icon, which GPUI puts on a window on
+/// Linux when it is created (other systems ignore it; the desktop integration
+/// in the `diddy` crate changes it afterwards). The installed icon is left alone
 /// while the default is chosen.
 fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
     let icon = app_icon::current(cx);

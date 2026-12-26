@@ -2198,6 +2198,7 @@ dependencies = [
  "emojis",
  "gpui",
  "gpui_platform",
+ "gpui_platform_linux",
  "gpui_renderer_wgpu",
  "ksni",
  "libc",
