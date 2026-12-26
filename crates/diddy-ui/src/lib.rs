@@ -175,6 +175,7 @@ use room_list_rows::Step;
 pub use assets::DiddyAssets;
 pub use state::AppState;
 pub use views::{OpenConnections, OpenSettings};
+pub use window_bounds::close_window;
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";

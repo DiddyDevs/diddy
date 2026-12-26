@@ -3283,7 +3283,16 @@
       "one": "{{count}} Person wird nicht mehr ignoriert.",
       "other": "{{count}} Personen werden nicht mehr ignoriert."
     },
-    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen."
+    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen.",
+    "Hide Diddy": "Diddy ausblenden",
+    "Full Screen": "Vollbild",
+    "Select All": "Alles auswählen",
+    "Show All": "Alle einblenden",
+    "Window": "Fenster",
+    "Minimize": "Im Dock ablegen",
+    "Services": "Dienste",
+    "Close Window": "Fenster schließen",
+    "Hide Others": "Andere ausblenden"
   },
   "contexts": {
     "button": {
@@ -3505,6 +3514,9 @@
     },
     "email addresses": {
       "None": "Keine"
+    },
+    "menu": {
+      "View": "Darstellung"
     }
   }
 }
