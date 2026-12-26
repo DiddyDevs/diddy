@@ -144,7 +144,7 @@ fn arrive(state: &mut State, join: bool) {
     state.spoken_of = listing.iter().map(|(id, _)| *id).collect();
     state.spoken_at = state.clock;
     state.diddy_seen = diddy.iter().copied().collect();
-    if let Some(first) = diddy.first() {
+    if let Some(&first) = diddy.first() {
         if join {
             state.joined.insert(first);
         } else {
@@ -240,10 +240,12 @@ impl Model for Upkeep {
         if state.recheck {
             actions.push(Recheck);
         }
-        if state.added.is_some() && state.listed && !state.settled {
+        // No request takes an hour or a day.
+        let idle = state.request.is_none();
+        if state.added.is_some() && state.listed && !state.settled && idle {
             actions.push(Settle);
         }
-        if state.renamed && !state.aged && caught_up {
+        if state.renamed && !state.aged && caught_up && idle {
             actions.push(Age);
         }
         actions

@@ -174,7 +174,7 @@ async fn space_chunks(client: &Client, space_id: &RoomId) -> (Vec<SpaceHierarchy
 async fn listed_below(core: &Core, client: &Client, space: &Room, name: &str) -> Vec<DiddyRoom> {
     let space_id = space.room_id();
     let mut surveyed = core.space_survey().lock().await;
-    let joined = |_: &str, state| state == Some(RoomState::Joined);
+    let joined = |_: &str, state: Option<RoomState>| state == Some(RoomState::Joined);
     let wanted = |id: &str| !is_joined(client, id);
     let Some(asked) = surveyed.question(client, space, joined, wanted).await else {
         return Vec::new();

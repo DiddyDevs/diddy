@@ -198,9 +198,12 @@ async fn join_options_room_of(
         let found = options_room_to_join(
             &rooms,
             space.room_id().as_str(),
-            |id| match surveyed.is_joined(client, id) {
-                true => Membership::Joined,
-                false => membership(client, id),
+            |id| {
+                if surveyed.is_joined(client, id) {
+                    Membership::Joined
+                } else {
+                    membership(client, id)
+                }
             },
             left,
         );
