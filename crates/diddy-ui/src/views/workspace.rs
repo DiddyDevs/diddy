@@ -151,6 +151,9 @@ pub struct Workspace {
     room_permissions: Option<(String, diddy_core::RoomPermissions)>,
     /// People and rooms inserted from the menu into the text being written.
     mentions: Vec<diddy_core::Mention>,
+    /// Those of the text that was emptied out of the composer: they are back
+    /// if it is.
+    mentions_aside: Vec<diddy_core::Mention>,
     /// The profile card of the user whose name was clicked.
     profile_card: Option<Entity<ProfileCard>>,
     /// Text and replies left in each room's composer, kept across restarts.
@@ -352,9 +355,13 @@ impl Workspace {
                 }
                 InputEvent::PressEscape if this.exit_formatting(window, cx) => {}
                 InputEvent::Change => {
-                    if this.composer.read(cx).value().is_empty() {
-                        this.mentions.clear();
-                    }
+                    let input = this.composer.read(cx);
+                    autocomplete::follow_text(
+                        input.value(),
+                        input.typed(),
+                        &mut this.mentions,
+                        &mut this.mentions_aside,
+                    );
                     this.clear_voice_failure(cx);
                     this.on_composer_change(cx);
                     this.update_autocomplete(window, cx);
@@ -522,6 +529,7 @@ impl Workspace {
             custom_emoji_read: None,
             room_permissions: None,
             mentions: Vec::new(),
+            mentions_aside: Vec::new(),
             profile_card: None,
             drafts,
             drafts_generation: 0,
@@ -732,7 +740,7 @@ impl Workspace {
             return;
         }
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let message = autocomplete::outgoing(body, std::mem::take(&mut self.mentions), markdown);
+        let message = autocomplete::outgoing(body, self.take_mentions(), markdown);
         let send = self.state.read(cx).core().send_message(room_id, message);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1308,7 +1316,7 @@ impl Workspace {
         let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
         let caption = (!text.is_empty()).then_some(text);
         let reply_to = self.take_reply_target();
-        let mentions = std::mem::take(&mut self.mentions);
+        let mentions = self.take_mentions();
         self.attachments.update(cx, |attachments, cx| {
             attachments.send(room_id, caption, mentions, reply_to, cx)
         });

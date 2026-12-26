@@ -18,6 +18,8 @@ use gpui::{
 
 use super::audio_player;
 use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
+use super::message_actions::MessageIntent;
+use super::message_body::on_mention;
 use super::thread_panel::ThreadPanel;
 use super::timeline::TimelineView;
 use super::video_message;
@@ -30,7 +32,7 @@ use crate::media_model::{
     upload_label, view_key, waits_for_view,
 };
 use crate::originals;
-use crate::rich_text::{RichText, rich_text_element};
+use crate::rich_text::{MentionContext, RichText, rich_text_element};
 use crate::settings as prefs;
 use crate::theme::{ActiveTheme as _, fs};
 use crate::viewer_gallery_model::picture_key;
@@ -45,7 +47,7 @@ impl EventEmitter<OpenViewer> for ThreadPanel {}
 
 /// The body of a media message: picture or card, then the caption. Nothing is
 /// drawn wider than `max_width`. Used by the room timeline and thread panel.
-pub(super) fn render_media<V: EventEmitter<OpenViewer> + 'static>(
+pub(super) fn render_media<V: EventEmitter<OpenViewer> + EventEmitter<MessageIntent>>(
     event: &EventItem,
     media: &MediaContent,
     max_width: f32,
@@ -103,12 +105,19 @@ fn cached_caption(caption: &Caption, cx: &mut gpui::App) -> std::rc::Rc<RichText
     rich
 }
 
-fn render_caption<V: 'static>(caption: &Caption, cx: &mut Context<V>) -> AnyElement {
+fn render_caption<V: EventEmitter<MessageIntent>>(
+    caption: &Caption,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let rich = cached_caption(caption, cx);
     div()
         .max_w(fs(crate::timeline_model::TEXT_MEASURE))
-        .child(rich_text_element(&rich, &theme, |_, _, _| {}))
+        .child(rich_text_element(
+            &rich,
+            &theme,
+            on_mention(MentionContext::default(), cx),
+        ))
         .into_any_element()
 }
 

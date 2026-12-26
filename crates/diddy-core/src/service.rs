@@ -834,7 +834,7 @@ impl Core {
         self.inner.role_tags.clear();
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
-        self.inner.profiles.clear_cache();
+        self.inner.profiles.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
     }
@@ -1262,7 +1262,7 @@ impl Core {
                 let user_presence = UserPresence {
                     user_id: event.sender.to_string(),
                     state: Presence::from_matrix(content.presence, false),
-                    status_msg: content.status_msg,
+                    status_msg: crate::visible_text::clean_name(content.status_msg.as_deref()),
                     last_active_ago,
                 };
                 let _ = events.try_send(CoreEvent::Presence(user_presence));

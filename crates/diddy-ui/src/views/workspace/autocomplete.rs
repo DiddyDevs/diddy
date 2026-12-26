@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
-use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind};
+use diddy_core::{Mention, Outgoing, ROOM_MENTION, TextKind, mention_spans};
 use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, ScrollHandle, Window, div, px, relative};
@@ -131,6 +131,36 @@ pub(super) fn parse_command(text: &str) -> Option<(TextKind, String)> {
     }
 }
 
+/// Keeps the mentions with the text of the composer, which was just changed to
+/// `text`. A text that is emptied out takes its mentions along (`aside`) and
+/// has them again when it comes back, with undo or from the clipboard. A name
+/// that is `typed` anew is only a name: the old message must not make it ping.
+pub(super) fn follow_text(
+    text: &str,
+    typed: bool,
+    mentions: &mut Vec<Mention>,
+    aside: &mut Vec<Mention>,
+) {
+    if text.is_empty() {
+        aside.retain(|old| mentions.iter().all(|mention| mention.label != old.label));
+        aside.append(mentions);
+        return;
+    }
+    let (back, still_aside): (Vec<_>, Vec<_>) = std::mem::take(aside)
+        .into_iter()
+        .partition(|mention| !mention_spans(text, std::slice::from_ref(mention)).is_empty());
+    *aside = still_aside;
+    if !typed {
+        // One label names one target: the one chosen last.
+        let known = mentions.len();
+        for mention in back {
+            if mentions[..known].iter().all(|m| m.label != mention.label) {
+                mentions.push(mention);
+            }
+        }
+    }
+}
+
 /// The message to send for what the composer holds: a slash command applied,
 /// the mentions kept, Markdown applied unless `markdown` is off.
 pub(super) fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoing {
@@ -207,6 +237,11 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
     substring
 }
 
+/// A room is known by its name and by its address.
+fn rank_room(name: &str, address: Option<&str>, query: &str) -> Option<u8> {
+    rank(&[name, searched_id(address.unwrap_or(name), query)], query)
+}
+
 fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.sort_by_key(|(rank, _)| *rank);
     items.into_iter().map(|(_, item)| item).collect()
@@ -266,6 +301,7 @@ impl Workspace {
             self.load_members_for_autocomplete(window, cx);
         }
         if query.trigger == Trigger::Emoji {
+            emoji::look_at_fonts(window);
             self.load_custom_emoji(window, cx);
         }
         if matches!(query.trigger, Trigger::BotCommand | Trigger::BotArgument) {
@@ -370,14 +406,23 @@ impl Workspace {
                     .rooms
                     .iter()
                     .filter(|room| !room.is_direct && !room.is_replaced)
-                    .filter_map(|room| rank(&[room.title()], &typed).map(|rank| (rank, room)));
-                for (rank, room) in best(matches, MAX_ITEMS) {
+                    .filter_map(|room| {
+                        let rank = rank_room(room.title(), room.alias.as_deref(), &typed)?;
+                        Some((rank, room))
+                    });
+                for (order, room) in best(matches, MAX_ITEMS) {
                     let label = format!("#{}", room.title());
+                    // If only the address holds what was typed, it stands
+                    // there to say why the room is listed.
+                    let detail = match rank(&[room.title()], &typed) {
+                        Some(_) => room.topic.clone().filter(|topic| !topic.is_empty()),
+                        None => room.alias.clone(),
+                    };
                     items.push((
-                        rank,
+                        order,
                         Candidate {
                             insert: format!("{label} "),
-                            detail: room.topic.clone().filter(|topic| !topic.is_empty()),
+                            detail,
                             mention: Some(Mention {
                                 label: label.clone(),
                                 target: room.id.clone(),
@@ -538,6 +583,19 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+
+    /// The composer gets another text, to which no name of the old one
+    /// belongs.
+    pub(super) fn clear_mentions(&mut self) {
+        self.mentions.clear();
+        self.mentions_aside.clear();
+    }
+
+    /// The mentions of a message that is sent now.
+    pub(super) fn take_mentions(&mut self) -> Vec<Mention> {
+        self.mentions_aside.clear();
+        std::mem::take(&mut self.mentions)
     }
 
     /// Shows the mentions and links in the text as pills.
@@ -803,6 +861,42 @@ mod tests {
     }
 
     #[test]
+    fn mentions_come_back_with_their_text() {
+        let mention = |label: &str, target: &str| Mention {
+            label: label.into(),
+            target: target.into(),
+        };
+        let al = mention("@Al", "@al:x");
+        let (mut mentions, mut aside) = (vec![al.clone()], Vec::new());
+        let mut follow = |text: &str, typed: bool| {
+            follow_text(text, typed, &mut mentions, &mut aside);
+            (mentions.clone(), aside.clone())
+        };
+        let (here, gone) = (
+            (vec![al.clone()], Vec::new()),
+            (Vec::new(), vec![al.clone()]),
+        );
+        // Deleted and undone, or cut and pasted after a few words.
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("hi @Al", false), here);
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("so: ", true), gone);
+        assert_eq!(follow("so: hi @Al", false), here);
+
+        // Deleted, and the next message names somebody by hand.
+        assert_eq!(follow("", true), gone);
+        assert_eq!(follow("@A", true), gone);
+        assert_eq!(follow("@Al", true), (Vec::new(), Vec::new()));
+        assert_eq!(follow("@Al!", false), (Vec::new(), Vec::new()));
+
+        // Another one of that name was picked meanwhile.
+        let other = mention("@Al", "@al:y");
+        let (mut mentions, mut aside) = (vec![other.clone()], vec![al]);
+        follow_text("hi @Al", false, &mut mentions, &mut aside);
+        assert_eq!((mentions, aside), (vec![other], Vec::new()));
+    }
+
+    #[test]
     fn commands_keep_the_mentions() {
         let mention = Mention {
             label: "@Al".into(),
@@ -830,6 +924,17 @@ mod tests {
         assert!(!offers_room_mention("", true));
         assert!(!offers_room_mention("roomy", true));
         assert!(!offers_room_mention("al", true));
+    }
+
+    #[test]
+    fn rooms_are_found_by_their_address_too() {
+        let rank = |query| rank_room("Living room", Some("#lounge:example.org"), query);
+        assert_eq!(rank("liv"), Some(0));
+        assert_eq!(rank("lou"), Some(0));
+        assert_eq!(rank("lounge:ex"), Some(0));
+        // The server alone would find every room on it.
+        assert_eq!(rank("example"), None);
+        assert_eq!(rank_room("Living room", None, "lou"), None);
     }
 
     #[test]

@@ -1524,6 +1524,14 @@ impl ProfileCache {
         self.entries.remove(user_id);
     }
 
+    /// Forgets the profiles to save memory. Fetches that are running go on:
+    /// somebody waits for what they bring.
+    pub fn forget_known(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+    }
+
+    /// Forgets everything, also what is on its way: the session is over.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.inflight.clear();
@@ -2368,6 +2376,18 @@ mod tests {
         cache.clear();
         assert!(!cache.is_current(BOB, running));
         assert!(!cache.end_fetch(BOB, running));
+    }
+
+    #[test]
+    fn saving_memory_keeps_what_is_on_its_way() {
+        let (now, ttl) = (Instant::now(), Duration::from_secs(60));
+        let mut cache = ProfileCache::default();
+        cache.insert(user(BOB, "b"), now);
+        let running = cache.begin_fetch(ALICE, false).unwrap();
+        cache.forget_known();
+        assert!(cache.fresh(BOB, now, ttl).is_none());
+        assert!(cache.is_current(ALICE, running));
+        assert!(cache.end_fetch(ALICE, running));
     }
 
     #[test]

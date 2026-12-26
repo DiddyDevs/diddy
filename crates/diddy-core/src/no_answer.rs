@@ -1,12 +1,18 @@
 //! What is said of a request that got no answer. The SDK's own text is the
 //! whole URL of the request, with the server and the ids of rooms and people in
-//! it, and then what the socket said.
+//! it, and then what the socket said. While the homeserver is down, the web
+//! server in front of it may answer with a page of its own; the SDK calls that
+//! "[502] <non-json bytes>".
 
 use anyhow::{Error, anyhow};
 
 /// How `reqwest` begins every error of a request that was not answered.
 const NOT_ANSWERED: &str = "error sending request";
-/// What it puts between any error and its URL.
+/// How the SDK begins every answer that says no.
+const ANSWERED: &str = "the server returned an error: [";
+/// What it says of an answer that is no JSON, after the status.
+const A_PAGE: &str = "] <non-json bytes>";
+/// What `reqwest` puts between any error and its URL.
 const URL: &str = " for url (";
 
 /// `err` as the user may read it. Its own words go to the log.
@@ -23,21 +29,30 @@ pub(crate) fn worded(err: Error) -> Error {
 
 /// The text of [`worded`], for an error that is kept and not handed on.
 pub(crate) fn text(err: &Error) -> String {
-    let own = format!("{err:#}");
-    in_words(&own).unwrap_or(own)
+    in_the_words_of_diddy(&format!("{err:#}"))
+}
+
+/// The same for an error of which only the text is left.
+pub(crate) fn in_the_words_of_diddy(own: &str) -> String {
+    in_words(own).unwrap_or_else(|| own.to_owned())
 }
 
 /// `None` for an error that is not about a request.
 fn in_words(own: &str) -> Option<String> {
-    let Some((before, _)) = own.split_once(NOT_ANSWERED) else {
+    let (what, why) = if let Some((before, _)) = own.split_once(NOT_ANSWERED) {
+        let why = diddy_i18n::t!(
+            "Diddy can’t reach the server. Check your internet connection and try again."
+        );
+        (before, why)
+    } else if let Some(before) = before_a_gateway(own) {
+        let why = diddy_i18n::t!("The server is not available right now. Try again in a moment.");
+        (before, why)
+    } else {
         let (before, after) = own.split_once(URL)?;
         let (_, after) = after.split_once(')')?;
         return Some(format!("{before}{after}"));
     };
-    let why = diddy_i18n::t!(
-        "Diddy can’t reach the server. Check your internet connection and try again."
-    );
-    let what = before.trim_end().trim_end_matches(':');
+    let what = what.trim_end().trim_end_matches(':');
     Some(if what.is_empty() {
         why.to_owned()
     } else if what.ends_with(['.', '!', '?', '。']) {
@@ -45,6 +60,16 @@ fn in_words(own: &str) -> Option<String> {
     } else {
         format!("{what}: {why}")
     })
+}
+
+/// What stands before the answer of a web server that did not get one from the
+/// homeserver: a status of the 500s with a page. The homeserver says what is
+/// wrong as JSON, also when it did not get an answer from another server.
+fn before_a_gateway(own: &str) -> Option<&str> {
+    let (before, answer) = own.split_once(ANSWERED)?;
+    let (status, _) = answer.split_once(A_PAGE)?;
+    let of_the_server = status.len() == 3 && status.starts_with('5');
+    of_the_server.then_some(before)
 }
 
 #[cfg(test)]
@@ -74,6 +99,46 @@ mod tests {
             format!("{:#}", worded(leaving)),
             format!("Could not leave the room. {WHY}")
         );
+    }
+
+    const DOWN: &str = "The server is not available right now. Try again in a moment.";
+
+    /// The real error here too: nginx and Caddy answer like this while the
+    /// homeserver restarts.
+    #[tokio::test]
+    async fn a_page_instead_of_an_answer_says_that_the_server_is_down() {
+        use matrix_sdk::test_utils::wiremock::matchers::any;
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let page = "<html><h1>502 Bad Gateway</h1></html>";
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(502).set_body_string(page))
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        let leaving = client.whoami().await.context("Could not leave the room.");
+        let leaving = leaving.unwrap_err();
+        assert!(format!("{leaving:#}").contains(A_PAGE), "{leaving:#}");
+        assert_eq!(text(&leaving), format!("Could not leave the room. {DOWN}"));
+        assert_eq!(
+            worded(leaving).to_string(),
+            format!("Could not leave the room. {DOWN}")
+        );
+    }
+
+    #[test]
+    fn what_the_homeserver_says_stays() {
+        for own in [
+            // About another server.
+            "the server returned an error: [502 / M_UNKNOWN] Failed to join via any server",
+            "the server returned an error: [500] {}",
+            // The file is too large for the web server, which has its own words.
+            "the server returned an error: [413] <non-json bytes>",
+        ] {
+            assert_eq!(in_words(own), None, "{own}");
+        }
     }
 
     #[test]

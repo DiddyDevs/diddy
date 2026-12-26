@@ -127,9 +127,7 @@ impl LobbyView {
                             &theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.update(cx, |state, cx| {
-                                state.set_show_members(!state.show_members, cx)
-                            });
+                            this.state.update(cx, |state, cx| state.toggle_members(cx));
                         })),
                     )
                     .child(

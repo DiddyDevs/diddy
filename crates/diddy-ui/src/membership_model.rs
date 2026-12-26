@@ -132,12 +132,13 @@ impl MemberSearchIndex {
     }
 }
 
-/// The part of `user_id` that a search for `typed` looks at. Without a `:`
-/// nobody means the server, and on a big one its name would match everybody.
-pub fn searched_id<'a>(user_id: &'a str, typed: &str) -> &'a str {
-    let id = match user_id.strip_prefix('@') {
-        Some(rest) if !typed.starts_with('@') => rest,
-        _ => user_id,
+/// The part of `address`, a user ID or the address of a room, that a search
+/// for `typed` looks at. Without a `:` nobody means the server, and on a big
+/// one its name would match everybody.
+pub fn searched_id<'a>(address: &'a str, typed: &str) -> &'a str {
+    let id = match address.strip_prefix(['@', '#']) {
+        Some(rest) if !typed.starts_with(['@', '#']) => rest,
+        _ => address,
     };
     if typed.contains(':') {
         return id;
@@ -305,6 +306,14 @@ pub fn compact_count(count: u64) -> String {
     count.to_string()
 }
 
+/// Whether the members are listed beside the room. `asked` is what the user did last in this
+/// window, `remembered` what they chose for every room. There is room for one side panel, so a
+/// thread takes its place until it is closed. On a phone the list is a screen of its own, which
+/// only comes when it is asked for.
+pub fn members_shown(asked: bool, remembered: bool, thread_open: bool, phone: bool) -> bool {
+    asked || (remembered && !thread_open && !phone)
+}
+
 /// Whose members the drawer shows while it is switched on: the space's on
 /// its lobby, else the selected room's.
 pub fn drawer_room<'a>(
@@ -324,6 +333,22 @@ pub fn drawer_room<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_members_come_back_when_a_thread_closes() {
+        assert!(!members_shown(false, true, true, false));
+        assert!(members_shown(false, true, false, false));
+        // Asked for while a thread is open: they take its place.
+        assert!(members_shown(true, true, true, false));
+    }
+
+    #[test]
+    fn members_nobody_wants_stay_away() {
+        assert!(!members_shown(false, false, false, false));
+        // They would cover the room of a phone.
+        assert!(!members_shown(false, true, false, true));
+        assert!(members_shown(true, false, false, true));
+    }
 
     fn member(name: &str, power: i64, membership: Membership) -> MemberSummary {
         MemberSummary {
@@ -543,6 +568,8 @@ mod tests {
         assert_eq!(searched_id(id, "@alice:mat"), id);
         assert_eq!(searched_id(id, ":matrix.org"), "alice:matrix.org");
         assert_eq!(searched_id("odd", "o"), "odd");
+        assert_eq!(searched_id("#rust:matrix.org", "mat"), "rust");
+        assert_eq!(searched_id("#rust:matrix.org", "rust:m"), "rust:matrix.org");
 
         let members = members();
         let found = |search: &str| {
