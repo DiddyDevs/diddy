@@ -43,6 +43,8 @@ pub struct ControllerOptions {
     pub suppress_ms: u64,
     /// Do not repeat a play command more often than this (autoplay may be blocked) (ms).
     pub play_retry_ms: u64,
+    /// How long a player may load before it is told again where to be (ms).
+    pub load_ms: u64,
 }
 
 impl Default for ControllerOptions {
@@ -51,8 +53,14 @@ impl Default for ControllerOptions {
             drift_limit: 1.5,
             suppress_ms: 1200,
             play_retry_ms: 2500,
+            load_ms: 15_000,
         }
     }
+}
+
+/// The player fetches the video and shows nothing new meanwhile.
+fn is_loading(state: i32) -> bool {
+    state == player_state::BUFFERING || state == player_state::UNSTARTED
 }
 
 fn is_running(state: i32) -> bool {
@@ -65,6 +73,8 @@ pub struct WatchController {
     suppress_until: u64,
     last_sample: Option<PlayerSample>,
     last_play_command: Option<u64>,
+    /// Since when the player loads the shared position, and the change that position is from.
+    loading: Option<(u64, u64)>,
     /// The player matched the shared state at the last quiet tick (only then a jump is the user).
     synced: bool,
     /// Segments skipped in this session.
@@ -85,6 +95,7 @@ impl WatchController {
             self.skipped.clear();
             self.last_sample = None;
             self.synced = false;
+            self.loading = None;
         }
         self.shared = shared.cloned();
     }
@@ -191,8 +202,20 @@ impl WatchController {
             expected = expected.min(duration);
         }
         let ended = sample.state == player_state::ENDED;
-        if !(ended && at_end) && (sample.position - expected).abs() > limit {
+        let far = !(ended && at_end) && (sample.position - expected).abs() > limit;
+        // The shared position moves on while the player loads. Another seek would only make it
+        // load anew, again and again, so it catches up once it plays.
+        if !is_loading(sample.state) {
+            self.loading = None;
+        }
+        let loads = self.loading.is_some_and(|(since, seq)| {
+            seq == shared.seq && now.saturating_sub(since) < self.options.load_ms
+        });
+        if far && !loads {
             commands.push(Correction::Seek(expected));
+        }
+        if !loads && (far || is_loading(sample.state)) {
+            self.loading = Some((now, shared.seq));
         }
         if shared.state == Playback::Playing && !is_running(sample.state) && !(ended && at_end) {
             if self
@@ -210,7 +233,7 @@ impl WatchController {
         }
         if !commands.is_empty() {
             self.commanded(now);
-        } else if !suppressed && loaded {
+        } else if !suppressed && loaded && !far {
             self.synced = true;
         }
         TickResult {
@@ -412,6 +435,59 @@ mod tests {
             &[],
         );
         assert!(r.commands.is_empty());
+    }
+
+    #[test]
+    fn a_player_that_loads_is_not_told_to_seek_again_and_again() {
+        let mut c = controller(Playback::Playing, 100.0);
+        let r = c.tick(sample(0.0, player_state::PLAYING, T0), T0, &[]);
+        assert_eq!(r.commands, [Correction::Seek(100.0)]);
+        // the connection is slow, and the others play on
+        for now in (T0 + 500..T0 + 10_000).step_by(500) {
+            let r = c.tick(sample(100.0, player_state::BUFFERING, now), now, &[]);
+            assert_eq!(r, TickResult::default());
+        }
+        // then it catches up
+        let now = T0 + 10_000;
+        let r = c.tick(sample(100.0, player_state::PLAYING, now), now, &[]);
+        assert_eq!(r.commands, [Correction::Seek(110.0)]);
+        assert_eq!(r.change, None);
+    }
+
+    #[test]
+    fn a_player_that_loads_follows_a_seek_of_somebody_else() {
+        let mut c = controller(Playback::Playing, 100.0);
+        c.tick(sample(100.0, player_state::BUFFERING, T0), T0, &[]);
+        let now = T0 + 5000;
+        let mut next = shared(Playback::Playing, 300.0);
+        (next.seq, next.ts) = (2, now);
+        c.set_shared(Some(&next));
+        let r = c.tick(sample(100.0, player_state::BUFFERING, now), now, &[]);
+        assert_eq!(r.commands, [Correction::Seek(300.0)]);
+    }
+
+    #[test]
+    fn a_player_that_never_gets_done_loading_is_told_again() {
+        let mut c = controller(Playback::Playing, 100.0);
+        let mut seeks = 0;
+        for now in (T0..T0 + 40_000).step_by(500) {
+            let r = c.tick(sample(100.0, player_state::BUFFERING, now), now, &[]);
+            seeks += r.commands.len();
+        }
+        assert_eq!(seeks, 2);
+    }
+
+    #[test]
+    fn a_position_that_arrives_after_loading_is_no_seek_of_the_user() {
+        let mut c = controller(Playback::Playing, 100.0);
+        c.tick(sample(5.0, player_state::BUFFERING, T0), T0, &[]);
+        // it still reports where it was
+        for now in (T0 + 500..T0 + 4000).step_by(500) {
+            c.tick(sample(5.0, player_state::BUFFERING, now), now, &[]);
+        }
+        let now = T0 + 4000;
+        let r = c.tick(sample(104.0, player_state::PLAYING, now), now, &[]);
+        assert_eq!(r, TickResult::default());
     }
 
     #[test]
