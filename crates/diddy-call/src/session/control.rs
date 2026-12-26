@@ -19,8 +19,9 @@ pub struct JoinOptions {
     /// We are starting the call, so tell the room (MSC4075). Off when joining
     /// or answering one. The SDK stays quiet anyway if somebody is already in.
     pub announce: bool,
-    /// What we start is a video call. The camera itself starts off, see
-    /// [`CallHandle::set_camera`].
+    /// We join with video: what we start is a video call, and the camera is opened while the
+    /// call connects. Nothing of it is sent until [`CallHandle::set_camera`] turns it on, which
+    /// whoever sets this does once joined.
     pub video: bool,
     /// Device names from [`list_audio_devices`]; `None` is the system default.
     pub input_device: Option<String>,
