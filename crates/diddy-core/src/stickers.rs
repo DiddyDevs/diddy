@@ -6,14 +6,13 @@ use anyhow::{Context as _, Result};
 use matrix_sdk::Client;
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
-use matrix_sdk::ruma::events::relation::Reply;
 use matrix_sdk::ruma::events::room::ImageInfo;
-use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
 use matrix_sdk::ruma::events::{GlobalAccountDataEventType, StateEventType};
 use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt};
 use serde_json::Value;
 
+use crate::reply_relation::{reply_relation, thread_root_of};
 use crate::service::{Core, CoreFuture};
 
 /// Account data with the user's own pack.
@@ -590,7 +589,7 @@ impl Core {
 
     /// Sends `sticker` as an `m.sticker` event (#55). Missing dimensions,
     /// type and size are taken from the picture first. With `reply_to` it
-    /// answers that message.
+    /// answers that message, in the thread the message is in.
     pub fn send_sticker(
         &self,
         room_id: String,
@@ -616,7 +615,10 @@ impl Core {
                 }
             }
             let mut content = sticker_content(&sticker)?;
-            content.relates_to = reply_to.map(|id| Relation::Reply(Reply::with_event_id(id)));
+            if let Some(id) = reply_to {
+                let thread_root = thread_root_of(timeline.room(), &id).await?;
+                content.relates_to = Some(reply_relation(id, thread_root));
+            }
             timeline
                 .send(content.into())
                 .await

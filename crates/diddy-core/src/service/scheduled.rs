@@ -12,7 +12,7 @@ use matrix_sdk::ruma::api::client::delayed_events::{
 };
 use matrix_sdk::ruma::api::client::discovery::get_capabilities;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, RoomId, TransactionId};
+use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId};
 use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -21,6 +21,7 @@ use tracing::{debug, warn};
 use super::{Core, CoreFuture};
 use crate::events::CoreEvent;
 use crate::outgoing::Outgoing;
+use crate::reply_relation::thread_root_of;
 use crate::scheduled::{
     DELAYED_EVENTS_FEATURE, Delivery, Route, RouteChoice, RouteInput, RouteReason, ScheduledDraft,
     ScheduledMessage, ScheduledReply, ScheduledRow, ServerDelayed, StoredSchedule, check_send_at,
@@ -432,7 +433,7 @@ impl Core {
 
     /// Schedules a text message: on the server when it can, otherwise on this
     /// device. Attachments cannot be scheduled.
-    pub fn schedule_message(&self, request: ScheduleRequest) -> CoreFuture<ScheduleOutcome> {
+    pub fn schedule_message(&self, mut request: ScheduleRequest) -> CoreFuture<ScheduleOutcome> {
         let core = self.clone();
         self.run(async move {
             let now = now_ms();
@@ -443,6 +444,12 @@ impl Core {
             core.load_scheduled(&client).await?;
             let room_id = RoomId::parse(&request.room_id)?;
             let room = client.get_room(&room_id).context("unknown room")?;
+            if let Some(reply) = &mut request.reply
+                && let Ok(answered) = EventId::parse(&reply.event_id)
+            {
+                let thread_root = thread_root_of(&room, &answered).await?;
+                reply.thread_root = thread_root.map(|root| root.to_string());
+            }
             if room.state() != RoomState::Joined {
                 bail!(diddy_i18n::t!("You are not in this room."));
             }
