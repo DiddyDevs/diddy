@@ -802,6 +802,20 @@ pub trait Completes: Sized + 'static {
 
     /// The menu above the composer card, `margin` away from both sides.
     fn render_autocomplete(&self, margin: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(
+            div()
+                .absolute()
+                .bottom(relative(1.))
+                .left(margin)
+                .right(margin)
+                .mb(px(8.))
+                .child(self.autocomplete_menu(cx)?)
+                .into_any_element(),
+        )
+    }
+
+    /// The open menu itself, for whoever places it.
+    fn autocomplete_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.completion().menu.as_ref()?;
         let view = Some(cx.entity_id());
         let theme = cx.theme().clone();
@@ -949,18 +963,7 @@ pub trait Completes: Sized + 'static {
                     .child(hint("Esc", diddy_i18n::t!("Close"))),
             );
         Some(
-            div()
-                .absolute()
-                .bottom(relative(1.))
-                .left(margin)
-                .right(margin)
-                .mb(px(8.))
-                .child(motion::appear(
-                    popover,
-                    "autocomplete",
-                    motion::QUICK,
-                    motion::From::Below,
-                ))
+            motion::appear(popover, "autocomplete", motion::QUICK, motion::From::Below)
                 .into_any_element(),
         )
     }
