@@ -2085,6 +2085,8 @@
     "Send Later…": "Später senden…",
     "Attachments cannot be scheduled.": "Anhänge können nicht geplant werden.",
     "There is no text to schedule.": "Es gibt keinen Text zu planen.",
+    "The message was not scheduled: {{error}}": "Die Nachricht wurde nicht geplant: {{error}}",
+    "The message is still scheduled: {{error}}": "Die Nachricht ist noch geplant: {{error}}",
     "Send a message...": "Nachricht schreiben …",
     "Add attachment or poll": "Anhang oder Umfrage hinzufügen",
     "Stickers": "Sticker",

@@ -709,7 +709,7 @@ impl Workspace {
             return;
         }
         if let Some(command) = plugins::run_command(&body, &room_id, cx) {
-            self.await_command(command, window, cx);
+            self.await_command(command, room_id, window, cx);
             return;
         }
         let markdown = crate::settings::get(cx).markdown_formatting;
@@ -733,10 +733,15 @@ impl Workspace {
     fn await_command(
         &mut self,
         command: Task<Result<(), String>>,
+        room_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = self.composer.read(cx).value().to_string();
+        // A command is no answer: the reply goes on.
+        let typed = drafts::Draft {
+            reply: None,
+            ..self.composer_draft(cx)
+        };
         self.command_running = true;
         self.notice = None;
         self.stop_typing(cx);
@@ -746,13 +751,10 @@ impl Workspace {
                 this.command_running = false;
                 match result {
                     Ok(()) => {
-                        // Unless something else was typed in the meantime.
-                        if this.composer.read(cx).value() == typed {
-                            this.composer
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        if this.forget_sent(&room_id, &typed, window, cx) {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                         }
-                        this.timeline
-                            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                     }
                     Err(message) => this.set_notice(message, false, cx),
                 }
