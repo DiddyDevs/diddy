@@ -148,12 +148,25 @@ impl Chunker {
 }
 
 /// Sums the participants' audio into one stream for the speakers.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Mixer {
     queues: HashMap<String, VecDeque<f32>>,
     /// Volume per member for this device only, 0 to 1; 1 where unset.
     gains: HashMap<String, f32>,
+    /// How loud the whole call plays on this device, 0 to 1.
+    volume: f32,
     deafened: bool,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            queues: HashMap::new(),
+            gains: HashMap::new(),
+            volume: 1.,
+            deafened: false,
+        }
+    }
 }
 
 impl Mixer {
@@ -183,6 +196,11 @@ impl Mixer {
         }
     }
 
+    /// Plays everything at `volume`, on top of the gain of each member.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = clamp_volume(volume);
+    }
+
     /// Deafening drops what is queued and ignores new audio.
     pub fn set_deafened(&mut self, deafened: bool) {
         self.deafened = deafened;
@@ -204,7 +222,8 @@ impl Mixer {
             }
         }
         for sample in out.iter_mut() {
-            *sample = sample.clamp(-1., 1.);
+            // Clamped first: turned down, a loud call is as distorted as before, not louder.
+            *sample = sample.clamp(-1., 1.) * self.volume;
         }
     }
 }
@@ -266,6 +285,29 @@ mod tests {
         assert!((out[0] - 0.2).abs() < 1e-6);
         mixer.set_gain("@a", 1.);
         assert!(!mixer.gains.contains_key("@a"));
+    }
+
+    #[test]
+    fn the_calls_volume_scales_everybody_on_top_of_their_own() {
+        let mut mixer = Mixer::default();
+        mixer.set_gain("b", 0.5);
+        mixer.set_volume(0.5);
+        mixer.push("a", &[0.4]);
+        mixer.push("b", &[0.4]);
+        let mut out = [0.];
+        mixer.mix(&mut out);
+        assert!((out[0] - 0.3).abs() < 1e-6, "{out:?}");
+
+        // Too loud together: cut where the speakers would, then turned down.
+        for member in ["a", "c"] {
+            mixer.push(member, &[0.9]);
+        }
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.5]);
+        mixer.set_volume(1.);
+        mixer.push("a", &[0.4]);
+        mixer.mix(&mut out);
+        assert_eq!(out, [0.4]);
     }
 
     #[test]

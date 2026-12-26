@@ -11,6 +11,7 @@ use crate::components::{Spinner, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
+use crate::views::settings::controls::slider;
 
 pub struct DeviceMenu {
     kind: CallDeviceKind,
@@ -103,8 +104,37 @@ impl DeviceMenu {
     }
 }
 
+/// How loud everybody in the call is together. Each person's own volume is in
+/// their menu.
+fn volume_row(window: &mut gpui::Window, cx: &mut gpui::App) -> gpui::Div {
+    let volume = prefs::get(cx).call_volume;
+    let border = cx.theme().border;
+    v_flex()
+        .mt(px(4.))
+        .pt(px(8.))
+        .px(px(8.))
+        .gap(px(4.))
+        .border_t_1()
+        .border_color(border)
+        .child(
+            div()
+                .text_size(fs(font_size::BODY))
+                .child(diddy_i18n::t!("Call volume")),
+        )
+        .child(slider(
+            cx,
+            window,
+            "call-volume",
+            f32::from(volume),
+            (0., 100., 5.),
+            format!("{volume}%"),
+            None,
+            |value, _, cx| prefs::edit(cx, |settings| settings.call_volume = value as u8),
+        ))
+}
+
 impl Render for DeviceMenu {
-    fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let selected = prefs::get(cx)
             .call_devices
@@ -158,10 +188,12 @@ impl Render for DeviceMenu {
                     .into_any_element()
             }
         };
+        let volume = (self.kind == CallDeviceKind::Speakers).then(|| volume_row(window, cx));
         v_flex()
             .gap(px(4.))
             .child(popover_title(self.title()))
             .child(body)
+            .children(volume)
             .children(self.error.clone().map(|error| {
                 div()
                     .px(px(8.))

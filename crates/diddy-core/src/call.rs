@@ -26,7 +26,7 @@
 //!   which carry the current-format memberships.
 
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[cfg(feature = "livekit")]
 use crate::tasks::task::JoinHandle;
@@ -117,6 +117,8 @@ pub(crate) struct Calls {
     devices: StdMutex<CallDevicePreferences>,
     /// The microphone processing of Settings → Calls.
     voice: StdMutex<VoiceSettings>,
+    /// By how many percent calls are turned down on this device: nothing until told.
+    turned_down: AtomicU8,
     /// The switch "Share system sound" of the share menu.
     share_system_sound: AtomicBool,
     share_smooth: AtomicBool,
@@ -162,6 +164,11 @@ impl Calls {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// How loud calls play on this device, 0 to 1.
+    fn volume(&self) -> f32 {
+        1. - f32::from(self.turned_down.load(Ordering::Relaxed)) / 100.
     }
 }
 
@@ -339,6 +346,27 @@ impl Core {
             && let Err(err) = call.set_voice_settings(voice)
         {
             tracing::debug!("changing the microphone processing failed: {err:#}");
+        }
+    }
+
+    /// Sets how loud calls play on this device, in percent, for later calls and
+    /// the running one.
+    #[cfg_attr(not(feature = "livekit"), allow(clippy::needless_return))]
+    pub fn set_call_volume(&self, percent: u8) {
+        let turned_down = 100 - percent.min(100);
+        if self
+            .calls()
+            .turned_down
+            .swap(turned_down, Ordering::Relaxed)
+            == turned_down
+        {
+            return;
+        }
+        #[cfg(feature = "livekit")]
+        if let Some(call) = self.calls().current()
+            && let Err(err) = call.set_volume(self.calls().volume())
+        {
+            tracing::debug!("changing the volume of the call failed: {err:#}");
         }
     }
 
@@ -1115,6 +1143,7 @@ impl Core {
                         camera_device: devices.camera,
                         audio,
                         voice,
+                        volume: self.calls().volume(),
                         share_system_sound: self.calls().share_system_sound.load(Ordering::Relaxed),
                         verified_devices_only: self.calls_verified_only(),
                     },

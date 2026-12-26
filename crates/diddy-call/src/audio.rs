@@ -589,6 +589,11 @@ impl Playback {
         self.mix.lock().set_deafened(deafened);
     }
 
+    /// Plays the whole call at `volume`, 0 to 1, for us only.
+    pub fn set_volume(&self, volume: f32) {
+        self.mix.lock().set_volume(volume);
+    }
+
     /// Plays `member`'s voice at `gain`, 0 to 1, for us only.
     pub fn set_gain(&self, member: &str, gain: f32) {
         self.mix.lock().set_gain(member, gain);

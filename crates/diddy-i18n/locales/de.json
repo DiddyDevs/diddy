@@ -111,6 +111,7 @@
     "Starting a call here ends your current one.": "Ein Anruf hier beendet deinen aktuellen Anruf.",
     "{{caller}} — {{room}}": "{{caller}} — {{room}}",
     "Started a call": "Anruf gestartet",
+    "Call volume": "Lautstärke des Anrufs",
     "Volume": "Lautstärke",
     "Stream Volume": "Stream-Lautstärke",
     "Muted": "Stumm",
