@@ -6,6 +6,7 @@ use web_time::{Duration, Instant};
 
 use serde_json::{Map, Number, Value};
 
+use crate::chosen_files;
 use crate::presence::Presence;
 
 /// State event (key = user id) or message-mode event carrying a profile.
@@ -854,13 +855,13 @@ impl ImageUpload {
         let failed =
             |err: std::io::Error| diddy_i18n::t!("Could not read the file: {{error}}", error = err);
         // Checked first so that picking a video does not load it into memory.
-        if std::fs::metadata(path).map_err(failed)?.len() > MAX_IMAGE_BYTES as u64 {
+        if chosen_files::metadata(path).map_err(failed)?.len > MAX_IMAGE_BYTES as u64 {
             return Err(diddy_i18n::t!(
                 "This file is too large; the limit is {{max}} MB.",
                 max = MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
-        Self::from_bytes(std::fs::read(path).map_err(failed)?)
+        Self::from_bytes(chosen_files::read(path).map_err(failed)?)
     }
 }
 

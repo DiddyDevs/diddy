@@ -15,7 +15,8 @@ to finish, particularly on machines with software rendering.
 
 Desktop controls can still be visible for unsupported operations. These include SSO and OAuth
 loopback login, LiveKit calls, audio playback, H.264 playback, WASI plugins, global shortcuts,
-desktop updates, local file pickers and key file import or export. GPUI draws to a canvas on a
+desktop updates, choosing sounds, plugins, language files and backgrounds, pasting files other
+than pictures, and key file import or export. GPUI draws to a canvas on a
 single browser thread. It has no screen reader tree here.
 
 The container serves static files and a homeserver preset. Matrix requests go directly from

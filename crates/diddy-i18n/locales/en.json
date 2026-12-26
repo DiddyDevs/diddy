@@ -1447,10 +1447,10 @@
     "Open in video player": "Open in video player",
     "Pause": "Pause",
     "Play": "Play",
+    "Could not read {{name}}: {{error}}": "Could not read {{name}}: {{error}}",
     "Attach": "Attach",
     "Could not open the file dialog: {{error}}": "Could not open the file dialog: {{error}}",
     "{{name}} is a folder; only files can be sent.": "{{name}} is a folder; only files can be sent.",
-    "Could not read {{name}}: {{error}}": "Could not read {{name}}: {{error}}",
     "At most {{max}} files can be attached at once.": "At most {{max}} files can be attached at once.",
     "{{name}} is empty.": "{{name}} is empty.",
     "{{count}} files": {

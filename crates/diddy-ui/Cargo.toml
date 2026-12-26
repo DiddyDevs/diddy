@@ -82,6 +82,7 @@ apple-native-keyring-store = { version = "1", default-features = false, features
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 diddy-core = { path = "../diddy-core", default-features = false }
+web-sys = { version = "0.3", features = ["DataTransfer", "DragEvent", "FileList", "Window"] }
 
 [dev-dependencies]
 diddy-spec.workspace = true
