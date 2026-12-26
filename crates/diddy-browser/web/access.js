@@ -71,6 +71,8 @@ byId("compose").onsubmit = async event => {
 byId("push").onclick = async event => {
   const button = event.currentTarget;
   button.disabled = true;
+  // The browser may take several seconds to reach its push service.
+  byId("feedback").textContent = pushEnabled() ? "Turning background notifications off…" : "Turning background notifications on…";
   try {
     await changePush(invoke);
     byId("feedback").textContent = pushEnabled() ? "Background notifications enabled." : "Background notifications off.";
