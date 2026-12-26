@@ -1,3 +1,8 @@
+//! Runs "Auto-Join Rooms" for the spaces it is on for: a few seconds after the
+//! start, shortly after a space changed, and every ten minutes as a safety net.
+//! Most runs only read the store; `diddy_core::space_join` knows when the
+//! server has to be asked.
+
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -19,14 +24,28 @@ const RECHECK: Duration = Duration::from_secs(10 * 60);
 #[derive(Default)]
 struct Runs {
     by_space: HashMap<String, (u64, StopSignal)>,
+    /// Spaces asked for again during their run.
+    again: HashSet<String>,
     last: u64,
+}
+
+/// What is left to do when a run is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    /// It was stopped: its result does not count, even when auto-join is on
+    /// again by now.
+    Stopped,
+    Done,
+    /// Something changed after it had read the store.
+    RunAgain,
 }
 
 impl Runs {
     /// Starts a run for `space_id`, unless one is under way: its number, and
-    /// the signal that stops it.
+    /// the signal that stops it. One that is under way is followed by another.
     fn start(&mut self, space_id: &str) -> Option<(u64, StopSignal)> {
         if self.by_space.contains_key(space_id) {
+            self.again.insert(space_id.to_owned());
             return None;
         }
         self.last += 1;
@@ -40,27 +59,32 @@ impl Runs {
         if let Some((_, signal)) = self.by_space.remove(space_id) {
             signal.stop();
         }
+        self.again.remove(space_id);
     }
 
-    /// Run `number` of `space_id` is over. Whether its result counts: not if
-    /// it was stopped, even when auto-join is on again by now.
-    fn finish(&mut self, space_id: &str, number: u64) -> bool {
+    /// Run `number` of `space_id` is over.
+    fn finish(&mut self, space_id: &str, number: u64) -> Over {
         let current = self
             .by_space
             .get(space_id)
             .is_some_and(|(running, _)| *running == number);
-        if current {
-            self.by_space.remove(space_id);
+        if !current {
+            return Over::Stopped;
         }
-        current
+        self.by_space.remove(space_id);
+        if self.again.remove(space_id) {
+            Over::RunAgain
+        } else {
+            Over::Done
+        }
     }
 }
 
 pub struct SpaceAutoJoin {
     state: Entity<AppState>,
     runs: Runs,
-    /// Spaces waiting for [`SETTLE`] to pass before a run.
-    settling: HashSet<String>,
+    /// [`SETTLE`] is passing before a run.
+    settling: bool,
     /// Spaces that had auto-join on at the last settings change.
     enabled: Vec<String>,
 }
@@ -69,8 +93,8 @@ impl SpaceAutoJoin {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.subscribe(&state, |this, _, event: &CoreEvent, cx| {
-            if let CoreEvent::SpaceChildChanged { space_id } = event {
-                this.settle(space_id.clone(), cx);
+            if matches!(event, CoreEvent::SpaceChildChanged { .. }) {
+                this.settle(cx);
             }
         })
         .detach();
@@ -105,7 +129,7 @@ impl SpaceAutoJoin {
         Self {
             state,
             runs: Runs::default(),
-            settling: HashSet::new(),
+            settling: false,
             enabled: prefs::get(cx)
                 .auto_join_spaces
                 .clone()
@@ -120,15 +144,17 @@ impl SpaceAutoJoin {
         }
     }
 
-    fn settle(&mut self, space_id: String, cx: &mut Context<Self>) {
-        if !prefs::get(cx).auto_joins(&space_id) || !self.settling.insert(space_id.clone()) {
+    /// A space changed. It may be any sub-space of one with auto-join on.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if self.settling || prefs::get(cx).auto_join_spaces.is_empty() {
             return;
         }
+        self.settling = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             this.update(cx, |this, cx| {
-                this.settling.remove(&space_id);
-                this.run(space_id, cx);
+                this.settling = false;
+                this.run_all(cx);
             })
             .ok();
         })
@@ -154,7 +180,8 @@ impl SpaceAutoJoin {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                if !this.runs.finish(&space_id, number) {
+                let over = this.runs.finish(&space_id, number);
+                if over == Over::Stopped {
                     return;
                 }
                 match result {
@@ -172,9 +199,12 @@ impl SpaceAutoJoin {
                             });
                         }
                     }
-                    // Not in the space, or signed out.
+                    // Nothing new, or not in the space (any more).
                     Ok(None) => {}
                     Err(err) => tracing::warn!("auto-join of {space_id} failed: {err:#}"),
+                }
+                if over == Over::RunAgain {
+                    this.run(space_id, cx);
                 }
             })
             .ok();
@@ -193,8 +223,26 @@ mod tests {
         let (number, _) = runs.start("!a").unwrap();
         assert!(runs.start("!a").is_none());
         assert!(runs.start("!b").is_some());
-        assert!(runs.finish("!a", number));
+        assert_ne!(runs.finish("!a", number), Over::Stopped);
         assert!(runs.start("!a").is_some());
+    }
+
+    #[test]
+    fn a_change_during_a_run_is_looked_at_after_it() {
+        let mut runs = Runs::default();
+        let (first, _) = runs.start("!a").unwrap();
+        assert!(runs.start("!a").is_none());
+        assert!(runs.start("!a").is_none());
+        assert_eq!(runs.finish("!a", first), Over::RunAgain);
+        let (second, _) = runs.start("!a").unwrap();
+        assert_eq!(runs.finish("!a", second), Over::Done);
+        // Turned off meanwhile: nothing is left of it.
+        let (third, _) = runs.start("!a").unwrap();
+        assert!(runs.start("!a").is_none());
+        runs.stop("!a");
+        assert_eq!(runs.finish("!a", third), Over::Stopped);
+        let (fourth, _) = runs.start("!a").unwrap();
+        assert_eq!(runs.finish("!a", fourth), Over::Done);
     }
 
     #[test]
@@ -205,7 +253,7 @@ mod tests {
         runs.stop("!a");
         assert!(a.is_stopped());
         assert!(!b.is_stopped());
-        assert!(!runs.finish("!a", number));
+        assert_eq!(runs.finish("!a", number), Over::Stopped);
     }
 
     #[test]
@@ -217,8 +265,8 @@ mod tests {
         assert!(!signal.is_stopped());
         // The stopped run ends late: its result does not count, and the new
         // one is still under way.
-        assert!(!runs.finish("!a", old));
+        assert_eq!(runs.finish("!a", old), Over::Stopped);
         assert!(runs.start("!a").is_none());
-        assert!(runs.finish("!a", new));
+        assert_ne!(runs.finish("!a", new), Over::Stopped);
     }
 }
