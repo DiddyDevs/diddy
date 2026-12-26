@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rust_cache import KEY_FILE, OLD, contents, key, needed, restored, save
+from rust_cache import KEY_FILE, OLD, age, contents, key, needed, restored, save
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 
@@ -103,6 +103,28 @@ class RustCache(unittest.TestCase):
     def test_the_repository_has_one_below_the_rtc_sdk(self):
         self.assertIn(REPOSITORY / "crates/diddy-to-device", needed(REPOSITORY))
         self.assertIn("crates/diddy-to-device/src/lib.rs", contents(REPOSITORY))
+
+    def test_a_directory_of_libraries_is_aged_with_what_its_links_lead_to(self):
+        """As Cargo sees it: every link below, and what is behind it."""
+        self.write("lib/pkgconfig/fontconfig.pc", "")
+        self.write("lib/libfontconfig.so.1", "")
+        self.write("alternatives/libblas.so.3", "")
+        self.write("beside/liba.so", "")
+        lib = self.workspace / "lib"
+        (lib / "libfontconfig.so").symlink_to("libfontconfig.so.1")
+        (lib / "libblas.so.3").symlink_to(self.workspace / "alternatives/libblas.so.3")
+        (lib / "gone.so").symlink_to("nowhere")
+        (lib / "circle").symlink_to(lib)
+        self.assertEqual(age(lib), 5)
+        for path in [lib, *lib.rglob("*")]:
+            self.assertEqual(path.lstat().st_mtime, OLD, path)
+        self.assertEqual((self.workspace / "alternatives/libblas.so.3").stat().st_mtime, OLD)
+        self.assertNotEqual((self.workspace / "beside/liba.so").stat().st_mtime, OLD)
+
+    def test_every_job_ages_what_it_installs_packages_into(self):
+        action = (REPOSITORY / ".github/actions/linux-deps/action.yml").read_text("utf-8")
+        install, aged = action.index("apt-get install"), action.index("rust_cache.py age")
+        self.assertLess(install, aged)
 
     def test_a_cache_without_the_list_changes_nothing(self):
         self.assertEqual(restored(self.workspace, self.sources), (0, 2))

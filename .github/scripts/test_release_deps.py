@@ -1,4 +1,6 @@
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +50,21 @@ class ReleaseDeps(unittest.TestCase):
         self.versions("0.1.0-nightly1")
         self.write("workspace/vendor/sdk/lib.rs", "b")
         self.assertNotEqual(key(self.workspace), first)
+
+    def test_it_runs_on_the_python_of_ubuntu_22_04(self):
+        """Which has no tomllib. Without a key the release compiles everything."""
+        script = (
+            "import sys; sys.modules['tomllib'] = None; from pathlib import Path; "
+            "import release_deps; print(release_deps.key(Path(sys.argv[1])))"
+        )
+        printed = subprocess.run(
+            [sys.executable, "-c", script, self.workspace],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(printed.stdout.strip(), key(self.workspace))
 
     def test_only_artifacts_of_our_main_branch_are_taken(self):
         name = "release-deps-linux-aa"

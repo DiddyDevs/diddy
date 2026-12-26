@@ -22,20 +22,27 @@
       made restoring the cache slow. Only the build script of webrtc-sys reads them (the library
       itself is part of its rlib), and downloads them again should it have to run again.
 
+`rust_cache.py age <directory>` (as root, after packages were installed)
+    Gives a directory of system libraries, and all in it, an old time. The build script of
+    yeslogic-fontconfig-sys has Cargo watch the whole directory fontconfig lies in. Every job
+    installs packages there, so it was always newer than the cache, and fontconfig, font-kit and
+    GPUI's Linux platform were compiled in every run. The script only asks pkg-config for the name
+    and the place of the library, which another version of it does not change.
+
 A vendored crate may depend on a crate of ours by path (matrix-rtc-matrix-sdk on diddy-to-device).
 Such a crate, and every one of ours it depends on in turn, is treated like a vendored one all the way:
 part of the key, aged and kept. Or its new sources would have the vendored crate above it compiled
 again, and everything above that.
 
-Run it in the workspace. $SOURCES names the list of vendored files, which the cache keeps (not
-needed for `key`).
+Run it in the workspace. $SOURCES names the list of vendored files, which the cache keeps (only
+for `restored` and `save`). `age`, and what release_deps.py imports, also run on the Python 3.10 of
+ubuntu-22.04.
 """
 
 import hashlib
 import os
 import shutil
 import sys
-import tomllib
 from pathlib import Path
 
 OLD = 946_684_800  # 2000-01-01, older than any build
@@ -46,6 +53,8 @@ KEY_FILE = ".github/vendored-sources/.cargo/config.toml"
 
 
 def manifest(path):
+    import tomllib  # Python 3.10 has none.
+
     return tomllib.loads(path.read_text("utf-8")) if path.is_file() else {}
 
 
@@ -99,6 +108,11 @@ def contents(workspace):
         *sorted((workspace / "vendor").rglob("*")),
         *(path for crate in needed(workspace) for path in sorted(crate.rglob("*"))),
     ]
+    return digests(workspace, paths)
+
+
+def digests(workspace, paths):
+    """The SHA-256 of those that are files, by their path in the workspace."""
     return {
         path.relative_to(workspace).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in paths
@@ -148,10 +162,29 @@ def save(workspace, sources):
     return [path.relative_to(workspace).as_posix() for path in removed]
 
 
+def age(directory):
+    """Gives a directory and all in it an old time; returns how many directories and files. Cargo
+    follows links and looks at them as well as at what they lead to, so both get it."""
+    todo, seen = [directory], set()
+    while todo:
+        path = todo.pop()
+        os.utime(path, (OLD, OLD), follow_symlinks=False)
+        real = os.path.realpath(path)
+        if real in seen or not os.path.exists(real):  # a circle, or a link to nothing
+            continue
+        seen.add(real)
+        if os.path.isdir(real):
+            todo += [os.path.join(path, name) for name in os.listdir(real)]
+        os.utime(real, (OLD, OLD))
+    return len(seen)
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
     if command == ["key"]:
         print(f"The vendored sources: {key(Path.cwd())}")
+    elif command[:1] == ["age"] and len(command) == 2:
+        print(f"Aged {age(command[1])} directories and files in {command[1]}.")
     elif command == ["restored"]:
         same, all_files = restored(Path.cwd(), Path(os.environ["SOURCES"]).expanduser())
         print(f"{same} of {all_files} sources of the vendored crates are the ones in the cache.")
@@ -159,4 +192,4 @@ if __name__ == "__main__":
         for path in save(Path.cwd(), Path(os.environ["SOURCES"]).expanduser()):
             print(f"Removed {path}.")
     else:
-        sys.exit("Usage: rust_cache.py key | restored | save")
+        sys.exit("Usage: rust_cache.py key | restored | save | age <directory>")
