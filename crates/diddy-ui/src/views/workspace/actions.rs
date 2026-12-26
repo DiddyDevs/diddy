@@ -172,9 +172,6 @@ impl Workspace {
                     )
                 });
             }
-            MessageIntent::PinsChanged { room_id, pinned } => {
-                self.pins_changed(room_id, pinned.clone(), cx)
-            }
             MessageIntent::ViewReaders(users) => self.open_readers(users.clone(), cx),
         }
     }

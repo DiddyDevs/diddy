@@ -2163,6 +2163,7 @@ impl AppState {
             }
             CoreEvent::Timeline { .. }
             | CoreEvent::RoomSenders { .. }
+            | CoreEvent::Pins { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
             | CoreEvent::Members { .. }

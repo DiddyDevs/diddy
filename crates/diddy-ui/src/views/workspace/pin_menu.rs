@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use diddy_core::MessagePreview;
+use diddy_core::{CoreEvent, MessagePreview};
 use gpui::prelude::*;
 use gpui::{
     Anchor, Bounds, FontWeight, Pixels, SharedString, Window, anchored, deferred, div, point, px,
@@ -17,6 +17,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
+use crate::views::timeline::detach_logged;
 use crate::views::trust_mark;
 
 /// What the header knows about the selected room's pins.
@@ -78,7 +79,8 @@ pub enum PinBody {
 }
 
 impl Workspace {
-    /// Follows the selected room: its pins are read anew when it changes.
+    /// Follows the selected room. Its pins come as [`CoreEvent::Pins`] once it
+    /// is open, and whenever they change.
     pub(super) fn sync_pins(&mut self, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
         if selected == self.pins.room_id {
@@ -90,34 +92,16 @@ impl Workspace {
             button,
             ..Pins::default()
         };
-        self.load_pins(cx);
     }
 
-    /// Reads the selected room's pins again, and while the pop-out is open
-    /// the messages not loaded yet.
-    pub(super) fn load_pins(&mut self, cx: &mut Context<Self>) {
-        let Some(room_id) = self.pins.room_id.clone() else {
-            return;
-        };
-        let request = self.state.read(cx).core().pinned_events(room_id.clone());
-        cx.spawn(async move |this, cx| match request.await {
-            Ok(ids) => {
-                this.update(cx, |this, cx| {
-                    if this.pins.room_id.as_ref() != Some(&room_id) {
-                        return;
-                    }
-                    this.pins.ids = ids.clone();
-                    this.timeline.update(cx, |timeline, cx| {
-                        timeline.set_pinned_ids(&room_id, ids, cx);
-                    });
-                    this.load_pin_previews(cx);
-                    cx.notify();
-                })
-                .ok();
-            }
-            Err(err) => tracing::warn!("loading the pinned messages failed: {err:#}"),
-        })
-        .detach();
+    pub(super) fn on_pins(&mut self, event: &CoreEvent, cx: &mut Context<Self>) {
+        if let CoreEvent::Pins { room_id, ids } = event
+            && self.pins.room_id.as_ref() == Some(room_id)
+        {
+            self.pins.ids = ids.clone();
+            self.load_pin_previews(cx);
+            cx.notify();
+        }
     }
 
     fn load_pin_previews(&mut self, cx: &mut Context<Self>) {
@@ -166,7 +150,7 @@ impl Workspace {
         self.pins.open = true;
         // Read again: a message may have expired since.
         self.pins.previews.clear();
-        self.load_pins(cx);
+        self.load_pin_previews(cx);
         let request = self.state.read(cx).core().room_permissions(room_id.clone());
         cx.spawn(async move |this, cx| {
             let can_pin = request.await.is_ok_and(|permissions| permissions.can_pin);
@@ -195,29 +179,9 @@ impl Workspace {
             .state
             .read(cx)
             .core()
-            .set_pinned(room_id.clone(), event_id, false);
-        cx.spawn(async move |this, cx| match request.await {
-            Ok(ids) => {
-                this.update(cx, |this, cx| this.pins_changed(&room_id, ids, cx))
-                    .ok();
-            }
-            Err(err) => tracing::warn!("unpinning a message failed: {err:#}"),
-        })
-        .detach();
-    }
-
-    /// Takes the pins a change left in `room_id`. Not read anew from the
-    /// room: its local state only learns of the change with the next sync.
-    pub(super) fn pins_changed(&mut self, room_id: &str, ids: Vec<String>, cx: &mut Context<Self>) {
-        if self.pins.room_id.as_deref() != Some(room_id) {
-            return;
-        }
-        self.pins.ids = ids.clone();
-        self.timeline.update(cx, |timeline, cx| {
-            timeline.set_pinned_ids(room_id, ids, cx);
-        });
-        self.load_pin_previews(cx);
-        cx.notify();
+            .set_pinned(room_id, event_id, false);
+        // The pins after that come as `CoreEvent::Pins`.
+        detach_logged(cx, request, "unpinning a message");
     }
 
     /// The Pin button with the number of pins at its top right, pressed while

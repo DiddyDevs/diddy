@@ -278,6 +278,10 @@ impl Workspace {
             cx.notify()
         })
         .detach();
+        cx.subscribe(&state, |this, _, event: &diddy_core::CoreEvent, cx| {
+            this.on_pins(event, cx)
+        })
+        .detach();
         // The header shows a direct chat's partner; the reply bar and the pins
         // show their senders.
         redraw_on(&state, cx, |this: &Self, change, cx| match change {
