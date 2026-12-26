@@ -119,7 +119,9 @@ globalThis.diddyPage = (id, html, report) => {
   if (!player) frame.setAttribute("sandbox", "allow-scripts");
   frame.allow = "autoplay; fullscreen; encrypted-media; camera 'none'; microphone 'none'; display-capture 'none'";
   frame.title = "Diddy plugin";
-  frame.style.cssText = "position:fixed;visibility:hidden;border:0;z-index:1";
+  // The filter changes nothing but how Chrome composes the frame. Without it,
+  // Chrome takes the canvas below the frame for hidden by it and leaves it out.
+  frame.style.cssText = "position:fixed;visibility:hidden;border:0;z-index:1;filter:opacity(1)";
   const {port1:port, port2} = new MessageChannel();
   const page = {frame,port};
   pages.set(id,page);
