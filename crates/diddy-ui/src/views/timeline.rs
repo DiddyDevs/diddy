@@ -2255,6 +2255,12 @@ impl Render for TimelineView {
         crate::media_budget::begin(cx);
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
+        #[cfg(target_family = "wasm")]
+        if let Some(room) = &self.room_id {
+            crate::browser_access::messages(room, &self.items, |i| {
+                model::is_shown(&self.items, i, &self.filter)
+            });
+        }
         if let Some(room_id) = &self.room_id {
             self.opening
                 .drawn(room_id, &self.items, self.load.is_kept(), window);

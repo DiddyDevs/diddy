@@ -76,6 +76,9 @@ jobs:
           echo "/config.json: $config"
           [ "$config" = '{"homeserver":"example.org"}' ]
           docker stop diddy-browser
+      # Its build runs its tests.
+      - name: Push gateway
+        run: docker build crates/diddy-browser-server/push
       - name: Save the image
         run: docker save diddy-browser | gzip > diddy-browser.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

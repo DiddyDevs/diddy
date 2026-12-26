@@ -4,16 +4,24 @@ const components = new Map();
 const instances = new Map();
 let next = 0;
 
+const catalog = new Map();
+globalThis.diddyPluginCatalog = () => JSON.stringify([...catalog.values()]);
 export async function preparePlugins() {
-  await Promise.all(["games", "watch-together"].map(async id => {
+  const response = await fetch(new URL("./plugins/catalog.json", import.meta.url));
+  if (!response.ok) throw new Error("Missing plugin catalog");
+  const entries = await response.json();
+  await Promise.all(entries.map(async ({manifest, files}) => {
+    const id = manifest.id;
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error("Invalid plugin ID");
     const base = new URL(`./plugins/${id}/`, import.meta.url);
     const {instantiate} = await import(new URL(id + ".js", base));
     const modules = new Map();
-    await Promise.all(["", "2", "3"].map(async suffix => {
-      const file = id + ".core" + suffix + ".wasm";
+    await Promise.all(files.map(async file => {
+      if (!file.startsWith(id + ".core") || !/^[-_a-z0-9.]+\.wasm$/.test(file)) throw new Error("Invalid component");
       modules.set(file, await WebAssembly.compileStreaming(fetch(new URL(file, base))));
     }));
     components.set(id, host => instantiate(file => modules.get(file), imports(host)));
+    if (!["games","watch-together"].includes(id)) catalog.set(id,manifest);
   }));
 }
 
@@ -49,7 +57,7 @@ function imports(host) {
 globalThis.diddyLoadPlugin = id => {
   const instance = {};
   const host = {log() {}};
-  for (const name of ["language","settings","displayName","encryptedDevices","sendCallMessage",
+  for (const name of ["ownUserId","sendMessage","notify","storageGet","storageSet","storageDelete","language","settings","displayName","encryptedDevices","sendCallMessage",
     "sendEncryptedCallMessage","setTicks","httpGet","setPage","pagePost","setCallView"]) {
     host[name] = (...args) => {
       const input = args.length === 1 ? args[0] ?? null : args;
@@ -66,11 +74,12 @@ globalThis.diddyLoadPlugin = id => {
     };
   }
   instance.guest = components.get(id)(host);
-  instance.guest.init();
+  instance.commands = instance.guest.init();
   instances.set(++next, instance);
   return next;
 };
-globalThis.diddyPluginEvent = (handle, data, host) => {
+globalThis.diddyPluginCommands = handle => JSON.stringify(instances.get(handle).commands);
+globalThis.diddyPluginEvent = (handle, data, host, operation = "event") => {
   const instance = instances.get(handle);
   instance.host = host;
   const event = JSON.parse(data);
@@ -79,7 +88,14 @@ globalThis.diddyPluginEvent = (handle, data, host) => {
     event.val = [BigInt(id), "Ok" in result ? {tag:"ok",val:result.Ok} : {tag:"err",val:result.Err}];
   }
   try {
-    instance.guest.onEvent(event);
+    if (operation === "message") {
+      event.timestampMs = BigInt(event.timestampMs);
+      instance.guest.onMessage(event);
+    } else if (operation === "command") {
+      return JSON.stringify(instance.guest.onCommand(event));
+    } else {
+      instance.guest.onEvent(event);
+    }
   } catch (error) {
     if (typeof error?.payload === "string") return error.payload;
     throw error;
@@ -103,7 +119,9 @@ globalThis.diddyPage = (id, html, report) => {
   if (!player) frame.setAttribute("sandbox", "allow-scripts");
   frame.allow = "autoplay; fullscreen; encrypted-media; camera 'none'; microphone 'none'; display-capture 'none'";
   frame.title = "Diddy plugin";
-  frame.style.cssText = "position:fixed;visibility:hidden;border:0;z-index:1";
+  // The filter changes nothing but how Chrome composes the frame. Without it,
+  // Chrome takes the canvas below the frame for hidden by it and leaves it out.
+  frame.style.cssText = "position:fixed;visibility:hidden;border:0;z-index:1;filter:opacity(1)";
   const {port1:port, port2} = new MessageChannel();
   const page = {frame,port};
   pages.set(id,page);

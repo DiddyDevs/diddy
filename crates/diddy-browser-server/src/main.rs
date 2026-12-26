@@ -8,6 +8,7 @@
 //! browsers that accept them; the image build runs it.
 
 mod files;
+mod myinstants;
 mod rules;
 mod site;
 
@@ -94,8 +95,15 @@ async fn serve(listener: TcpListener, site: Arc<Site>, shutdown: impl Future<Out
         let site = Arc::clone(&site);
         tokio::spawn(async move {
             let service = service_fn(move |request| {
-                let response = site.respond(&request);
-                async move { Ok::<_, Infallible>(response) }
+                let site = Arc::clone(&site);
+                async move {
+                    let response = if request.uri().path().starts_with("/myinstants/") {
+                        myinstants::respond(request).await
+                    } else {
+                        site.respond(&request)
+                    };
+                    Ok::<_, Infallible>(response)
+                }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())

@@ -64,7 +64,6 @@ fn finish_export(staged: &Path, target: &Path) -> anyhow::Result<()> {
 /// otherwise downloaded as messages need them, so an export without this would
 /// lack the history nobody has looked at. A forgotten room is not covered.
 /// Does nothing on a session without the backup's key.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn download_backed_up_keys(client: &Client) -> matrix_sdk::Result<()> {
     let backups = client.encryption().backups();
     for room in client.rooms() {
@@ -201,10 +200,42 @@ mod tests {
 
 #[cfg(target_family = "wasm")]
 impl Core {
-    pub fn export_room_keys(&self, _: PathBuf, _: String) -> CoreFuture<()> {
-        self.run(async { anyhow::bail!("Key export requires the desktop app") })
+    pub fn export_room_keys(&self, path: PathBuf, passphrase: String) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            if passphrase.is_empty() {
+                bail!(diddy_i18n::t!("Enter a password."));
+            }
+            let (client, machine) = core.key_store().await?;
+            download_backed_up_keys(&client)
+                .await
+                .map_err(crate::tasks::error)
+                .context(diddy_i18n::t!("Could not export the keys"))?;
+            let keys = machine.store().export_room_keys(|_| true).await?;
+            let file =
+                matrix_sdk_base::crypto::encrypt_room_key_export(&keys, &passphrase, 500_000)?;
+            crate::chosen_files::write(&path, file)?;
+            Ok(())
+        })
     }
-    pub fn import_room_keys(&self, _: PathBuf, _: String) -> CoreFuture<u64> {
-        self.run(async { anyhow::bail!("Key import requires the desktop app") })
+
+    pub fn import_room_keys(&self, path: PathBuf, passphrase: String) -> CoreFuture<u64> {
+        let core = self.clone();
+        self.run(async move {
+            if passphrase.is_empty() {
+                bail!(diddy_i18n::t!("Enter the password."));
+            }
+            let (_, machine) = core.key_store().await?;
+            let file = crate::chosen_files::open(&path)?;
+            let keys = matrix_sdk_base::crypto::decrypt_room_key_export(file, &passphrase)
+                .map_err(|err| {
+                    anyhow::anyhow!(import_error_message(&RoomKeyImportError::Export(err)))
+                })?;
+            let result = machine
+                .store()
+                .import_exported_room_keys(keys, |_, _| {})
+                .await?;
+            Ok(u64::try_from(result.imported_count).unwrap_or(u64::MAX))
+        })
     }
 }

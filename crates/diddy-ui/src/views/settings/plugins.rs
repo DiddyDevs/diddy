@@ -134,6 +134,22 @@ impl SettingsView {
         .detach();
     }
 
+    #[cfg(target_family = "wasm")]
+    fn review_catalog(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.plugins.busy {
+            return;
+        }
+        if let Some(manager) = manager(cx) {
+            self.plugins.error = None;
+            self.plugins.failed = None;
+            match manager.catalog_entry(id) {
+                Ok(candidate) => self.plugins.candidate = Some(candidate),
+                Err(err) => self.plugins.error = Some(err.to_string().into()),
+            }
+            cx.notify();
+        }
+    }
+
     fn inspect_plugin(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(manager) = manager(cx) else {
             return;
@@ -204,29 +220,49 @@ impl SettingsView {
             sections.push(self.candidate_section(&candidate, cx));
         }
 
-        let busy = self.plugins.busy;
-        let choose = |cx: &mut Context<Self>, id: &'static str, label: &'static str, folder| {
-            if busy {
-                kit::disabled_button(cx, id, label, Tone::Secondary).into_any_element()
-            } else {
-                button(
-                    cx,
-                    id,
-                    label,
-                    Tone::Secondary,
-                    cx.listener(move |this, _, _, cx| this.pick_plugin(folder, cx)),
-                )
-                .into_any_element()
+        #[cfg(target_family = "wasm")]
+        {
+            let mut choices = Vec::new();
+            for manifest in diddy_plugins::store::catalog() {
+                let id = manifest.id;
+                choices.push(
+                    button(
+                        cx,
+                        SharedString::from(format!("catalog-{id}")),
+                        manifest.name,
+                        Tone::Secondary,
+                        cx.listener(move |this, _, _, cx| this.review_catalog(&id, cx)),
+                    )
+                    .into_any_element(),
+                );
             }
-        };
-        let from_folder = choose(
-            cx,
-            "plugin-from-folder",
-            diddy_i18n::t!("Choose folder"),
-            true,
-        );
-        let from_zip = choose(cx, "plugin-from-zip", diddy_i18n::t!("Choose file"), false);
-        sections.push(section(
+            choices.push(hint(cx, diddy_i18n::t!("The operator of this site prepares the plugins listed here. Review their permissions before installing one.")));
+            sections.push(section(diddy_i18n::t!("Add Plugin"), choices));
+        }
+        if !cfg!(target_family = "wasm") {
+            let busy = self.plugins.busy;
+            let choose = |cx: &mut Context<Self>, id: &'static str, label: &'static str, folder| {
+                if busy {
+                    kit::disabled_button(cx, id, label, Tone::Secondary).into_any_element()
+                } else {
+                    button(
+                        cx,
+                        id,
+                        label,
+                        Tone::Secondary,
+                        cx.listener(move |this, _, _, cx| this.pick_plugin(folder, cx)),
+                    )
+                    .into_any_element()
+                }
+            };
+            let from_folder = choose(
+                cx,
+                "plugin-from-folder",
+                diddy_i18n::t!("Choose folder"),
+                true,
+            );
+            let from_zip = choose(cx, "plugin-from-zip", diddy_i18n::t!("Choose file"), false);
+            sections.push(section(
             diddy_i18n::t!("Add Plugin"),
             vec![
                 card(
@@ -252,6 +288,7 @@ impl SettingsView {
                 ),
             ],
         ));
+        }
         if let Some(error) = self.plugins.error.clone()
             && self.plugins.failed.is_none()
         {
@@ -583,6 +620,21 @@ impl SettingsView {
                     .clone()
                     .filter(|_| self.plugins.failed.is_none()),
             );
+        #[cfg(target_family = "wasm")]
+        let add = {
+            let _ = add;
+            let mut choices = Cells::titled(diddy_i18n::t!("Add Plugin"));
+            for manifest in diddy_plugins::store::catalog() {
+                let id = manifest.id;
+                choices = choices.cell(
+                    Cell::new(SharedString::from(format!("catalog-{id}")), manifest.name)
+                        .on_press(cx.listener(move |this, _, _, cx| this.review_catalog(&id, cx))),
+                );
+            }
+            choices
+                .note(diddy_i18n::t!("The operator of this site prepares the plugins listed here. Review their permissions before installing one."))
+                .error(self.plugins.error.clone())
+        };
         vec![list, add]
     }
 

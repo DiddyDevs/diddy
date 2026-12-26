@@ -1,0 +1,144 @@
+import {changePush, forgetPush, pushEnabled} from "./push.js";
+
+// A native, keyboard-operable counterpart to the canvas. Never interpret
+// room names, profiles or message bodies as markup.
+const byId = id => document.getElementById(id);
+const panel = byId("access");
+let invoke, current;
+globalThis.diddyReading = () => panel.open;
+async function act(action, a = "", b = "", c = "") {
+  byId("feedback").textContent = "";
+  try {
+    await invoke(action, a, b, c);
+    return true;
+  } catch (error) {
+    byId("feedback").textContent = String(error);
+    return false;
+  }
+}
+
+function open() {
+  if (!invoke || panel.open) return;
+  panel.showModal();
+  void act("refresh");
+}
+byId("access-open").onclick = open;
+byId("access-close").onclick = () => panel.close();
+panel.onclose = () => {
+  byId("access-password").value = "";
+  byId("messages").replaceChildren();
+  byId("rooms").replaceChildren();
+};
+window.addEventListener("keydown", event => {
+  if (event.altKey && event.shiftKey && event.code === "KeyD") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    open();
+  } else if (panel.open) event.stopPropagation();
+}, true);
+globalThis.diddyAccess = (handler, server) => {
+  invoke = handler;
+  byId("access-server").value = server;
+  for (const action of ["mic", "sound"]) {
+    byId(action).onclick = () => act(action);
+    document.addEventListener("diddy-" + action, () => {
+      if (current?.audio) void act(action);
+    });
+  }
+};
+byId("access-login").onsubmit = async event => {
+  event.preventDefault();
+  const button = byId("login-submit");
+  if (button.disabled) return;
+  button.disabled = true;
+  const password = byId("access-password");
+  const pending = act("login", byId("access-server").value.trim(), byId("access-user").value.trim(), password.value);
+  password.value = "";
+  await pending;
+  button.disabled = false;
+};
+byId("compose").onsubmit = async event => {
+  event.preventDefault();
+  const field = byId("message");
+  const text = field.value;
+  const room = current?.room;
+  if (!room || !text.trim() || field.disabled) return;
+  field.disabled = true;
+  if (await act("send", room, text) && current?.room === room) field.value = "";
+  field.disabled = false;
+  field.focus();
+};
+byId("push").onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  // The browser may take several seconds to reach its push service.
+  byId("feedback").textContent = pushEnabled() ? "Turning background notifications off…" : "Turning background notifications on…";
+  try {
+    await changePush(invoke);
+    byId("feedback").textContent = pushEnabled() ? "Background notifications enabled." : "Background notifications off.";
+  } catch {
+    byId("feedback").textContent = "Check your notification permissions and the server's Web Push configuration.";
+  } finally {
+    button.disabled = false;
+    button.setAttribute("aria-pressed", String(pushEnabled()));
+  }
+};
+
+globalThis.diddyAccount = data => {
+  const next = JSON.parse(data);
+  if (current?.user && current.user !== next?.user) {
+    void forgetPush();
+    byId("access-user").value = "";
+  }
+  if (current?.room !== next?.room || current?.user !== next?.user) {
+    byId("messages").replaceChildren();
+    byId("message").value = "";
+    byId("feedback").textContent = "";
+  }
+  current = next;
+  byId("access-login").hidden = next !== null;
+  byId("access-client").hidden = !next;
+  byId("access-status").textContent = next ? next.user : next === false ? "Connecting…" : "Sign in";
+  if (!panel.open || !next) return;
+  byId("call-actions").hidden = !next.audio;
+  if (next.audio) {
+    byId("mic").setAttribute("aria-pressed", String(next.audio[0]));
+    byId("sound").setAttribute("aria-pressed", String(next.audio[1]));
+  }
+  byId("push").setAttribute("aria-pressed", String(pushEnabled()));
+  byId("compose").hidden = !next.room;
+  const list = byId("rooms");
+  const old = new Map([...list.children].map(el => [el.value, el]));
+  for (const [id, name, unread] of next.rooms) {
+    const button = old.get(id) || document.createElement("button");
+    old.delete(id);
+    button.value = id;
+    const label = unread ? name + " (" + unread + " unread)" : name;
+    if (button.textContent !== label) button.textContent = label;
+    button.setAttribute("aria-current", String(id === next.room));
+    if (id === next.room) byId("room-heading").textContent = name;
+    if (!button.parentNode) {
+      button.onclick = () => act("room", id);
+      list.append(button);
+    }
+  }
+  for (const el of old.values()) el.remove();
+  byId("room-heading").hidden = !next.room;
+};
+
+globalThis.diddyTranscript = (room, data) => {
+  if (!panel.open || !current || current.room !== room) return;
+  const log = byId("messages");
+  const old = new Map([...log.children].map(el => [el.dataset.id, el]));
+  let previous = null;
+  for (const [id, text] of JSON.parse(data)) {
+    const line = old.get(id) || document.createElement("p");
+    old.delete(id);
+    line.dataset.id = id;
+    if (line.textContent !== text) line.textContent = text;
+    const before = previous ? previous.nextSibling : log.firstChild;
+    if (line !== before) log.insertBefore(line, before);
+    previous = line;
+  }
+  for (const el of old.values()) el.remove();
+};

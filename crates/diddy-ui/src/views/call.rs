@@ -185,7 +185,7 @@ fn toggle_share(state: &Entity<AppState>, sharing: bool, cx: &mut App) {
 }
 
 /// The sound button of the call we are in.
-pub(super) fn press_sound(state: &Entity<AppState>, cx: &mut App) {
+pub(crate) fn press_sound(state: &Entity<AppState>, cx: &mut App) {
     press_audio(state, cx, CallUiState::press_sound);
 }
 

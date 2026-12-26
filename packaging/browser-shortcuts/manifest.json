@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Diddy call shortcuts",
+  "description": "Click the extension on a Diddy tab to route microphone and sound shortcuts to that tab.",
+  "version": "1.0.0",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "background": {"service_worker": "shortcuts.js"},
+  "action": {"default_title": "Use this Diddy tab for global call shortcuts"},
+  "commands": {
+    "mic": {
+      "global": true,
+      "suggested_key": {"default": "Ctrl+Shift+8"},
+      "description": "Toggle the Diddy microphone"
+    },
+    "sound": {
+      "global": true,
+      "suggested_key": {"default": "Ctrl+Shift+9"},
+      "description": "Toggle Diddy sound"
+    }
+  }
+}

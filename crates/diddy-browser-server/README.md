@@ -29,6 +29,37 @@ DIDDY_BROWSER_DIR=/path/to/client cargo run -p diddy-browser-server
 
 Files are read once at startup: restart after changing them.
 
+## Plugins
+
+The image holds Games and Watch together. To offer others, put each as `<id>.json` (its
+`plugin.json`, with `"entry": "<id>.wasm"`) and `<id>.wasm` into `assets/plugins` and build the
+image. People then install them in the settings and grant their permissions there. Read the source
+of what you add: a browser cannot stop a component that never returns, and the generated bindings
+run on the application's origin. For that reason nobody can upload one of their own.
+
+## Soundboard search
+
+MyInstants does not let other sites read its pages, so the server asks for them at `/myinstants/`.
+It forwards the search, a sound's page and its audio file, nothing else, to that one host.
+
+## Background notifications
+
+Without a tab, notifications need the gateway in [`push`](push). It tells the browser's push
+service that something happened: no text, sender, room or account. Create its keys once with
+`npx web-push generate-vapid-keys` and pass `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and
+`VAPID_CONTACT` (a `mailto:` or `https:` address for the push services). Changing the keys ends all
+subscriptions. The homeserver has to reach the gateway on the client's origin:
+
+```
+chat.example.org {
+    @push path /push/config /_matrix/push/v1/notify
+    reverse_proxy @push localhost:8081
+    reverse_proxy localhost:8080
+}
+```
+
+People turn it on under "Open keyboard and screen reader controls" (Alt+Shift+D).
+
 ## Environment
 
 | Variable            | Default | Meaning                                                        |

@@ -244,6 +244,8 @@ struct Inner {
     paths: AppPaths,
     events: async_channel::Sender<CoreEvent>,
     active: Mutex<Option<Active>>,
+    #[cfg(target_family = "wasm")]
+    browser_base: std::cell::RefCell<Option<matrix_sdk_base::BaseClient>>,
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
     registration: Mutex<Option<register::PendingRegistration>>,
@@ -400,18 +402,64 @@ pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteS
 /// each time with a write. `start.js` lets only one tab run Diddy, so there is
 /// nobody to keep out.
 #[cfg(target_family = "wasm")]
-pub(super) fn browser_store(
-    builder: matrix_sdk::ClientBuilder,
-    path: &std::path::Path,
-    passphrase: &str,
-) -> matrix_sdk::ClientBuilder {
-    use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+impl Core {
+    async fn browser_store(
+        &self,
+        builder: ClientBuilder,
+        path: &std::path::Path,
+        passphrase: &str,
+    ) -> Result<ClientBuilder> {
+        use matrix_sdk_base::{BaseClient, DmRoomDefinition, ThreadingSupport, store::StoreConfig};
+        // The SDK exposes its file helpers only on native targets. Keep a handle
+        // to the very same Olm machine for importing and exporting browser files.
+        let stores =
+            matrix_sdk_indexeddb::IndexeddbStores::open(&path.to_string_lossy(), Some(passphrase))
+                .await
+                .map_err(crate::tasks::error)?;
+        let lock = if crate::browser_storage::only_tab() {
+            CrossProcessLockConfig::SingleProcess
+        } else {
+            self.store_lock()
+        };
+        let config = StoreConfig::new(lock)
+            .state_store(stores.state)
+            .event_cache_store(stores.event_cache)
+            .media_store(stores.media)
+            .crypto_store(stores.crypto);
+        let mut base = BaseClient::new(
+            config,
+            ThreadingSupport::Disabled,
+            DmRoomDefinition::MatrixSpec,
+        );
+        let builder = self.with_sender_trust(builder);
+        let (strategy, trust) =
+            message_trust::sender_trust(self.message_verified_devices_only_in_force());
+        base.room_key_recipient_strategy = strategy;
+        base.decryption_settings.sender_device_trust_requirement = trust;
+        self.inner.browser_base.replace(Some(base.clone()));
+        Ok(builder.base_client(base))
+    }
 
-    let builder = builder.indexeddb_store(&path.to_string_lossy(), Some(passphrase));
-    if crate::browser_storage::only_tab() {
-        builder.cross_process_store_config(CrossProcessLockConfig::SingleProcess)
-    } else {
-        builder
+    pub(crate) async fn key_store(&self) -> Result<(Client, matrix_sdk_base::crypto::OlmMachine)> {
+        let client = self.client().await?;
+        let base = self
+            .inner
+            .browser_base
+            .borrow()
+            .clone()
+            .context("No active store")?;
+        anyhow::ensure!(
+            base.session_meta()
+                .is_some_and(|meta| Some(meta.user_id.as_ref()) == client.user_id()
+                    && Some(meta.device_id.as_ref()) == client.device_id()),
+            "Session changed"
+        );
+        let machine = base
+            .olm_machine()
+            .await
+            .clone()
+            .context("Encryption is not ready yet")?;
+        Ok((client, machine))
     }
 }
 
@@ -507,6 +555,8 @@ impl Core {
                 paths,
                 events,
                 active: Mutex::new(None),
+                #[cfg(target_family = "wasm")]
+                browser_base: Default::default(),
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
@@ -1100,9 +1150,12 @@ impl Core {
             .await?,
         );
         #[cfg(target_family = "wasm")]
-        let builder = browser_store(builder, &stored.store_dir, &stored.store_passphrase);
-        let client = self
-            .with_sender_trust(builder)
+        let builder = self
+            .browser_store(builder, &stored.store_dir, &stored.store_passphrase)
+            .await?;
+        #[cfg(not(target_family = "wasm"))]
+        let builder = self.with_sender_trust(builder);
+        let client = builder
             .handle_refresh_tokens()
             .with_encryption_settings(encryption::encryption_settings())
             .build()
@@ -1140,14 +1193,15 @@ impl Core {
                 .client_builder()
                 .server_name_or_homeserver_url(homeserver);
             #[cfg(target_family = "wasm")]
-            let builder = browser_store(builder, &store_dir, &passphrase);
+            let builder = self.browser_store(builder, &store_dir, &passphrase).await?;
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.sqlite_store_with_config_and_cache_path(
                 store_config(&store_dir, &passphrase),
                 None::<PathBuf>,
             );
-            let builder = self
-                .with_sender_trust(builder)
+            #[cfg(not(target_family = "wasm"))]
+            let builder = self.with_sender_trust(builder);
+            let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = homeserver::build(builder, homeserver).await?;
@@ -1605,6 +1659,8 @@ impl Core {
         self.stop_companion_worker();
         self.stop_phone_worker();
         let active = self.inner.active.lock().await.take()?;
+        #[cfg(target_family = "wasm")]
+        self.inner.browser_base.take();
         self.inner.timelines.clear();
         self.inner.threads.close();
         self.inner.thread_watch.clear();

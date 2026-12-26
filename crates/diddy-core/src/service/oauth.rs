@@ -378,9 +378,12 @@ impl LoginStore {
                 None::<PathBuf>,
             );
             #[cfg(target_family = "wasm")]
-            let builder = super::browser_store(builder, store.path(), &passphrase);
             let builder = core
-                .with_sender_trust(builder)
+                .browser_store(builder, store.path(), &passphrase)
+                .await?;
+            #[cfg(not(target_family = "wasm"))]
+            let builder = core.with_sender_trust(builder);
+            let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
             let client = super::homeserver::build(builder, &homeserver).await?;

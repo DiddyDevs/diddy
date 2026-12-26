@@ -26,17 +26,31 @@ sounds and soundboard clips share the local storage quota with preferences.
 
 The image includes LiveKit, its encryption worker and the Games and Watch together
 components. The build converts the two WASI components to core WebAssembly with jco.
-They run with Diddy's host permission and message checks. Arbitrary plugin installation
-requires the desktop runtime's execution limits. Games runs in a sandboxed frame.
+They run with Diddy's host permission and message checks. Other plugins can be installed
+from the ones the [operator adds to the image](../diddy-browser-server/README.md#plugins);
+arbitrary ones need the desktop runtime's execution limits. Games runs in a sandboxed frame.
 Watch together uses a fixed player from this checkout and the privacy-enhanced
 YouTube embed. Third-party services can reject embeds or cross-origin requests.
 
 ## Prototype limits
 
-Some desktop controls still have no browser equivalent, including global shortcuts,
-desktop updates, installing third-party plugins, pasting files other than pictures,
-and room key file import and export. GPUI draws to a canvas on a single browser
-thread. It has no screen reader tree here.
+GPUI draws to a canvas on a single browser thread and has no screen reader tree here.
+Alt+Shift+D, or the first Tab stop of the page, opens plain HTML controls instead: signing in,
+rooms, the last 50 messages, sending text, the microphone and sound of a call, and background
+notifications. Everything else needs the canvas.
+
+Link and music previews come straight from the linked site, so that an encrypted room's links
+stay between the browser and that site. Most sites do not allow such requests: their links
+have no preview.
+
+A page cannot register shortcuts that work in other apps. The Chromium extension in
+[`packaging/browser-shortcuts`](../../packaging/browser-shortcuts) can: load it unpacked at
+`chrome://extensions`, click it on the Diddy tab and set the keys at
+`chrome://extensions/shortcuts`. It only reaches the tab it was clicked on. Firefox and Safari
+offer no such keys to extensions.
+
+A shared tab or screen has sound only if the browser offers it: Chromium does for tabs, and
+for the whole screen on Windows. Updates come with the image.
 
 The container serves static files and a homeserver preset. Matrix requests go directly from
 the browser to the homeserver. The SDK keeps state and keys in IndexedDB. Local storage holds

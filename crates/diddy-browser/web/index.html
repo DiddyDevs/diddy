@@ -10,6 +10,34 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <button id="access-open" aria-keyshortcuts="Alt+Shift+D">Open keyboard and screen reader controls</button>
+  <dialog id="access" aria-labelledby="access-heading">
+    <button id="access-close">Back to Diddy</button>
+    <h1 id="access-heading">Diddy</h1>
+    <p id="access-status" role="status"></p>
+    <form id="access-login" hidden>
+      <label>Homeserver <input id="access-server" required></label>
+      <label>Username <input id="access-user" autocomplete="username" required></label>
+      <label>Password <input id="access-password" type="password" autocomplete="current-password" required></label>
+      <button id="login-submit">Sign in</button>
+    </form>
+    <section id="access-client" hidden>
+      <button id="push" aria-pressed="false">Background notifications</button>
+      <div id="call-actions" hidden>
+        <button id="mic" aria-pressed="false">Mute microphone</button>
+        <button id="sound" aria-pressed="false">Deafen</button>
+      </div>
+      <h2>Rooms</h2>
+      <nav id="rooms" aria-label="Rooms"></nav>
+      <h2 id="room-heading"></h2>
+      <section id="messages" role="log" tabindex="0" aria-label="Recent messages"></section>
+      <form id="compose" hidden>
+        <label>Message <textarea id="message" required></textarea></label>
+        <button>Send</button>
+      </form>
+    </section>
+    <p id="feedback" role="alert"></p>
+  </dialog>
   <div id="boot" role="status">
     <img src="icon.svg" alt="" width="72" height="72">
     <p id="boot-text">Loading Diddy …</p>

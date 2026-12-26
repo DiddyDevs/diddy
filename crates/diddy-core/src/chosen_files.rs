@@ -90,6 +90,8 @@ mod browser {
     /// Reads files that a page was given, and answers the paths to find them
     /// under here. The browser may empty the list as soon as this returns.
     pub fn hold(files: &FileList) -> impl Future<Output = Vec<PathBuf>> + use<> {
+        thread_local! { static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+        let batch = NEXT.with(|next| next.replace(next.get().wrapping_add(1)));
         let files: Vec<File> = (0..files.length())
             .filter_map(|index| files.get(index))
             .collect();
@@ -99,6 +101,7 @@ mod browser {
             for (index, file) in files.iter().enumerate() {
                 // Two files of one name are possible, from two folders of a search.
                 let path = Path::new("/chosen")
+                    .join(batch.to_string())
                     .join(index.to_string())
                     .join(file.name().replace('/', "_"));
                 held.insert(path.clone(), read_in(file).await);

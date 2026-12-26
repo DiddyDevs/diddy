@@ -324,8 +324,12 @@ impl PendingRegistration {
             None::<std::path::PathBuf>,
         );
         #[cfg(target_family = "wasm")]
-        let builder = super::browser_store(builder, store.path(), &passphrase);
-        let builder = core.with_sender_trust(builder).handle_refresh_tokens();
+        let builder = core
+            .browser_store(builder, store.path(), &passphrase)
+            .await?;
+        #[cfg(not(target_family = "wasm"))]
+        let builder = core.with_sender_trust(builder);
+        let builder = builder.handle_refresh_tokens();
         let client = super::homeserver::build(builder, homeserver).await?;
 
         // Some homeservers omit the endpoint. Registration is authoritative.

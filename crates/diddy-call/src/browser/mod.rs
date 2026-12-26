@@ -259,6 +259,11 @@ pub async fn join(
             }
             if flags & 2 != 0 {
                 view.system_sound = SystemSoundState::Sharing;
+            } else if flags & 8 != 0 && state.options.share_system_sound {
+                view.system_sound = SystemSoundState::Failed {
+                    why: "No shared audio track. Share again and select a tab or screen with audio enabled.".into(),
+                    failure: None,
+                };
             }
             state.streams(&mut view);
             let ended = matches!(view.status, CallStatus::Ended(_));

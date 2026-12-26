@@ -1,3 +1,5 @@
+import "./access.js";
+import "./preview.js";
 import "./background.js";
 import "./login.js";
 import "./sounds.js";

@@ -181,6 +181,13 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .map_err(|_| io::Error::other("Cannot save plugin settings"))
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    browser_storage()?
+        .remove_item(&format!("diddy:{}", path.display()))
+        .map_err(|_| io::Error::other("Cannot remove plugin data"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
