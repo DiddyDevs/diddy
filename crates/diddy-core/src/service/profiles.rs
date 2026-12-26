@@ -502,31 +502,20 @@ impl Core {
         anyhow::ensure!(current(), "superseded profile request");
         let client = self.client().await?;
         let user = UserId::parse(user_id).context("not a Matrix ID")?;
-        let mut profile = UserProfile {
-            user_id: user_id.to_owned(),
-            ..UserProfile::default()
-        };
-        // The plain Matrix profile. Servers may hide it from strangers.
-        match matrix_profile(&client, &user).await {
-            Ok(matrix) => {
-                profile.display_name =
-                    crate::visible_text::clean_name(matrix.display_name.as_deref());
-                profile.avatar_url = matrix.avatar_url;
-                profile.matrix_loaded = true;
+        // Only the final result enters the TTL cache. The UI can show the name
+        // and start the thumbnail while the options rooms and badges are still
+        // loading.
+        let preview = |profile: &UserProfile| {
+            if (profile.display_name.is_some() || profile.avatar_url.is_some()) && current() {
+                self.emit(CoreEvent::Profile {
+                    preview: true,
+                    user_id: user_id.to_owned(),
+                    profile: Arc::new(profile.clone()),
+                });
             }
-            Err(err) => debug!("no Matrix profile for {user_id}: {err:#}"),
-        }
-
+        };
+        let mut profile = name_and_picture(&client, &user, preview).await;
         drop(matrix_slot);
-        // Only the final result enters the TTL cache. The UI can start the
-        // thumbnail while the options rooms and badges are still loading.
-        if profile.avatar_url.is_some() && current() {
-            self.emit(CoreEvent::Profile {
-                preview: true,
-                user_id: user_id.to_owned(),
-                profile: Arc::new(profile.clone()),
-            });
-        }
         let _slot = profiles.extra_loads.acquire().await?;
         anyhow::ensure!(current(), "superseded profile request");
         let rooms = options_rooms(&client, &self.inner.profiles.light_rooms());
@@ -762,6 +751,68 @@ async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
             Ok(OwnProfile::default())
         }
         Err(err) => Err(crate::tasks::error(err)),
+    }
+}
+
+/// What the server says about `user`, without the Diddy extras. `preview` gets
+/// each thing worth showing until these are there. The signed-in user keeps the
+/// name and picture they had until the server answers, and when it does not.
+async fn name_and_picture(
+    client: &Client,
+    user: &UserId,
+    preview: impl Fn(&UserProfile),
+) -> UserProfile {
+    let mut profile = UserProfile {
+        user_id: user.to_string(),
+        ..UserProfile::default()
+    };
+    let own = client.user_id() == Some(user);
+    if own && let Some(last) = last_own_profile(client).await {
+        set_matrix_profile(&mut profile, last);
+        preview(&profile);
+    }
+    // Servers may hide it from strangers.
+    match matrix_profile(client, user).await {
+        Ok(matrix) => {
+            if own {
+                keep_own_profile(client, &matrix).await;
+            }
+            set_matrix_profile(&mut profile, matrix);
+            preview(&profile);
+        }
+        Err(err) => debug!("no Matrix profile for {user}: {err:#}"),
+    }
+    profile
+}
+
+fn set_matrix_profile(profile: &mut UserProfile, matrix: OwnProfile) {
+    profile.display_name = crate::visible_text::clean_name(matrix.display_name.as_deref());
+    profile.avatar_url = matrix.avatar_url;
+    profile.matrix_loaded = true;
+}
+
+/// Where the state store keeps the signed-in user's name and picture.
+const OWN_PROFILE_KEY: &[u8] = b"app.diddy.own_profile";
+
+/// The signed-in user's name and picture as the server said them last.
+async fn last_own_profile(client: &Client) -> Option<OwnProfile> {
+    let stored = client.state_store().get_custom_value(OWN_PROFILE_KEY).await;
+    serde_json::from_slice(&stored.ok()??).ok()
+}
+
+async fn keep_own_profile(client: &Client, profile: &OwnProfile) {
+    if last_own_profile(client).await.as_ref() == Some(profile) {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(profile) else {
+        return;
+    };
+    if let Err(err) = client
+        .state_store()
+        .set_custom_value_no_read(OWN_PROFILE_KEY, bytes)
+        .await
+    {
+        debug!("keeping the own profile failed: {err:#}");
     }
 }
 

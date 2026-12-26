@@ -762,7 +762,7 @@ pub struct Badge {
 }
 
 /// The Matrix profile of the signed-in user, without the Diddy extras.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OwnProfile {
     pub display_name: Option<String>,
     /// MXC URI of the profile picture.
