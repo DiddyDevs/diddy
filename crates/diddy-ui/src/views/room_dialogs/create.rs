@@ -507,7 +507,7 @@ impl RoomDialogs {
         self.modal(title(kind).into(), action(kind), named, cx)
             .width(px(520.))
             .children(parts)
-            .children(self.render_error(&theme))
+            .error(self.error.clone())
             .into_any_element()
     }
 

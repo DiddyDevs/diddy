@@ -121,13 +121,9 @@ impl Render for PluginDialog {
                             .text_color(theme.muted_foreground)
                             .child(self.spec.description.clone()),
                     )
-                    .child(self.input.clone())
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|error| div().text_color(theme.danger).child(error)),
-                    ),
+                    .child(self.input.clone()),
             )
+            .error(self.error.clone())
             .footer(
                 Button::new("plugin-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()

@@ -37,7 +37,8 @@ use crate::membership::{
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 
-/// How long a click on an alias waits for the server to say which room it is.
+/// How long a link waits for the server to say which rooms the user is in, right
+/// after signing in, and which one an alias stands for.
 const RESOLVE_WAIT: Duration = Duration::from_secs(3);
 /// How long a command waits for sync to describe a room we just entered.
 const SYNC_WAIT: Duration = Duration::from_secs(10);
@@ -107,6 +108,12 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let target = RoomOrAliasId::parse(&room)?;
+            let first_sync = async {
+                while client.rooms().is_empty() {
+                    crate::tasks::time::sleep(SYNC_POLL).await;
+                }
+            };
+            let _ = crate::tasks::time::timeout(RESOLVE_WAIT, first_sync).await;
             if let Some(room) = joined_room(&client, &target) {
                 return Ok(Some(room.room_id().to_string()));
             }

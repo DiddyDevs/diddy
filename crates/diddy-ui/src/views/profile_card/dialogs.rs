@@ -389,11 +389,7 @@ impl ProfileCard {
                     .on_escape(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
                     .child(div().child(confirm_text(action, &name, space)))
                     .child(reason.clone())
-                    .children(
-                        error
-                            .clone()
-                            .map(|error| div().text_color(theme.danger).child(error)),
-                    )
+                    .error(error.clone())
                     .footer(cancel(cx))
                     .footer(confirm)
             }
@@ -477,11 +473,7 @@ impl ProfileCard {
                         .overflow_y_scroll()
                         .children(rows),
                 )
-                .children(
-                    error
-                        .clone()
-                        .map(|error| div().text_color(theme.danger).child(error)),
-                )
+                .error(error.clone())
                 .footer(
                     Button::new("profile-dialog-done", diddy_i18n::t!("Done"))
                         .secondary()

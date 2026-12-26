@@ -22,6 +22,9 @@ pub const INVITES_KEY: &str = "invites";
 pub const DIDDY_ROOM_KEY: &str = "diddy-room";
 /// The key of the toast about a call that ended by itself.
 pub const CALL_OVER_KEY: &str = "call-over";
+/// What the keys of the toasts about messages that were not sent begin with;
+/// the room follows.
+pub const NOT_SENT_KEY: &str = "not-sent:";
 
 /// Title and body of the toast about the Diddy room that was joined in the
 /// background; `space_name` is empty for a space without a name.

@@ -224,11 +224,7 @@ impl Render for AddExisting {
             .on_close(cx.listener(|_, _, _, cx| cx.emit(AddExistingEvent::Close)))
             .child(self.search.clone())
             .child(list)
-            .children(
-                self.failed
-                    .clone()
-                    .map(|failed| div().text_color(theme.danger).child(failed)),
-            );
+            .error(self.failed.clone());
         if picked == 0 {
             return modal;
         }

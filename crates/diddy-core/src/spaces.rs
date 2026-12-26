@@ -17,6 +17,8 @@ pub struct RawSpace {
     pub avatar_url: Option<String>,
     pub topic: Option<String>,
     pub children: Vec<RawChild>,
+    /// The rooms and spaces it listed once and does not any more.
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +28,28 @@ pub struct RawChild {
     pub order: Option<String>,
     /// When the `m.space.child` event was sent, in milliseconds.
     pub sent: u64,
+}
+
+/// Puts a room that was replaced where its space lists the new one, until the
+/// user has joined that: otherwise the room they know would leave the space the
+/// moment somebody upgrades it. `successors` has the new room of each joined
+/// room that was replaced. Only a room the space listed itself gets the place,
+/// as anybody can say of their room that it was replaced by one of the space.
+pub fn keep_places(
+    spaces: &mut [RawSpace],
+    joined: impl Fn(&str) -> bool,
+    successors: &BTreeMap<String, String>,
+) {
+    for space in spaces {
+        for (old, new) in successors {
+            if !joined(new)
+                && space.removed.contains(old)
+                && let Some(child) = space.children.iter_mut().find(|child| child.id == *new)
+            {
+                child.id.clone_from(old);
+            }
+        }
+    }
 }
 
 /// Builds the joined spaces with ordered children and cleaned-up parents.
@@ -217,6 +241,7 @@ mod tests {
             avatar_url: None,
             topic: None,
             children,
+            removed: Vec::new(),
         }
     }
 
@@ -288,6 +313,40 @@ mod tests {
             &rooms(&["!known"]),
         );
         assert_eq!(get(&spaces, "!s").children, ["!known"]);
+    }
+
+    #[test]
+    fn a_replaced_room_keeps_its_place_until_the_new_one_is_joined() {
+        let mut raw = [
+            RawSpace {
+                removed: vec!["!old".into(), "!gone".into()],
+                ..space(
+                    "!s",
+                    vec![
+                        child("!a", Some("a")),
+                        child("!new", Some("b")),
+                        child("!c", Some("c")),
+                    ],
+                )
+            },
+            space("!other", vec![child("!new", None)]),
+        ];
+        let successors = |old: &str| BTreeMap::from([(old.to_owned(), "!new".to_owned())]);
+        let ids = |raw: &[RawSpace]| -> Vec<Vec<String>> {
+            raw.iter()
+                .map(|space| space.children.iter().map(|c| c.id.clone()).collect())
+                .collect()
+        };
+        let before = ids(&raw);
+
+        // Joined already, or a room the space has never heard of.
+        keep_places(&mut raw, |id| id == "!new", &successors("!old"));
+        assert_eq!(ids(&raw), before);
+        keep_places(&mut raw, |_| false, &successors("!stranger"));
+        assert_eq!(ids(&raw), before);
+
+        keep_places(&mut raw, |_| false, &successors("!old"));
+        assert_eq!(ids(&raw), [vec!["!a", "!old", "!c"], vec!["!new"]]);
     }
 
     #[test]

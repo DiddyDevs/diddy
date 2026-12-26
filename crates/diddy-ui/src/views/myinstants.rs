@@ -643,11 +643,7 @@ impl Render for MyInstantsImport {
             .child(search)
             .children(results)
             .children(self.status.clone().map(|status| div().child(status)))
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| div().text_color(theme.danger).child(error)),
-            )
+            .error(self.error.clone())
             .child(
                 div()
                     .text_size(fs(font_size::CAPTION))

@@ -407,15 +407,10 @@ impl Render for SendLaterDialog {
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.danger)
                             .child(message)
-                    }))
-                    .children(self.error.clone().map(|message| {
-                        div()
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.danger)
-                            .child(message)
                     })),
             )
             .child(route_box)
+            .error(self.error.clone())
             .footer({
                 let this = this.clone();
                 Button::new("send-later-cancel", diddy_i18n::t!("Cancel"))

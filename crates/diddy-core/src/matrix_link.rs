@@ -140,7 +140,7 @@ pub fn parse_matrix_link(link: &str) -> Option<MatrixLink> {
 
 /// Whether `text` is a link of the kind [`parse_matrix_link`] reads, right or
 /// wrong.
-pub(crate) fn is_matrix_link(text: &str) -> bool {
+pub fn is_matrix_link(text: &str) -> bool {
     split_kind(text).is_some()
 }
 

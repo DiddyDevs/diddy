@@ -795,6 +795,7 @@
     "Local test server": "Lokaler Testserver",
     "Your connections": "Deine Verbindungen",
     "Please enter a valid User ID.": "Gib eine gültige Benutzer-ID ein.",
+    "Already a member": "Bereits Mitglied",
     "Options": "Optionen",
     "End-to-End Encryption": "Ende-zu-Ende-Verschlüsselung",
     "Create": "Erstellen",
@@ -1695,6 +1696,7 @@
     "Device verification": "Geräteverifizierung",
     "Encryption & Recovery": "Verschlüsselung & Wiederherstellung",
     "Device Name": "Gerätename",
+    "Image": "Bild",
     "Device names are visible to public.": "Gerätenamen sind öffentlich sichtbar.",
     "Last activity:": "Letzte Aktivität:",
     "Device ID: {{id}}": "Geräte-ID: {{id}}",
@@ -1790,6 +1792,12 @@
     "From a folder": "Aus einem Ordner",
     "A folder with plugin.json and the plugin's .wasm file.": "Ein Ordner mit plugin.json und der .wasm-Datei des Plugins.",
     "From a zip file": "Aus einer ZIP-Datei",
+    "There were no new keys in the file.": "In der Datei waren keine neuen Schlüssel.",
+    "{{count}} new keys were added.": {
+      "one": "{{count}} neuer Schlüssel wurde hinzugefügt.",
+      "other": "{{count}} neue Schlüssel wurden hinzugefügt."
+    },
+    "Saved as {{file}}.": "Als {{file}} gespeichert.",
     "The same, packed as a .zip.": "Dasselbe, als ZIP-Datei gepackt.",
     "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.": "Ein Plugin ist eine WebAssembly-Komponente. Es läuft isoliert von der App und kann nur tun, was du ihm beim Installieren erlaubst. Installiere Plugins nur von Menschen, denen du vertraust.",
     "Switched off after repeated failures: {{reason}}": "Nach wiederholten Fehlschlägen abgeschaltet: {{reason}}",
@@ -2902,6 +2910,7 @@
     "Unignore user. Example: /unignore userId1 userId2": "Person nicht mehr ignorieren. Beispiel: /unignore userId1 userId2",
     "Change nick in current room.": "Spitznamen im aktuellen Raum ändern.",
     "Change profile picture in current room. Example /myroomavatar mxc://xyzabc": "Profilbild im aktuellen Raum ändern. Beispiel: /myroomavatar mxc://xyzabc",
+    "Already invited": "Bereits eingeladen",
     "Convert room to direct message": "Raum in eine Direktnachricht umwandeln",
     "Convert direct message to room": "Direktnachricht in einen Raum umwandeln",
     "Send (╯°□°)╯︵ ┻━┻ as message": "(╯°□°)╯︵ ┻━┻ als Nachricht senden",
@@ -3235,6 +3244,7 @@
     "{{percent}} %": "{{percent}} %",
     "Copy Access Token": "Zugangstoken kopieren",
     "Images": "Bilder",
+    "Use as": "Verwenden als",
     "Return": "Zurück",
     "The call does not work": "Der Anruf funktioniert nicht",
     "{{name}} is in a call": "{{name}} ist in einem Anruf",
@@ -3283,7 +3293,16 @@
       "one": "{{count}} Person wird nicht mehr ignoriert.",
       "other": "{{count}} Personen werden nicht mehr ignoriert."
     },
-    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen."
+    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen.",
+    "Hide Diddy": "Diddy ausblenden",
+    "Full Screen": "Vollbild",
+    "Select All": "Alles auswählen",
+    "Show All": "Alle einblenden",
+    "Window": "Fenster",
+    "Minimize": "Im Dock ablegen",
+    "Services": "Dienste",
+    "Close Window": "Fenster schließen",
+    "Hide Others": "Andere ausblenden"
   },
   "contexts": {
     "button": {
@@ -3505,6 +3524,9 @@
     },
     "email addresses": {
       "None": "Keine"
+    },
+    "menu": {
+      "View": "Darstellung"
     }
   }
 }

@@ -230,27 +230,27 @@ impl Workspace {
             ComposerMode::Edit { original, .. } => Some(original.as_str()),
             ComposerMode::Reply { .. } => None,
         };
-        let value = self.composer.read(cx).value().to_owned();
-        let Some(text) = outgoing_text(&value, original) else {
-            if original.is_some() && !value.trim().is_empty() {
+        let written = self.written(cx);
+        let Some(text) = outgoing_text(&written.text, original) else {
+            if original.is_some() && !written.text.trim().is_empty() {
                 self.cancel_mode(window, cx);
             }
             return true;
         };
-        let body = emoji::replace_shortcodes(&text, &self.mentions);
+        let body = emoji::replace_shortcodes(&text, &written.mentions);
         let core = self.state.read(cx).core().clone();
-        let mentions = self.take_mentions();
+        let mentions = written.mentions.clone();
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let (request, what) = match mode {
-            ComposerMode::Reply { event_id, .. } => (
-                core.send_reply(
-                    room_id,
+        match mode {
+            ComposerMode::Reply { event_id, .. } => {
+                let request = core.send_reply(
+                    room_id.clone(),
                     None,
                     event_id,
                     super::autocomplete::outgoing(body, mentions, markdown),
-                ),
-                "sending the reply",
-            ),
+                );
+                self.send_written(&room_id, written, request, window, cx);
+            }
             // No slash commands: an edit does not change what kind of message it is.
             ComposerMode::Edit { event_id, original } => {
                 let request = core.edit_message(
@@ -260,13 +260,14 @@ impl Workspace {
                     edit_outgoing(body, mentions.clone(), markdown),
                 );
                 let mode = ComposerMode::Edit { event_id, original };
+                self.clear_mentions();
                 cx.spawn_in(window, async move |this, cx| {
                     let Err(err) = request.await else {
                         return;
                     };
                     tracing::warn!("editing the message failed: {err:#}");
                     this.update_in(cx, |this, window, cx| {
-                        this.edit_failed(&room_id, mode, value, mentions, &err, window, cx)
+                        this.edit_failed(&room_id, mode, written.text, mentions, &err, window, cx)
                     })
                     .ok();
                 })
@@ -276,23 +277,9 @@ impl Workspace {
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 self.stop_typing(cx);
                 cx.notify();
-                return true;
             }
             ComposerMode::Send => return false,
-        };
-        self.message_ui.mode = ComposerMode::Send;
-        self.composer
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.stop_typing(cx);
-        self.timeline
-            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-        crate::spawn_request(cx, async move {
-            if let Err(err) = request.await {
-                tracing::warn!("{what} failed: {err:#}");
-            }
-        })
-        .detach();
-        cx.notify();
+        }
         true
     }
 

@@ -164,7 +164,7 @@ pub fn activity(rooms: &[RoomSummary], invites: usize) -> Vec<Row> {
     let rooms = rooms
         .iter()
         .filter(|room| {
-            !room.is_closed
+            room.is_listed()
                 && (room.unread_highlights > 0
                     || (room.unread_notifications > 0 && !room.is_muted()))
         })

@@ -171,7 +171,7 @@ pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use matrix_id::leading_matrix_id;
-pub use matrix_link::{MatrixLink, RoomLink, parse_matrix_link};
+pub use matrix_link::{MatrixLink, RoomLink, is_matrix_link, parse_matrix_link};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,

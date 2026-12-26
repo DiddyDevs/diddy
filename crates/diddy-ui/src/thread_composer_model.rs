@@ -5,6 +5,7 @@
 use diddy_core::Mention;
 
 use crate::message_model::ComposerMode;
+use crate::unsent_model::{self, Unsent};
 
 #[derive(Debug, Default)]
 pub struct ThreadComposer {
@@ -64,6 +65,28 @@ impl ThreadComposer {
     /// The text was sent. Returns what the composer holds next.
     pub fn sent(&mut self) -> String {
         self.cancel().unwrap_or_default()
+    }
+
+    /// Whether what could not be sent can go back into the composer, which
+    /// holds `typed`: an edit borrows it, everything else needs it empty.
+    pub fn takes(&self, message: &Unsent, typed: &str) -> bool {
+        match message.mode {
+            ComposerMode::Edit { .. } => !self.is_editing(),
+            _ => self.mode.is_send() && typed.trim().is_empty(),
+        }
+    }
+
+    /// Puts back what could not be sent, after what is being written. Not
+    /// during an edit. Returns the text for the composer.
+    pub fn put_back(&mut self, message: Unsent, typed: &str) -> String {
+        if matches!(message.mode, ComposerMode::Edit { .. }) {
+            self.begin_edit(message.mode, message.mentions, typed);
+            return message.text;
+        }
+        if self.mode.is_send() {
+            self.mode = message.mode;
+        }
+        unsent_model::joined(typed, &message.text)
     }
 
     fn end_edit(&mut self) -> Option<String> {
@@ -148,5 +171,38 @@ mod tests {
             assert_eq!(end(&mut composer), "I think");
             assert_eq!(composer.mode(), &reply("$1"));
         }
+    }
+
+    #[test]
+    fn what_was_not_sent_comes_back_when_nothing_is_in_its_way() {
+        let unsent = |mode: ComposerMode| Unsent {
+            text: "on my way".into(),
+            mentions: named(),
+            mode,
+            ..Unsent::default()
+        };
+        let mut composer = ThreadComposer::default();
+        assert!(composer.takes(&unsent(reply("$1")), " "));
+        assert!(!composer.takes(&unsent(reply("$1")), "something new"));
+        assert_eq!(composer.put_back(unsent(reply("$1")), ""), "on my way");
+        assert_eq!(composer.mode(), &reply("$1"));
+        // Only the user puts it after what is being written.
+        assert!(!composer.takes(&unsent(ComposerMode::Send), ""));
+        assert_eq!(
+            composer.put_back(unsent(reply("$2")), "something new"),
+            "something new\non my way"
+        );
+        assert_eq!(composer.mode(), &reply("$1"));
+
+        // An edit borrows the composer, as when it began.
+        assert!(composer.takes(&unsent(edit("$3")), "something new"));
+        assert_eq!(
+            composer.put_back(unsent(edit("$3")), "something new"),
+            "on my way"
+        );
+        assert_eq!(composer.edit_mentions(), named());
+        assert!(!composer.takes(&unsent(edit("$4")), "on my way"));
+        assert_eq!(composer.cancel(), Some("something new".into()));
+        assert_eq!(composer.mode(), &reply("$1"));
     }
 }

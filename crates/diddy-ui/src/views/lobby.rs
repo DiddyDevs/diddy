@@ -252,7 +252,7 @@ impl LobbyView {
                 .iter()
                 .any(|space| space.id == room_id && space.parent_ids.is_empty());
             if is_space && top_level {
-                state.select_rail(RailSelection::Space(room_id), cx);
+                state.open_rail(RailSelection::Space(room_id), cx);
             } else if is_space {
                 // Sub-spaces have no tile of their own: show their lobby.
                 state.open_page(Page::Lobby(room_id), cx);

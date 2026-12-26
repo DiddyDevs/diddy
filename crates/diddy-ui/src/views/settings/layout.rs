@@ -203,6 +203,8 @@ pub enum Screen {
     Chats,
     Emojis,
     OwnPack,
+    /// The picture of the own pack that is being edited.
+    PackImage,
     FindPacks,
     /// The packs of a room by its ID.
     RoomPacks(String),
@@ -263,6 +265,7 @@ impl Screen {
             Self::Chats => t_mark!("Chats"),
             Self::Emojis => t_mark!("Emojis & Stickers"),
             Self::OwnPack => t_mark!("Default Pack"),
+            Self::PackImage => t_mark!("Image"),
             Self::FindPacks | Self::RoomPacks(_) => t_mark!("Select Pack"),
             Self::Language => t_mark!("Language"),
             Self::Storage => t_mark!("Storage"),
@@ -642,6 +645,7 @@ impl Screen {
                 PARTS
             }
             Self::OwnPack => &[Part::Own(Own::MyPack)],
+            Self::PackImage => &[Part::Own(Own::PackImage)],
             Self::FindPacks => &[Part::Own(Own::FindPacks)],
             Self::RoomPacks(_) => &[Part::Own(Own::RoomPacks)],
             Self::Language => &[Part::Own(Own::Languages), Part::Own(Own::Translate)],
@@ -812,6 +816,7 @@ pub enum Own {
     PicturePlaces,
     Packs,
     MyPack,
+    PackImage,
     FindPacks,
     RoomPacks,
     Languages,

@@ -80,7 +80,10 @@ impl Workspace {
             window,
             |this, _, ScheduledBarEvent::Edit { room_id, draft }, window, cx| {
                 // The room may have been left meanwhile.
-                this.add_to_draft(room_id, draft.clone().into(), window, cx)
+                this.add_to_draft(room_id, draft.clone().into(), window, cx);
+                if this.composer_room() == Some(room_id) {
+                    this.composer.focus_handle(cx).focus(window, cx);
+                }
             },
         )
         .detach();

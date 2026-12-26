@@ -30,6 +30,9 @@ pub(crate) use text_system::*;
 pub(crate) use wayland::*;
 #[cfg(feature = "x11")]
 pub(crate) use x11::*;
+// Diddy patch: the icon of the windows.
+#[cfg(feature = "wayland")]
+pub use wayland::set_toplevel_icon;
 
 use std::rc::Rc;
 

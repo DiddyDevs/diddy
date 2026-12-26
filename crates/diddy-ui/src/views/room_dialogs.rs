@@ -93,6 +93,13 @@ impl RoomDialogs {
         self.dialog.is_some()
     }
 
+    /// Whether a link of another program must not take the place of the dialog.
+    /// The one to join with is where the link before it led.
+    pub fn is_unfinished(&self) -> bool {
+        let dialog = self.dialog.as_ref();
+        dialog.is_some_and(|dialog| !matches!(dialog, Dialog::Join { .. }))
+    }
+
     fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
         self.dialog = Some(dialog);
         self.busy = false;
@@ -252,6 +259,19 @@ impl RoomDialogs {
             }
             PeopleEvent::Submit => this.submit(cx),
             PeopleEvent::Escape => this.close(cx),
+        })
+        .detach();
+        // Until they are known, or if they cannot be loaded, everybody is
+        // offered, and the server says who needs no invite.
+        let members = self.state.read(cx).core().room_members(room_id.clone());
+        let picker = people.downgrade();
+        cx.spawn(async move |_, cx| match members.await {
+            Ok(room) => {
+                picker
+                    .update(cx, |people, cx| people.members_loaded(&room.members, cx))
+                    .ok();
+            }
+            Err(err) => tracing::warn!("loading the members for the invite failed: {err:#}"),
         })
         .detach();
         let reason = self.input(diddy_i18n::t!("Reason"), window, cx);
@@ -634,7 +654,7 @@ impl Render for RoomDialogs {
                         .child(AskFirst { asked: *asked }.to_string()),
                 )
                 .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
-                .children(self.render_error(&theme))
+                .error(self.error.clone())
                 .into_any_element(),
             Dialog::Asked => Modal::new("room-dialog", diddy_i18n::t!("Request Sent"))
                 .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
@@ -707,7 +727,7 @@ impl Render for RoomDialogs {
                         .clone()
                         .map(|text| div().text_color(theme.success).child(text)),
                 )
-                .children(self.render_error(&theme))
+                .error(self.error.clone())
                 .into_any_element()
             }
             Dialog::Failed { title } => Modal::new("room-dialog", title.clone())

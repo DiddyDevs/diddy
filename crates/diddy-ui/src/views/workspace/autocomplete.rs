@@ -405,7 +405,7 @@ impl Workspace {
                 let matches = state
                     .rooms
                     .iter()
-                    .filter(|room| !room.is_direct)
+                    .filter(|room| !room.is_direct && !room.is_replaced)
                     .filter_map(|room| {
                         let rank = rank_room(room.title(), room.alias.as_deref(), &typed)?;
                         Some((rank, room))
@@ -590,12 +590,6 @@ impl Workspace {
     pub(super) fn clear_mentions(&mut self) {
         self.mentions.clear();
         self.mentions_aside.clear();
-    }
-
-    /// The mentions of a message that is sent now.
-    pub(super) fn take_mentions(&mut self) -> Vec<Mention> {
-        self.mentions_aside.clear();
-        std::mem::take(&mut self.mentions)
     }
 
     /// Shows the mentions and links in the text as pills.

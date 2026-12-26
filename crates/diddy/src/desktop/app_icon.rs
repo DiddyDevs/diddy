@@ -2,9 +2,10 @@
 //! the window, the Dock or taskbar and the tray, now and whenever the choice
 //! changes. What is shown where:
 //!
-//! - Linux: the tray icon (StatusNotifier) and, on X11, `_NET_WM_ICON` of the
-//!   window. Wayland takes the taskbar icon from the installed `.desktop`
-//!   file by app id and GPUI has no way to change it at runtime.
+//! - Linux: the tray icon (StatusNotifier) and the icon of the window:
+//!   `_NET_WM_ICON` on X11, `xdg-toplevel-icon` on Wayland. A Wayland desktop
+//!   without that protocol (GNOME) takes the taskbar icon from the installed
+//!   `.desktop` file by app id.
 //! - macOS: the Dock icon (`setApplicationIconImage`, with the 512 px picture
 //!   that has the icon-grid margin) and the tray icon. The installed bundle
 //!   is never modified.
@@ -108,7 +109,11 @@ fn icon_bits(rgba: &[u8]) -> (Vec<u8>, Vec<u8>) {
 
 #[cfg(target_os = "linux")]
 fn platform_apply(icon: &diddy_ui::app_icon::AppIcon, cx: &mut App) -> Result<()> {
-    let data = net_wm_icon(&rgba(icon.png, 256)?, 256);
+    let picture = rgba(icon.png, 256)?;
+    if gpui_platform_linux::set_toplevel_icon(&picture, 256)? {
+        return Ok(());
+    }
+    let data = net_wm_icon(&picture, 256);
     for window in cx.windows() {
         window.update(cx, |_, window, _| {
             if let Err(error) = set_x11_icon(window, &data) {

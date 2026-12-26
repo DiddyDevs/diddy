@@ -436,10 +436,6 @@ impl Render for CompanionDialog {
                     )
             }
         };
-        modal.children(
-            self.error
-                .clone()
-                .map(|error| div().text_color(cx.theme().danger).child(error)),
-        )
+        modal.error(self.error.clone())
     }
 }

@@ -1,7 +1,7 @@
 # Weekly updates for what the workflows pin: the actions (commit SHAs, in the workflows and in the
-# composite actions of .github/actions) and the Rust version of rust-toolchain.toml. The actions
-# come as one grouped pull request a week. Cargo dependencies stay out: git pins and vendored
-# patches (Cargo.toml) need a person to move them.
+# composite actions of .github/actions) and the Rust version of rust-toolchain.toml, and for the
+# crates in Cargo.lock. Actions and crates each come as one grouped pull request a week. Git pins
+# and vendored patches (Cargo.toml) stay out: they need a person to move them.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -26,3 +26,33 @@ updates:
       day: monday
     commit-message:
       prefix: ci
+
+  # Compatible releases only, so only Cargo.lock moves. If the plugin check fails, the new crates
+  # changed what the plugins build: run `cargo xtask plugins` and commit the result.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    versioning-strategy: lockfile-only
+    # The crates that come with others too, as `cargo update` does.
+    allow:
+      - dependency-type: all
+    ignore:
+      # Patched in vendor/, or moving along with a patched crate: a new version would leave the
+      # patch unused without a word.
+      - dependency-name: 'gpui*'
+      - dependency-name: 'ruma*'
+      # Pinned to a git revision.
+      - dependency-name: 'matrix-*'
+      - dependency-name: 'calloop'
+      - dependency-name: 'khronos-egl'
+      # livekit 0.9.7 does not build with newer parts of its own.
+      - dependency-name: 'livekit*'
+      - dependency-name: 'libwebrtc'
+      - dependency-name: 'webrtc-sys*'
+    groups:
+      crates:
+        patterns: ['*']
+    commit-message:
+      prefix: deps

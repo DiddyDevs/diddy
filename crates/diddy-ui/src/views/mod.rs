@@ -62,6 +62,7 @@ mod timeline;
 pub(crate) mod titlebar;
 mod toasts;
 mod trust_mark;
+mod unsent_bar;
 pub(crate) mod update_banner;
 mod user_menu;
 mod video_message;

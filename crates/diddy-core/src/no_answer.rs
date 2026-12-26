@@ -2,7 +2,8 @@
 //! whole URL of the request, with the server and the ids of rooms and people in
 //! it, and then what the socket said. While the homeserver is down, the web
 //! server in front of it may answer with a page of its own; the SDK calls that
-//! "[502] <non-json bytes>".
+//! "[502] <non-json bytes>". Once the server has ended the session, every request
+//! gets "[401 / M_UNKNOWN_TOKEN]" and the server's English for it.
 
 use anyhow::{Error, anyhow};
 
@@ -12,6 +13,8 @@ const NOT_ANSWERED: &str = "error sending request";
 const ANSWERED: &str = "the server returned an error: [";
 /// What it says of an answer that is no JSON, after the status.
 const A_PAGE: &str = "] <non-json bytes>";
+/// What a homeserver answers once it has ended the session.
+const EXPIRED: &str = "the server returned an error: [401 / M_UNKNOWN_TOKEN]";
 /// What `reqwest` puts between any error and its URL.
 const URL: &str = " for url (";
 
@@ -46,6 +49,9 @@ fn in_words(own: &str) -> Option<String> {
         (before, why)
     } else if let Some(before) = before_a_gateway(own) {
         let why = diddy_i18n::t!("The server is not available right now. Try again in a moment.");
+        (before, why)
+    } else if let Some((before, _)) = own.split_once(EXPIRED) {
+        let why = diddy_i18n::t!("Your session has expired. Sign out and sign in again.");
         (before, why)
     } else {
         let (before, after) = own.split_once(URL)?;
@@ -125,6 +131,30 @@ mod tests {
         assert_eq!(
             worded(leaving).to_string(),
             format!("Could not leave the room. {DOWN}")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_says_so_whatever_was_tried() {
+        use matrix_sdk::test_utils::wiremock::matchers::any;
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let ended = serde_json::json!({
+            "errcode": "M_UNKNOWN_TOKEN",
+            "error": "Invalid access token passed.",
+            "soft_logout": false,
+        });
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(401).set_body_json(ended))
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        let err = client.whoami().await.unwrap_err();
+        assert_eq!(
+            text(&err.into()),
+            "Your session has expired. Sign out and sign in again."
         );
     }
 

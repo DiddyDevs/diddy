@@ -10,6 +10,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, EventEmitter, div};
 
 use super::message_actions::MessageIntent;
+use crate::components::InputCopy;
 use crate::link_card_model::card_urls;
 use crate::message_model::BodySource;
 use crate::rich_text::{
@@ -266,6 +267,12 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         .key_context(SELECTION_CONTEXT)
         .track_focus(&rich.selection().focus_handle(cx))
         .on_action(|_: &CopySelection, _, cx| {
+            if !copy_active(cx) {
+                cx.propagate();
+            }
+        })
+        // The same from the menu bar of macOS.
+        .on_action(|_: &InputCopy, _, cx| {
             if !copy_active(cx) {
                 cx.propagate();
             }

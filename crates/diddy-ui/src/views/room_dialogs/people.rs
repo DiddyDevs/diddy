@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use diddy_core::UserSuggestion;
+use diddy_core::{MemberSummary, UserSuggestion};
 use gpui::prelude::*;
 use gpui::{
     Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, SharedString,
@@ -13,7 +13,7 @@ use gpui::{
 
 use super::choice::label;
 use crate::components::{Avatar, InputEvent, TextInput, focus, h_flex, icon, v_flex};
-use crate::create_model::{people_rows, people_targets, recent_people, typed_id};
+use crate::create_model::{Present, people_rows, people_targets, recent_people, typed_id};
 use crate::icons::Icon;
 use crate::native::FieldKind;
 use crate::people_search_model::Search;
@@ -39,6 +39,8 @@ pub(crate) struct PeoplePicker {
     /// Picking another person replaces the chosen one.
     single: bool,
     chosen: Vec<UserSuggestion>,
+    /// Who is in the room people are chosen for.
+    present: Present,
     search: Search,
     _keys: Subscription,
 }
@@ -110,6 +112,7 @@ impl PeoplePicker {
             title,
             single,
             chosen: Vec::new(),
+            present: Present::default(),
             search: Search::default(),
             _keys: keys,
         }
@@ -127,15 +130,22 @@ impl PeoplePicker {
     pub(crate) fn targets(&self, cx: &gpui::App) -> Vec<String> {
         people_targets(
             &self.chosen_ids(),
-            self.input.read(cx).value(),
+            self.present.unless_there(self.input.read(cx).value()),
             self.own_id(cx),
         )
+    }
+
+    /// The members of the room people are chosen for: they are not offered.
+    pub(crate) fn members_loaded(&mut self, members: &[MemberSummary], cx: &mut Context<Self>) {
+        self.present.loaded(members);
+        cx.notify();
     }
 
     /// Takes away the chips of the people that were dealt with, and what is in
     /// the field.
     pub(crate) fn finish(&mut self, done: &[String], window: &mut Window, cx: &mut Context<Self>) {
         self.chosen.retain(|person| !done.contains(&person.user_id));
+        self.present.invited(done);
         let typed = self.input.read(cx).value().trim().to_owned();
         if done.contains(&typed) {
             self.clear_field(window, cx);
@@ -145,11 +155,12 @@ impl PeoplePicker {
 
     fn rows(&self, cx: &gpui::App) -> Vec<UserSuggestion> {
         let state = self.state.read(cx);
+        let typed = self.input.read(cx).value();
         people_rows(
             &recent_people(&state.rooms),
             self.search.found(),
-            self.input.read(cx).value(),
-            &self.chosen_ids(),
+            typed,
+            &self.present.left_out(typed, &self.chosen_ids()),
             state.own_user_id(),
         )
     }
@@ -161,6 +172,9 @@ impl PeoplePicker {
     }
 
     fn choose(&mut self, person: UserSuggestion, window: &mut Window, cx: &mut Context<Self>) {
+        if self.present.has(&person.user_id) {
+            return;
+        }
         if self.single {
             self.chosen.clear();
         }
@@ -295,6 +309,7 @@ impl Render for PeoplePicker {
                         .child(heading),
                 )
                 .children(rows.into_iter().enumerate().map(|(ix, person)| {
+                    let note = self.present.note(&person.user_id);
                     let row = h_flex()
                         .id(("people-row", ix))
                         .min_h(fs(44.))
@@ -315,7 +330,17 @@ impl Render for PeoplePicker {
                                         .text_color(theme.muted_foreground)
                                         .child(person.user_id.clone()),
                                 ),
-                        );
+                        )
+                        .children(note.map(|note| {
+                            div()
+                                .flex_none()
+                                .text_size(fs(font_size::CAPTION))
+                                .text_color(theme.muted_foreground)
+                                .child(note)
+                        }));
+                    if note.is_some() {
+                        return row.into_any_element();
+                    }
                     let hover = theme.list_hover;
                     focus::control(row, &theme)
                         .cursor_pointer()
@@ -323,6 +348,7 @@ impl Render for PeoplePicker {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose(person.clone(), window, cx)
                         }))
+                        .into_any_element()
                 }))
         });
         v_flex()

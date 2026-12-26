@@ -4,15 +4,13 @@
 
 use anyhow::Result;
 use diddy_core::{AppPaths, Core};
-use diddy_ui::OpenSettings;
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::App;
 
 mod desktop;
 mod logging;
 mod memory;
+mod menus;
 mod single_instance;
-
-actions!(diddy, [Quit]);
 
 fn main() -> Result<()> {
     // The "Started in" time of the corner indicator counts from here.
@@ -26,7 +24,10 @@ fn main() -> Result<()> {
         Some(dir) => AppPaths::in_dir(dir),
         None => AppPaths::from_system()?,
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Not `args()`, which panics on a link that is no UTF-8.
+    let args = std::env::args_os().skip(1);
+    let args =
+        diddy_ui::launch_arguments(args.map(|arg| arg.to_string_lossy().into_owned()).collect());
     diddy_ui::startup_stats::read_arguments(&args);
     // A second start on the same profile shows the running Diddy instead.
     let instance = match single_instance::claim(root.root_dir(), &args) {
@@ -61,14 +62,24 @@ fn main() -> Result<()> {
 
     let instance_dir = root.root_dir().to_path_buf();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    let (starts, received) = async_channel::unbounded();
     #[cfg(target_os = "macos")]
-    app.on_reopen(diddy_ui::show_main_window);
+    {
+        app.on_reopen(diddy_ui::show_main_window);
+        // How macOS opens a link, in place of an argument.
+        let starts = starts.clone();
+        app.on_open_urls(move |urls| {
+            let _ = starts.try_send(diddy_ui::launch_arguments(urls));
+        });
+    }
     app.run(move |cx: &mut App| {
         cx.set_global(audio);
         diddy_ui::init(core, events, settings_file, window_state_file, cx);
-        install_actions(cx);
+        menus::install(cx);
         if let Some((listener, token)) = instance {
-            show_on_second_start(listener, token.clone(), cx);
+            single_instance::serve(listener, token.clone(), move |args| {
+                let _ = starts.send_blocking(args);
+            });
             // GPUI may end the process inside `quit` (macOS), so this does
             // not wait for `run` to return.
             let dir = instance_dir.clone();
@@ -80,50 +91,27 @@ fn main() -> Result<()> {
         }
         memory::trim_after_last_window(cx);
         diddy_ui::open_main_window(cx);
+        diddy_ui::outside_link_launch(&args, cx);
+        answer_starts(received, cx);
         desktop::init(cx);
         cx.activate(true);
     });
     Ok(())
 }
 
-/// Forward dictation commands silently. Other launches raise the window.
-fn show_on_second_start(listener: std::net::TcpListener, token: String, cx: &mut App) {
-    let (starts, received) = async_channel::unbounded();
-    single_instance::serve(listener, token, move |args| {
-        let _ = starts.send_blocking(args);
-    });
+/// Does what later starts ask of this Diddy: follow a link, or a dictation command without showing
+/// anything. Any other raises the window.
+fn answer_starts(starts: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
-        while let Ok(args) = received.recv().await {
+        while let Ok(args) = starts.recv().await {
             cx.update(|cx| {
-                if !diddy_ui::agent_voice_launch(&args, cx) {
+                if !diddy_ui::outside_link_launch(&args, cx)
+                    && !diddy_ui::agent_voice_launch(&args, cx)
+                {
                     diddy_ui::show_main_window(cx);
                 }
             });
         }
     })
     .detach();
-}
-
-fn install_actions(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
-    cx.bind_keys([
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-q", Quit, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-q", Quit, None),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-,", OpenSettings, None),
-    ]);
-    // Only macOS shows an application menu.
-    cx.set_menus(vec![Menu {
-        name: diddy_i18n::t!("Diddy").into(),
-        items: vec![
-            MenuItem::action(diddy_i18n::t!("Settings…"), OpenSettings),
-            MenuItem::separator(),
-            MenuItem::action(diddy_i18n::t!("Quit Diddy"), Quit),
-        ],
-        disabled: false,
-    }]);
 }
