@@ -39,11 +39,9 @@ impl Core {
             let member = room
                 .get_member(&user_id)
                 .await
-                .inspect_err(|err| debug!("reading the member failed: {err:#}"))
-                .ok()
-                .flatten();
+                .inspect_err(|err| debug!("reading the member failed: {err:#}"));
             let (standing, change) = match &member {
-                Some(member) => {
+                Ok(Some(member)) => {
                     let event = member.event();
                     let change = MembershipChange {
                         by: Some(event.sender().to_string()),
@@ -52,7 +50,8 @@ impl Core {
                     };
                     (standing_of(member.membership()), Some(change))
                 }
-                None => (MemberStanding::Unknown, None),
+                Ok(None) => (MemberStanding::Left, None),
+                Err(_) => (MemberStanding::Unknown, None),
             };
             let bots = core.inner.bots.known(room.room_id());
             let senders = load_senders(&room, &bots).await;

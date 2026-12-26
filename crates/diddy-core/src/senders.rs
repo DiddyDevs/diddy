@@ -264,6 +264,11 @@ impl RoomSenders {
             .unwrap_or_else(|| fallback_tag(power))
     }
 
+    /// Whether the member has the level that everybody has.
+    pub fn is_ordinary(&self, user_id: &str) -> bool {
+        !self.creators.contains(user_id) && self.power_level(user_id) == self.users_default
+    }
+
     /// The levels the room names or uses, highest first, with their tags:
     /// what the power picker of the profile card offers.
     pub fn levels(&self) -> Vec<(i64, PowerTag)> {
